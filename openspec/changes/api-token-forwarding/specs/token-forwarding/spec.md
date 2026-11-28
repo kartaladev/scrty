@@ -64,7 +64,7 @@ A minted token SHALL be a signed JWT with header `typ` `at+jwt`, and claims `iss
 - **THEN** its `client_id` claim is `bff-web`
 
 #### Scenario: Verified by a resource server
-- **WHEN** a minted token is sent to a resource server whose remote-issuer source names the chain's issuer and key set, covers `https://orders.example` and opts out of binding
+- **WHEN** an unbound minted token is sent to a resource server whose remote-issuer source names the chain's issuer and key set, covers `https://orders.example` and opts out of binding
 - **THEN** the token is accepted and its subject is `u-1`
 
 ### Requirement: A minted token never carries the session identifier
@@ -214,11 +214,11 @@ The library SHALL offer an HTTP transport built from the configured APIs, each o
 - **THEN** it is refused before sending, and the caller receives the destination-not-allowed error
 
 ### Requirement: The outbound transport attaches the API's token and removes cookies
-For a request under a configured API's base URL, the transport SHALL set `Authorization` to `Bearer` and that API's token, replacing any value present, SHALL remove every `Cookie` header, and SHALL refuse the request without sending it when no token can be obtained, returning that error.
+For a request under a configured API's base URL, the transport SHALL set `Authorization` to that API's token under the scheme its binding requires, `DPoP` with a proof for a DPoP-bound API and `Bearer` otherwise, replacing any value present, SHALL remove every `Cookie` header, and SHALL refuse the request without sending it when no token can be obtained, returning that error.
 
 #### Scenario: Cookie and stale authorization present
 - **WHEN** a request to `https://orders.example/v1` carries a `Cookie` header and `Authorization: Bearer old`
-- **THEN** the request sent carries no `Cookie` header and `Authorization: Bearer` with the API's current token
+- **THEN** the request sent carries no `Cookie` header, and `Authorization` carries the API's current token under its binding's scheme and no longer `Bearer old`
 
 #### Scenario: No token for this request
 - **WHEN** the transport is used on a request context that was not cookie-authenticated
@@ -237,6 +237,136 @@ The transport SHALL send only over `https` by default, SHALL NOT follow a redire
 
 #### Scenario: Plain HTTP by default
 - **WHEN** an API's base URL uses `http` and the consumer has not allowed `http`
+- **THEN** building the chain fails with a configuration error
+
+### Requirement: A minted token is sender-constrained by default
+A minted token SHALL be bound by DPoP unless the consumer chooses, for that API, an mTLS binding or no binding. A DPoP-bound token SHALL carry `cnf.jkt` and be sent under the `DPoP` scheme with a proof; an mTLS-bound token SHALL carry `cnf.x5t#S256` and be sent as `Bearer`; an unbound token SHALL carry no `cnf`. Provider and consumer tokens SHALL NOT be bound by the library.
+
+#### Scenario: Default binding
+- **WHEN** a minted API is configured with no binding option and a request is sent through the transport
+- **THEN** the token carries `cnf.jkt` equal to the thumbprint of the chain's DPoP key, and the request carries `Authorization: DPoP` with the token and a `DPoP` header
+
+#### Scenario: Consumer chooses mTLS
+- **WHEN** a minted API is configured with a client-certificate source returning certificate `C`, and a request is sent through the transport
+- **THEN** the connection presents `C`, the token carries `cnf.x5t#S256` equal to the base64url SHA-256 of `C`'s DER encoding, and the request carries `Authorization: Bearer` with the token
+
+#### Scenario: Consumer chooses no binding
+- **WHEN** a minted API is configured as unbound
+- **THEN** the token carries no `cnf` claim and is sent as `Bearer`
+
+#### Scenario: Verified by a DPoP resource server
+- **WHEN** a DPoP-bound minted token is sent through the transport to a resource server that enables DPoP and whose remote-issuer source names the chain's issuer and key set, without opting out of binding
+- **THEN** the token is accepted and its subject is `u-1`
+
+#### Scenario: Verified by an mTLS resource server
+- **WHEN** an mTLS-bound minted token is sent through the transport to a resource server that enables certificate binding and requests client certificates
+- **THEN** the token is accepted
+
+### Requirement: A DPoP proof accompanies every send
+For a DPoP-bound API, every request the transport sends, including a retry, SHALL carry a fresh RFC 9449 proof signed with the chain's DPoP key, with `typ` `dpop+jwt`, a `jti` of at least 128 random bits, `htm` the method, `htu` the request URL without query or fragment, `iat`, an `ath` for the token, and the cached nonce when there is one.
+
+#### Scenario: Proof claims
+- **WHEN** a `POST` to `https://orders.example/v1/orders?page=2` is sent through the transport for a DPoP-bound API
+- **THEN** its proof has `htm` `POST`, `htu` `https://orders.example/v1/orders`, an `ath` matching the token, and a `jti` unlike that of any other proof sent
+
+### Requirement: The DPoP key is made by default and replaceable
+The chain SHALL generate its DPoP key at construction, and SHALL accept a consumer-supplied ECDSA P-256 signer in its place.
+
+#### Scenario: Default key
+- **WHEN** a chain with a DPoP-bound minted API is built with no DPoP key option
+- **THEN** proofs verify against a P-256 public key the chain generated, and two chains built this way use different keys
+
+#### Scenario: Consumer supplies the key
+- **WHEN** the consumer supplies an ECDSA P-256 signer as the DPoP key
+- **THEN** proofs are signed with it and tokens carry its thumbprint
+
+### Requirement: The transport caches each API's DPoP nonce
+The transport SHALL keep, per configured API origin, the last valid `DPoP-Nonce` received from that origin, and SHALL put it in later proofs. A nonce with characters RFC 9449 does not allow, or longer than 512 bytes, SHALL be ignored.
+
+#### Scenario: Nonce cached from a response
+- **WHEN** a response from `https://orders.example` carries `DPoP-Nonce: n-1`
+- **THEN** the next proof sent to that origin carries `n-1`
+
+#### Scenario: Malformed nonce
+- **WHEN** a response carries a `DPoP-Nonce` containing a space, or longer than 512 bytes
+- **THEN** it is not cached, and the next proof carries the previously cached nonce, if any
+
+### Requirement: The transport retries once on a nonce challenge when the body can be replayed
+On a 401 whose `WWW-Authenticate` names the `DPoP` scheme with error `use_dpop_nonce`, the transport SHALL retry once with a fresh proof when the request has no body or can produce its body again. Otherwise it SHALL return the nonce-retry error wrapping the refusal and send nothing more. A second challenge SHALL be returned to the caller unchanged.
+
+#### Scenario: Replayable request
+- **WHEN** a `GET` is sent to a DPoP-bound API that answers `use_dpop_nonce` with nonce `n-1`, then accepts a proof carrying `n-1`
+- **THEN** the caller receives the API's success response, and exactly two requests reached the API
+
+#### Scenario: Body cannot be replayed
+- **WHEN** a `POST` whose body cannot be produced again is sent and the API answers `use_dpop_nonce` with nonce `n-1`
+- **THEN** the caller receives the nonce-retry error, no second request is sent, and the next request to that origin carries `n-1` in its proof
+
+#### Scenario: Challenged again
+- **WHEN** the API answers `use_dpop_nonce` to the request and to its retry
+- **THEN** the caller receives the second 401 response, and exactly two requests reached the API
+
+### Requirement: A request sent by another client can be authorized for a DPoP API
+The library SHALL offer a helper that, on a cookie-authenticated request context, sets `Authorization: DPoP` with the API's token and a fresh proof on a request the consumer sends through another client, and a helper that caches the nonce a response carries. The authorizing helper SHALL refuse a request under no configured API, and an API bound by mTLS.
+
+#### Scenario: Consumer sends the request
+- **WHEN** a handler authorizes a request to a DPoP-bound API with the helper and sends it through its own client
+- **THEN** the request carries `Authorization: DPoP` with the API's token and a proof for that method and URL
+
+#### Scenario: Consumer handles the nonce challenge
+- **WHEN** the API answers `use_dpop_nonce` with `n-1`, the handler passes the response to the noting helper, and authorizes the request again
+- **THEN** the new proof carries `n-1`
+
+#### Scenario: mTLS API
+- **WHEN** a handler asks the helper to authorize a request to an mTLS-bound API
+- **THEN** it receives the bound-token error and no token is minted
+
+### Requirement: A bound API's token is never handed out bare
+Asking the accessor for the token of a minted API bound by DPoP or mTLS SHALL return the bound-token error, and no token SHALL be minted.
+
+#### Scenario: DPoP API
+- **WHEN** a handler asks the accessor for the token of a DPoP-bound API
+- **THEN** it receives the bound-token error, distinct from the no-outbound-token error
+
+#### Scenario: Unbound API
+- **WHEN** a handler asks the accessor for the token of an unbound minted API
+- **THEN** it receives the token
+
+### Requirement: An mTLS token names the certificate of its connection
+For an mTLS-bound API, the transport SHALL ask the consumer's certificate source on every send, send through a connection pool that presents only that certificate, and mint the token with that certificate's thumbprint. A source that fails, or returns no certificate or one without a private key, SHALL fail the request as a dependency failure with nothing sent.
+
+#### Scenario: Token and connection agree
+- **WHEN** the source returns certificate `C` and a request is sent
+- **THEN** the connection presents `C` and the token's `cnf.x5t#S256` is `C`'s thumbprint
+
+#### Scenario: Source fails
+- **WHEN** the certificate source returns an error
+- **THEN** the caller receives a dependency error wrapping it, and no connection is made
+
+### Requirement: A certificate change moves new requests to a new pool
+When the certificate source returns a certificate with a new thumbprint, the transport SHALL send new requests through a pool for that certificate, close the previous pool's idle connections, let its in-flight requests finish, and keep at most two pools.
+
+#### Scenario: Certificate rotates
+- **WHEN** the source returns certificate `C1`, a request is in flight, and the source then returns `C2` for the next request
+- **THEN** the in-flight request completes with a token naming `C1` over a connection presenting `C1`, the next request carries a token naming `C2` over a connection presenting `C2`, and the `C1` pool holds no idle connection afterwards
+
+#### Scenario: Third certificate
+- **WHEN** the source returns `C1`, then `C2`, then `C3`
+- **THEN** the `C1` pool is closed and at most two pools exist
+
+### Requirement: Binding wiring mistakes fail at construction
+Building a chain SHALL fail with a configuration error naming the setting when a minted API chooses more than one binding, a provider or consumer API is given a binding option, the DPoP key is not an ECDSA P-256 signer, or a base TLS configuration sets client certificates.
+
+#### Scenario: Key of the wrong kind
+- **WHEN** the consumer supplies an RSA signer as the DPoP key
+- **THEN** building the chain fails with a configuration error
+
+#### Scenario: Two bindings
+- **WHEN** a minted API is configured with a client-certificate source and as unbound
+- **THEN** building the chain fails with a configuration error
+
+#### Scenario: Base configuration sets a client certificate
+- **WHEN** the consumer supplies a base TLS configuration with `Certificates` set
 - **THEN** building the chain fails with a configuration error
 
 ### Requirement: Outbound-token wiring mistakes fail at construction

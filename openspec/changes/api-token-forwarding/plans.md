@@ -11,6 +11,9 @@
 - `httpsec` adds an `EnableOutboundTokens` option with three source kinds (minted, provider,
   consumer), a context accessor, and a transport.
 - `outbound` gains a confined `http.RoundTripper`.
+- Minted tokens are sender-constrained: DPoP by default (a per-chain ES256 key, a proof per send,
+  a per-origin nonce cache with one retry), mTLS through a consumer certificate source with one
+  inner pool per certificate, or explicitly unbound.
 
 **Tech Stack:** Go 1.27, `lestrrat-go/jwx/v4` (through `token.Issuer`), `golang.org/x/sync/singleflight` (already in `go.mod`), testify, mockgen, testcontainers-go (PostgreSQL 15/18).
 
@@ -33,13 +36,24 @@ plan task maps to the `tasks.md` numbers in its heading. This plan adds no scope
     `exp`, `jti` (fresh, from `crypto/rand`, never the session identifier);
   - lifetime 5 minutes by default, allowed range 1 s to 5 min in whole seconds;
   - `exp` = min(iat + lifetime, the session's absolute deadline).
+- Binding (D3, D9-D11):
+  - default mode DPoP; `cnf.jkt` is the RFC 7638 SHA-256 thumbprint of the chain's P-256 key;
+    mTLS `cnf.x5t#S256` is base64url (no padding) SHA-256 of the leaf certificate's DER;
+  - proof: header `typ` `dpop+jwt`, `alg` `ES256`, `jwk` public only; claims `jti` (16 bytes from
+    `crypto/rand`, base64url), `htm`, `htu` (normalised URL, no query or fragment), `iat`, `ath`
+    (base64url SHA-256 of the token), `nonce` when cached;
+  - `Authorization: DPoP <token>` plus `DPoP: <proof>` for DPoP APIs, `Bearer` otherwise;
+  - nonce: characters `%x21 / %x23-5B / %x5D-7E` only, at most **512 bytes**; one retry, only when
+    `req.Body == nil`, `http.NoBody` or `req.GetBody != nil`;
+  - at most **2** certificate pools.
 - Thresholds:
   - renew or refresh when **less than 1 minute** remains;
   - provider token without `expires_in`: 5-minute fallback;
   - kept-token size cap: **16 KiB**.
 - Errors: dependency failures keep their cause reachable and never match an authentication
   refusal. A cancelled context gives an error that matches `ctx.Err()`.
-- Tokens never appear in a log, an error, an event or a response. They print `[redacted]` under
+- Tokens, DPoP proofs, the DPoP private key and certificate keys never appear in a log, an error,
+  an event or a response. They print `[redacted]` under
   `%v`, `%+v`, `%#v`, `%s` and as a slog value.
 - Constraints on agents:
   - Never cite the legacy reference.
@@ -67,6 +81,10 @@ These are the input classes that no single scenario in the specs fully pins.
 5. **A consumer token source that returns a token with surrounding whitespace or a newline.**
    Expected: it is refused as malformed, because a header-injection vector is never sent. Test
    added to Task 4.8: `TestConsumerSource_RefusesHeaderUnsafeToken`.
+6. **A DPoP request URL with an explicit default port, upper-case host, percent-encoded path or a
+   query.** Expected: the proof's `htu` is the same normalised URL the destination match used, with
+   the query dropped, so scrty's own `EnableDPoP` accepts it. Test added to Task 10 (7.3):
+   `TestOutboundDPoP_HTUMatchesNormalisedURL`.
 
 ---
 
@@ -80,8 +98,8 @@ Ownership follows the call graph. No two agents own one file.
 | T | 6.3 (outbound part only) | `outbound/**` | Opus: confinement of redirects and destinations |
 | D | 2.1–2.5 | `store/migrate/securitystate/**`, `internal/pgschema/**`, `internal/storekit/**`, `store/sqlstore/session*.go`, `store/pgxstore/session*.go`, `store/gormstore/{models,session}*.go`, `test/storetest/**`, `test/internal/storefix/**` | Opus: single-statement conditional writes across backends |
 | F | 3.1–3.5 | `authenticate/oidc/**`, `httpsec/oidc_*.go` | Sonnet: follows the code-exchange pattern and the given signatures |
-| H | 4.1–4.9, then 5.1–5.7, then 6.1, 6.2, 6.4 | `httpsec/outbound_*.go`, `httpsec/errors.go`, `httpsec/config.go` (outbound section), `test/httpsecconformance/**` (outbound only), `test/oidc/**` (5.7) | Opus: security-critical refusal logic, singleflight and races |
-| G | 7.1 | `docs/guides/outbound-tokens.md`, `httpsec/example_outbound_*_test.go` | Sonnet: documentation against existing examples |
+| H | 4.1–4.9, then 5.1–5.7, then 6.1, 6.2, 6.4, then 7.1–7.7 | `httpsec/outbound_*.go`, `httpsec/errors.go`, `httpsec/config.go` (outbound section), `test/httpsecconformance/**` (outbound only), `test/oidc/**` (5.7) | Opus: security-critical refusal logic, singleflight and races |
+| G | 8.1 | `docs/guides/outbound-tokens.md`, `httpsec/example_outbound_*_test.go` | Sonnet: documentation against existing examples |
 
 Waves run in order. Lanes within a wave run in parallel, launched in one message.
 
@@ -92,8 +110,10 @@ Waves run in order. Lanes within a wave run in parallel, launched in one message
 3. **Wave 3:** H2 (4.5–4.9).
 4. **Wave 4:** H3 (5.1–5.7), after D, F and H2 are green. Then H4 (6.1, 6.2, 6.4), after H3 and T.
    Lane H is serial, so H3 and H4 never run together.
-5. **Wave 5:** G.
-6. **Wave 6:** 8.1–8.2 in the main session.
+5. **Wave 5:** H5 (7.1–7.3), then H6 (7.4–7.7). Lane H is serial; group 7 is split into two
+   dispatches because it has seven tasks.
+6. **Wave 6:** G.
+7. **Wave 7:** 9.1–9.2 in the main session.
 
 After each dispatch:
 - The main session runs the lane's scoped commands and reads the red outputs the agent reports.
@@ -428,9 +448,11 @@ Re-run the recipe if imports change.
     - "Session ends sooner": 20:58 with deadline 21:00 gives `exp` 21:00;
     - "Consumer shortens the lifetime": 2 min;
     - "Two tokens for one session": `jti` values differ.
-  - `TestMintedToken_VerifiedByResourceServer`: a second chain with `EnableResourceServer` and a
-    remote-issuer source on the app's JWKS (`httptest`), binding opted out. Accepted, with subject
-    `u-1`.
+  - `TestMintedToken_VerifiedByResourceServer`: a minted API (every minted token is unbound until
+    Task 10, which adds `WithUnboundMintedTokens()` to this test when DPoP becomes the default), and
+    a second chain with
+    `EnableResourceServer` and a remote-issuer source on the app's JWKS (`httptest`), binding opted
+    out. Accepted, with subject `u-1`.
   - `TestMintedToken_Reuse`:
     - same request, two calls 10 s apart: the same token;
     - under 1 minute left: a new `jti`;
@@ -593,7 +615,123 @@ Re-run the recipe if imports change.
 - [ ] **Step 5: Commit**:
   `feat(httpsec): an outbound transport that only reaches configured APIs and never sends the cookie`.
 
-### Task 10 (task 7.1): Consumer guide
+### Task 10 (tasks 7.1–7.3; lane H, dispatch H5): Binding modes, the DPoP key and proofs
+
+**Files:**
+- Create: `httpsec/outbound_binding.go`, `httpsec/outbound_binding_test.go`,
+  `httpsec/outbound_dpop.go`, `httpsec/outbound_dpop_test.go`
+- Modify: `httpsec/outbound_mint.go` (`cnf`), `httpsec/outbound_transport.go` (scheme and proof),
+  `httpsec/config.go` (outbound checks), `httpsec/outbound_mint_test.go` (add
+  `WithUnboundMintedTokens()` to `TestMintedToken_VerifiedByResourceServer`)
+
+**Interfaces:**
+- Consumes: `token.Issue.Claims["cnf"]` as `token.Confirmation{JKT: …}` (existing);
+  `jwk.Import`, `(jwk.Key).Thumbprint(crypto.SHA256)` and `jws.Sign` with protected headers from
+  `lestrrat-go/jwx/v4` (already in `go.mod`).
+- Produces:
+  ```go
+  func WithUnboundMintedTokens() MintOption
+  func WithMintedClientCertificate(src func(ctx context.Context) (*tls.Certificate, error)) MintOption // Task 11 implements the send
+  func WithMintedDPoPKey(key crypto.Signer) OutboundOption // chain-wide; default: P-256 key generated at New
+  ```
+  Default binding of `MintedTokens(...)` is DPoP. Task 9's transport sets
+  `Authorization: DPoP <token>` and `DPoP: <proof>` for a DPoP API.
+
+- [ ] **Step 1: Write failing tests:**
+  - `TestOutboundBinding_Construction` (table), each `errors.Is(err, ErrConfig)` and the message
+    naming the setting: "Two bindings" (certificate source and unbound), "Binding option on a
+    provider API", "Binding option on a consumer API", "Key of the wrong kind" (RSA signer),
+    "P-384 key". Task 11 adds the base-configuration cases.
+  - `TestOutboundDPoP_Key`: "Default key" (two chains, two different `jkt`; the proof verifies
+    against its `jwk`, which is P-256); "Consumer supplies the key" (proof signed by it, `jkt` its
+    thumbprint).
+  - `TestOutboundDPoP_Proof` ("Proof claims"): `POST https://orders.example/v1/orders?page=2` gives
+    `typ` `dpop+jwt`, `alg` `ES256`, a `jwk` with no private member, `htm` `POST`, `htu`
+    `https://orders.example/v1/orders`, `ath` = base64url(SHA-256(token)), a 22-character `jti`;
+    two sends give two `jti`s; `Authorization` starts with `DPoP `.
+  - `TestOutboundDPoP_HTUMatchesNormalisedURL` (Review Focus 6):
+    `HTTPS://ORDERS.EXAMPLE:443/v1/%7Eorders?x=1` gives `htu` `https://orders.example/v1/~orders`.
+  - `TestOutboundDPoP_VerifiedByResourceServer` ("Verified by a DPoP resource server"): an API
+    chain with `EnableDPoP(DPoP{})` and `FromIssuer(issuer, WithJWKSURL(...))`, no
+    `WithUnboundTokens`, behind `httptest`. Accepted with subject `u-1`; the same token sent as
+    `Bearer` is refused.
+  - `TestOutboundBinding_Unbound` ("Consumer chooses no binding"): no `cnf`, `Bearer`.
+- [ ] **Step 2: Run** `go test -run 'TestOutboundBinding_|TestOutboundDPoP_' -count=1 ./httpsec/`.
+  Expected: the behavioural failures, recorded.
+- [ ] **Step 3: Implement.** Generate the key in `New`; a generation error is a configuration error
+  (F29). One proof per send, never cached.
+- [ ] **Step 4: Run** lane H's scoped commands. Expected: PASS.
+- [ ] **Step 5: Commit**: `feat(httpsec): minted outbound tokens are DPoP-bound by default`.
+
+### Task 11 (tasks 7.4–7.7; lane H, dispatch H6): Nonces, bound-token refusal, helpers, mTLS, redaction
+
+**Files:**
+- Create: `httpsec/outbound_nonce.go`, `httpsec/outbound_nonce_test.go`,
+  `httpsec/outbound_authorize.go`, `httpsec/outbound_authorize_test.go`,
+  `httpsec/outbound_mtls.go`, `httpsec/outbound_mtls_test.go`
+- Modify: `httpsec/outbound_transport.go`, `httpsec/outbound_access.go`, `httpsec/errors.go`,
+  `httpsec/outbound_binding_test.go` (the base-configuration case)
+
+**Interfaces:**
+- Consumes: Task 10's binding modes and proof maker.
+- Produces:
+  ```go
+  func WithOutboundTLSConfig(cfg *tls.Config) OutboundOption // server trust for every API; cloned per pool
+  func AuthorizeOutbound(req *http.Request) error             // DPoP APIs only; uses req.Context()
+  func NoteOutboundResponse(resp *http.Response)               // caches a valid DPoP-Nonce for resp.Request's origin
+  var ErrOutboundTokenBound = errors.New("httpsec: outbound token is sender-constrained; send it through the outbound transport")
+  var ErrOutboundNonceRetry = errors.New("httpsec: DPoP nonce retry needs a replayable request body") // wraps the refusal
+  ```
+- Retry rule (the signatures do not determine it):
+  ```text
+  resp := send(req, proof(nonce = cache[origin]))
+  cache[origin] = valid(resp.Header["DPoP-Nonce"]) or unchanged
+  if resp.StatusCode == 401 && WWW-Authenticate is DPoP error="use_dpop_nonce":
+      if ctx done                            -> ctx.Err()
+      if body is nil/NoBody or GetBody != nil -> close resp; resend once with a fresh proof and GetBody(); return that response as is
+      else                                    -> close resp; return ErrOutboundNonceRetry
+  ```
+- Pool rule: `x5t := thumbprint(leaf)`; `current` and `previous` keyed by thumbprint under a mutex;
+  a new thumbprint moves `current` to `previous` (calling `CloseIdleConnections` on it) and closes
+  any older one; the token is minted with the `x5t` of the pool the request is sent on.
+
+- [ ] **Step 1: Write failing tests:**
+  - `TestOutboundNonce_Cache`: "Nonce cached from a response" (`n-1` appears in the next proof);
+    "Malformed nonce" (a value with a space, and one of 513 bytes, are not cached; the next proof
+    carries the earlier nonce).
+  - `TestOutboundNonce_Retry` (an `httptest` API that counts requests): "Replayable request" (two
+    requests, success returned); "Body cannot be replayed" (an `io.Pipe` body: one request,
+    `errors.Is(err, ErrOutboundNonceRetry)`, next proof carries `n-1`); "Challenged again" (two
+    requests, the second 401 returned); "Context cancelled before the retry" (F41:
+    `errors.Is(err, context.Canceled)`, one request).
+  - `TestOutboundNonce_Concurrent` (F38): a barrier releases 20 sends while the API rotates its
+    nonce; `-race`; every proof carries a nonce the API issued.
+  - `TestOutboundToken_Bound`: "DPoP API" (`ErrOutboundTokenBound`, not `ErrNoOutboundToken`, issuer
+    mock expects no call); "Unbound API" (token returned).
+  - `TestAuthorizeOutbound`: "Consumer sends the request"; "Consumer handles the nonce challenge"
+    (`NoteOutboundResponse` then a new `AuthorizeOutbound` carries `n-1`); "mTLS API"
+    (`ErrOutboundTokenBound`); "Unconfigured destination" (`outbound.ErrDestinationNotAllowed`).
+  - `TestOutboundMTLS` (an `httptest.NewUnstartedServer` with `ClientAuth: tls.RequireAnyClientCert`
+    and an API chain with `EnableCertificateBinding`): "Consumer chooses mTLS" and "Token and
+    connection agree" (the server's `PeerCertificates[0]` thumbprint equals the token's
+    `x5t#S256`); "Verified by an mTLS resource server"; "Source fails" (zero dials, the cause
+    reachable, `ErrOutboundUnavailable`); "Nil certificate" and "No private key" (same).
+  - `TestOutboundMTLS_Rotation` (`-race`): "Certificate rotates" (a request held open on `C1`
+    completes with a `C1` token; the next goes on `C2`; afterwards the `C1` pool reports no idle
+    connection); "Third certificate" (the `C1` pool is closed, two pools remain).
+  - `TestOutboundBinding_Construction` gains "Base configuration sets a client certificate" and
+    "Base configuration sets GetClientCertificate".
+  - `TestOutboundBinding_Redaction` (F43): proofs, the DPoP key, certificate keys and a refusal
+    wrapping them print without the secret under `%v`, `%+v`, `%#v` and as a slog value.
+- [ ] **Step 2: Run**
+  `go test -race -run 'TestOutboundNonce_|TestOutboundToken_Bound|TestAuthorizeOutbound|TestOutboundMTLS|TestOutboundBinding_' -count=1 ./httpsec/`.
+  Expected: the behavioural failures, recorded.
+- [ ] **Step 3: Implement** the retry and pool rules above.
+- [ ] **Step 4: Run** lane H's scoped commands with `-race`. Expected: PASS.
+- [ ] **Step 5: Commit**:
+  `feat(httpsec): DPoP nonces, request-bound authorization and mTLS-bound outbound tokens`.
+
+### Task 12 (task 8.1): Consumer guide
 
 **Files:**
 - Create: `docs/guides/outbound-tokens.md`, and `httpsec/example_outbound_resource_server_test.go`
@@ -612,22 +750,25 @@ Re-run the recipe if imports change.
   - obligations it cannot enforce: `Cache-Control: private, no-store`, pass-through routes, TLS on
     the hop;
   - provider forwarding and `offline_access`;
-  - accepted limits F4, F20, F21 and F22, each with what the consumer sees.
+  - binding: DPoP by default, mTLS and unbound, and the API side of each (`EnableDPoP` with a shared
+    replay store and synchronised clocks, `EnableCertificateBinding`, `WithUnboundTokens` only for
+    unbound); `AuthorizeOutbound` with `NoteOutboundResponse`; certificate rotation;
+  - accepted limits F4, F20, F21, F22, F34 and F42, each with what the consumer sees.
 
   Every snippet is copied from an `Example` test.
 - [ ] **Step 3: Run** `go test -run 'Example' -count=1 ./httpsec/`, plus a check that each guide
   snippet appears verbatim in an example file. Expected: PASS.
 - [ ] **Step 4: Commit**: `docs: consumer guide for outbound tokens`.
 
-### Task 11 (tasks 8.1, 8.2): Final gate (main session only)
+### Task 13 (tasks 9.1, 9.2): Final gate (main session only)
 
 - [ ] **Step 1:** Run `make check` and `make spec-check` after the last code edit. The main session
   reads the output. Expected: both green, with the output recorded in the PR.
-- [ ] **Step 2:** Dispatch a whole-branch Opus reviewer against all five spec deltas and F1–F26.
+- [ ] **Step 2:** Dispatch a whole-branch Opus reviewer against all five spec deltas and F1–F43.
   It enumerates the failures first, and labels every claimed defect REPRODUCED or UNREPRODUCED.
   Each finding goes to a fresh dispatch of its lane, followed by a rerun of Step 1, or is recorded
   as accepted in `design.md` by the main session.
-- [ ] **Step 3:** Tick 8.1 and 8.2 in `tasks.md` (main session), and commit.
+- [ ] **Step 3:** Tick 9.1 and 9.2 in `tasks.md` (main session), and commit.
 
 ## Workflow follow-up
 
