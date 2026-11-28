@@ -12,7 +12,8 @@ This change takes over the three questions the `bff-resource-server` draft left 
 path. That draft is retired: its CSRF part landed in `close-security-gaps`, its resource-server part
 on 2026-11-25, and its cookie session in `browser-session`.
 
-Q2, Q3 and Q5 were answered on 2026-11-28 (design.md, D1-D5).
+Q2, Q3 and Q5 were answered on 2026-11-28 (design.md, D1-D5). Binding minted tokens was brought
+into this change on 2026-11-29 (design.md, D3, D9-D11).
 
 ## What Changes
 
@@ -21,7 +22,8 @@ Q2, Q3 and Q5 were answered on 2026-11-28 (design.md, D1-D5).
   audience. Each API is served by one of two token kinds, chosen per API:
   - **Minted:** a short scrty access token (`at+jwt`, one audience, at most 5 minutes, a fresh
     `jti` that is never the session identifier, never beyond the session's absolute deadline),
-    minted per request and never stored. Works for local and federated sign-ins.
+    minted per request and never stored. Works for local and federated sign-ins. Sender-constrained
+    to the app by default, see below.
   - **Provider:** the access token of the identity provider the session signed in through, kept
     sealed on the session and refreshed with the provider's refresh token shortly before expiry.
     Refreshes of one session are coalesced, and their result is saved by a conditional write. A
@@ -32,11 +34,16 @@ Q2, Q3 and Q5 were answered on 2026-11-28 (design.md, D1-D5).
   the API's token, removes any `Cookie` header, and refuses any destination outside the configured
   APIs before sending. It runs on the confined outbound client's rules. Routing and any reverse proxy
   stay the consumer's. scrty documents the remaining obligations, among them
-  `Cache-Control: private, no-store` on per-user responses.
-- **APIs accept minted tokens by opting out of binding for that source.** Minted tokens are unbound.
-  A downstream API verifies them with `EnableResourceServer` against the app's published key set and
-  opts that source out of binding, as `resource-server` already allows. Binding minted tokens with
-  DPoP is left to a later change.
+  `Cache-Control: private, no-store` on per-user responses. For a DPoP-bound API the transport
+  makes a fresh proof for every send and retries once on a nonce challenge when the body can be
+  replayed. A request the consumer sends through another client can be authorized for a DPoP API
+  with a request-bound helper.
+- **Minted tokens are sender-constrained by default.** Each minted API is bound by DPoP, the
+  default, or by an mTLS client certificate, or is explicitly unbound. The app's DPoP key is made in
+  memory per chain; the mTLS certificate comes from a consumer-supplied source, and the token is
+  always bound to the certificate of the connection it travels on. A downstream API verifies with
+  `EnableResourceServer` and `EnableDPoP` or `EnableCertificateBinding`, which scrty already
+  offers, and needs no binding opt-out. Provider and consumer tokens are not bound by scrty.
 - **Provider tokens are kept only when asked.** `oidc-login` keeps the provider's access token,
   refresh token and expiry on the session only for a provider the consumer configures for
   forwarding. Every other provider discards them, as today.
@@ -67,8 +74,9 @@ Q2, Q3 and Q5 were answered on 2026-11-28 (design.md, D1-D5).
   - `store/sqlstore`, `store/pgxstore`, `store/gormstore`: columns and a security-state migration.
   - Token issuance is reused, with a fresh `jti`.
 - **Docs:** a consumer guide for the outbound hop. It covers the obligations the transport cannot
-  enforce, such as caching and pass-through routes, how an API opts out of binding for the app's
-  source, and the `offline_access` scope that many providers require before they issue a refresh
+  enforce, such as caching and pass-through routes, how an API verifies the app's bound tokens
+  (`EnableDPoP` or `EnableCertificateBinding`, a replay store shared by its replicas, clock sync) or
+  opts out of binding for an unbound API, and the `offline_access` scope that many providers require before they issue a refresh
   token.
 - **Depends on:** `browser-session` (archived).
 - **Dependencies:** none added. Provider refresh uses the existing OAuth 2.0 client and the confined

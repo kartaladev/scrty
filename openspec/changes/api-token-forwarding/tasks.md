@@ -9,7 +9,7 @@ Every task is test-first. For each one:
 5. Re-run the test.
 
 Each task states how completion is verified. Scoped verification follows `test-scope.md`, covering
-the changed packages and their transitive dependents. The full suite runs once, in group 8.
+the changed packages and their transitive dependents. The full suite runs once, in group 9.
 
 ## 1. Session contract for provider tokens (`session`)
 
@@ -107,8 +107,8 @@ the changed packages and their transitive dependents. The full suite runs once, 
   - the scenarios "Default claims", "Consumer sets the client identifier", "Session ends sooner",
     "Consumer shortens the lifetime" and "Two tokens for one session";
   - 4.1 turning green;
-  - the scenario "Verified by a resource server", through `EnableResourceServer` with binding
-    opted out.
+  - the scenario "Verified by a resource server", for an API configured unbound, through
+    `EnableResourceServer` with binding opted out.
 - [ ] 4.6 Add per-request reuse while more than one minute remains, with nothing persisted. Verify
   with the scenarios "Same request asks twice", "Under one minute left" and "Nothing persisted".
 - [ ] 4.7 Map minting failures. Verify that a key-source failure gives a dependency error with the
@@ -164,27 +164,59 @@ the changed packages and their transitive dependents. The full suite runs once, 
   calls both through the transport. Verify that `go test -run Example ./httpsec` passes and the
   example renders in `go doc`.
 
-## 7. Consumer documentation
+## 7. Sender-constrained minted tokens (`httpsec`, using groups 4 and 6)
 
-- [ ] 7.1 Write the consumer guide for the outbound hop. It covers:
+- [ ] 7.1 Add the binding mode per minted API, DPoP by default, with `WithMintedClientCertificate`
+  and `WithUnboundMintedTokens()`, and the checks of "Binding wiring mistakes fail at
+  construction". Verify with a table test, one case per D6 binding condition plus F29 and F39, each
+  asserting a configuration error that names the setting.
+- [ ] 7.2 Generate the chain's DPoP key at construction, accept `WithMintedDPoPKey`, and mint
+  `cnf.jkt`. Verify with "Default key", "Consumer supplies the key", "Key of the wrong kind" and
+  "Default binding" (the claim part).
+- [ ] 7.3 Send DPoP-bound tokens through the transport with a fresh proof per send. Verify with
+  "Default binding", "Proof claims" and "Verified by a DPoP resource server", the last end to end
+  against a chain with `EnableDPoP` and `EnableResourceServer`, no `WithUnboundTokens`.
+- [ ] 7.4 Add the per-origin nonce cache and the single retry (D11). Verify with "Nonce cached from a
+  response", "Malformed nonce", "Replayable request", "Body cannot be replayed", "Challenged again",
+  a cancelled context before the retry (F41), and a barrier test of concurrent sends with `-race`
+  (F38).
+- [ ] 7.5 Refuse bound APIs in the accessor, and add `AuthorizeOutbound` and `NoteOutboundResponse`.
+  Verify with "DPoP API", "Unbound API", "Consumer sends the request", "Consumer handles the nonce
+  challenge" and "mTLS API".
+- [ ] 7.6 Add mTLS through a certificate source with one pool per certificate, and
+  `WithOutboundTLSConfig`. Verify, against an `httptest` TLS server that requests client
+  certificates and a chain with `EnableCertificateBinding`, with "Consumer chooses mTLS", "Token and
+  connection agree", "Source fails", "Certificate rotates", "Third certificate" and "Verified by an
+  mTLS resource server", with `-race` on the rotation test.
+- [ ] 7.7 Keep proofs, the DPoP key and certificate keys out of logs and errors (F43). Verify with
+  formatting tests under `%v`, `%+v` and `%#v` and with a logged refusal.
+
+## 8. Consumer documentation
+
+- [ ] 8.1 Write the consumer guide for the outbound hop. It covers:
   - the obligations the transport cannot enforce: `Cache-Control: private, no-store` on per-user
     responses, pass-through routes, and TLS on the app-to-API hop;
   - how a downstream API verifies minted tokens with `EnableResourceServer` and opts its source out
     of binding, naming the app's key set with `WithJWKSURL`, because `FromIssuer` discovers keys
     from issuer metadata by default and an app that only serves a key set publishes none;
   - the 5-minute revocation window, and introspection for APIs that need it;
+  - the binding modes and the API side of each: `EnableDPoP` with a replay store shared by the API's
+    replicas and synchronised clocks for DPoP, `EnableCertificateBinding` and TLS client
+    certificates for mTLS, `WithUnboundTokens` only for an unbound API;
+  - `AuthorizeOutbound` and `NoteOutboundResponse` for requests sent by another client, and
+    certificate rotation with a certificate source;
   - `offline_access` for provider refresh;
-  - the accepted failures F4, F20, F21 and F22.
+  - the accepted failures F4, F20, F21, F22, F34 and F42.
 
   Verify that every code snippet in the guide compiles as an `Example` test, or is cross-checked
   against one.
 
-## 8. Final gate and review
+## 9. Final gate and review
 
-- [ ] 8.1 Run `make check` and `make spec-check` once, after the last code edit, and read the
+- [ ] 9.1 Run `make check` and `make spec-check` once, after the last code edit, and read the
   output. Verify that both are green, with the output recorded.
-- [ ] 8.2 Run a whole-branch review against every requirement in the five spec deltas and every
-  failure mode in `design.md`. Verify that each finding is fixed (followed by a rerun of 8.1), or
+- [ ] 9.2 Run a whole-branch review against every requirement in the five spec deltas and every
+  failure mode in `design.md`. Verify that each finding is fixed (followed by a rerun of 9.1), or
   recorded as accepted in `design.md`.
 
 ## Workflow follow-up
