@@ -219,10 +219,10 @@ func WithoutOIDCIssuerBasePathCheck() OIDCProviderOption {
 // client's credentials.
 //
 // Default: 401 invalid_client, which a client cannot tell from a wrong
-// credential. Retry-After is the endpoint limiter's window (its policy, through
-// ratelimit.PolicyReporter, for a consumer's limiter), at least 1 second and at
-// most a day; a limiter that reports no window gives 1. A limiter that cannot
-// answer still refuses with invalid_client.
+// credential. Retry-After is the endpoint limiter's window (its Policy, for a
+// consumer's limiter), at least 1 second and at most a day; a limiter that
+// reports a window of zero or less gives 1. A limiter that cannot answer still
+// refuses with invalid_client.
 func WithOIDCThrottle429() OIDCProviderOption {
 	return func(op *oidcEndpoints) error {
 		op.token.throttle.answer429 = true

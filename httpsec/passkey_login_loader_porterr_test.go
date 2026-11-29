@@ -117,7 +117,7 @@ func passwordlessLoaderThrough(t *testing.T, loaderErr error, cancel bool) pwlLo
 		out.charged++
 	}
 
-	limiter := NewMockLimiter(ctrl)
+	limiter := newMockLimiter(ctrl)
 	limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).DoAndReturn(mem.Exceeded).AnyTimes()
 	limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, key string) error {

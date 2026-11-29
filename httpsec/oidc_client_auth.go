@@ -97,20 +97,18 @@ func (t *oidcClientThrottle) settle(c *config, flow string) error {
 }
 
 // limiterWindow is the window limiter counts over: the chain's window for its own
-// limiter (nil), the one a consumer's limiter reports (ratelimit.PolicyReporter), and
-// zero for one that reports none.
+// limiter (nil), and the one a consumer's limiter reports (its Policy) otherwise.
+// The chain has already refused a reported window of zero or less when it sized
+// the flow's aggregate; with the aggregate off, retryAfterSeconds still answers
+// such a window with its floor of 1.
 func limiterWindow(limiter ratelimit.Limiter, chainWindow time.Duration) time.Duration {
 	if limiter == nil {
 		return chainWindow
 	}
 
-	if p, ok := limiter.(ratelimit.PolicyReporter); ok {
-		_, window := p.Policy()
+	_, window := limiter.Policy()
 
-		return window
-	}
-
-	return 0
+	return window
 }
 
 // retryAfterSeconds is d as a Retry-After value: whole seconds, rounded up, at least

@@ -660,8 +660,9 @@ func TestChallenge_Outage(t *testing.T) {
 			// Strict: no account is looked up (the authenticator has no
 			// expectations), and nothing is charged to the source, which a
 			// RecordFailure on this limiter would be.
-			limiter := NewMockLimiter(gomock.NewController(t))
+			limiter := newMockLimiter(gomock.NewController(t))
 			limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
+			limiter.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 
 			v := NewMockChallengeVerifier(gomock.NewController(t))
 			v.EXPECT().Verify(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(tc.verify(cancel))
@@ -766,8 +767,9 @@ func TestChallenge_MagicLinkRefusalCountsNowhere(t *testing.T) {
 
 	const requests = 5
 
-	limiter := NewMockLimiter(gomock.NewController(t))
+	limiter := newMockLimiter(gomock.NewController(t))
 	limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
+	limiter.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 
 	v := NewMockChallengeVerifier(gomock.NewController(t))
 	v.EXPECT().Verify(gomock.Any(), gomock.Any(), gomock.Any()).Return(httpsec.ChallengeRefuse, nil).Times(requests)
@@ -784,18 +786,6 @@ func TestChallenge_MagicLinkRefusalCountsNowhere(t *testing.T) {
 		require.ErrorIs(t, out.err, httpsec.ErrChallengeRequired)
 		require.NotErrorIs(t, out.err, ratelimit.ErrThrottled, "nothing was counted, so nothing is throttled")
 	}
-}
-
-// reportingLimiter is a consumer's limiter that also says whether a source has
-// recent failures (ratelimit.RecentFailureReporter).
-type reportingLimiter struct {
-	*MockLimiter
-
-	has func(ctx context.Context, key string) (bool, error)
-}
-
-func (l reportingLimiter) HasRecentFailures(ctx context.Context, key string) (bool, error) {
-	return l.has(ctx, key)
 }
 
 // aggregateFailures are three sources, each its own /64 inside
@@ -828,14 +818,19 @@ func TestChallenge_Signals(t *testing.T) {
 		assert func(t *testing.T, seen httpsec.ChallengeSignals, out served)
 	}
 
-	allowing := func(t *testing.T) *MockLimiter {
-		t.Helper()
+	// answering is an allowing source limiter whose recent-failure answer is
+	// has and err.
+	answering := func(has bool, err error) func(t *testing.T) ratelimit.Limiter {
+		return func(t *testing.T) ratelimit.Limiter {
+			t.Helper()
 
-		m := NewMockLimiter(gomock.NewController(t))
-		m.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
-		m.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			m := newMockLimiter(gomock.NewController(t))
+			m.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
+			m.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			m.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).Return(has, err).AnyTimes()
 
-		return m
+			return m
+		}
 	}
 
 	none := func(time.Time) (int, error) { return 0, nil }
@@ -940,32 +935,16 @@ func TestChallenge_Signals(t *testing.T) {
 			},
 		},
 		{
-			name: "a limiter that cannot answer is reported as failures",
-			limiter: func(t *testing.T) ratelimit.Limiter {
-				return reportingLimiter{MockLimiter: allowing(t), has: func(context.Context, string) (bool, error) {
-					return true, errors.New("redis down")
-				}}
-			},
+			name:     "a limiter that cannot answer is reported as failures",
+			limiter:  answering(false, errors.New("redis down")),
 			failures: none,
 			assert: func(t *testing.T, seen httpsec.ChallengeSignals, _ served) {
 				assert.True(t, seen.SourceHasFailures)
 			},
 		},
 		{
-			name:     "a limiter that does not report is reported as failures",
-			limiter:  func(t *testing.T) ratelimit.Limiter { return allowing(t) },
-			failures: none,
-			assert: func(t *testing.T, seen httpsec.ChallengeSignals, _ served) {
-				assert.True(t, seen.SourceHasFailures)
-			},
-		},
-		{
-			name: "a reporting limiter's clean answer is passed on",
-			limiter: func(t *testing.T) ratelimit.Limiter {
-				return reportingLimiter{MockLimiter: allowing(t), has: func(context.Context, string) (bool, error) {
-					return false, nil
-				}}
-			},
+			name:     "a limiter's clean answer is passed on",
+			limiter:  answering(false, nil),
 			failures: none,
 			assert: func(t *testing.T, seen httpsec.ChallengeSignals, _ served) {
 				assert.False(t, seen.SourceHasFailures)
@@ -1247,8 +1226,9 @@ func TestChallenge_AsksBeforeThePreAuthenticationPhase(t *testing.T) {
 			attempts := must.Must(lockout.NewMemoryAttemptStore())
 
 			// Strict: a source charge, a RecordFailure, fails the case.
-			limiter := NewMockLimiter(ctrl)
+			limiter := newMockLimiter(ctrl)
 			limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
+			limiter.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 
 			v := NewMockChallengeVerifier(ctrl)
 			v.EXPECT().Verify(gomock.Any(), gomock.Any(), gomock.Any()).Return(httpsec.ChallengeRefuse, nil).Times(1)
@@ -1572,18 +1552,15 @@ func TestEnableAutomationChallenge_BasicRequestFromCleanSourceConsultsNothing(t 
 			return 0, nil
 		}).AnyTimes()
 
-	limiter := NewMockLimiter(gomock.NewController(t))
+	limiter := newMockLimiter(gomock.NewController(t))
 	limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-
-	reporting := reportingLimiter{
-		MockLimiter: limiter,
-		has: func(context.Context, string) (bool, error) {
+	limiter.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(context.Context, string) (bool, error) {
 			recentFailuresCalls.Add(1)
 
 			return false, nil
-		},
-	}
+		}).AnyTimes()
 
 	v := NewMockChallengeVerifier(gomock.NewController(t))
 	v.EXPECT().Verify(gomock.Any(), gomock.Any(), gomock.Any()).
@@ -1595,7 +1572,7 @@ func TestEnableAutomationChallenge_BasicRequestFromCleanSourceConsultsNothing(t 
 
 	chain, err := httpsec.New(append([]httpsec.Option{
 		httpsec.WithLogger(h.logger()),
-		httpsec.EnableBasicAuth(h.basicAuthDeps(), httpsec.WithBasicAuthLimiter(reporting)),
+		httpsec.EnableBasicAuth(h.basicAuthDeps(), httpsec.WithBasicAuthLimiter(limiter)),
 		httpsec.EnableAutomationChallenge(v),
 	}, alsoFormLogin(t)...)...)
 	require.NoError(t, err)

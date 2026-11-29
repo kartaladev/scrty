@@ -123,12 +123,6 @@ func TestMemoryLimiter_HasRecentFailuresWhenFull(t *testing.T) {
 	assert.True(t, has, "a held key is answered as usual")
 }
 
-// reportingLimiter is a consumer's limiter that also reports recent failures.
-type reportingLimiter struct {
-	*MockLimiter
-	*MockRecentFailureReporter
-}
-
 func TestSourceGuard_HasRecentFailures(t *testing.T) {
 	t.Parallel()
 
@@ -147,11 +141,10 @@ func TestSourceGuard_HasRecentFailures(t *testing.T) {
 
 	reporting := func(has bool, err error) func(t *testing.T) ratelimit.Limiter {
 		return func(t *testing.T) ratelimit.Limiter {
-			ctrl := gomock.NewController(t)
-			r := NewMockRecentFailureReporter(ctrl)
-			r.EXPECT().HasRecentFailures(gomock.Any(), testFlow+":"+testSource).Return(has, err)
+			m := NewMockLimiter(gomock.NewController(t))
+			m.EXPECT().HasRecentFailures(gomock.Any(), testFlow+":"+testSource).Return(has, err)
 
-			return reportingLimiter{MockLimiter: NewMockLimiter(ctrl), MockRecentFailureReporter: r}
+			return m
 		}
 	}
 
@@ -175,14 +168,6 @@ func TestSourceGuard_HasRecentFailures(t *testing.T) {
 			assert: func(t *testing.T, has bool, _ string) { assert.False(t, has) },
 		},
 		{
-			name: "a limiter that does not report is reported as having failures",
-			limiter: func(t *testing.T) ratelimit.Limiter {
-				return NewMockLimiter(gomock.NewController(t))
-			},
-			addr:   testSource,
-			assert: func(t *testing.T, has bool, _ string) { assert.True(t, has) },
-		},
-		{
 			name:    "a limiter that cannot answer is reported as having failures, and recorded without its text",
 			limiter: reporting(false, errDown), addr: testSource,
 			assert: func(t *testing.T, has bool, logs string) {
@@ -194,12 +179,11 @@ func TestSourceGuard_HasRecentFailures(t *testing.T) {
 		{
 			name: "a context that ended is reported as having failures, at debug",
 			limiter: func(t *testing.T) ratelimit.Limiter {
-				ctrl := gomock.NewController(t)
-				r := NewMockRecentFailureReporter(ctrl)
-				r.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).
+				m := NewMockLimiter(gomock.NewController(t))
+				m.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).
 					DoAndReturn(func(ctx context.Context, _ string) (bool, error) { return true, ctx.Err() })
 
-				return reportingLimiter{MockLimiter: NewMockLimiter(ctrl), MockRecentFailureReporter: r}
+				return m
 			},
 			addr: testSource,
 			ctx: func(ctx context.Context) context.Context {
@@ -276,21 +260,18 @@ func TestSourceGuard_HasRecentAggregateFailures(t *testing.T) {
 		return m
 	}
 
-	// unasked is an aggregate limiter that reports recent failures, but
-	// fails the case if it is asked.
+	// unasked is an aggregate limiter whose recent-failure answer fails the
+	// case if it is asked.
 	unasked := func(t *testing.T) ratelimit.Limiter {
-		ctrl := gomock.NewController(t)
-
-		return reportingLimiter{MockLimiter: permissive(ctrl), MockRecentFailureReporter: NewMockRecentFailureReporter(ctrl)}
+		return permissive(gomock.NewController(t))
 	}
 
 	reporting := func(key string, has bool, err error) func(t *testing.T) ratelimit.Limiter {
 		return func(t *testing.T) ratelimit.Limiter {
-			ctrl := gomock.NewController(t)
-			r := NewMockRecentFailureReporter(ctrl)
-			r.EXPECT().HasRecentFailures(gomock.Any(), key).Return(has, err)
+			m := permissive(gomock.NewController(t))
+			m.EXPECT().HasRecentFailures(gomock.Any(), key).Return(has, err)
 
-			return reportingLimiter{MockLimiter: permissive(ctrl), MockRecentFailureReporter: r}
+			return m
 		}
 	}
 
@@ -336,14 +317,6 @@ func TestSourceGuard_HasRecentAggregateFailures(t *testing.T) {
 			},
 		},
 		{
-			name: "an aggregate limiter that does not report is reported as having failures",
-			aggregate: func(t *testing.T) ratelimit.Limiter {
-				return permissive(gomock.NewController(t))
-			},
-			addr:   "2001:db8:1:ff::1",
-			assert: func(t *testing.T, _ *ratelimit.SourceGuard, has bool, _ string) { assert.True(t, has) },
-		},
-		{
 			name: "an address that cannot be attributed is reported as having failures", aggregate: memory,
 			addr:   "not-an-address",
 			assert: func(t *testing.T, _ *ratelimit.SourceGuard, has bool, _ string) { assert.True(t, has) },
@@ -374,6 +347,71 @@ func TestSourceGuard_HasRecentAggregateFailures(t *testing.T) {
 
 			has := g.HasRecentAggregateFailures(t.Context(), tc.addr)
 			tc.assert(t, g, has, strings.TrimSpace(rec.String()))
+		})
+	}
+}
+
+// TestGuard_RecentFailuresErrorCountsAsSuspicious pins the "Limiter whose
+// answer fails" scenario: a limiter, source or aggregate, whose recent-failure
+// answer returns an error is reported as having recent failures, whatever bool
+// it returned with the error, so a verifier that asks only suspicious requests
+// asks.
+func TestGuard_RecentFailuresErrorCountsAsSuspicious(t *testing.T) {
+	t.Parallel()
+
+	errDown := errors.New("redis: connection refused")
+
+	type testCase struct {
+		name string
+		// ask builds a guard whose named limiter answers (answer, errDown),
+		// and returns what the guard reports.
+		ask    func(t *testing.T, answer bool) bool
+		answer bool
+		assert func(t *testing.T, has bool)
+	}
+
+	source := func(t *testing.T, answer bool) bool {
+		t.Helper()
+
+		m := NewMockLimiter(gomock.NewController(t))
+		m.EXPECT().HasRecentFailures(gomock.Any(), testFlow+":"+testSource).Return(answer, errDown)
+
+		g, err := ratelimit.NewSourceGuard(testFlow, m)
+		require.NoError(t, err)
+
+		return g.HasRecentFailures(t.Context(), testSource)
+	}
+
+	aggregate := func(t *testing.T, answer bool) bool {
+		t.Helper()
+
+		m := NewMockLimiter(gomock.NewController(t))
+		m.EXPECT().HasRecentFailures(gomock.Any(), aggregateKey).Return(answer, errDown)
+
+		g, err := ratelimit.NewSourceGuard(testFlow, memoryLimiterOf(t, sourceLimit),
+			ratelimit.WithSourceGuardIPv6Aggregate(aggregateBits, m))
+		require.NoError(t, err)
+
+		return g.HasRecentAggregateFailures(t.Context(), "2001:db8:1:ff::1")
+	}
+
+	suspicious := func(t *testing.T, has bool) {
+		t.Helper()
+		assert.True(t, has, "a limiter whose answer failed must read as having recent failures")
+	}
+
+	cases := []testCase{
+		{name: "source limiter, error with false", ask: source, answer: false, assert: suspicious},
+		{name: "source limiter, error with true", ask: source, answer: true, assert: suspicious},
+		{name: "aggregate limiter, error with false", ask: aggregate, answer: false, assert: suspicious},
+		{name: "aggregate limiter, error with true", ask: aggregate, answer: true, assert: suspicious},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t, tc.ask(t, tc.answer))
 		})
 	}
 }

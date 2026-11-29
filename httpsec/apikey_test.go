@@ -59,7 +59,7 @@ func TestEnableAPIKey(t *testing.T) {
 			manager: configured,
 			opts: []httpsec.APIKeyOption{
 				httpsec.WithAPIKeyScheme("Service "),
-				httpsec.WithAPIKeyLimiter(NewMockLimiter(gomock.NewController(t))),
+				httpsec.WithAPIKeyLimiter(newMockLimiter(gomock.NewController(t))),
 			},
 			assert: built,
 		},
@@ -206,7 +206,7 @@ func TestAPIKeyUnclaimedRequestsAreNotCounted(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
-	limiter := NewMockLimiter(ctrl)
+	limiter := newMockLimiter(ctrl)
 	limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Times(0)
 	limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Times(0)
 
@@ -324,7 +324,7 @@ func TestAPIKeyConsumerLimiter(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
-	limiter := NewMockLimiter(ctrl)
+	limiter := newMockLimiter(ctrl)
 
 	var (
 		checks   atomic.Int64
@@ -720,7 +720,7 @@ func TestAPIKeyOwners(t *testing.T) {
 
 			ctrl := gomock.NewController(t)
 
-			limiter := NewMockLimiter(ctrl)
+			limiter := newMockLimiter(ctrl)
 			limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 			limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).Times(tc.failures)
 

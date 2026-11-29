@@ -371,8 +371,8 @@ func (c *config) issuesSessionReference() bool {
 // address (a proxy or NAT) every client counts against one allowance. Configure
 // the framework's trusted-proxy setting (gin's SetTrustedProxies, fiber's
 // TrustedProxies) so the real client address is the one used. The flow's IPv6
-// aggregate (WithIPv6Aggregate) is sized from limiter when limiter reports its policy
-// (ratelimit.PolicyReporter), as for WithAPIKeyLimiter.
+// aggregate (WithIPv6Aggregate) is sized from the policy limiter reports, as for
+// WithAPIKeyLimiter.
 //
 // A nil limiter, including an interface holding a nil pointer, is refused.
 func WithSessionBearerLimiter(limiter ratelimit.Limiter) SessionBearerOption {

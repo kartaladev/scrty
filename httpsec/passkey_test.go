@@ -429,7 +429,7 @@ func TestPasskeyEnrolmentSharedSettings(t *testing.T) {
 		{
 			name: "the path's confirmation limiter is asked, under the shared key",
 			setup: func(t *testing.T, h *passkeyHarness) {
-				limiter := NewMockLimiter(gomock.NewController(t))
+				limiter := newMockLimiter(gomock.NewController(t))
 				limiter.EXPECT().Exceeded(gomock.Any(), passkey.EmailConfirmThrottleKey(testMFAUser)).Return(true, nil)
 				h.enrolOpts = append(h.enrolOpts, httpsec.WithEnrolmentConfirmLimiter(limiter))
 			},

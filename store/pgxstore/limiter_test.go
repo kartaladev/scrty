@@ -237,9 +237,7 @@ func TestLimiter_HasRecentFailures(t *testing.T) {
 
 			l, err := pgxstore.NewLimiter(newIdlePool(t), "api-key", 3, time.Minute)
 			require.NoError(t, err)
-			var r ratelimit.Limiter = l
-			reporter, ok := r.(ratelimit.RecentFailureReporter)
-			require.True(t, ok, "the limiter does not implement ratelimit.RecentFailureReporter")
+			var reporter ratelimit.Limiter = l
 
 			ctx := t.Context()
 			if tc.ctx != nil {

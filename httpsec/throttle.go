@@ -87,10 +87,9 @@ func (c *config) rateLimiterFactory() ratelimit.LimiterFactory {
 // factory builds under "<flow>-ipv6-aggregate", whether or not the flow brought
 // its own limiter. It allows the chain's multiplier times the flow's limit
 // over the flow's window: limit and window when the chain builds the flow's
-// limiter, and what the flow's own limiter reports (ratelimit.PolicyReporter)
-// when it was given one. A flow's own limiter that reports nothing gets no
-// default aggregate, and one warning; under an explicit WithIPv6Aggregate it
-// is a configuration error.
+// limiter, and what the flow's own limiter reports (its Policy) when it was
+// given one. A reported policy that cannot size an aggregate is a
+// configuration error.
 //
 // option is the Enable... option the endpoint came from, so a wiring failure
 // names the setting the consumer has to change rather than the internals it
@@ -156,10 +155,8 @@ func (c *config) resolveSourceGuard(
 // says nothing about the allocation its sources share. Its size is the flow's,
 // though. When the flow was given its own limiter (own), that limiter's limit
 // and window are the consumer's and the flow's defaults are not, so they are
-// read from it. A limiter that cannot say its policy gets no default
-// aggregate: building one from the default would quietly tighten a limit the
-// consumer chose. An explicit WithIPv6Aggregate over such a limiter asked for
-// an aggregate the chain cannot size, which is a configuration error.
+// read from its Policy: building the aggregate from the flow's defaults would
+// quietly change a limit the consumer chose.
 func (c *config) aggregateLimiter(
 	option, flow string,
 	own ratelimit.Limiter,
@@ -171,20 +168,7 @@ func (c *config) aggregateLimiter(
 	}
 
 	if own != nil {
-		r, ok := own.(ratelimit.PolicyReporter)
-		if !ok {
-			if c.aggregateExplicit {
-				return nil, newConfigError("%s: WithIPv6Aggregate cannot size the %s aggregate: its limiter "+
-					"does not report its limit and window (ratelimit.PolicyReporter)", option, flow)
-			}
-
-			c.logger.Warn("httpsec: no IPv6 aggregate for a flow whose limiter does not report its limit and window",
-				slog.String("flow", flow), slog.String("option", option))
-
-			return nil, nil //nolint:nilnil // the flow counts no aggregate, as warned
-		}
-
-		limit, window = r.Policy()
+		limit, window = own.Policy()
 
 		// A policy that cannot size an aggregate is refused here rather than
 		// left to the factory: a consumer's factory might accept it, and an

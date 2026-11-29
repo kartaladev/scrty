@@ -57,6 +57,23 @@ const (
 	// flawRefundNewest checks that the receipt's failure is still counted,
 	// then removes the key's newest counted failure instead of that one.
 	flawRefundNewest = "refund-removes-newest-instead"
+
+	// flawPolicyNothing reports a limit and window of zero, as a limiter that
+	// stubs Policy would.
+	flawPolicyNothing = "policy-reports-nothing"
+	// flawRecentAlways reports every key as having recent failures.
+	flawRecentAlways = "recent-always"
+	// flawRecentAtLimitOnly reports recent failures only once the key is at
+	// its limit, answering Exceeded's question instead.
+	flawRecentAtLimitOnly = "recent-only-at-limit"
+	// flawRecentKeyBlind counts any key's failures as this key's.
+	flawRecentKeyBlind = "recent-key-blind"
+	// flawRecentIgnoresWindow counts a failure however old it is.
+	flawRecentIgnoresWindow = "recent-ignores-window"
+	// flawRecentRecords records a failure each time it is asked.
+	flawRecentRecords = "recent-records"
+	// flawRecentFailOpen answers an ended context with false.
+	flawRecentFailOpen = "recent-fail-open"
 )
 
 // stampLimiter is a sliding-window limiter that is correct unless flaw names
@@ -186,6 +203,52 @@ func (l *stampLimiter) recordLocked(key string, now time.Time) {
 		}
 	}
 	l.keys[key] = stamps
+}
+
+// HasRecentFailures reports whether key has a stamp in the window, unless flaw
+// names a defect of the answer.
+func (l *stampLimiter) HasRecentFailures(ctx context.Context, key string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return l.flaw != flawRecentFailOpen, err
+	}
+	if l.flaw == flawRecentAlways {
+		return true, nil
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.clk.Now()
+	k := l.keyOf(key)
+
+	switch l.flaw {
+	case flawRecentAtLimitOnly:
+		return l.exceededLocked(k, now), nil
+	case flawRecentRecords:
+		l.recordLocked(k, now)
+	case flawRecentKeyBlind:
+		for _, stamps := range l.keys {
+			if slices.ContainsFunc(stamps, func(s time.Time) bool { return l.counts(s, now) }) {
+				return true, nil
+			}
+		}
+
+		return false, nil
+	case flawRecentIgnoresWindow:
+		return len(l.keys[k]) > 0, nil
+	}
+
+	return slices.ContainsFunc(l.keys[k], func(s time.Time) bool { return l.counts(s, now) }), nil
+}
+
+// Policy reports the limit and window the double was built with, unless flaw
+// says it reports nothing.
+func (l *stampLimiter) Policy() (int, time.Duration) {
+	if l.flaw == flawPolicyNothing {
+		return 0, 0
+	}
+
+	return l.limit, l.window
 }
 
 // Charge decides and records under one hold of the lock, unless flaw names a
@@ -371,6 +434,20 @@ func (l *fixedWindowLimiter) RecordFailure(_ context.Context, key string) error 
 	return nil
 }
 
+// HasRecentFailures reports whether the current bucket holds a failure.
+func (l *fixedWindowLimiter) HasRecentFailures(ctx context.Context, key string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.counts[l.bucket(key)] > 0, nil
+}
+
+func (l *fixedWindowLimiter) Policy() (int, time.Duration) { return l.limit, l.window }
+
 // Charge decides and records under one hold of the lock, in the current
 // bucket.
 func (l *fixedWindowLimiter) Charge(ctx context.Context, key string) (ratelimit.Receipt, bool, error) {
@@ -408,11 +485,25 @@ func (l *fixedWindowLimiter) Refund(_ context.Context, r ratelimit.Receipt) erro
 }
 
 // unsynchronisedLimiter counts without a lock, which only the race detector
-// can see.
+// can see. Its window is the one it was built with, reported and otherwise
+// unused.
 type unsynchronisedLimiter struct {
-	limit int
-	n     int
+	limit  int
+	window time.Duration
+	n      int
 }
+
+// HasRecentFailures reads the count without a lock, as the rest of this
+// double does.
+func (l *unsynchronisedLimiter) HasRecentFailures(ctx context.Context, _ string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+
+	return l.n > 0, nil
+}
+
+func (l *unsynchronisedLimiter) Policy() (int, time.Duration) { return l.limit, l.window }
 
 func (l *unsynchronisedLimiter) Exceeded(ctx context.Context, _ string) (bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -568,6 +659,24 @@ func (l *sharedLimiter) exceededLocked(key string, now time.Time) bool {
 
 	return count >= l.limit
 }
+
+// HasRecentFailures reports whether key has a stamp in this instance's
+// window, after dropping a key whose lifetime has run out.
+func (l *sharedLimiter) HasRecentFailures(ctx context.Context, key string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+
+	l.scope.mu.Lock()
+	defer l.scope.mu.Unlock()
+
+	now := l.b.clk.Now()
+	l.exceededLocked(key, now) // drops an expired key, as a check does
+
+	return slices.ContainsFunc(l.scope.stamps[key], func(s time.Time) bool { return s.After(now.Add(-l.window)) }), nil
+}
+
+func (l *sharedLimiter) Policy() (int, time.Duration) { return l.limit, l.window }
 
 func (l *sharedLimiter) RecordFailure(_ context.Context, key string) error {
 	l.scope.mu.Lock()

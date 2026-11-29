@@ -776,15 +776,14 @@ func TestMemoryLimiterFactory(t *testing.T) {
 }
 
 // TestMemoryLimiter_Policy pins the "In-memory limiter" scenario: the limiter
-// reports, through the optional contract, the limit and window it was built
-// with.
+// reports, through ratelimit.Limiter, the limit and window it was built with.
 func TestMemoryLimiter_Policy(t *testing.T) {
 	t.Parallel()
 
 	l, err := ratelimit.NewMemoryLimiter(20, time.Minute)
 	require.NoError(t, err)
 
-	var r ratelimit.PolicyReporter = l
+	var r ratelimit.Limiter = l
 	limit, window := r.Policy()
 
 	assert.Equal(t, 20, limit)

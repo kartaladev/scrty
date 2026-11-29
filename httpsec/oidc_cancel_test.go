@@ -235,7 +235,7 @@ func TestCancel(t *testing.T) {
 				t.Helper()
 
 				// RecordFailure is not expected: a refused source is not charged again.
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 
 				return l
@@ -467,7 +467,7 @@ func TestCancel_SharesTheResumeBudget(t *testing.T) {
 
 	var spent atomic.Int64
 
-	limiter := NewMockLimiter(gomock.NewController(t))
+	limiter := newMockLimiter(gomock.NewController(t))
 	limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(context.Context, string) (bool, error) { return spent.Load() >= budget, nil })
 	limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).AnyTimes().

@@ -12,7 +12,7 @@
 // module's own options, never directly. It starts no goroutine and needs
 // nothing stopped.
 //
-//go:generate mockgen -source=../../ratelimit/limiter.go -package=unavailable_test -destination=limiter_mock_test.go -exclude_interfaces=LimiterFactory,Verifier,PolicyReporter,Pruner -typed
+//go:generate mockgen -source=../../ratelimit/limiter.go -package=unavailable_test -destination=limiter_mock_test.go -exclude_interfaces=LimiterFactory,Verifier,Pruner -typed
 package unavailable
 
 import (
@@ -96,12 +96,15 @@ func DefaultConfig() Config {
 	}
 }
 
-// Limiter is what Wrap returns: a ratelimit.Limiter that also answers
-// ratelimit.RecentFailureReporter, whatever the backend does. A backend that
-// cannot report is answered for by the decorator, as a key that has failures.
-type Limiter interface {
-	ratelimit.Limiter
-	ratelimit.RecentFailureReporter
+// Backend is the limiter Wrap decorates: it counts, charges and reports recent
+// failures in the shared store. It has no Policy, because its policy is the
+// limit and window Wrap is given, and the decorator reports those itself, also
+// while the backend cannot be reached.
+type Backend interface {
+	ratelimit.Charger
+	Exceeded(ctx context.Context, key string) (bool, error)
+	RecordFailure(ctx context.Context, key string) error
+	HasRecentFailures(ctx context.Context, key string) (bool, error)
 }
 
 // Wrap returns backend decorated with the unavailable handling cfg describes,
@@ -117,9 +120,9 @@ type Limiter interface {
 // window, timeout or probe interval, an unknown mode, or a nil clock or logger
 // is an error wrapping ratelimit.ErrConfig.
 //
-// The result answers ratelimit.RecentFailureReporter by forwarding to the
-// backend when it implements that interface (HasRecentFailures).
-func Wrap(backend ratelimit.Limiter, namespace string, limit int, window time.Duration, cfg Config) (Limiter, error) {
+// The result reports limit and window as its Policy, and forwards
+// HasRecentFailures to the backend under the same handling as Exceeded.
+func Wrap(backend Backend, namespace string, limit int, window time.Duration, cfg Config) (ratelimit.Limiter, error) {
 	if err := validate(backend, namespace, limit, window, cfg); err != nil {
 		return nil, err
 	}
@@ -127,6 +130,8 @@ func Wrap(backend ratelimit.Limiter, namespace string, limit int, window time.Du
 	l := &limiter{
 		backend:   backend,
 		namespace: namespace,
+		limit:     limit,
+		window:    window,
 		mode:      cfg.Mode,
 		timeout:   cfg.Timeout,
 		clock:     cfg.Clock,
@@ -154,7 +159,7 @@ func Wrap(backend ratelimit.Limiter, namespace string, limit int, window time.Du
 	return l, nil
 }
 
-func validate(backend ratelimit.Limiter, namespace string, limit int, window time.Duration, cfg Config) error {
+func validate(backend Backend, namespace string, limit int, window time.Duration, cfg Config) error {
 	switch {
 	case nilcheck.IsNil(backend):
 		return fmt.Errorf("%w: the backend limiter is nil", ratelimit.ErrConfig)
@@ -214,13 +219,17 @@ const (
 
 // limiter is the decorator Wrap returns.
 type limiter struct {
-	backend   ratelimit.Limiter
+	backend   Backend
 	namespace string
-	mode      ratelimit.UnavailableMode
-	timeout   time.Duration
-	clock     clock.Clock
-	logger    *slog.Logger
-	breaker   *breaker
+	// limit and window are the policy Wrap was given, which Policy reports
+	// without asking the backend.
+	limit   int
+	window  time.Duration
+	mode    ratelimit.UnavailableMode
+	timeout time.Duration
+	clock   clock.Clock
+	logger  *slog.Logger
+	breaker *breaker
 	// hold is consulted and filled in refuse mode only.
 	hold *hold
 	// local counts in fall-back mode; nil in the other modes.
@@ -293,19 +302,19 @@ func (l *limiter) checkBackend(ctx context.Context, key string, adm admission) (
 	return exceeded, err
 }
 
-// errNoReport is the answer of a backend that does not implement
-// ratelimit.RecentFailureReporter, so the decorator cannot say.
-var errNoReport = errors.New("ratelimit: the backend limiter does not report recent failures")
+// Policy reports the limit and window Wrap was given. It asks nothing of the
+// backend, so it answers the same pair while the backend is unavailable.
+func (l *limiter) Policy() (limit int, window time.Duration) {
+	return l.limit, l.window
+}
 
 // HasRecentFailures asks the backend whether key has a failure in the window,
 // under the operation timeout, and reports true whenever the decorator cannot
-// say the key is clean. It records nothing and implements
-// ratelimit.RecentFailureReporter.
+// say the key is clean. It records nothing.
 //
-// The answer is true with an error when the caller's context has ended; when
-// the backend does not implement ratelimit.RecentFailureReporter; in refuse
-// mode, when a failure for key could not be recorded within the last window
-// (a failure this instance holds against it); while the breaker is open,
+// The answer is true with an error when the caller's context has ended; in
+// refuse mode, when a failure for key could not be recorded within the last
+// window (a failure this instance holds against it); while the breaker is open,
 // which keeps the decorator from calling the backend, in every mode; and when
 // the backend fails, which is reported to the breaker as a failed check is,
 // with an error wrapping ratelimit.ErrBackendUnavailable. The backend's own
@@ -314,11 +323,6 @@ var errNoReport = errors.New("ratelimit: the backend limiter does not report rec
 func (l *limiter) HasRecentFailures(ctx context.Context, key string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return true, fmt.Errorf("ratelimit: check abandoned: %w", err)
-	}
-
-	reporter, ok := l.backend.(ratelimit.RecentFailureReporter)
-	if !ok {
-		return true, errNoReport
 	}
 
 	if l.mode == ratelimit.UnavailableRefuse && l.hold.held(key) {
@@ -330,7 +334,7 @@ func (l *limiter) HasRecentFailures(ctx context.Context, key string) (bool, erro
 		return true, ratelimit.ErrBackendUnavailable
 	}
 
-	has, err := l.recentBackend(ctx, reporter, key, adm)
+	has, err := l.recentBackend(ctx, key, adm)
 	switch {
 	case err == nil:
 		l.succeeded(ctx, adm)
@@ -346,7 +350,7 @@ func (l *limiter) HasRecentFailures(ctx context.Context, key string) (bool, erro
 
 // recentBackend asks the backend under the operation timeout. A backend call
 // that panics abandons adm before the panic continues, as in checkBackend.
-func (l *limiter) recentBackend(ctx context.Context, reporter ratelimit.RecentFailureReporter, key string, adm admission) (has bool, err error) {
+func (l *limiter) recentBackend(ctx context.Context, key string, adm admission) (has bool, err error) {
 	callCtx, cancel := context.WithTimeout(ctx, l.timeout)
 	defer cancel()
 
@@ -357,7 +361,7 @@ func (l *limiter) recentBackend(ctx context.Context, reporter ratelimit.RecentFa
 		}
 	}()
 
-	has, err = reporter.HasRecentFailures(callCtx, key)
+	has, err = l.backend.HasRecentFailures(callCtx, key)
 	returned = true
 
 	return has, err
@@ -744,7 +748,4 @@ func (l *limiter) refundBackend(ctx context.Context, r ratelimit.Receipt, adm ad
 	return err
 }
 
-var (
-	_ ratelimit.Limiter               = (*limiter)(nil)
-	_ ratelimit.RecentFailureReporter = (*limiter)(nil)
-)
+var _ ratelimit.Limiter = (*limiter)(nil)

@@ -62,9 +62,8 @@ const (
 // ChallengeNotNeeded for ordinary traffic.
 //
 // Each field is true whenever the chain cannot say the answer is false: a
-// limiter or attempt store that fails, a limiter that cannot report recent
-// failures (ratelimit.RecentFailureReporter), and an address that cannot be
-// attributed to one source all read as having failures, so a verifier that
+// limiter or attempt store that fails, and an address that cannot be
+// attributed to one source, both read as having failures, so a verifier that
 // asks only suspicious requests asks.
 type ChallengeSignals struct {
 	// SourceHasFailures reports at least one failure recorded for the
@@ -109,10 +108,9 @@ type ChallengeSignals struct {
 	// the aggregate is shared with every other source inside it, so a
 	// verifier may weigh it below the source's own failures. It is false for
 	// an IPv4 source, IPv4-mapped IPv6 addresses included, and wherever the
-	// flow's guard keeps no aggregate (WithoutIPv6Aggregate, a source prefix
-	// of /56 or wider set with WithIPv6SourcePrefix, or a flow's own limiter
-	// that reports no policy). Otherwise, an aggregate limiter that
-	// fails or cannot report recent failures, and an address that cannot be
+	// flow's guard keeps no aggregate (WithoutIPv6Aggregate, or a source
+	// prefix of /56 or wider set with WithIPv6SourcePrefix). Otherwise, an
+	// aggregate limiter that fails, and an address that cannot be
 	// attributed, read as having failures, as for the source.
 	SourceAggregateHasFailures bool
 }

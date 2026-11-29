@@ -372,11 +372,8 @@ func WithAPIKeyScheme(scheme string) APIKeyOption {
 //
 // The flow's IPv6 aggregate (WithIPv6Aggregate) is sized from limiter: the
 // aggregate's multiplier, 4 by default, times the limit limiter reports, over the
-// window limiter reports, read through ratelimit.PolicyReporter, which the in-memory
-// limiter and the shared limiters scrty ships implement. A limiter that does
-// not implement it gets no default aggregate for this flow, and one warning
-// when the chain is built; under an explicit WithIPv6Aggregate it is a
-// configuration error.
+// window limiter reports (its Policy). A reported limit below 1 or window of
+// zero or less is a configuration error when the chain is built.
 //
 // It counts wrong keys and nothing else: a policy refusal of a valid key is not
 // a failed guess, and a request carrying no key at all never reaches it.

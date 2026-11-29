@@ -370,6 +370,13 @@ func (flowDownLimiter) Charge(context.Context, string) (ratelimit.Receipt, bool,
 
 func (flowDownLimiter) Refund(context.Context, ratelimit.Receipt) error { return nil }
 
+func (flowDownLimiter) HasRecentFailures(context.Context, string) (bool, error) {
+	return true, errFlowLimiterDown
+}
+
+// Policy is a usable one, so the chain can size the flow's aggregate.
+func (flowDownLimiter) Policy() (int, time.Duration) { return 5, time.Minute }
+
 // flowParams is a valid request from clientID, with change applied.
 func flowParams(clientID string, change ...func(url.Values)) url.Values {
 	params := url.Values{

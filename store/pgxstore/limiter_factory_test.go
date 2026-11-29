@@ -127,9 +127,7 @@ func TestLimiterFactory_NewLimiter(t *testing.T) {
 			t.Helper()
 			require.NoError(t, err)
 			require.NotNil(t, l)
-			p, ok := l.(ratelimit.PolicyReporter)
-			require.True(t, ok, "the limiter does not report its policy")
-			gotLimit, gotWindow := p.Policy()
+			gotLimit, gotWindow := l.Policy()
 			assert.Equal(t, limit, gotLimit)
 			assert.Equal(t, window, gotWindow)
 		}

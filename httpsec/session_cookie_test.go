@@ -518,7 +518,7 @@ func TestSessionCookie_Authenticates(t *testing.T) {
 		{
 			name: "a limiter that cannot answer is logged under the cookie's own flow",
 			options: func(t *testing.T, f *cookieFixture) []httpsec.Option {
-				limiter := NewMockLimiter(gomock.NewController(t))
+				limiter := newMockLimiter(gomock.NewController(t))
 				limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).AnyTimes().Return(false, errLimiterDown)
 
 				return []httpsec.Option{
@@ -958,7 +958,7 @@ func TestSessionCookie_RefusalExpires(t *testing.T) {
 	// exceeded for every source, and recording nothing.
 	limitedBy := func(exceeded bool, err error) func(t *testing.T, f *cookieFixture) []httpsec.Option {
 		return func(t *testing.T, f *cookieFixture) []httpsec.Option {
-			limiter := NewMockLimiter(gomock.NewController(t))
+			limiter := newMockLimiter(gomock.NewController(t))
 			limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).AnyTimes().Return(exceeded, err)
 			limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Times(0)
 

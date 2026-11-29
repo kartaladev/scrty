@@ -163,7 +163,7 @@ func TestEnrolmentConfirm(t *testing.T) {
 
 			key := httpsec.EnrolmentConfirmThrottleKey(testMFAUser)
 
-			l := NewMockLimiter(gomock.NewController(t))
+			l := newMockLimiter(gomock.NewController(t))
 			l.EXPECT().Exceeded(gomock.Any(), key).Return(false, nil)
 			l.EXPECT().RecordFailure(gomock.Any(), key).Times(failures).
 				DoAndReturn(func(ctx context.Context, _ string) error {
@@ -457,7 +457,7 @@ func TestEnrolmentConfirm(t *testing.T) {
 			prepare: func(t *testing.T, h *enrolHarness, o *outbox) {
 				t.Helper()
 
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
 					Return(true, errors.New("mfaenrolconfirm_test: limiter store unreachable"))
 				l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Times(0)
@@ -1128,7 +1128,7 @@ func TestEnrolmentBegin(t *testing.T) {
 			prepare: func(t *testing.T, h *enrolHarness) {
 				t.Helper()
 
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
 					Return(true, errors.New("mfaenrolbegin_test: limiter store unreachable"))
 				l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Times(0)
@@ -1151,7 +1151,7 @@ func TestEnrolmentBegin(t *testing.T) {
 			prepare: func(t *testing.T, h *enrolHarness) {
 				t.Helper()
 
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, mfa.ErrEnrolmentThrottled)
 				l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Times(0)
 
@@ -1179,7 +1179,7 @@ func TestEnrolmentBegin(t *testing.T) {
 
 				key := httpsec.EnrolmentBeginThrottleKey(testMFAUser)
 
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), key).Return(false, nil)
 				l.EXPECT().RecordFailure(gomock.Any(), key).
 					DoAndReturn(func(ctx context.Context, _ string) error {
@@ -1253,7 +1253,7 @@ func TestEnrolmentBegin(t *testing.T) {
 				t.Helper()
 
 				h.enrolOpts = []httpsec.EnrolmentOption{
-					httpsec.WithEnrolmentBeginLimiter(NewMockLimiter(gomock.NewController(t))),
+					httpsec.WithEnrolmentBeginLimiter(newMockLimiter(gomock.NewController(t))),
 				}
 			},
 			path: httpsec.DefaultEnrolmentBeginPrefix + "/sms",
@@ -1369,7 +1369,7 @@ func failuresRecorded(t *testing.T, h *enrolHarness, n int) {
 
 	key := httpsec.EnrolmentConfirmThrottleKey(testMFAUser)
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), key).Return(false, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), key).Times(n).
 		DoAndReturn(func(ctx context.Context, _ string) error {
@@ -1688,7 +1688,7 @@ func TestEnrolmentEmailCode(t *testing.T) {
 				t.Helper()
 
 				// The proof passes it; the emailed code finds it down.
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				gomock.InOrder(
 					l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil),
 					l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
@@ -2566,7 +2566,7 @@ func TestEnrolmentRefusalsCarryNoAddress(t *testing.T) {
 	undecided := func(t *testing.T) *MockLimiter {
 		t.Helper()
 
-		l := NewMockLimiter(gomock.NewController(t))
+		l := newMockLimiter(gomock.NewController(t))
 		l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).AnyTimes().
 			DoAndReturn(func(_ context.Context, key string) (bool, error) {
 				return false, errors.New("limiter: cannot read " + key + " for " + enrolUsername)
@@ -2753,7 +2753,7 @@ func TestEnrolmentLimiterLogsCarryNoUser(t *testing.T) {
 			h := newEnrolHarness(t)
 			logs := &capturingHandler{}
 
-			l := NewMockLimiter(gomock.NewController(t))
+			l := newMockLimiter(gomock.NewController(t))
 			l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 			l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).AnyTimes().
 				DoAndReturn(func(_ context.Context, key string) error {
@@ -3246,7 +3246,7 @@ func TestEnrolmentLogs(t *testing.T) {
 			prepare: func(t *testing.T, h *enrolHarness) {
 				t.Helper()
 
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 				l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).AnyTimes().
 					Return(errors.New("mfaenrollogs_test: limiter store unreachable"))
@@ -3458,7 +3458,7 @@ func TestEnrolmentRefusalRecordCarriesErrorType(t *testing.T) {
 			prepare: func(t *testing.T, h *enrolHarness) {
 				t.Helper()
 
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
 					Return(true, errors.New("mfaenrollogs_test: limiter store unreachable"))
 				h.enrolOpts = append(h.enrolOpts, httpsec.WithEnrolmentBeginLimiter(l))

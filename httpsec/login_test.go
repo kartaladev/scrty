@@ -320,7 +320,7 @@ func TestChain_PasswordLoginGuard(t *testing.T) {
 			basicOpts: func(t *testing.T) []httpsec.BasicAuthOption {
 				// A strict double with no expectations: any Exceeded or
 				// RecordFailure call fails the row.
-				return []httpsec.BasicAuthOption{httpsec.WithBasicAuthLimiter(NewMockLimiter(gomock.NewController(t)))}
+				return []httpsec.BasicAuthOption{httpsec.WithBasicAuthLimiter(newMockLimiter(gomock.NewController(t)))}
 			},
 			act: func(t *testing.T, h *loginGuardHarness, c *httpsec.Chain) (counts, served) {
 				return snapshot(h), serve(t, c, fromSource(rawBasicRequest(t.Context(), "Basic !!!"), loginGuardSource))
@@ -663,8 +663,7 @@ func TestChain_PasswordLoginOwnLimiterUnderSharedFactory(t *testing.T) {
 // password-login guard: it is requested at four times the shared limit by
 // default, it throttles a client rotating through the /64s of one /56, and
 // for an endpoint given its own limiter it is sized from that limiter's
-// policy under a namespace of its own, skipped with one warning when it reports none, and refused under an
-// explicit WithIPv6Aggregate.
+// policy under a namespace of its own.
 func TestChain_PasswordLoginAggregate(t *testing.T) {
 	t.Parallel()
 
@@ -683,18 +682,6 @@ func TestChain_PasswordLoginAggregate(t *testing.T) {
 		basicOpts func(t *testing.T) []httpsec.BasicAuthOption
 		opts      []httpsec.Option
 		assert    func(t *testing.T, b built)
-	}
-
-	noPolicy := func(t *testing.T) ratelimit.Limiter { return NewMockLimiter(gomock.NewController(t)) }
-
-	warnedAbout := func(t *testing.T, b built, option string) {
-		t.Helper()
-
-		require.Len(t, b.warnings, 1, "exactly one warning, for the one limiter that reports no policy")
-
-		got, ok := attrValue(b.warnings[0], "option")
-		require.True(t, ok)
-		assert.Equal(t, option, got.String(), "the warning names the endpoint option the limiter was given to")
 	}
 
 	// shared is the aggregate the chain still builds for the endpoint that
@@ -763,54 +750,6 @@ func TestChain_PasswordLoginAggregate(t *testing.T) {
 				require.NoError(t, b.err)
 				assert.ElementsMatch(t, []limiterAsked{{"password-login-basic-ipv6-aggregate", 40, time.Minute}, shared}, b.aggregates,
 					"Basic's aggregate is four times its own limiter; form login keeps the shared one")
-			},
-		},
-		{
-			name: "login limiter without a policy",
-			loginOpts: func(t *testing.T) []httpsec.LoginOption {
-				return []httpsec.LoginOption{httpsec.WithLoginLimiter(noPolicy(t))}
-			},
-			assert: func(t *testing.T, b built) {
-				require.NoError(t, b.err)
-				assert.Equal(t, []limiterAsked{shared}, b.aggregates, "only Basic's shared default has an aggregate")
-				warnedAbout(t, b, "EnableFormLogin")
-			},
-		},
-		{
-			name: "Basic limiter without a policy",
-			basicOpts: func(t *testing.T) []httpsec.BasicAuthOption {
-				return []httpsec.BasicAuthOption{httpsec.WithBasicAuthLimiter(noPolicy(t))}
-			},
-			assert: func(t *testing.T, b built) {
-				require.NoError(t, b.err)
-				assert.Equal(t, []limiterAsked{shared}, b.aggregates, "only form login's shared default has an aggregate")
-				warnedAbout(t, b, "EnableBasicAuth")
-			},
-		},
-		{
-			name: "login limiter without a policy under an explicit aggregate",
-			loginOpts: func(t *testing.T) []httpsec.LoginOption {
-				return []httpsec.LoginOption{httpsec.WithLoginLimiter(noPolicy(t))}
-			},
-			opts: []httpsec.Option{httpsec.WithIPv6Aggregate(56, 4)},
-			assert: func(t *testing.T, b built) {
-				require.ErrorIs(t, b.err, httpsec.ErrConfig)
-				assert.Contains(t, b.err.Error(), "WithIPv6Aggregate")
-				assert.Contains(t, b.err.Error(), "EnableFormLogin")
-				assert.Nil(t, b.chain)
-			},
-		},
-		{
-			name: "Basic limiter without a policy under an explicit aggregate",
-			basicOpts: func(t *testing.T) []httpsec.BasicAuthOption {
-				return []httpsec.BasicAuthOption{httpsec.WithBasicAuthLimiter(noPolicy(t))}
-			},
-			opts: []httpsec.Option{httpsec.WithIPv6Aggregate(56, 4)},
-			assert: func(t *testing.T, b built) {
-				require.ErrorIs(t, b.err, httpsec.ErrConfig)
-				assert.Contains(t, b.err.Error(), "WithIPv6Aggregate")
-				assert.Contains(t, b.err.Error(), "EnableBasicAuth")
-				assert.Nil(t, b.chain)
 			},
 		},
 	}
@@ -1675,7 +1614,7 @@ func TestFormLogin_TokenCannotBeIssued(t *testing.T) {
 
 			var charged, failed atomic.Int32
 
-			limiter := NewMockLimiter(gomock.NewController(t))
+			limiter := newMockLimiter(gomock.NewController(t))
 			limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 			limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).AnyTimes().
 				DoAndReturn(func(context.Context, string) error {

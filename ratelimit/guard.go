@@ -507,8 +507,8 @@ func (g *SourceGuard) reportNotRecorded(ctx context.Context, err error, s Source
 // however far below its limit. It records nothing and refuses nothing.
 //
 // It answers true whenever it cannot say the source is clean: an address that
-// cannot be attributed to one source, a limiter that does not implement
-// RecentFailureReporter, and a limiter that returns an error. A caller using
+// cannot be attributed to one source, and a limiter that returns an error,
+// whatever bool it returns with it. A caller using
 // the answer to decide whether to ask a source for more proof then asks. A
 // limiter's error is recorded as a check's is: at debug when the caller's own
 // context ended, and otherwise at warning level, sampled per flow, by a fixed
@@ -522,14 +522,9 @@ func (g *SourceGuard) HasRecentFailures(ctx context.Context, clientAddr string) 
 		return true
 	}
 
-	r, ok := g.limiter.(RecentFailureReporter)
-	if !ok {
-		return true
-	}
-
 	src := Source{key: g.flow + keySeparator + addr, addr: addr}
 
-	has, err := r.HasRecentFailures(ctx, src.key)
+	has, err := g.limiter.HasRecentFailures(ctx, src.key)
 	err = porterr.SanitizeTo(ctx, g.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
 		g.reportUnreported(ctx, src, err)
@@ -549,8 +544,7 @@ func (g *SourceGuard) HasRecentFailures(ctx context.Context, clientAddr string) 
 // IPv4-mapped IPv6 addresses included, since neither has an aggregate. Beyond
 // those, it answers true whenever it cannot say the aggregate is clean, as
 // HasRecentFailures does for the source: an address that cannot be attributed
-// to one source, an aggregate limiter that does not implement
-// RecentFailureReporter, and one that returns an error, recorded as
+// to one source, and an aggregate limiter that returns an error, recorded as
 // HasRecentFailures records it.
 //
 // The answer is about the allocation the source shares with others, and says
@@ -569,17 +563,12 @@ func (g *SourceGuard) HasRecentAggregateFailures(ctx context.Context, clientAddr
 		return false
 	}
 
-	r, ok := g.aggregate.(RecentFailureReporter)
-	if !ok {
-		return true
-	}
-
 	src := Source{
 		key: g.flow + keySeparator + addr, addr: addr,
 		aggregateKey: g.flow + keySeparator + aggregate, aggregateAddr: aggregate,
 	}
 
-	has, err := r.HasRecentFailures(ctx, src.aggregateKey)
+	has, err := g.aggregate.HasRecentFailures(ctx, src.aggregateKey)
 	err = porterr.SanitizeTo(ctx, g.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
 		g.reportUnreported(ctx, src, err)

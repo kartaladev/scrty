@@ -473,7 +473,7 @@ func TestReturnParked_Guards(t *testing.T) {
 			setup: func(t *testing.T) completionSetup {
 				t.Helper()
 
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 
 				return completionSetup{broker: hookBroker(refusingHook), limiter: l}

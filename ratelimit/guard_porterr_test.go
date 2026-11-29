@@ -285,12 +285,10 @@ func guardPortSites() []guardPortSite {
 			run: func(t *testing.T, ctx context.Context, portErr error, logger *slog.Logger) guardPortOutcome {
 				t.Helper()
 
-				ctrl := gomock.NewController(t)
-				r := NewMockRecentFailureReporter(ctrl)
-				r.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).Return(false, portErr)
+				lim := NewMockLimiter(gomock.NewController(t))
+				lim.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).Return(false, portErr)
 
-				g := newPortErrGuard(t, logger,
-					reportingLimiter{MockLimiter: NewMockLimiter(ctrl), MockRecentFailureReporter: r}, nil)
+				g := newPortErrGuard(t, logger, lim, nil)
 
 				return guardPortOutcome{answer: g.HasRecentFailures(ctx, guardPortAddr)}
 			},
@@ -301,11 +299,10 @@ func guardPortSites() []guardPortSite {
 				t.Helper()
 
 				ctrl := gomock.NewController(t)
-				r := NewMockRecentFailureReporter(ctrl)
-				r.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).Return(false, portErr)
+				agg := NewMockLimiter(ctrl)
+				agg.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).Return(false, portErr)
 
-				g := newPortErrGuard(t, logger, NewMockLimiter(ctrl),
-					reportingLimiter{MockLimiter: NewMockLimiter(ctrl), MockRecentFailureReporter: r})
+				g := newPortErrGuard(t, logger, NewMockLimiter(ctrl), agg)
 
 				return guardPortOutcome{answer: g.HasRecentAggregateFailures(ctx, guardPortAddr)}
 			},

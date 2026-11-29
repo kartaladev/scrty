@@ -515,11 +515,9 @@ func WithBasicAuthRealm(realm string) BasicAuthOption {
 // "password-login-basic-ipv6-aggregate", and a factory that refuses one
 // namespace with two policies builds the chain all the same. That aggregate is
 // sized from limiter's own
-// policy, the multiplier times the limit and window limiter reports through
-// ratelimit.PolicyReporter, as the memory limiter does. A limiter that reports
-// none gets no default aggregate and one warning at construction naming
-// EnableBasicAuth; an explicit WithIPv6Aggregate refuses it with a
-// configuration error, and WithoutIPv6Aggregate silences the warning.
+// policy, the multiplier times the limit and window limiter reports (its
+// Policy). A reported limit below 1 or window of zero or less is a
+// configuration error at construction naming EnableBasicAuth.
 //
 // A nil limiter, or a typed nil, is refused: it would read as "no limit"
 // while the consumer believed one was set.

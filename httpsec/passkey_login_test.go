@@ -967,7 +967,7 @@ func TestPasswordless(t *testing.T) {
 			setup: func(t *testing.T, d *pwlDeployment) {
 				ctrl := gomock.NewController(t)
 
-				limiter := NewMockLimiter(ctrl)
+				limiter := newMockLimiter(ctrl)
 				limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).Times(1)
 				limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).Times(1)
 

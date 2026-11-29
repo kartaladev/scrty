@@ -356,6 +356,10 @@ func (*builtLimiter) Charge(context.Context, string) (ratelimit.Receipt, bool, e
 	return ratelimit.Receipt{}, false, nil
 }
 func (*builtLimiter) Refund(context.Context, ratelimit.Receipt) error { return nil }
+func (*builtLimiter) HasRecentFailures(context.Context, string) (bool, error) {
+	return false, nil
+}
+func (*builtLimiter) Policy() (int, time.Duration) { return 0, 0 }
 
 // claim is one Registry.Claim call: buildErr makes its build fail.
 type claim struct {

@@ -142,7 +142,7 @@ func newMFAHarness(t *testing.T) *mfaHarness {
 		sessions: sessions,
 		method:   m,
 		response: mfa.FormField("code", 4<<10),
-		limiter:  NewMockLimiter(ctrl),
+		limiter:  newMockLimiter(ctrl),
 		tokens:   newMockGenerator(ctrl),
 		users:    NewMockUserLoader(ctrl),
 	}
@@ -2851,13 +2851,20 @@ func (l *barrierLimiter) Exceeded(context.Context, string) (bool, error) {
 
 func (l *barrierLimiter) RecordFailure(context.Context, string) error { return nil }
 
-// Charge and Refund complete the port. The throttle under test checks and
-// records, and never charges.
+// Charge, Refund, HasRecentFailures and Policy complete the port. The
+// throttle under test checks and records, and never charges. The policy is one
+// a chain can size an aggregate from, far above anything the race records.
 func (l *barrierLimiter) Charge(context.Context, string) (ratelimit.Receipt, bool, error) {
 	return ratelimit.Receipt{}, false, nil
 }
 
 func (l *barrierLimiter) Refund(context.Context, ratelimit.Receipt) error { return nil }
+
+func (l *barrierLimiter) HasRecentFailures(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func (l *barrierLimiter) Policy() (int, time.Duration) { return 1000, time.Minute }
 
 // TestMFAVerify_RefusedChargeIsNotRecorded pins that a method refusing a
 // verification because its attempt charge was refused compared nothing, so the

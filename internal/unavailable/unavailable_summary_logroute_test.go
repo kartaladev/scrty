@@ -75,7 +75,7 @@ func TestLogRouteSummary_Unavailable(t *testing.T) { //nolint:paralleltest // it
 			slog.SetDefault(routeLogger(&def))
 			t.Cleanup(func() { slog.SetDefault(prev) })
 
-			build := func(ns string) (unavailable.Limiter, *clockwork.FakeClock) {
+			build := func(ns string) (ratelimit.Limiter, *clockwork.FakeClock) {
 				clk := clockwork.NewFakeClockAt(epoch)
 
 				cfg := unavailable.DefaultConfig()
@@ -103,7 +103,7 @@ func TestLogRouteSummary_Unavailable(t *testing.T) { //nolint:paralleltest // it
 			}
 
 			steps := []step{{"ns-a", &a}, {"ns-b", &b}, {"ns-none", nil}}
-			limiters := make([]unavailable.Limiter, len(steps))
+			limiters := make([]ratelimit.Limiter, len(steps))
 			clocks := make([]*clockwork.FakeClock, len(steps))
 
 			ctxs := make([]context.Context, len(steps))

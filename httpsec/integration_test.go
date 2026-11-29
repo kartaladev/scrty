@@ -1377,7 +1377,7 @@ func TestHTTPSecFailureRecords(t *testing.T) {
 
 				var log capturingHandler
 
-				limiter := NewMockLimiter(gomock.NewController(t))
+				limiter := newMockLimiter(gomock.NewController(t))
 				limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
 					Return(true, errFixtureFailure)
 
@@ -1405,7 +1405,7 @@ func TestHTTPSecFailureRecords(t *testing.T) {
 
 				wrapped := fmt.Errorf("%w: %s", context.Canceled, errFixtureFailure.Error())
 
-				limiter := NewMockLimiter(gomock.NewController(t))
+				limiter := newMockLimiter(gomock.NewController(t))
 				limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
 					DoAndReturn(func(context.Context, string) (bool, error) {
 						return true, wrapped
@@ -2195,7 +2195,7 @@ func (d *pwlDeployment) mfaVerify(t *testing.T, tok, body string) served {
 func limiterCounting(t *testing.T, failures int) *MockLimiter {
 	t.Helper()
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).Times(failures)
 
@@ -2726,7 +2726,7 @@ func carrying(s *session.Session) httpsec.Option {
 func allowingVerifyLimiter(t *testing.T) *MockLimiter {
 	t.Helper()
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 

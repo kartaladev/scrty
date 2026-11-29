@@ -103,7 +103,7 @@ func apiKeyOwnerSequenceCause(ctx context.Context, t *testing.T, errs []error, l
 		out apiKeyPortOutcome
 	)
 
-	limiter := NewMockLimiter(ctrl)
+	limiter := newMockLimiter(ctrl)
 	limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(context.Context, string) error {

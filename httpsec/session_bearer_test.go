@@ -1134,7 +1134,7 @@ func TestSessionBearerConsumerLimiter(t *testing.T) {
 		failures []string
 	)
 
-	limiter := NewMockLimiter(gomock.NewController(t))
+	limiter := newMockLimiter(gomock.NewController(t))
 	limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(context.Context, string) (bool, error) {
 			mu.Lock()
@@ -2001,7 +2001,7 @@ func TestSessionBearer_SourceIsCheckedBeforeTheShape(t *testing.T) {
 
 			h := newAuthHarness(t)
 
-			limiter := NewMockLimiter(gomock.NewController(t))
+			limiter := newMockLimiter(gomock.NewController(t))
 			limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
 				DoAndReturn(func(context.Context, string) (bool, error) { return tc.exceeded() })
 			limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Times(0)

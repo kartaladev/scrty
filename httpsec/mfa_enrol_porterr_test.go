@@ -137,7 +137,7 @@ func (a *limiterAsk) counts() (asked, charged int) {
 func hostileLimiter(t *testing.T, a *limiterAsk, err error, cancel context.CancelFunc) *MockLimiter {
 	t.Helper()
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(context.Context, string) (bool, error) {
 			if a.dormant.Load() {

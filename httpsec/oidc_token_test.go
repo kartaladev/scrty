@@ -1052,7 +1052,7 @@ func TestOIDCToken(t *testing.T) {
 			setup: tokenSetup{endpoint: func(t *testing.T) []httpsec.OIDCProviderOption {
 				t.Helper()
 
-				limiter := NewMockLimiter(gomock.NewController(t))
+				limiter := newMockLimiter(gomock.NewController(t))
 				limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, errors.New("limiter secret text")).Times(1)
 
 				return []httpsec.OIDCProviderOption{httpsec.WithOIDCTokenLimiter(limiter)}
@@ -1218,7 +1218,7 @@ func TestOIDCToken_ChargeOutlivesTheCaller(t *testing.T) {
 			ctx, leave := context.WithCancel(t.Context())
 			defer leave()
 
-			limiter := NewMockLimiter(gomock.NewController(t))
+			limiter := newMockLimiter(gomock.NewController(t))
 			limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(context.Context, string) (bool, error) {
 					leave()

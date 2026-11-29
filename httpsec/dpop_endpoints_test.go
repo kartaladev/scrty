@@ -39,7 +39,7 @@ func newChargeCounter(t *testing.T) *chargeCounter {
 
 	c.factory.EXPECT().NewLimiter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(string, int, time.Duration) (ratelimit.Limiter, error) {
-			l := NewMockLimiter(ctrl)
+			l := newMockLimiter(ctrl)
 			l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).AnyTimes().Return(false, nil)
 			l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).AnyTimes().
 				DoAndReturn(func(context.Context, string) error {

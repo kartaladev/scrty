@@ -943,7 +943,7 @@ func TestRedeemerGuard(t *testing.T) {
 					})
 				h.tokens = g
 
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 				l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).AnyTimes().
 					DoAndReturn(func(context.Context, string) error {

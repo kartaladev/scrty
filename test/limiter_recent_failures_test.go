@@ -162,9 +162,8 @@ func TestLimiter_HasRecentFailures(t *testing.T) {
 		{
 			name: "asking records nothing",
 			arrange: func(t *testing.T, l ratelimit.Limiter, _ *clockwork.FakeClock) {
-				r := l.(ratelimit.RecentFailureReporter)
 				for range recentLimit + 1 {
-					_, err := r.HasRecentFailures(t.Context(), key)
+					_, err := l.HasRecentFailures(t.Context(), key)
 					require.NoError(t, err)
 				}
 			},
@@ -208,10 +207,7 @@ func TestLimiter_HasRecentFailures(t *testing.T) {
 						tc.arrange(t, l, clk)
 					}
 
-					reporter, ok := l.(ratelimit.RecentFailureReporter)
-					require.True(t, ok, "the limiter does not implement ratelimit.RecentFailureReporter")
-
-					has, err := reporter.HasRecentFailures(t.Context(), key)
+					has, err := l.HasRecentFailures(t.Context(), key)
 					tc.assert(t, l, has, err)
 				})
 			}

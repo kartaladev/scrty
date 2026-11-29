@@ -549,7 +549,7 @@ func guardSummaries(t *testing.T, recs []slog.Record, flow string) []int64 {
 func exceededLimiter(t *testing.T) *MockLimiter {
 	t.Helper()
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
@@ -1242,10 +1242,30 @@ func guardOver(t *testing.T, limiter ratelimit.Limiter) *ratelimit.SourceGuard {
 	return g
 }
 
+// The policy a chain limiter from newMockLimiter reports: far above anything a
+// test records, so the IPv6 aggregate the chain sizes from it never throttles a
+// test's sources.
+const (
+	mockLimiterLimit  = 1000
+	mockLimiterWindow = time.Minute
+)
+
+// newMockLimiter is NewMockLimiter for a limiter handed to a chain, which reads
+// its Policy when it sizes the flow's IPv6 aggregate and Retry-After: it
+// reports mockLimiterLimit over mockLimiterWindow, for as many reads as the
+// chain makes. A test that pins what the chain does with a reported policy
+// scripts Policy on NewMockLimiter itself instead.
+func newMockLimiter(ctrl *gomock.Controller) *MockLimiter {
+	m := NewMockLimiter(ctrl)
+	m.EXPECT().Policy().Return(mockLimiterLimit, mockLimiterWindow).AnyTimes()
+
+	return m
+}
+
 func limiterThrottling(t *testing.T) *MockLimiter {
 	t.Helper()
 
-	m := NewMockLimiter(gomock.NewController(t))
+	m := newMockLimiter(gomock.NewController(t))
 	m.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(true, nil)
 
 	return m
@@ -1254,7 +1274,7 @@ func limiterThrottling(t *testing.T) *MockLimiter {
 func limiterFailing(t *testing.T) *MockLimiter {
 	t.Helper()
 
-	m := NewMockLimiter(gomock.NewController(t))
+	m := newMockLimiter(gomock.NewController(t))
 	m.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(true, errLimiterDown)
 
 	return m

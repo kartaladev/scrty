@@ -982,7 +982,7 @@ func TestOIDCRevoke_Throttle(t *testing.T) {
 			opts: func(t *testing.T, ep endpoint) []httpsec.OIDCProviderOption {
 				t.Helper()
 
-				limiter := NewMockLimiter(gomock.NewController(t))
+				limiter := newMockLimiter(gomock.NewController(t))
 				limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, errors.New("limiter secret text")).Times(1)
 
 				return []httpsec.OIDCProviderOption{ep.limiter(limiter)}

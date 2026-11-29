@@ -73,6 +73,13 @@ func brokenVariants() []storefix.BrokenVariant {
 		stampVariant(flawRefundNewest, "refund removes its own failure, not a newer one"),
 		stampVariant(flawRefusedChargeRecords, "a refused charge records nothing"),
 		stampVariant(flawChargeFailOpen, "ended context: Charge refuses with an error"),
+		stampVariant(flawPolicyNothing, "policy is the limit and window it was built with"),
+		stampVariant(flawRecentAlways, "no failures is no recent failure"),
+		stampVariant(flawRecentAtLimitOnly, "one failure below the limit is a recent failure"),
+		stampVariant(flawRecentKeyBlind, "another key's failure is no recent failure of this key"),
+		stampVariant(flawRecentIgnoresWindow, "a failure one window old is no recent failure"),
+		stampVariant(flawRecentRecords, "asking about recent failures records nothing"),
+		stampVariant(flawRecentFailOpen, "ended context: HasRecentFailures returns true and an error"),
 		sharedVariant(flawPerInstanceState, "two replicas, one limit"),
 		sharedVariant(flawShrinkingExpiry, "shorter-window instance does not disarm a longer one"),
 		sharedVariant(flawTrimByRecorder, "shorter-window instance does not disarm a longer one"),
@@ -85,8 +92,8 @@ func brokenVariants() []storefix.BrokenVariant {
 			Name: "unsynchronised",
 			Run: func(t *testing.T) {
 				t.Run("double", func(t *testing.T) {
-					ratelimittest.Run(t, singleHarness(func(limit int, _ time.Duration, _ clockwork.Clock) ratelimit.Limiter {
-						return &unsynchronisedLimiter{limit: limit}
+					ratelimittest.Run(t, singleHarness(func(limit int, window time.Duration, _ clockwork.Clock) ratelimit.Limiter {
+						return &unsynchronisedLimiter{limit: limit, window: window}
 					}))
 				})
 			},

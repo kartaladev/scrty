@@ -788,7 +788,7 @@ func TestStatusForErrorCoversEverySentinel(t *testing.T) {
 func guardRefusalOver(t *testing.T, err error) error {
 	t.Helper()
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, err)
 
 	g, gErr := ratelimit.NewSourceGuard("status", l,

@@ -516,9 +516,7 @@ func TestLimiter_HasRecentFailures(t *testing.T) {
 			if tc.ctx != nil {
 				ctx = tc.ctx(ctx)
 			}
-			var r ratelimit.Limiter = l
-			reporter, ok := r.(ratelimit.RecentFailureReporter)
-			require.True(t, ok, "the limiter does not implement ratelimit.RecentFailureReporter")
+			var reporter ratelimit.Limiter = l
 
 			has, err := reporter.HasRecentFailures(ctx, "k")
 			tc.assert(t, rec.commands(), has, err)
@@ -765,7 +763,7 @@ func TestLimiter_Policy(t *testing.T) {
 			l, err := redisstore.NewLimiter(client, "ns", 10, tc.window)
 			require.NoError(t, err)
 
-			var r ratelimit.PolicyReporter = l
+			var r ratelimit.Limiter = l
 			limit, window := r.Policy()
 			tc.assert(t, limit, window)
 		})
