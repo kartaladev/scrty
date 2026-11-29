@@ -18,7 +18,7 @@ import (
 
 // TestPendingRequestLimit refuses a request that would be parked once the live requests reach
 // the ceiling, at the redirect URI with temporarily_unavailable, state and iss, storing nothing.
-// With no ceiling the counter is never asked. A counter that fails, or answers what no count can
+// With no ceiling the store is never asked to count. A count that fails, or answers what no count can
 // be, is a dependency failure, answered server_error as Authorize answers any; a caller who left
 // hears its own context's error.
 func TestPendingRequestLimit(t *testing.T) {
@@ -108,14 +108,14 @@ func TestPendingRequestLimit(t *testing.T) {
 			assert: parkedAll,
 		},
 		{
-			name:  "a counter that fails is answered server_error",
+			name:  "a count that fails is answered server_error",
 			opts:  []oidcprovider.Option{oidcprovider.WithPendingRequestLimit(2)},
 			count: func(context.Context, int) (int, error) { return 0, errOutage },
 			parks: 1, creates: 0,
 			assert: answeredWith(oidcprovider.CodeServerError),
 		},
 		{
-			name:  "a negative count breaks the counter's contract, and is answered server_error",
+			name:  "a negative count breaks the store's contract, and is answered server_error",
 			opts:  []oidcprovider.Option{oidcprovider.WithPendingRequestLimit(2)},
 			count: func(context.Context, int) (int, error) { return -1, nil },
 			parks: 1, creates: 0,
