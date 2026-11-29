@@ -227,13 +227,13 @@ func WithIDGenerator(generator id.Generator) UsersOption {
 //
 // Default: no revoker; a rename ends no session. Sessions are keyed by the user
 // identifier, which a rename does not change.
-func WithSessionRevocation(r SessionRevoker) UsersOption {
+func WithSessionRevocation(revoker SessionRevoker) UsersOption {
 	return usersOption(func(c *usersConfig) error {
-		if nilcheck.IsNil(r) {
+		if nilcheck.IsNil(revoker) {
 			return fmt.Errorf("%w: session revoker is nil; leave admin.WithSessionRevocation out to revoke nothing", ErrConfig)
 		}
 
-		c.revoker = r
+		c.revoker = revoker
 
 		return nil
 	})
@@ -246,13 +246,13 @@ func WithSessionRevocation(r SessionRevoker) UsersOption {
 // bound fails NewUsers with an error matching ErrConfig.
 //
 // Default: DefaultMaxListOffset.
-func WithMaxListOffset(n int) UsersOption {
+func WithMaxListOffset(maxOffset int) UsersOption {
 	return usersOption(func(c *usersConfig) error {
-		if n < 0 {
+		if maxOffset < 0 {
 			return fmt.Errorf("%w: the maximum list offset must not be negative", ErrConfig)
 		}
 
-		c.offsetMax = n
+		c.offsetMax = maxOffset
 
 		return nil
 	})
