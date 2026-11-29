@@ -16,13 +16,6 @@ import (
 	"github.com/kartaladev/scrty/pkg/id"
 )
 
-// countingPending is a pending-request store that can count its live requests: a store mock
-// whose writes reach memory, beside a counter mock a row states for itself.
-type countingPending struct {
-	*MockPendingRequestStore
-	*MockPendingRequestCounter
-}
-
 // TestPendingRequestLimit refuses a request that would be parked once the live requests reach
 // the ceiling, at the redirect URI with temporarily_unavailable, state and iss, storing nothing.
 // With no ceiling the counter is never asked. A counter that fails, or answers what no count can
@@ -156,11 +149,11 @@ func TestPendingRequestLimit(t *testing.T) {
 			memory, err := oidcprovider.NewMemoryPendingRequestStore()
 			require.NoError(t, err)
 			ctrl := gomock.NewController(t)
-			store := countingPending{NewMockPendingRequestStore(ctrl), NewMockPendingRequestCounter(ctrl)}
-			store.MockPendingRequestStore.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(memory.Create).Times(tc.creates)
+			store := NewMockPendingRequestStore(ctrl)
+			store.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(memory.Create).Times(tc.creates)
 			if tc.count != nil {
 				calls := 0
-				store.MockPendingRequestCounter.EXPECT().CountLive(gomock.Any(), gomock.Any()).
+				store.EXPECT().CountLive(gomock.Any(), gomock.Any()).
 					DoAndReturn(func(ctx context.Context, _ time.Time) (int, error) {
 						n := calls
 						calls++
@@ -201,8 +194,7 @@ func TestPendingRequestLimit_CountsEveryStage(t *testing.T) {
 	assert.Equal(t, "temporarily_unavailable", queryOf(t, res.Location).Get("error"))
 }
 
-// TestWithPendingRequestLimit_Construction refuses a ceiling that is not positive, and one
-// over a store that cannot count its live requests, naming the store (F23).
+// TestWithPendingRequestLimit_Construction refuses a ceiling that is not positive (F23).
 func TestWithPendingRequestLimit_Construction(t *testing.T) {
 	t.Parallel()
 
@@ -235,25 +227,14 @@ func TestWithPendingRequestLimit_Construction(t *testing.T) {
 			return opts
 		}
 	}
-	ctrl := gomock.NewController(t)
 	memory, err := oidcprovider.NewMemoryPendingRequestStore()
 	require.NoError(t, err)
 
 	cases := []testCase{
 		{name: "over the default store", opts: ceiling(1000, nil), assert: builds},
 		{name: "over a memory store the consumer built", opts: ceiling(1000, memory), assert: builds},
-		{
-			name:   "over a store that can count",
-			opts:   ceiling(1, countingPending{NewMockPendingRequestStore(ctrl), NewMockPendingRequestCounter(ctrl)}),
-			assert: builds,
-		},
 		{name: "zero", opts: ceiling(0, nil), assert: refused("positive")},
 		{name: "negative", opts: ceiling(-1, nil), assert: refused("positive")},
-		{
-			name:   "over a store that cannot count",
-			opts:   ceiling(1000, NewMockPendingRequestStore(ctrl)),
-			assert: refused("*oidcprovider_test.MockPendingRequestStore"),
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -390,4 +371,22 @@ func TestPendingRequestLimit_ExemptsDeviceAndLogout(t *testing.T) {
 			tc.assert(t, res, err)
 		})
 	}
+}
+
+// TestPendingCeiling_OverConsumerStore builds a provider with a ceiling of one over a consumer's
+// store whose count reports one live request, and answers the next request to be parked with
+// temporarily_unavailable, parking nothing: the ceiling trusts the count the consumer's store gives.
+func TestPendingCeiling_OverConsumerStore(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	store := NewMockPendingRequestStore(ctrl)
+	store.EXPECT().CountLive(gomock.Any(), gomock.Any()).Return(1, nil).Times(1)
+	f := newParkFixture(t, issuer+"/login",
+		oidcprovider.WithPendingRequestLimit(1), oidcprovider.WithPendingRequestStore(store))
+
+	res, err := f.p.Authorize(t.Context(), oidcprovider.AuthorizeInput{Params: authzParams()})
+	require.NoError(t, err)
+	assert.Empty(t, res.FlowSecret, "nothing is parked")
+	assert.Equal(t, "temporarily_unavailable", queryOf(t, res.Location).Get("error"))
 }

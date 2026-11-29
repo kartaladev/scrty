@@ -162,15 +162,11 @@ type PendingRequestStore interface {
 	// DeleteExpired removes the records whose ExpiresAt is strictly before before, and
 	// returns how many it removed. It judges only by before, never by a clock of its own.
 	DeleteExpired(ctx context.Context, before time.Time) (int, error)
-}
 
-// PendingRequestCounter is what WithPendingRequestLimit asks of a PendingRequestStore: a count of
-// live requests. A store without it cannot be given a limit; New fails matching ErrConfig. The
-// MemoryPendingRequestStore and the SQL adapters' stores implement it.
-type PendingRequestCounter interface {
 	// CountLive returns how many records have an ExpiresAt strictly after now, at any Stage.
 	// It judges by now alone, writes nothing, and need not share a transaction with Create.
-	// An error must carry no digest; a failure or a negative count is a dependency failure.
+	// WithPendingRequestLimit relies on it, and trusts the count. An error must carry no
+	// digest; a failure or a negative count is a dependency failure.
 	CountLive(ctx context.Context, now time.Time) (int, error)
 }
 
