@@ -124,7 +124,10 @@ Each minted API has one binding mode:
 - **Override:** per API, mTLS or unbound. Provider and consumer tokens are never bound by scrty:
   their binding is their issuer's business.
 - **API side:** a DPoP API enables `EnableDPoP`, an mTLS API `EnableCertificateBinding`, and neither
-  needs `WithUnboundTokens`. `resource-server` refuses to build a source that checks no binding, so
+  needs `WithUnboundTokens`. `EnableDPoP` judges a proof's `htu` against `DPoP.PublicURL`, or against
+  the host a `ForwardedHost` allowlist admits, and is itself a configuration error with neither. A
+  DPoP API therefore sets `PublicURL` to the scheme and host the app sends to, the origin of its base
+  URL as the app names it. `resource-server` refuses to build a source that checks no binding, so
   an API wired for the wrong mode fails closed. Only an unbound API opts its source out.
 - **Why:** RFC 9700 §2.2.1 says tokens SHOULD be sender-constrained, and `library-design` makes the
   safe choice the default. FAPI 2.0 accepts either mechanism. No surveyed library defaults its
@@ -342,7 +345,7 @@ private key and client-certificate private keys are never logged or put in an er
 | F17 | Transport asked to send to an origin no API covers, or redirected to one | Security | Handled, tested | Refused before sending. No token leaves the process |
 | F18 | Outgoing request already carries `Cookie` or `Authorization` | Security | Handled, tested | Cookie removed, `Authorization` replaced |
 | F19 | Wiring mistakes from D6 | Configuration | Handled, tested | Configuration error at construction |
-| F20 | API wired for the wrong binding: no `EnableDPoP` for a DPoP API, no `EnableCertificateBinding` for an mTLS API, no opt-out for an unbound API | Configuration | Accepted | The API refuses the token, or refuses to build. Fails closed, and the guide documents each wiring |
+| F20 | API wired for the wrong binding: no `EnableDPoP` for a DPoP API, a `PublicURL` other than the origin the app sends to, no `EnableCertificateBinding` for an mTLS API, no opt-out for an unbound API | Configuration | Accepted | The API refuses the token, or refuses to build. Fails closed, and the guide documents each wiring |
 | F29 | DPoP key cannot be generated, or a supplied key is not P-256 | Configuration | Handled, tested | Configuration error at construction |
 | F30 | API demands a nonce and the body can be replayed | Dependency | Handled, tested | One retry with a fresh proof carrying the nonce |
 | F31 | API demands a nonce and the body cannot be replayed | Dependency | Handled, tested | `ErrOutboundNonceRetry` wrapping the refusal, nothing re-sent, the nonce cached for the next send |

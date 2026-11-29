@@ -652,7 +652,8 @@ Re-run the recipe if imports change.
   - `TestOutboundDPoP_HTUMatchesNormalisedURL` (Review Focus 6):
     `HTTPS://ORDERS.EXAMPLE:443/v1/%7Eorders?x=1` gives `htu` `https://orders.example/v1/~orders`.
   - `TestOutboundDPoP_VerifiedByResourceServer` ("Verified by a DPoP resource server"): an API
-    chain with `EnableDPoP(DPoP{})` and `FromIssuer(issuer, WithJWKSURL(...))`, no
+    chain with `EnableDPoP(DPoP{PublicURL: srv.URL})` (an empty `DPoP{}` is a configuration error)
+    and `FromIssuer(issuer, WithJWKSURL(...))`, no
     `WithUnboundTokens`, behind `httptest`. Accepted with subject `u-1`; the same token sent as
     `Bearer` is refused.
   - `TestOutboundBinding_Unbound` ("Consumer chooses no binding"): no `cnf`, `Bearer`.
@@ -737,21 +738,25 @@ Re-run the recipe if imports change.
 - Create: `docs/guides/outbound-tokens.md`, and `httpsec/example_outbound_resource_server_test.go`
   (the downstream API side)
 
-- [ ] **Step 1: Write the example test first:** `ExampleEnableResourceServer_outboundTokens`, where
-  the API verifies a minted token with `FromIssuer(issuer, WithJWKSURL(issuer+DefaultJWKSPath),
-  WithUnboundTokens())`, against an app chain that serves only `EnableJWKSEndpoint`. Run it first
-  without `WithJWKSURL`: it fails on key-set discovery (the app publishes no metadata). Then without
-  `WithUnboundTokens`: refused as unbound. Record both reds.
+- [ ] **Step 1: Write the example tests first,** against an app chain that serves only
+  `EnableJWKSEndpoint`:
+  - `ExampleEnableResourceServer_outboundTokens`: the API verifies a DPoP-bound minted token with
+    `EnableDPoP(DPoP{PublicURL: <the API's origin>, Replay: <shared store>})` and
+    `FromIssuer(issuer, WithJWKSURL(issuer+DefaultJWKSPath))`, keeping the binding default. Run it
+    first without `WithJWKSURL`: it fails on key-set discovery (the app publishes no metadata). Then
+    with a `PublicURL` of another origin: the proof is refused (F20). Record both reds.
+  - `ExampleEnableResourceServer_outboundTokensUnbound`: an API configured with
+    `WithUnboundMintedTokens()`, verified with `WithUnboundTokens()` on that source. Run it first
+    without `WithUnboundTokens`: refused as unbound. Record the red.
 - [ ] **Step 2: Write the guide.** Sections:
   - enabling (minted, provider, consumer);
-  - the downstream API (verify with `WithJWKSURL` naming the app's key set, and opt out of
-    binding);
+  - the downstream API (verify with `WithJWKSURL` naming the app's key set);
   - the transport;
   - obligations it cannot enforce: `Cache-Control: private, no-store`, pass-through routes, TLS on
     the hop;
   - provider forwarding and `offline_access`;
-  - binding: DPoP by default, mTLS and unbound, and the API side of each (`EnableDPoP` with a shared
-    replay store and synchronised clocks, `EnableCertificateBinding`, `WithUnboundTokens` only for
+  - binding: DPoP by default, mTLS and unbound, and the API side of each (`EnableDPoP` with
+    `PublicURL` the API's origin, a shared replay store and synchronised clocks, `EnableCertificateBinding`, `WithUnboundTokens` only for
     unbound); `AuthorizeOutbound` with `NoteOutboundResponse`; certificate rotation;
   - accepted limits F4, F20, F21, F22, F34 and F42, each with what the consumer sees.
 
