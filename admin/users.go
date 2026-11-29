@@ -335,15 +335,17 @@ func (u *Users) validateNew(nu NewUser) error {
 // current address does not unverify it, and clears it otherwise, so a new or
 // cleared address is unverified until the caller says otherwise. The store
 // makes that comparison under its row lock (see UserStore.UpdateUser). The
-// event lists the fields the change names, and email_verified_at also when a
-// named email leaves the user with no verification time. A verification time
+// event lists the fields the change names, except a username that renamed
+// nothing, and email_verified_at also when a named email leaves the user with no verification time. A verification time
 // named for a user with no email, and an empty change, or a version below one,
 // are ErrInvalidInput; a version that differs from the stored one is
 // ErrStaleUpdate and changes nothing.
 //
 // A change naming a username renames the user (see UserChange.Username); the
 // store writes it under the rules of creation and reports whether the stored
-// username changed. The event lists username first.
+// username changed. The event lists username, first, only when the store
+// reports that change; re-sending the current username is still a write, and
+// its event lists the other fields named, or none.
 // With WithSessionRevocation, a rename the store reports as a change of the
 // stored username then revokes the user's sessions; when that fails, Update
 // returns the renamed user together with an error matching
