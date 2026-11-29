@@ -367,7 +367,7 @@ dependents in every workspace module (`test-scope.md`).
   fallback to `Held`. Pinned: a consumer kind that holds one authenticator and reports none usable
   makes the "another way back in" check report no (spec scenario "Consumer kind reports only usable
   authenticators").
-- [ ] 8.10 Sweep: no type assertion, skip message or `optionalCase` remains for a folded port (`rg`
+- [x] 8.10 Sweep: no type assertion, skip message or `optionalCase` remains for a folded port (`rg`
   for each port name and `go vet ./...` across every module), and the mocks regenerate with no diff
   (`go generate` over the touched packages). A diff goes back to the lane that owns the package.
 
