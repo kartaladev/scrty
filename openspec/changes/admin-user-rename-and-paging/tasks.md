@@ -319,7 +319,7 @@ dependents in every workspace module (`test-scope.md`).
   skip, and the link store suite's skips. Pinned: a sign-in hook over a consumer link store, several
   links per user not allowed, builds and lists through that store (spec scenario "Link store that
   cannot list").
-- [ ] 8.3 MFA device proofs: `DeviceProofStore` into `mfa.EnrolmentStore`. Fold
+- [x] 8.3 MFA device proofs: `DeviceProofStore` into `mfa.EnrolmentStore`. Fold
   `provingEnrolmentStore` into the one sealed store in `store/seal`, keeping the sealing of the
   emailed code a proof records; remove `errNoDeviceProofStore` and the proof-store refusal. Fold
   `storetest.RequireDeviceProof`, `RunDeviceProofSuite`, `DeviceProofEnrolmentStore` and the proof
