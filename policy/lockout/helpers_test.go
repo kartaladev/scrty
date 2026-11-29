@@ -12,7 +12,6 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
@@ -115,30 +114,7 @@ func deniedAsHeld(t *testing.T, d policy.Decision, failures int) {
 	assert.NotErrorIs(t, d.Reason, policy.ErrDenied, "a hold was reported as a policy outage")
 }
 
-// streakAttemptStore is an attempt store that also keeps consecutive
-// failures, as the in-memory and durable stores do, built from the two
-// generated mocks so a test can expect calls on either half and order them
-// across both.
-type streakAttemptStore struct {
-	*MockAttemptStore
-	*MockFailureStreakStore
-}
-
-func newStreakAttemptStore(t *testing.T) *streakAttemptStore {
-	t.Helper()
-
-	ctrl := gomock.NewController(t)
-
-	return &streakAttemptStore{
-		MockAttemptStore:       NewMockAttemptStore(ctrl),
-		MockFailureStreakStore: NewMockFailureStreakStore(ctrl),
-	}
-}
-
-var (
-	_ policy.AttemptStore        = (*streakAttemptStore)(nil)
-	_ lockout.FailureStreakStore = (*streakAttemptStore)(nil)
-)
+var _ lockout.Store = (*MockStore)(nil)
 
 // reportLog collects what an observer is told, safe for concurrent reports.
 type reportLog struct {

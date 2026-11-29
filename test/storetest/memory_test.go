@@ -110,7 +110,7 @@ func TestMemoryAttemptStore(t *testing.T) {
 func TestMemoryFailureStreak(t *testing.T) {
 	t.Parallel()
 
-	newStore := func(*testing.T) storetest.StreakStore { return must.Must(lockout.NewMemoryAttemptStore()) }
+	newStore := func(*testing.T) lockout.Store { return must.Must(lockout.NewMemoryAttemptStore()) }
 	storetest.RunFailureStreakSuite(t, newStore)
 	storetest.RunFailureStreakRace(t, newStore)
 }

@@ -179,7 +179,7 @@ func TestDefaultLockoutStore_PurgesOldFailures(t *testing.T) {
 		assert func(t *testing.T, s *lockout.MemoryAttemptStore, removed int, err error)
 	}
 
-	seed := func(t *testing.T, s policy.AttemptStore) {
+	seed := func(t *testing.T, s lockout.Store) {
 		t.Helper()
 
 		require.NoError(t, s.RecordFailure(t.Context(), "ada", lockoutNow.Add(-5*time.Minute)))

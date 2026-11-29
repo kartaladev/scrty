@@ -38,7 +38,7 @@ func (p *countingPolicy) Evaluate(context.Context, *policy.Input) policy.Decisio
 // callers are inside it at once, or a short wait passes, so every login that
 // can record concurrently does.
 type barrierAttempts struct {
-	policy.AttemptStore
+	lockout.Store
 
 	arrived chan struct{}
 	release chan struct{}
@@ -50,7 +50,7 @@ func newBarrierAttempts(t *testing.T, want int) *barrierAttempts {
 	inner, err := lockout.NewMemoryAttemptStore()
 	require.NoError(t, err)
 
-	b := &barrierAttempts{AttemptStore: inner, arrived: make(chan struct{}, 64), release: make(chan struct{})}
+	b := &barrierAttempts{Store: inner, arrived: make(chan struct{}, 64), release: make(chan struct{})}
 
 	go func() {
 		for range want {
@@ -73,7 +73,7 @@ func (b *barrierAttempts) RecordFailure(ctx context.Context, username string, at
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	return b.AttemptStore.RecordFailure(ctx, username, at)
+	return b.Store.RecordFailure(ctx, username, at)
 }
 
 // basicGuess presents the user's identifier and a wrong password to Basic.
@@ -200,7 +200,7 @@ func TestSecurityEvents_LockReportedOnce(t *testing.T) {
 
 				store := newBarrierAttempts(t, concurrent)
 				for i := range 4 {
-					require.NoError(t, store.AttemptStore.RecordFailure(t.Context(), e2eAddress,
+					require.NoError(t, store.Store.RecordFailure(t.Context(), e2eAddress,
 						time.Date(2026, 11, 2, 8, 59, 0, 0, time.UTC).Add(time.Duration(i)*time.Second)))
 				}
 

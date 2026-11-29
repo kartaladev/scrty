@@ -187,7 +187,7 @@ const (
 // A policy is safe for concurrent use as far as its store is: it holds no
 // mutable state of its own after construction.
 type Policy struct {
-	store     policy.AttemptStore
+	store     Store
 	threshold int
 	window    time.Duration
 	clock     clock.Clock
@@ -221,13 +221,12 @@ type Policy struct {
 
 	// capLimit and capRetention are WithFailureStreakLimit's limit and
 	// WithFailureStreakRetention's retention; the set flags record which of them
-	// a consumer passed, so a retention without a limit is refused. streaks is
-	// the store's FailureStreakStore half, and is nil exactly when there is no
-	// failure-streak limit.
+	// a consumer passed, so a retention without a limit is refused. capLimit
+	// is above zero exactly when there is a failure-streak limit, and is the
+	// one gate on every streak call: the store's type never is.
 	capLimit                int
 	capRetention            time.Duration
 	setCap, setCapRetention bool
-	streaks                 FailureStreakStore
 
 	// attempts is the view Attempts hands out, and the one RecordFailure and
 	// Reset go through.
@@ -360,7 +359,7 @@ func New(opts ...Option) (*Policy, error) {
 
 	if mem, ok := p.store.(*MemoryAttemptStore); ok {
 		retention := p.window
-		if p.streaks != nil {
+		if p.capLimit > 0 {
 			retention = max(retention, p.capRetention)
 		}
 		mem.retainFor(retention, p.clock)
@@ -395,9 +394,9 @@ func (p *Policy) validateEscalation() error {
 }
 
 // validateCap refuses a failure-streak limit the policy could not enforce, or whose retention
-// would let a count expire while the window still counts its failures. On
-// success it keeps the store's FailureStreakStore half, which is what turns
-// the limit on.
+// would let a count expire while the window still counts its failures. Every
+// Store keeps streaks, so the store is not consulted: a limit that passes is
+// enforced from the store's streaks.
 func (p *Policy) validateCap() error {
 	if p.capLimit <= 0 {
 		return fmt.Errorf("%w: WithFailureStreakLimit must be positive, got %d: "+
@@ -415,12 +414,6 @@ func (p *Policy) validateCap() error {
 			"a count would expire while the window still counts its failures",
 			policy.ErrConfig, p.capRetention, p.window)
 	}
-	streaks, ok := p.store.(FailureStreakStore)
-	if !ok {
-		return fmt.Errorf("%w: WithFailureStreakLimit needs an attempt store that keeps consecutive failures "+
-			"(lockout.FailureStreakStore), and %T does not", policy.ErrConfig, p.store)
-	}
-	p.streaks = streaks
 
 	return nil
 }
@@ -507,10 +500,10 @@ func (p *Policy) Evaluate(ctx context.Context, in *policy.Input) policy.Decision
 		now = p.clock.Now()
 	}
 
-	if p.streaks != nil {
+	if p.capLimit > 0 {
 		// A hold is checked first and decides alone: it outlives every
 		// window, so the windowed count has nothing to add to it.
-		streak, err := p.streaks.FailureStreak(ctx, in.Username, now.Add(-p.capRetention))
+		streak, err := p.store.FailureStreak(ctx, in.Username, now.Add(-p.capRetention))
 		err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
 		if err != nil {
 			return storeDenied(err)
@@ -690,11 +683,11 @@ func (p *Policy) PurgeExpired(ctx context.Context) (int, error) {
 		return 0, purgeFailed(err, "lockout: purge stale failed attempts")
 	}
 
-	if p.streaks == nil {
+	if p.capLimit <= 0 {
 		return removed, nil
 	}
 
-	streaks, err := p.streaks.DeleteStreaksBefore(ctx, now.Add(-p.capRetention))
+	streaks, err := p.store.DeleteStreaksBefore(ctx, now.Add(-p.capRetention))
 	err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
 		return 0, purgeFailed(err, "lockout: purge inactive consecutive failures")

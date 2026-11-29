@@ -68,7 +68,7 @@ func TestLogRoute_Lockout(t *testing.T) { //nolint:paralleltest // it replaces s
 		t.Run(tc.name, func(t *testing.T) { //nolint:paralleltest // it replaces slog.Default()
 			own, chain, def := &lockoutPortLogs{}, &lockoutPortLogs{}, &lockoutPortLogs{}
 
-			s := NewMockAttemptStore(gomock.NewController(t))
+			s := NewMockStore(gomock.NewController(t))
 			s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).AnyTimes().Return(100, &lockoutPortCycleOne{})
 
 			opts := []lockout.Option{lockout.WithAttemptStore(s)}

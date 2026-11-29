@@ -97,7 +97,7 @@ func AttemptAmbient[S interface {
 // login-attempt store: record i is a streak of its own user. The contract
 // refuses nothing by an add of a storable identifier, so the refusal is the
 // purge's refusal of a zero cutoff.
-func FailureStreakAmbient[S lockout.FailureStreakStore]() storetest.Ambient[S] {
+func FailureStreakAmbient[S lockout.Store]() storetest.Ambient[S] {
 	user := func(i int) string { return fmt.Sprintf("ambient-streak-%d", i) }
 
 	return storetest.Ambient[S]{

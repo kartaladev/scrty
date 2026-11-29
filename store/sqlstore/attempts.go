@@ -9,7 +9,6 @@ import (
 	"github.com/kartaladev/scrty/internal/idgen"
 	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/internal/storekit"
-	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 )
 
@@ -17,7 +16,7 @@ import (
 // migrate package creates, one row per failure, so every replica counts the
 // same failures. It also keeps each identifier's consecutive-failure streak in
 // the scrty_login_failure_streaks table, one row per identifier. It implements
-// policy.AttemptStore, lockout.AttemptReaper and lockout.FailureStreakStore, and
+// lockout.Store (policy.AttemptStore and the streaks) and lockout.AttemptReaper, and
 // is safe for concurrent use.
 //
 // The submitted identifier is stored and matched byte for byte, never folded
@@ -97,9 +96,8 @@ func (s *AttemptStore) DeleteAttemptsBefore(ctx context.Context, retainSince tim
 }
 
 var (
-	_ policy.AttemptStore        = (*AttemptStore)(nil)
-	_ lockout.AttemptReaper      = (*AttemptStore)(nil)
-	_ lockout.FailureStreakStore = (*AttemptStore)(nil)
+	_ lockout.Store         = (*AttemptStore)(nil)
+	_ lockout.AttemptReaper = (*AttemptStore)(nil)
 )
 
 // AddStreakFailure adds one failure at at to username's streak, in one

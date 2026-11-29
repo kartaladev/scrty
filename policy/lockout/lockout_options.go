@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/kartaladev/scrty/pkg/clock"
-	"github.com/kartaladev/scrty/policy"
 )
 
 // Option configures a Policy. Every option names the
@@ -21,11 +20,15 @@ type Option func(*Policy)
 // wrapper over a store the consumer sweeps itself, or give the policy the inner
 // *MemoryAttemptStore and have the wrapper forward to it.
 //
+// The store keeps consecutive failures as well as the failure log (Store),
+// whether or not a failure-streak limit is set; without one the policy never
+// calls its streak methods.
+//
 // A nil store is a configuration error rather than a silent fallback to
 // memory: a consumer who passed one meant to supply their own, and a lockout
 // that silently counts per replica is a lockout an attacker divides by the
 // number of replicas.
-func WithAttemptStore(store policy.AttemptStore) Option {
+func WithAttemptStore(store Store) Option {
 	return func(p *Policy) { p.store = store }
 }
 
@@ -197,9 +200,8 @@ const defaultLockoutCapRetention = 30 * 24 * time.Hour
 // retention or by PurgeExpired, so a spray of unknown identifiers leaves one
 // held record per name; a consumer clears them with Reset.
 //
-// A failure-streak limit needs an attempt store that keeps consecutive failures
-// (FailureStreakStore); the default in-memory store and the library's durable
-// stores do. Failures count toward the streak limit only when recorded through the
+// The limit is enforced from the consecutive failures the attempt store keeps,
+// which every Store does. Failures count toward the streak limit only when recorded through the
 // policy's view, Attempts, or its RecordFailure, so the view, not the bare
 // store, is what the chain's login endpoints must record into. The httpsec
 // chain checks this at construction, but only for policies registered in its
@@ -208,8 +210,7 @@ const defaultLockoutCapRetention = 30 * 24 * time.Hour
 // 30 days by default).
 //
 // It is a configuration error for limit to be zero or less, or not above the
-// threshold (the first lock would already be a hold), and for the store not to
-// implement FailureStreakStore.
+// threshold (the first lock would already be a hold).
 func WithFailureStreakLimit(limit int) Option {
 	return func(p *Policy) {
 		p.capLimit = limit

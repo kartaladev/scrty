@@ -56,7 +56,7 @@ type CallerTx struct {
 // a fixture with one missing fails at once, naming it.
 type IsolationFixture struct {
 	// Streaks returns a failure-streak store on the database.
-	Streaks func(t *testing.T) lockout.FailureStreakStore
+	Streaks func(t *testing.T) lockout.Store
 	// RecoveryCodes returns a saved-code store on the database.
 	RecoveryCodes func(t *testing.T) recovery.CodeStore
 	// Identities returns an identity store on the database, which holds the

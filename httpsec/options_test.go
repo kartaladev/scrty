@@ -1523,7 +1523,7 @@ func TestLockoutCapWiring(t *testing.T) {
 		assert func(t *testing.T, err error)
 	}
 
-	capped := func(t *testing.T, store policy.AttemptStore) *lockout.Policy {
+	capped := func(t *testing.T, store lockout.Store) *lockout.Policy {
 		t.Helper()
 
 		p, err := lockout.New(lockout.WithAttemptStore(store), lockout.WithFailureStreakLimit(20))

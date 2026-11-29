@@ -29,7 +29,7 @@ import (
 // that folds case is outside this contract, and counts such a failure twice whenever the two
 // identifiers differ only in case, so it locks sooner than configured.
 //
-//go:generate mockgen -source=attempt_views.go -package=policy_test -destination=attempt_views_mock_test.go -typed -exclude_interfaces=AttemptViewRequirer,UnreportedAttemptRecorder
+//go:generate mockgen -destination=lockoutstore_mock_test.go -package=policy_test -typed -mock_names=Store=MockLockoutStore github.com/kartaladev/scrty/policy/lockout Store
 type AttemptStore interface {
 	// RecordFailure records one failed attempt for username at the instant at,
 	// which is the caller's clock rather than the store's: the same instant the

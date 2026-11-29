@@ -1,7 +1,5 @@
 package lockout
 
-import "github.com/kartaladev/scrty/policy"
-
 // This file exposes what the package's tests need and consumers must not have.
 // It is a test file, so nothing here reaches a production build.
 
@@ -16,7 +14,7 @@ func (s *MemoryAttemptStore) IdentifiersForTest() int {
 
 // StoreForTest exposes the store a policy counts in, so a test of the default
 // store can reach the one the policy built for itself.
-func (p *Policy) StoreForTest() policy.AttemptStore { return p.store }
+func (p *Policy) StoreForTest() Store { return p.store }
 
 // IdentifiersLockedForTest reports how many identifiers the policy's view
 // holds a lock for, so a test can show that every failure released its own.

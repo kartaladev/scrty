@@ -3059,10 +3059,11 @@ func TestReturnedErrorsCarryFixedText(t *testing.T) {
 			name: "login: denied because the lockout policy's attempt store could not be consulted",
 			act: func(t *testing.T) *errorSink {
 				h := newAuthHarness(t)
-				h.attempts.EXPECT().FailureCount(gomock.Any(), "carol", gomock.Any()).
+				attempts := NewMockLockoutStore(gomock.NewController(t))
+				attempts.EXPECT().FailureCount(gomock.Any(), "carol", gomock.Any()).
 					Return(0, errFixtureFailure)
 
-				lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(h.attempts))
+				lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(attempts))
 				require.NoError(t, err)
 
 				return refusedBy(t, loginRequest(t),

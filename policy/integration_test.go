@@ -63,7 +63,7 @@ func TestPolicyStoreFailureReasons(t *testing.T) {
 		{
 			name: "lockout: the attempt store could not count failures",
 			build: func(t *testing.T, _ *bytes.Buffer) policy.Policy {
-				store := NewMockAttemptStore(gomock.NewController(t))
+				store := NewMockLockoutStore(gomock.NewController(t))
 				store.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).Return(0, errLeakyStore)
 
 				p, err := lockout.New(lockout.WithAttemptStore(store))
@@ -81,7 +81,7 @@ func TestPolicyStoreFailureReasons(t *testing.T) {
 			// asks whether it has been served is the one that fails.
 			name: "lockout: the attempt store could not count failures inside the wait",
 			build: func(t *testing.T, _ *bytes.Buffer) policy.Policy {
-				store := NewMockAttemptStore(gomock.NewController(t))
+				store := NewMockLockoutStore(gomock.NewController(t))
 				gomock.InOrder(
 					store.EXPECT().FailureCount(gomock.Any(), "alice", mfaNow.Add(-24*time.Hour)).Return(7, nil),
 					store.EXPECT().FailureCount(gomock.Any(), "alice", mfaNow.Add(-120*time.Second)).

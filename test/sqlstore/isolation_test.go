@@ -47,7 +47,7 @@ func isolationFixture(t *testing.T) storetest.IsolationFixture {
 	db := openReplica(t, conn.DSN)
 
 	return storetest.IsolationFixture{
-		Streaks: func(t *testing.T) lockout.FailureStreakStore {
+		Streaks: func(t *testing.T) lockout.Store {
 			s, err := sqlstore.NewAttemptStore(db)
 			require.NoError(t, err)
 			return s

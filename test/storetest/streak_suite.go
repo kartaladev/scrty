@@ -11,16 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 )
-
-// StreakStore is what the failure-streak suite drives: a login-attempt store
-// that also keeps consecutive-failure streaks.
-type StreakStore interface {
-	policy.AttemptStore
-	lockout.FailureStreakStore
-}
 
 // The streak suite's fixed values.
 const (
@@ -72,7 +64,7 @@ var (
 // addStreak adds a failure for username at each instant, against since and
 // limit, and returns the streak after the last.
 func addStreak(
-	ctx context.Context, t *testing.T, s lockout.FailureStreakStore,
+	ctx context.Context, t *testing.T, s lockout.Store,
 	username string, since time.Time, limit int, at ...time.Time,
 ) lockout.FailureStreak {
 	t.Helper()
@@ -99,7 +91,7 @@ func repeat(at time.Time, n int) []time.Time {
 
 // readStreak reads username's streak against since.
 func readStreak(
-	ctx context.Context, t *testing.T, s lockout.FailureStreakStore, username string, since time.Time,
+	ctx context.Context, t *testing.T, s lockout.Store, username string, since time.Time,
 ) lockout.FailureStreak {
 	t.Helper()
 
@@ -133,8 +125,8 @@ func assertStreakEmpty(t *testing.T, got lockout.FailureStreak) {
 	assert.False(t, got.Held(), "the streak must not be held, HeldAt is %v", got.HeldAt)
 }
 
-// RunFailureStreakSuite checks a store that is both a policy.AttemptStore and
-// a lockout.FailureStreakStore against the contract the lockout cap relies on:
+// RunFailureStreakSuite checks a lockout.Store against the streak contract the
+// lockout cap relies on:
 //
 //   - a streak counts from one and advances by one per add;
 //   - one that is not held and whose newest failure is at or before the
@@ -159,13 +151,13 @@ func assertStreakEmpty(t *testing.T, got lockout.FailureStreak) {
 //
 // newStore is called once per case and must return an empty store. The store
 // takes every instant from its caller, so it needs no clock.
-func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore) {
+func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Store) {
 	t.Helper()
 
-	cases := []suiteCase[StreakStore]{
+	cases := []suiteCase[lockout.Store]{
 		{
 			name: "counts from one",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				got, setHold, err := s.AddStreakFailure(ctx, "ada", suiteStart, streakSince, streakLimit)
 				require.NoError(t, err)
 				assert.False(t, setHold, "one failure does not reach the limit")
@@ -175,7 +167,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 		},
 		{
 			name: "advances by one per add",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				last := suiteStart.Add(2 * time.Second)
 				got := addStreak(ctx, t, s, "ada", streakSince, streakLimit,
 					suiteStart, suiteStart.Add(time.Second), last)
@@ -185,7 +177,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 		},
 		{
 			name: "a streak inactive past the cutoff restarts at one",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				before := addStreak(ctx, t, s, "ada", streakOldSince, streakLimit, repeat(streakOld, 4)...)
 				require.Equal(t, 4, before.Failures, "the old failures counted while they were recent")
 
@@ -199,7 +191,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 			// The cutoff is inclusive: a newest failure exactly at it is
 			// inactive, so the add restarts the streak rather than continuing it.
 			name: "a streak whose newest failure is exactly at the cutoff restarts at one",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				before := addStreak(ctx, t, s, "ada", streakOldSince, streakLimit, streakOld)
 				require.Equal(t, 1, before.Failures)
 
@@ -212,7 +204,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 		},
 		{
 			name: "a streak inactive past the cutoff reads as empty",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				addStreak(ctx, t, s, "ada", streakOldSince, streakLimit, streakOld, streakOld)
 
 				assertStreakEmpty(t, readStreak(ctx, t, s, "ada", streakSince))
@@ -222,7 +214,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 		},
 		{
 			name: "the add reaching the limit sets the hold, once, and it never moves",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				var setters []int
 				for i := range streakLimit + 1 {
 					_, setHold, err := s.AddStreakFailure(ctx, "ada",
@@ -241,7 +233,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 		},
 		{
 			name: "a held streak never restarts or reads as empty",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				addStreak(ctx, t, s, "ada", streakOldSince, streakLimit, repeat(streakOld, streakLimit)...)
 
 				assertStreak(t, readStreak(ctx, t, s, "ada", streakSince), streakLimit, streakOld, streakOld)
@@ -257,7 +249,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 			// reached without being held. Its next failure holds it, and that
 			// add reports so, though its count is not equal to the limit.
 			name: "a streak above a lowered limit is held by its next add",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				const generous = 100
 
 				before := addStreak(ctx, t, s, "ada", streakSince, generous, repeat(suiteStart, 7)...)
@@ -275,7 +267,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 			// newest failure stays where it is, and the restart is judged
 			// against the stored newest failure, not the late add's instant.
 			name: "the newest failure never moves backwards",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				addStreak(ctx, t, s, "ada", streakSince, streakLimit, suiteStart, suiteStart.Add(-time.Minute))
 				assertStreak(t, readStreak(ctx, t, s, "ada", streakSince), 2, suiteStart, time.Time{})
 
@@ -287,7 +279,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 		},
 		{
 			name: "Reset clears the streak, the hold and the failure log, and the next add counts one",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				held := addStreak(ctx, t, s, "ada", streakSince, streakLimit, repeat(suiteStart, streakLimit)...)
 				require.True(t, held.Held())
 				require.NoError(t, s.RecordFailure(ctx, "ada", suiteStart))
@@ -307,14 +299,14 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 		},
 		{
 			name: "Reset of an identifier with no streak is not an error",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				require.NoError(t, s.Reset(ctx, "ada"))
 				assertStreakEmpty(t, readStreak(ctx, t, s, "ada", streakSince))
 			},
 		},
 		{
 			name: "identifiers are matched exactly, never folded",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				addStreak(ctx, t, s, "Ada", streakSince, streakLimit, suiteStart)
 				addStreak(ctx, t, s, "ada ", streakSince, streakLimit, suiteStart, suiteStart)
 
@@ -333,7 +325,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 			// echo it, and then reads it as no streak with a nil error; or it
 			// may keep it exactly. It may never alter it into another one.
 			name: "an identifier holding a NUL byte is refused or kept as given, never altered",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				const canary = "canary-5d1f"
 				username := "ada\x00" + canary
 
@@ -358,7 +350,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 		},
 		{
 			name: "a purge with a zero cutoff is refused and deletes nothing",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				addStreak(ctx, t, s, "ada", streakOldSince, streakLimit, streakOld)
 
 				n, err := s.DeleteStreaksBefore(ctx, time.Time{})
@@ -369,7 +361,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 		},
 		{
 			name: "a purge removes inactive streaks strictly before its cutoff, and keeps holds and recent streaks",
-			assert: func(t *testing.T, ctx context.Context, s StreakStore, _ *clockwork.FakeClock) {
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				addStreak(ctx, t, s, "old", streakOldSince, streakLimit, streakOld, streakOld)
 				addStreak(ctx, t, s, "held", streakOldSince, streakLimit, repeat(streakOld, streakLimit)...)
 				addStreak(ctx, t, s, "edge", streakSince.Add(-streakRetention), streakLimit, streakSince)
@@ -406,7 +398,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) StreakStore
 //
 // newStore is called once and must return an empty store that can serve
 // raceStreakRecords*raceStreakRacers (160) calls at once.
-func RunFailureStreakRace(t *testing.T, newStore func(t *testing.T) StreakStore) {
+func RunFailureStreakRace(t *testing.T, newStore func(t *testing.T) lockout.Store) {
 	t.Helper()
 
 	t.Run("concurrent adds across the limit count exactly and set the hold once", func(t *testing.T) {
