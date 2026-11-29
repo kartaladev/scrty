@@ -6,6 +6,7 @@ package mfa
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -228,18 +229,28 @@ func defaultResetMessage(at time.Time) (subject, body string) {
 //  4. notifies the user at the address the contact resolver gives, by default
 //     the username (default; WithoutResetNotification turns it off).
 //
-// The removals come first and are never undone. A removal that fails stops the
-// reset and is returned: the sessions are kept, no grant is revoked, no
-// event.MFARemoved is reported and no notification is sent, because telling
-// the user their second factors were reset would be false while one remains;
-// the removals already done stay done. A removal counts as failed when
-// RemoveEnrolment returns an error, when the re-read of Enrolled after it
+// The removals come first and are never undone. A removal counts as failed
+// when RemoveEnrolment returns an error, when the re-read of Enrolled after it
 // fails, and when that re-read still reports the user enrolled; the last
-// matches ErrEnrolmentNotRemoved. Any failure after the removals — deleting
-// sessions, revoking grants, loading the user, resolving the address or
-// sending the message — is returned after them, never swallowed, and the steps
-// after the failing one are not run. Either way the caller retries the reset,
-// which removes an absent enrolment without error. The user's MFA requirement is
+// matches ErrEnrolmentNotRemoved. A removal that fails stops further removals,
+// and the removals already done stay done. The steps that end the user's access
+// still run, so a failed reset never leaves a session running: the user's
+// sessions are deleted (unless WithoutResetSessionRevocation) and their grants
+// revoked (when ResetDeps.Grants is given, unless WithoutResetGrantRevocation),
+// each attempted whatever the other returns. No event.MFARemoved is reported
+// and no notification is sent, because telling the user their second factors
+// were reset would be false while one remains. The removal's failure is
+// returned, joined (errors.Join) with the failure of either of those steps, so
+// errors.Is and errors.As match each of them; with neither failing it is
+// returned on its own. Both steps are given the caller's context: once it is
+// cancelled, a session store or revoker that honours cancellation fails, and
+// that failure is in the returned error.
+//
+// Once every removal is done, any failure after them — deleting sessions,
+// revoking grants, loading the user, resolving the address or sending the
+// message — is returned, never swallowed, and the steps after the failing one
+// are not run. Either way the caller retries the reset, which removes an
+// absent enrolment without error. The user's MFA requirement is
 // untouched: with the enrolment path on, their next login enters the
 // enrolment-only state, and with it off they are refused until enrolled out of
 // band.
@@ -268,12 +279,14 @@ func ResetEnrolment(ctx context.Context, user identity.UserID, deps ResetDeps, o
 		return err
 	}
 
-	// A failed removal stops the reset: ending the sessions and telling the
-	// user their second factors were reset would be false while one remains.
-	// The removals already done stay done.
+	// A failed removal stops further removals, but not the steps that end the
+	// user's access: a reset that failed must not leave a session running. No
+	// event is reported and nothing is sent, since telling the user their second
+	// factors were reset would be false while one remains. The removals already
+	// done stay done.
 	for _, e := range deps.Enrolments {
 		if err := removeConfirmed(ctx, e, user); err != nil {
-			return err
+			return deps.lockDown(ctx, user, c, err)
 		}
 	}
 
@@ -302,6 +315,34 @@ func ResetEnrolment(ctx context.Context, user identity.UserID, deps ResetDeps, o
 	}
 
 	return deps.notify(ctx, user, c.clock.Now(), c.message)
+}
+
+// lockDown ends user's sessions and revokes their grants, as configured, after
+// removalErr stopped the reset. Both steps run whatever the other returns, and
+// each failure is joined to removalErr, so errors.Is matches every one of them.
+// With nothing else failing, removalErr is returned as it is.
+func (d ResetDeps) lockDown(ctx context.Context, user identity.UserID, c resetConfig, removalErr error) error {
+	errs := []error{removalErr}
+
+	if c.revokeSessions {
+		err := porterr.SanitizeTo(ctx, nil, d.Sessions.DeleteByUser(ctx, user), porterr.ErrUnwalkable)
+		if err != nil {
+			errs = append(errs, diag.Wrap(err, "mfa: reset failed at a removal and could not end the sessions"))
+		}
+	}
+
+	if d.Grants != nil && !c.keepGrants {
+		err := porterr.SanitizeTo(ctx, nil, d.Grants.RevokeUserGrants(ctx, user, resetGrantCause), porterr.ErrUnwalkable)
+		if err != nil {
+			errs = append(errs, diag.Wrap(err, "mfa: reset failed at a removal and could not revoke the grants"))
+		}
+	}
+
+	if len(errs) == 1 {
+		return removalErr
+	}
+
+	return errors.Join(errs...)
 }
 
 // removeConfirmed removes user's enrolment through m, then reads m's Enrolled

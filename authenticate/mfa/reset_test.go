@@ -24,6 +24,7 @@ func TestResetEnrolment(t *testing.T) {
 	at := time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC)
 	ada := &identity.Details{ID: "u-1", Username: "ada@example.com", Name: "Ada"}
 	outage := errors.New("session store unavailable")
+	storeDown := errors.New("session store down: u-1")
 
 	type mocks struct {
 		enrolments *MockMethod
@@ -105,7 +106,39 @@ func TestResetEnrolment(t *testing.T) {
 			},
 		},
 		{
-			name: "a failing removal stops the reset before sessions or notification",
+			// The loader and sender carry no expectation: a notification
+			// here would fail the case as an unexpected call.
+			name: "a failing removal still ends the sessions, and nothing is sent",
+			expect: func(_ *testing.T, m mocks) {
+				gomock.InOrder(
+					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(outage),
+					m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil),
+				)
+			},
+			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, outage) },
+		},
+		{
+			name: "a failing removal and a failing session deleter are both returned",
+			expect: func(_ *testing.T, m mocks) {
+				gomock.InOrder(
+					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(outage),
+					m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(storeDown),
+				)
+			},
+			assert: func(t *testing.T, err error) {
+				require.ErrorIs(t, err, outage, "the removal's failure matches")
+				require.ErrorIs(t, err, storeDown, "the session store's failure matches")
+				assert.ErrorContains(t, err, "could not remove the enrolment")
+				assert.ErrorContains(t, err, "could not end the sessions")
+				assert.NotContains(t, err.Error(), "u-1", "the error never names the user")
+			},
+		},
+		{
+			name: "a failing removal with session deletion off is returned, and no session is deleted",
+			opts: []mfa.ResetOption{mfa.WithoutResetSessionRevocation()},
+			deps: func(m mocks) mfa.ResetDeps {
+				return mfa.ResetDeps{Enrolments: []mfa.Method{m.enrolments}, Users: m.users, Sender: m.sender}
+			},
 			expect: func(_ *testing.T, m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(outage)
 			},
@@ -271,9 +304,9 @@ func TestResetEnrolment(t *testing.T) {
 			assert: func(t *testing.T, err error) { require.NoError(t, err) },
 		},
 		{
-			// The mocks are strict: a session deletion or a send here would
-			// fail the case as an unexpected call.
-			name: "a removal fails: the first stays removed, sessions are kept and nothing is sent",
+			// The mocks are strict: a send here would fail the case as an
+			// unexpected call.
+			name: "a removal fails: the first stays removed, the sessions end and nothing is sent",
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{
 					Enrolments: []mfa.Method{m.enrolments, m.second},
@@ -285,6 +318,7 @@ func TestResetEnrolment(t *testing.T) {
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil),
 					m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil),
 					m.second.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(outage),
+					m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil),
 				)
 			},
 			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, outage) },
@@ -329,7 +363,7 @@ func TestResetEnrolment(t *testing.T) {
 			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, mfa.ErrConfig) },
 		},
 		{
-			name: "a cancelled context is passed through to every step",
+			name: "a cancelled context is passed through to every step, the session deletion included",
 			ctx: func(ctx context.Context) context.Context {
 				cctx, cancel := context.WithCancel(ctx)
 				cancel()
@@ -338,6 +372,8 @@ func TestResetEnrolment(t *testing.T) {
 			},
 			expect: func(_ *testing.T, m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).
+					DoAndReturn(func(ctx context.Context, _ identity.UserID) error { return ctx.Err() })
+				m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).
 					DoAndReturn(func(ctx context.Context, _ identity.UserID) error { return ctx.Err() })
 			},
 			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, context.Canceled) },

@@ -31,6 +31,8 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 	const user = identity.UserID("u-1")
 
 	outage := errors.New("grant store secret text")
+	removeDown := errors.New("enrolment store secret text")
+	sessionsDown := errors.New("session store secret text")
 
 	type mocks struct {
 		enrolments *MockMethod
@@ -89,12 +91,48 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			},
 		},
 		{
-			name: "a removal that fails stops the reset, revoking nothing",
+			name: "a removal that fails still ends the sessions and revokes the grants",
 			opts: silent,
 			expect: func(m mocks) {
-				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(outage)
+				gomock.InOrder(
+					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(removeDown),
+					m.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil),
+					m.grants.EXPECT().RevokeUserGrants(gomock.Any(), user, "mfa_reset").Return(nil),
+				)
 			},
-			assert: func(t *testing.T, err error) { t.Helper(); require.ErrorIs(t, err, outage) },
+			assert: func(t *testing.T, err error) { t.Helper(); require.ErrorIs(t, err, removeDown) },
+		},
+		{
+			name: "a removal that fails with the grants kept ends the sessions and revokes none",
+			opts: append([]mfa.ResetOption{mfa.WithoutResetGrantRevocation()}, silent...),
+			expect: func(m mocks) {
+				gomock.InOrder(
+					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(removeDown),
+					m.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil),
+				)
+			},
+			assert: func(t *testing.T, err error) { t.Helper(); require.ErrorIs(t, err, removeDown) },
+		},
+		{
+			name: "a removal that fails, then sessions and grants that fail: each is returned, behind fixed text",
+			opts: silent,
+			expect: func(m mocks) {
+				gomock.InOrder(
+					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(removeDown),
+					m.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(sessionsDown),
+					m.grants.EXPECT().RevokeUserGrants(gomock.Any(), user, "mfa_reset").Return(outage),
+				)
+			},
+			assert: func(t *testing.T, err error) {
+				t.Helper()
+
+				require.ErrorIs(t, err, removeDown, "the removal's failure matches")
+				require.ErrorIs(t, err, sessionsDown, "the session store's failure matches")
+				require.ErrorIs(t, err, outage, "the grant revoker's failure matches")
+				assert.NotContains(t, err.Error(), "secret text")
+				assert.ErrorContains(t, err, "could not end the sessions")
+				assert.ErrorContains(t, err, "could not revoke the grants")
+			},
 		},
 		{
 			name: "the keep option keeps the grants while the sessions still end",

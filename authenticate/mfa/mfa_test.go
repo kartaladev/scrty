@@ -718,6 +718,8 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "reset: the enrolment removal fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(errMFAFixture)
+				// A failed removal still ends the user's sessions.
+				d.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
 				return mfa.ResetEnrolment(ctx, user, d.reset(nil))
