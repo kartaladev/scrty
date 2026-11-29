@@ -327,7 +327,7 @@ dependents in every workspace module (`test-scope.md`).
   whatever its store. Pinned: the enrolment interceptor over a sealed consumer enrolment store
   assembles and completes an enrolment (spec scenario "Store that cannot record a device proof"),
   and the sealed store's recorded emailed code is sealed at rest.
-- [ ] 8.4 MFA enrolment removal: `EnrolmentRemover` into `mfa.Method`; `mfa.ResetDeps.Enrolments`
+- [x] 8.4 MFA enrolment removal: `EnrolmentRemover` into `mfa.Method`; `mfa.ResetDeps.Enrolments`
   takes `[]mfa.Method`. Remove the recovery kind's construction refusal and its `removers` map. After
   removing, the kind reads the user's enrolments again and fails the reset when the method still
   holds one. Red first: a consumer method whose `RemoveEnrolment` reports success without removing
@@ -363,7 +363,7 @@ dependents in every workspace module (`test-scope.md`).
 - [x] 8.8 OpenID provider: `PendingRequestCounter` into `oidcprovider.PendingRequestStore`. Remove the
   ceiling's construction refusal and `errNoCounter`. Pinned: a ceiling over a consumer pending-request
   store is enforced from its count (spec scenario "Store cannot count").
-- [ ] 8.9 Recovery: `UsableLister` into `recovery.AuthenticatorKind`. Remove the `usable` helper's
+- [x] 8.9 Recovery: `UsableLister` into `recovery.AuthenticatorKind`. Remove the `usable` helper's
   fallback to `Held`. Pinned: a consumer kind that holds one authenticator and reports none usable
   makes the "another way back in" check report no (spec scenario "Consumer kind reports only usable
   authenticators").
