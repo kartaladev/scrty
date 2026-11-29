@@ -389,8 +389,11 @@ dependents in every workspace module (`test-scope.md`).
   remove" (operator reset), whose sessions still load today. Then the scenarios "A removal fails",
   "Enrolment confirmed during the reset" (a method double that confirms a new enrolment inside its
   `RemoveEnrolment`), "Removal fails with session deletion off", a removal failure with grants
-  revoked, and a removal failure joined with a session-store failure, both matchable. Update the
-  godoc of `ResetEnrolment` to state the new order.
+  revoked, and a removal failure joined with a session-store failure, both matchable. Ending the
+  sessions and revoking the grants run detached from the caller's context, bounded by
+  `detach.RevocationTimeout`, on both paths, and each is attempted whatever the other returns. Red
+  first for the detachment: a removal cancelled mid-reset and a session revoker that returns
+  `ctx.Err()`; the sessions still end. Update the godoc of `ResetEnrolment` to state the new order.
 - [ ] 10.2 Public MFA method suite (`test/mfamethodtest`): a consumer runs it against their own
   method, given a way to enrol a user. Cases: a removal leaves `Enrolled` false; removing a user who
   is not enrolled succeeds; removing one user leaves another enrolled. Run it against the TOTP method

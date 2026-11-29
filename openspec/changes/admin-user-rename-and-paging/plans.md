@@ -743,6 +743,30 @@ re-reads too, and both resets share one sentinel.
 - [ ] **Step 6: Verify.** Scoped run (`PKGS=github.com/kartaladev/scrty/authenticate/mfa`), `gofmt -l`.
 - [ ] **Step 7: Commit** in the worktree: `fix(mfa): a failed operator reset still ends the user's sessions and grants`.
 
+**Follow-up dispatch (after the 10.1 review), on the same worktree:**
+
+- [ ] **Step 8: Write the failing test.** Rows in `TestResetEnrolment` (table form, `ctx` modifier):
+  - "a removal cancelled mid-reset still ends the sessions": the method's `RemoveEnrolment` cancels
+    the caller's context and returns `ctx.Err()`; the session revoker mock returns `ctx.Err()` of
+    the context it receives. Assert: the error matches `context.Canceled`; `DeleteByUser` received a
+    context whose `Err()` is nil and which has a deadline no later than `detach.RevocationTimeout`
+    from now; the grant revoker likewise.
+  - "a successful reset whose caller hangs up after the removals still ends the sessions": the
+    context is cancelled by the last `Enrolled`; same assertions on the revokers.
+  - "a failing session deleter on the success path still revokes the grants": both errors joined.
+  Replace the existing row "a cancelled context is passed through to every step, the session
+  deletion included" with the first row above.
+- [ ] **Step 9: Run and see them fail** because the revokers receive the cancelled context:
+  `go test -run '^(TestResetEnrolment|TestResetEnrolment_RevokesGrants)$' -count=1 ./authenticate/mfa/`.
+- [ ] **Step 10: Implement.** One helper `endAccess(ctx, user) []error` in `reset.go` used by both
+  paths: `bc, cancel := detach.Bounded(ctx, detach.RevocationTimeout)` (which detaches from the
+  caller's cancellation), then `DeleteByUser` (when on) and `RevokeUserGrants` (when set and not
+  kept), each attempted, each sanitised and wrapped as today. The removals stay on the caller's
+  context. The success path then reports `MFARemoved` and notifies only when `endAccess` returned
+  no error, as today. Update the godoc.
+- [ ] **Step 11: Verify** as Step 6; **commit**
+  `fix(mfa): an operator reset ends access even when its caller hangs up`.
+
 ### Task 15 (tasks 10.2): A public suite for MFA methods
 
 **Files:**
