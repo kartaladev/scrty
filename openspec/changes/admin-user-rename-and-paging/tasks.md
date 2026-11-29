@@ -348,7 +348,7 @@ dependents in every workspace module (`test-scope.md`).
   2 over a consumer limiter reporting 50 per minute allows 100 per minute; the default aggregate over
   a consumer limiter is built from its reported policy; a limiter whose recent-failures answer fails
   is reported to the verifier as having failures.
-- [ ] 8.6 Password encoders: `Recognizer` and `Upgrader` embedded in `password.Encoder`, kept as named
+- [x] 8.6 Password encoders: `Recognizer` and `Upgrader` embedded in `password.Encoder`, kept as named
   interfaces for `admin.NewImporter`. Remove the "recognises every non-empty hash" and "never needs
   an upgrade" fallbacks. Pinned: a consumer encoder that reports it does not recognise a stored hash
   makes the login cost one reference verification and fail (spec scenario "Consumer encoder that does
