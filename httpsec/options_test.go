@@ -1464,6 +1464,7 @@ func TestUnknownUsernameLockRealAuthenticator(t *testing.T) {
 
 			enc := NewMockEncoder(ctrl)
 			enc.EXPECT().Encode(gomock.Any()).Return([]byte("reference"), nil).AnyTimes()
+			enc.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 			enc.EXPECT().Match(gomock.Any(), gomock.Any()).Return(false).AnyTimes()
 
 			authn, err := authenticate.NewUsernamePasswordAuthenticator(loader, authenticate.WithPasswordEncoder(enc))

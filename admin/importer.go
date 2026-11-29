@@ -52,9 +52,9 @@ type Importer struct {
 }
 
 // NewImporter returns an Importer over store that accepts the hashes
-// recognizer recognises. Pass the login's encoder (the Argon2id, bcrypt and
-// scrypt encoders are recognisers), or a recogniser of the consumer's own
-// that accepts every encoding its login verifies.
+// recognizer recognises. Pass the login's encoder (every password.Encoder is a
+// password.Recognizer), or a recogniser of the consumer's own that accepts
+// every encoding its login verifies.
 //
 // With only a store and a recogniser it works: the attribute bounds of the
 // Default constants, no event sink, no audit sink and the system clock; each

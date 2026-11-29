@@ -3,6 +3,7 @@ package password
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,6 +34,12 @@ func (e *pepperedEncoder) Encode(input string) ([]byte, error) {
 func (e *pepperedEncoder) Match(input string, encoded []byte) bool {
 	return string(encoded) == e.pepper+":"+input
 }
+
+func (e *pepperedEncoder) Recognizes(encoded []byte) bool {
+	return strings.HasPrefix(string(encoded), e.pepper+":")
+}
+
+func (*pepperedEncoder) NeedsUpgrade([]byte) bool { return false }
 
 // countOfType reports how many matchers share enc's concrete type.
 func countOfType(matchers []Encoder, enc Encoder) int {

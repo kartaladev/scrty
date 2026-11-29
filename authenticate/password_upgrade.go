@@ -53,8 +53,7 @@ type PasswordUpgrade struct {
 // longer; the first Result drops it.
 //
 // Without this mark the provider retains nothing. A provider that refuses the
-// credentials, whose encoder is not an Upgrader, or whose stored hash is
-// current leaves the handle empty.
+// credentials, or whose stored hash is current leaves the handle empty.
 func RequestPasswordUpgrade(ctx context.Context) (context.Context, *PasswordUpgrade) {
 	u := &PasswordUpgrade{}
 
@@ -156,8 +155,7 @@ func (a *UsernamePasswordAuthenticator) prepareUpgrade(
 		return
 	}
 
-	up, ok := a.enc.(password.Upgrader)
-	if !ok || !up.NeedsUpgrade(details.Password) {
+	if !a.enc.NeedsUpgrade(details.Password) {
 		return
 	}
 

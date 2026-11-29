@@ -43,15 +43,16 @@ type PasswordOption func(*UsernamePasswordAuthenticator)
 // parameters. Supply this when the stored hashes were produced by another
 // algorithm, or by the same one with different parameters.
 //
-// An encoder that also implements password.Recognizer makes a stored hash it
-// does not recognise cost the same as an unknown username: one verification,
-// against the reference hash. Without it only an empty hash does, and any
-// other hash is handed to the encoder as it stands. The built-in encoders
-// implement it.
+// Every password.Encoder recognises hashes (password.Recognizer): a stored
+// hash it does not recognise costs the same as an unknown username, one
+// verification against the reference hash, and the login fails. An encoder
+// that recognises nothing therefore admits no one.
 //
-// An encoder that also implements password.Upgrader can have a stored hash
-// replaced at login, when the caller asks with RequestPasswordUpgrade; without
-// the request, or without the interface, nothing is ever re-encoded.
+// Every password.Encoder also reports upgrades (password.Upgrader), so a
+// stored hash it calls outdated is replaced at login when the caller asks with
+// RequestPasswordUpgrade; without the request nothing is ever re-encoded. An
+// encoder that always reports an upgrade has every successful login
+// re-encoded.
 //
 // A nil encoder is a configuration error rather than a silent return to the
 // default: a caller passing one meant to supply an encoder, and hashing under
@@ -308,19 +309,13 @@ func NewUsernamePasswordAuthenticator(
 // endpoint into a way to enumerate accounts without ever guessing a password.
 //
 // So is a known user without a usable hash: one whose stored hash is empty, or
-// one the encoder reports it does not recognise through password.Recognizer.
+// one the encoder does not recognise (password.Recognizer).
 // Match refuses either without deriving anything, so it would be as fast, and
 // as telling, as an early return. The provider spends exactly one verification
 // against the reference hash instead — never that and the stored one, which
 // would make a wrong password twice as slow as an unknown user — and refuses
 // whatever its verdict: the reference password is a constant, and matching it
 // admits no one.
-//
-// By default only an empty hash is unusable for a consumer's encoder, which is
-// trusted with every non-empty hash. Implementing password.Recognizer on that
-// encoder is the override: hashes it reports unrecognised then cost the
-// reference verification too. scrty's Argon2id, bcrypt and scrypt encoders
-// implement it.
 //
 // With WithEmailLogin, the identifier is resolved as that option describes, and
 // an identifier found as neither a username nor a verified email is refused as
@@ -494,10 +489,8 @@ func endedByCaller(ctx context.Context) error {
 //
 // An empty hash is unusable: the user has no password, typically because the
 // account was created by federated login. A non-empty hash is unusable when the
-// encoder implements password.Recognizer and does not recognise it — a hash in
-// another algorithm's format, malformed, or demanding more work than the
-// encoder allows. An encoder without Recognizer is trusted with every non-empty
-// hash, so for it only an empty hash is unusable.
+// encoder does not recognise it — a hash in another algorithm's format,
+// malformed, or demanding more work than the encoder allows.
 //
 // Either way Match would refuse without deriving anything, and the refusal
 // would be measurably faster than a wrong password; the caller spends the
@@ -508,7 +501,7 @@ func (a *UsernamePasswordAuthenticator) usableHash(stored []byte) (reason string
 		return reasonNoPasswordHash, slog.LevelDebug, false
 	}
 
-	if r, ok := a.enc.(password.Recognizer); ok && !r.Recognizes(stored) {
+	if !a.enc.Recognizes(stored) {
 		// Not routine: the store holds a hash the configured encoder cannot
 		// verify, so this user cannot log in until an operator migrates it or
 		// configures the matching encoder.

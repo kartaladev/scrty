@@ -36,7 +36,7 @@ const maxRecordCost = 16
 // 72-byte shape, closes the whole family.
 var ErrContainsNUL = errors.New("password: password contains a NUL byte")
 
-// BcryptEncoder is the bcrypt Encoder. It also implements Recognizer.
+// BcryptEncoder is the bcrypt Encoder.
 //
 // Build it with NewBcryptEncoder; the zero value is not usable, because its
 // parameters are set and validated only by the constructor.
@@ -188,8 +188,6 @@ func bcryptAlphabet(c byte) bool {
 	return c == '.' || c == '/' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
 }
 
-var _ Recognizer = (*BcryptEncoder)(nil)
-
 // NeedsUpgrade reports whether a stored hash should be replaced.
 //
 // A bcrypt record needs upgrading when its cost, its only parameter, is below
@@ -210,5 +208,3 @@ func (e *BcryptEncoder) NeedsUpgrade(encoded []byte) bool {
 
 	return err == nil && cost < e.cost
 }
-
-var _ Upgrader = (*BcryptEncoder)(nil)

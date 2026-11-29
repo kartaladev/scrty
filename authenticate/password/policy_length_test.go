@@ -20,6 +20,10 @@ func (e forwardingEncoder) Match(input string, encoded []byte) bool {
 	return e.inner.Match(input, encoded)
 }
 
+func (e forwardingEncoder) Recognizes(encoded []byte) bool { return e.inner.Recognizes(encoded) }
+
+func (e forwardingEncoder) NeedsUpgrade(encoded []byte) bool { return e.inner.NeedsUpgrade(encoded) }
+
 // limitedEncoder also states its limit through MaxInputBytes.
 type limitedEncoder struct {
 	forwardingEncoder

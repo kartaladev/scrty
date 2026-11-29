@@ -889,6 +889,7 @@ func newLockResponseHarness(t *testing.T, decoy bool) *lockResponseHarness {
 	}
 
 	h.enc.EXPECT().Encode(gomock.Any()).Return(lockReferenceHash, nil).Times(1)
+	h.enc.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 
 	provider, err := authenticate.NewUsernamePasswordAuthenticator(h.users,
 		authenticate.WithPasswordEncoder(h.enc),
