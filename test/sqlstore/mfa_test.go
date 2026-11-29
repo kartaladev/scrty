@@ -43,23 +43,18 @@ func TestEnrolmentStore(t *testing.T) {
 			return newEnrolmentStore(t, emptied(t, db, "scrty_mfa_enrolments"), c)
 		})
 	})
-	t.Run("sqlstore device proofs", func(t *testing.T) {
-		storetest.RunDeviceProofSuite(t, func(t *testing.T) storetest.DeviceProofEnrolmentStore {
-			return storetest.RequireDeviceProof(t, newEnrolmentStore(t, emptied(t, db, "scrty_mfa_enrolments"), c))
-		})
-	})
 }
 
-// provingHarness is the durable harness over the enrolment store as the
-// enrolment path's races need it: with its device-proof port.
-func provingHarness(t *testing.T) storetest.DurableHarness[storetest.DeviceProofEnrolmentStore] {
+// provingHarness is the durable harness over the enrolment store that the
+// enrolment path's races run on.
+func provingHarness(t *testing.T) storetest.DurableHarness[mfa.EnrolmentStore] {
 	t.Helper()
 
 	c := storefix.TestCipher(t)
 
 	return durableHarness(migratedDB(t),
-		func(t *testing.T, db *sql.DB, opts ...sqlstore.Option) storetest.DeviceProofEnrolmentStore {
-			return storetest.RequireDeviceProof(t, newEnrolmentStore(t, db, c, opts...))
+		func(t *testing.T, db *sql.DB, opts ...sqlstore.Option) mfa.EnrolmentStore {
+			return newEnrolmentStore(t, db, c, opts...)
 		})
 }
 
@@ -95,7 +90,7 @@ func TestEnrolmentStore_CompleteRace(t *testing.T) {
 	h := provingHarness(t)
 
 	t.Run("sqlstore", func(t *testing.T) {
-		storetest.RunCompleteRace(t, h, storefix.CompleteRace[storetest.DeviceProofEnrolmentStore]())
+		storetest.RunCompleteRace(t, h, storefix.CompleteRace[mfa.EnrolmentStore]())
 	})
 }
 
@@ -105,7 +100,7 @@ func TestEnrolmentStore_ConfirmProofRace(t *testing.T) {
 	h := provingHarness(t)
 
 	t.Run("sqlstore", func(t *testing.T) {
-		storetest.RunConfirmProofRace(t, h, storefix.ConfirmProofRace[storetest.DeviceProofEnrolmentStore]())
+		storetest.RunConfirmProofRace(t, h, storefix.ConfirmProofRace[mfa.EnrolmentStore]())
 	})
 }
 
@@ -115,7 +110,7 @@ func TestEnrolmentStore_ChargeRace(t *testing.T) {
 	h := provingHarness(t)
 
 	t.Run("sqlstore", func(t *testing.T) {
-		storetest.RunChargeRace(t, h, storefix.ChargeRace[storetest.DeviceProofEnrolmentStore]())
+		storetest.RunChargeRace(t, h, storefix.ChargeRace[mfa.EnrolmentStore]())
 	})
 }
 
@@ -181,16 +176,6 @@ func TestNewEnrolmentStore(t *testing.T) {
 			cipher: c,
 			opts:   []sqlstore.Option{sqlstore.WithClock(clock.System())},
 			assert: accepted,
-		},
-		{
-			name:   "the store offers the enrolment path",
-			db:     db,
-			cipher: c,
-			assert: func(t *testing.T, s mfa.EnrolmentStore, err error) {
-				require.NoError(t, err)
-				_, proves := s.(mfa.DeviceProofStore)
-				assert.True(t, proves, "the durable store must implement mfa.DeviceProofStore")
-			},
 		},
 	}
 
@@ -506,7 +491,7 @@ func TestEnrolmentStore_Durable(t *testing.T) {
 		{
 			name: "a charge on a database that cannot answer is an error, never a refusal",
 			assert: func(t *testing.T, ctx context.Context, _ test.PostgresConn, keys storefix.Keys) {
-				p := storetest.RequireDeviceProof(t, newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t)))
+				p := newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t))
 
 				count, charged, err := p.ChargeEmailCode(ctx, "unreachable-charge", id.Nil, time.Now())
 				require.Error(t, err)
@@ -517,7 +502,7 @@ func TestEnrolmentStore_Durable(t *testing.T) {
 		{
 			name: "a device proof on a database that cannot answer is an error, never a refusal",
 			assert: func(t *testing.T, ctx context.Context, _ test.PostgresConn, keys storefix.Keys) {
-				p := storetest.RequireDeviceProof(t, newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t)))
+				p := newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t))
 
 				proven, err := p.ProveDevice(ctx, "unreachable-prove", id.Nil, 1000, []byte("314159"),
 					time.Now().Add(10*time.Minute), time.Now())
@@ -528,7 +513,7 @@ func TestEnrolmentStore_Durable(t *testing.T) {
 		{
 			name: "a completion on a database that cannot answer is an error, never a refusal",
 			assert: func(t *testing.T, ctx context.Context, _ test.PostgresConn, keys storefix.Keys) {
-				p := storetest.RequireDeviceProof(t, newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t)))
+				p := newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t))
 
 				completed, err := p.Complete(ctx, "unreachable-complete", id.Nil, time.Now())
 				require.Error(t, err)
@@ -579,7 +564,7 @@ func TestEnrolmentStore_Durable(t *testing.T) {
 			name: "a charge against an outstanding, unexpired code with no device proof is refused",
 			assert: func(t *testing.T, ctx context.Context, conn test.PostgresConn, keys storefix.Keys) {
 				s := newEnrolmentStore(t, conn.DB, keys.Rotated(t))
-				p := storetest.RequireDeviceProof(t, s)
+				p := s
 				g, err := id.NewV7Generator().NewID()
 				require.NoError(t, err)
 
@@ -614,7 +599,7 @@ func TestEnrolmentStore_Durable(t *testing.T) {
 			name: "a charge against a confirmed enrolment's outstanding, unexpired code is refused",
 			assert: func(t *testing.T, ctx context.Context, conn test.PostgresConn, keys storefix.Keys) {
 				s := newEnrolmentStore(t, conn.DB, keys.Rotated(t))
-				p := storetest.RequireDeviceProof(t, s)
+				p := s
 				g, err := id.NewV7Generator().NewID()
 				require.NoError(t, err)
 
@@ -681,7 +666,7 @@ func assertNilGenerationRefused(
 ) {
 	t.Helper()
 
-	p := storetest.RequireDeviceProof(t, s)
+	p := s
 	at := storefix.EnrolmentBegun.Add(time.Minute)
 
 	proven, err := p.ProveDevice(ctx, user, id.Nil, 1000, []byte("314159"), at.Add(10*time.Minute), at)
@@ -735,7 +720,7 @@ func proveUnderK1(
 	s := newEnrolmentStore(t, db, keys.UnderK1(t))
 	require.NoError(t, s.PutPending(ctx, e))
 	until = until.UTC().Truncate(time.Microsecond)
-	proven, err := storetest.RequireDeviceProof(t, s).
+	proven, err := s.
 		ProveDevice(ctx, user, g, 1000, []byte("314159"), until, until.Add(-10*time.Minute))
 	require.NoError(t, err)
 	require.True(t, proven)

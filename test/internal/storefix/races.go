@@ -102,7 +102,7 @@ func seedBegun[S mfa.EnrolmentStore](
 
 // seedProven begins user i's enrolment as seedBegun does, proves its device at
 // step 1001 with the race's emailed code, and returns seedBegun's key.
-func seedProven[S storetest.DeviceProofEnrolmentStore](
+func seedProven[S mfa.EnrolmentStore](
 	ctx context.Context, t *testing.T, s S, gen id.Generator, i int,
 ) string {
 	t.Helper()
@@ -131,7 +131,7 @@ func provenKey(key string) (identity.UserID, id.ID, error) {
 // CompleteRace is the race over Complete: Seed begins user i's enrolment on
 // a generation of its own and proves its device, and every racer completes
 // that generation.
-func CompleteRace[S storetest.DeviceProofEnrolmentStore]() storetest.Race[S] {
+func CompleteRace[S mfa.EnrolmentStore]() storetest.Race[S] {
 	gen := id.NewV7Generator()
 	return storetest.Race[S]{
 		Seed: func(ctx context.Context, t *testing.T, s S, i int) string {
@@ -152,7 +152,7 @@ func CompleteRace[S storetest.DeviceProofEnrolmentStore]() storetest.Race[S] {
 // generation and an odd one proves its device. Check then requires each
 // enrolment to read as the one winner left it: confirmed with no proof and no
 // code, or proven with its step and code and not confirmed.
-func ConfirmProofRace[S storetest.DeviceProofEnrolmentStore]() storetest.Race[S] {
+func ConfirmProofRace[S mfa.EnrolmentStore]() storetest.Race[S] {
 	gen := id.NewV7Generator()
 	return storetest.Race[S]{
 		Seed: func(ctx context.Context, t *testing.T, s S, i int) string {
@@ -199,7 +199,7 @@ func ConfirmProofRace[S storetest.DeviceProofEnrolmentStore]() storetest.Race[S]
 // expires. Check then requires each enrolment to hold exactly
 // mfa.MaxEmailCodeAttempts attempts and its code, still stored with its
 // expiry.
-func ChargeRace[S storetest.DeviceProofEnrolmentStore]() storetest.Race[S] {
+func ChargeRace[S mfa.EnrolmentStore]() storetest.Race[S] {
 	gen := id.NewV7Generator()
 	return storetest.Race[S]{
 		Seed: func(ctx context.Context, t *testing.T, s S, i int) string {

@@ -211,7 +211,7 @@ func (s *MemoryEnrolmentStore) RefundVerifyAttempt(
 	return true, nil
 }
 
-var _ DeviceProofStore = (*MemoryEnrolmentStore)(nil)
+var _ EnrolmentStore = (*MemoryEnrolmentStore)(nil)
 
 // ProveDevice records the device proof and the emailed code, if and only if
 // the user's enrolment is pending on gen, not yet proven, and step is later
@@ -292,7 +292,7 @@ func (s *MemoryEnrolmentStore) ChargeEmailCode(
 
 // onPendingGeneration reports whether e is an unconfirmed enrolment on generation gen.
 // The nil generation matches nothing, so an enrolment stored without one can
-// never be proven or completed through the device-proof port.
+// never be proven or completed on the enrolment path.
 func onPendingGeneration(e Enrolment, gen id.ID) bool {
 	return gen != id.Nil && e.Generation == gen && e.ConfirmedAt.IsZero()
 }

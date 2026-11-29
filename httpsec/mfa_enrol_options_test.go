@@ -16,12 +16,26 @@ import (
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/ratelimit"
 	"github.com/kartaladev/scrty/session"
+	"github.com/kartaladev/scrty/store/seal"
 )
 
-// singleCallStore is an enrolment store offering only the single-call
-// confirmation: embedding the interface promotes its methods and nothing
-// else, so the device-proof port the memory store also implements is hidden.
-type singleCallStore struct{ mfa.EnrolmentStore }
+// pathlessEnroller is a consumer's mfa.Enroller named name that reports it
+// cannot serve the enrolment path. No path operation is expected of it.
+func pathlessEnroller(t *testing.T, name string) *MockEnroller {
+	t.Helper()
+
+	m := NewMockEnroller(gomock.NewController(t))
+	m.EXPECT().Name().Return(name).AnyTimes()
+	m.EXPECT().Response().Return(mfa.FormField("code", 4<<10)).AnyTimes()
+	m.EXPECT().Channel().Return(factor.AuthenticatorApp).AnyTimes()
+	m.EXPECT().SupportsEnrolmentPath().Return(false).AnyTimes()
+
+	return m
+}
+
+// consumerEnrolmentStore is a consumer's own enrolment store type, here over
+// the in-memory store, as an application's store wraps its database.
+type consumerEnrolmentStore struct{ *mfa.MemoryEnrolmentStore }
 
 // TestEnableMFAEnrolmentConstruction pins what the enrolment path refuses to be
 // built with. Each is a wiring mistake that would otherwise surface as a
@@ -120,30 +134,13 @@ func TestEnableMFAEnrolmentConstruction(t *testing.T) {
 			assert: refused("EnableMFAEnrolment", "mfa.Enroller"),
 		},
 		{
-			name: "a TOTP method whose store cannot record a device proof",
+			name: "an MFA method that reports it cannot serve the path",
 			prepare: func(t *testing.T, h *enrolHarness) {
 				t.Helper()
 
-				m, err := mfa.NewTOTP(singleCallStore{h.store}, enrolIssuer,
-					mfa.WithClock(h.clock))
-				require.NoError(t, err)
-
-				h.totp, h.method = m, m
+				h.method = pathlessEnroller(t, "totp")
 			},
-			assert: func(t *testing.T, h *enrolHarness, c *httpsec.Chain, err error) {
-				t.Helper()
-
-				refused("EnableMFAEnrolment", "DeviceProofStore")(t, h, c, err)
-
-				// The same store keeps serving out-of-band enrolment.
-				p, err := h.totp.BeginEnrolment(t.Context(), testMFAUser, enrolUsername)
-				require.NoError(t, err)
-				require.NoError(t, h.totp.ConfirmEnrolment(t.Context(), testMFAUser, h.codeFor(t, p.Secret)))
-
-				enrolled, err := h.totp.Enrolled(t.Context(), testMFAUser)
-				require.NoError(t, err)
-				assert.True(t, enrolled)
-			},
+			assert: refused("EnableMFAEnrolment", "SupportsEnrolmentPath", "does not support the enrolment path"),
 		},
 		{
 			name: "a nil begin limiter",
@@ -261,11 +258,11 @@ func TestEnableMFAEnrolmentConstruction(t *testing.T) {
 			assert: assembles,
 		},
 		{
-			name: "TOTP beside a TOTP whose store cannot record a device proof",
+			name: "TOTP beside a method that reports it cannot serve the path",
 			prepare: func(t *testing.T, h *enrolHarness) {
 				t.Helper()
 
-				h.extraMethods = []mfa.Method{renamedTOTP(t, h, "totp-legacy", singleCallStore{mfa.NewMemoryEnrolmentStore()})}
+				h.extraMethods = []mfa.Method{pathlessEnroller(t, "totp-legacy")}
 			},
 			assert: assembles,
 		},
@@ -290,14 +287,14 @@ func TestEnableMFAEnrolmentConstruction(t *testing.T) {
 			assert: refused("WithEnrolmentMethods", "email-code", "mfa.Enroller"),
 		},
 		{
-			name: "the consumer names a TOTP whose store cannot record a device proof",
+			name: "the consumer names a method that reports it cannot serve the path",
 			prepare: func(t *testing.T, h *enrolHarness) {
 				t.Helper()
 
-				h.extraMethods = []mfa.Method{renamedTOTP(t, h, "totp-legacy", singleCallStore{mfa.NewMemoryEnrolmentStore()})}
+				h.extraMethods = []mfa.Method{pathlessEnroller(t, "totp-legacy")}
 				h.enrolOpts = []httpsec.EnrolmentOption{httpsec.WithEnrolmentMethods("totp", "totp-legacy")}
 			},
-			assert: refused("WithEnrolmentMethods", "totp-legacy", "DeviceProofStore"),
+			assert: refused("WithEnrolmentMethods", "totp-legacy", "does not support the enrolment path"),
 		},
 		{
 			name: "the consumer names a method EnableMFA was not given",
@@ -359,6 +356,47 @@ func TestEnableMFAEnrolmentConstruction(t *testing.T) {
 			tc.assert(t, h, c, err)
 		})
 	}
+}
+
+// TestEnrolmentPath_OverSealedConsumerStore pins the spec scenario "Store that
+// cannot record a device proof": the enrolment interceptor over TOTP whose
+// store is a consumer's, sealed by seal.NewEnrolmentStore, assembles, and that
+// store records the device proof (its emailed code sealed) of an enrolment the
+// path then completes.
+// Standalone: one end-to-end flow (assemble, begin, prove, redeem) with no varying input.
+func TestEnrolmentPath_OverSealedConsumerStore(t *testing.T) {
+	t.Parallel()
+
+	h := newEnrolHarness(t)
+
+	kr := must.Must(seal.NewKeyring(seal.WithKeyringEncryptionKey("k1", make([]byte, 32))))
+	sealed, err := seal.NewEnrolmentStore(consumerEnrolmentStore{h.store}, nil,
+		must.Must(seal.NewAEADCipher(kr)), seal.WithResealOnRead(false))
+	require.NoError(t, err)
+
+	h.totp, err = mfa.NewTOTP(sealed, enrolIssuer, mfa.WithClock(h.clock))
+	require.NoError(t, err)
+	h.method = h.totp
+
+	o := &outbox{}
+	o.accepting(h, nil)
+
+	s := h.enrolmentOnly(t, factor.Password)
+	c := h.chain(t, s) // fails the test unless the chain assembles
+
+	emailed := h.prove(t, c, o, h.beginDoc(t, c).Secret)
+
+	atRest, ok := h.enrolment(t)
+	require.True(t, ok)
+	assert.False(t, atRest.DeviceProvenAt.IsZero(), "the consumer's store recorded the device proof")
+	require.NotEmpty(t, atRest.EmailCode)
+	assert.NotContains(t, string(atRest.EmailCode), emailed, "the emailed code reaches the consumer's store sealed")
+
+	out := serve(t, c, emailCodeRequest(t.Context(), emailed))
+	require.NoError(t, out.err)
+
+	assert.True(t, h.enrolled(t), "the enrolment completed through the path")
+	assert.Equal(t, session.MFAPending, h.stored(t, s.ID).MFA, "the session moves on to verification")
 }
 
 // renamedTOTPMethod is a TOTP method under another name, over its own store,

@@ -91,26 +91,14 @@ func mpeWithin(t *testing.T, call func() mpeOutcome) mpeOutcome {
 	}
 }
 
-// mpeProving is an inner enrolment store that also keeps device proofs: the
-// two generated mocks side by side, so the sealing store built over it
-// implements mfa.DeviceProofStore.
-type mpeProving struct {
-	*MockEnrolmentStore
-	*MockDeviceProofStore
-}
-
-// mpeProvingStore wraps a proving inner in the sealing enrolment store and
-// returns its device-proof side.
-func mpeProvingStore(t *testing.T, ctrl *gomock.Controller) (*MockDeviceProofStore, mfa.DeviceProofStore) {
+// mpeProvingStore wraps a mock inner in the sealing enrolment store and
+// returns the mock, on which a case sets its enrolment-path expectations.
+func mpeProvingStore(t *testing.T, ctrl *gomock.Controller) (*MockEnrolmentStore, mfa.EnrolmentStore) {
 	t.Helper()
 
-	proofs := NewMockDeviceProofStore(ctrl)
-	store := mpeStore(t, mpeProving{NewMockEnrolmentStore(ctrl), proofs})
+	inner := NewMockEnrolmentStore(ctrl)
 
-	p, ok := store.(mfa.DeviceProofStore)
-	require.True(t, ok)
-
-	return proofs, p
+	return inner, mpeStore(t, inner)
 }
 
 // mpeStore wraps inner in the sealing enrolment store.
@@ -535,11 +523,8 @@ func mceSites() []mceSite {
 			run: func(t *testing.T, ctx context.Context, c *MockCipher, err error) mpeOutcome {
 				c.EXPECT().Seal(gomock.Any(), gomock.Any(), seal.MFAEmailCodeAAD(fixedGen, userRef)).Return(nil, err)
 				store := mceStore(t, mfa.NewMemoryEnrolmentStore(), c)
-				p, ok := store.(mfa.DeviceProofStore)
-				require.True(t, ok)
-
 				return mpeWithin(t, func() mpeOutcome {
-					proven, got := p.ProveDevice(ctx, userRef, fixedGen, 9, []byte("code"), codeUntil, codeIssuedAt)
+					proven, got := store.ProveDevice(ctx, userRef, fixedGen, 9, []byte("code"), codeUntil, codeIssuedAt)
 
 					return mpeClassify(proven, got)
 				})

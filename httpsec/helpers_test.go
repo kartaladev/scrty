@@ -470,7 +470,7 @@ func (r raisingDeclared) Evaluate(context.Context, *policy.Input) policy.Decisio
 }
 
 // enrollableLookup is a method lookup that reports it supports the enrolment
-// path, as the library's own TOTP does over a store that can hold its proofs.
+// path, as the library's own TOTP does whatever its store.
 // The requirement policy admits a login to the path only over such a method.
 type enrollableLookup struct{ policy.MFAMethodLookup }
 

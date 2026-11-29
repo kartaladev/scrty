@@ -33,13 +33,6 @@ import (
 	"github.com/kartaladev/scrty/pkg/id"
 )
 
-// penrStore is an enrolment store that also implements DeviceProofStore,
-// each half a mock of its own.
-type penrStore struct {
-	*MockEnrolmentStore
-	*MockDeviceProofStore
-}
-
 // penrInvalidCycle claims ErrInvalidCode through a chain that cycles back to
 // itself: stdlib errors.Is finds the sentinel first and answers "wrong code",
 // while anything that walks past it never ends.
@@ -63,7 +56,7 @@ type penrSite string
 const (
 	penrProveGet    penrSite = "ProveDevice's Get"
 	penrRandom      penrSite = "the emailed code's random source"
-	penrProveProof  penrSite = "the device-proof store's ProveDevice"
+	penrProveProof  penrSite = "the enrolment store's ProveDevice"
 	penrCompleteGet penrSite = "CompleteEnrolment's Get"
 	penrComplete    penrSite = "CompleteEnrolment's Complete"
 	penrRedeemGet   penrSite = "RedeemEmailCode's Get"
@@ -99,8 +92,8 @@ func runPenrSite(ctx context.Context, t *testing.T, site penrSite, portErr error
 	t.Helper()
 
 	ctrl := gomock.NewController(t)
-	store := penrStore{NewMockEnrolmentStore(ctrl), NewMockDeviceProofStore(ctrl)}
-	enrol, proofs := store.MockEnrolmentStore, store.MockDeviceProofStore
+	store := NewMockEnrolmentStore(ctrl)
+	enrol, proofs := store, store
 
 	logs := &rstSyncBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))

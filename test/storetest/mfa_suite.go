@@ -39,7 +39,7 @@ func pendingOn(user identity.UserID, secret string, n int, gen id.ID) mfa.Enrolm
 
 // assertEnrolment requires the user's stored enrolment to be present and to
 // equal want in every field: the ones mfa.EnrolmentStore writes, and the
-// enrolment path's, which mfa.DeviceProofStore writes and PutPending clears.
+// enrolment path's, which ProveDevice and Complete write and PutPending clears.
 // An emailed code of nil and one of no bytes are both none.
 func assertEnrolment(ctx context.Context, t *testing.T, s mfa.EnrolmentStore, want mfa.Enrolment) {
 	t.Helper()
@@ -268,10 +268,341 @@ func confirmEnrolment(
 	return e
 }
 
-// The enrolment suite's cases that need mfa.DeviceProofStore to seed. The
-// enrolment suite runs them when the store implements the port and logs them
-// as not run otherwise; RunDeviceProofSuite, which requires the port, always
-// runs them, so a store behind that suite cannot pass them unchecked.
+// The instants and the code the device-proof cases write: a device proven at
+// provenAt issues emailCode, good until codeUntil, and a charge at chargeAt
+// finds it outstanding.
+var (
+	provenAt  = suiteStart.Add(time.Minute)
+	chargeAt  = suiteStart.Add(2 * time.Minute)
+	codeUntil = suiteStart.Add(10 * time.Minute)
+	emailCode = []byte("314159")
+)
+
+// begunOn begins mfaUser's enrolment on generation gen and returns what the
+// store should then hold.
+func begunOn(ctx context.Context, t *testing.T, s mfa.EnrolmentStore, gen id.ID) mfa.Enrolment {
+	t.Helper()
+
+	e := pendingOn(mfaUser, "secret-1", 1, gen)
+	require.NoError(t, s.PutPending(ctx, e))
+	return e
+}
+
+// proveDevice proves the device of mfaUser's enrolment, begun by begunOn on
+// gen, at step issuing code, requires the proof to succeed, and returns what
+// the store should then hold. A nil code issues none, and no expiry with it.
+func proveDevice(
+	ctx context.Context, t *testing.T, s mfa.EnrolmentStore, gen id.ID, step int64, code []byte,
+) mfa.Enrolment {
+	t.Helper()
+
+	var until time.Time
+	if code != nil {
+		until = codeUntil
+	}
+	proven, err := s.ProveDevice(ctx, mfaUser, gen, step, code, until, provenAt)
+	require.NoError(t, err)
+	require.True(t, proven, "the device of a pending enrolment on generation %v must prove", gen)
+
+	e := pendingOn(mfaUser, "secret-1", 1, gen)
+	e.LastStep, e.DeviceProvenAt = step, provenAt
+	e.EmailCode, e.EmailCodeUntil = code, until
+	return e
+}
+
+// refuseProof requires a device proof of mfaUser's enrolment on gen at step
+// to be refused, naming the case.
+func refuseProof(ctx context.Context, t *testing.T, s mfa.EnrolmentStore, gen id.ID, step int64, row string) {
+	t.Helper()
+
+	proven, err := s.ProveDevice(ctx, mfaUser, gen, step, []byte("999999"), codeUntil, provenAt)
+	require.NoError(t, err)
+	assert.False(t, proven, "%s: ProveDevice must report false", row)
+}
+
+// refuseCompletion requires a completion of mfaUser's enrolment on gen to be
+// refused, naming the case.
+func refuseCompletion(ctx context.Context, t *testing.T, s mfa.EnrolmentStore, gen id.ID, row string) {
+	t.Helper()
+
+	completed, err := s.Complete(ctx, mfaUser, gen, chargeAt)
+	require.NoError(t, err)
+	assert.False(t, completed, "%s: Complete must report false", row)
+}
+
+// refuseCharge requires a charge against mfaUser's emailed code on gen at at
+// to be refused with a count of 0, naming the case.
+func refuseCharge(ctx context.Context, t *testing.T, s mfa.EnrolmentStore, gen id.ID, at time.Time, row string) {
+	t.Helper()
+
+	count, charged, err := s.ChargeEmailCode(ctx, mfaUser, gen, at)
+	require.NoError(t, err)
+	assert.False(t, charged, "%s: ChargeEmailCode must report false", row)
+	assert.Zero(t, count, "%s: a refused charge reports a count of 0", row)
+}
+
+// deviceProofCases hold a store to the security-state-stores requirement
+// "Enrolment device proof, completion and emailed-code attempts are decided by
+// the write": a device proof records its step, time, code and expiry only on
+// the pending enrolment's current generation, once, at a later step; a
+// completion confirms only a proven enrolment on its generation, once, clearing
+// the code and keeping its expiry; a charge counts an attempt only against an
+// outstanding, unexpired code on its generation, at most
+// mfa.MaxEmailCodeAttempts times; and the nil generation matches nothing, even
+// an enrolment stored without one. Every refused write changes nothing. The
+// cases are sequential; RunCompleteRace, RunChargeRace and RunConfirmProofRace
+// hold the same writes under contention.
+func deviceProofCases() []suiteCase[mfa.EnrolmentStore] {
+	g1, g2 := suiteID(1), suiteID(2)
+
+	return []suiteCase[mfa.EnrolmentStore]{
+		{
+			name: "a proof on the current generation records its step, time, code and expiry, with no attempt charged",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				e := proveDevice(ctx, t, s, g1, 1000, emailCode)
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			name: "Device proof on a stale generation",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				e := pendingOn(mfaUser, "secret-2", 2, g2)
+				require.NoError(t, s.PutPending(ctx, e))
+
+				refuseProof(ctx, t, s, g1, 1000, "Device proof on a stale generation")
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			name: "Device proven twice",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				e := proveDevice(ctx, t, s, g1, 1000, emailCode)
+
+				refuseProof(ctx, t, s, g1, 1001, "Device proven twice")
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			// A begin records no step, so the recorded step is 0: a proof at
+			// 0 is at it, not after it.
+			name: "a proof at a step not later than the recorded one is refused",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				e := begunOn(ctx, t, s, g1)
+
+				refuseProof(ctx, t, s, g1, 0, "a proof at a step not later than the recorded one")
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			name: "a proof on a confirmed enrolment is refused",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				e := begunOn(ctx, t, s, g1)
+				at := suiteStart.Add(time.Hour)
+				confirmed, err := s.Confirm(ctx, mfaUser, g1, 1000, at)
+				require.NoError(t, err)
+				require.True(t, confirmed)
+
+				refuseProof(ctx, t, s, g1, 1001, "a proof on a confirmed enrolment")
+
+				e.ConfirmedAt, e.LastStep = at, 1000
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			// The zero identifier is what an enrolment begun outside the
+			// enrolment path carries, and what a caller passes when it has
+			// no generation. A durable store that writes it as a value (the
+			// all-zero UUID) and compares it as one matches the two, and lets
+			// such an enrolment be proven, completed and charged.
+			//
+			// Only the proof is really exercised here: the enrolment is
+			// never proven, so Complete and ChargeEmailCode would refuse it
+			// as unproven even on a store that matches the nil generation,
+			// and their two refusals below pin only that nothing changes.
+			// An adapter wanting them held to the nil generation too can
+			// seed a proven enrolment with no generation through its
+			// harness's Raw and complete and charge it with id.Nil.
+			name: "nil generation",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				e := begunOn(ctx, t, s, id.Nil)
+
+				refuseProof(ctx, t, s, id.Nil, 1000, "nil generation")
+				assertEnrolment(ctx, t, s, e)
+				refuseCompletion(ctx, t, s, id.Nil, "nil generation")
+				assertEnrolment(ctx, t, s, e)
+				refuseCharge(ctx, t, s, id.Nil, chargeAt, "nil generation")
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			name: "Completion before device proof",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				e := begunOn(ctx, t, s, g1)
+
+				refuseCompletion(ctx, t, s, g1, "Completion before device proof")
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			name: "A newer begin invalidates an earlier proof",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				proveDevice(ctx, t, s, g1, 1000, emailCode)
+				e := pendingOn(mfaUser, "secret-2", 2, g2)
+				require.NoError(t, s.PutPending(ctx, e))
+
+				refuseCompletion(ctx, t, s, g1, "A newer begin invalidates an earlier proof")
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			// The newer generation is proven here, so only the generation
+			// named keeps the completion from confirming it.
+			name: "a completion naming an earlier generation of a proven enrolment is refused",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				require.NoError(t, s.PutPending(ctx, pendingOn(mfaUser, "secret-1", 1, g2)))
+				e := proveDevice(ctx, t, s, g2, 1000, emailCode)
+
+				refuseCompletion(ctx, t, s, g1, "a completion naming an earlier generation")
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			name: "a completion on the proven generation confirms it once, clears the code and keeps its expiry",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				e := proveDevice(ctx, t, s, g1, 1000, emailCode)
+
+				completed, err := s.Complete(ctx, mfaUser, g1, chargeAt)
+				require.NoError(t, err)
+				require.True(t, completed, "a proven enrolment must complete on its generation")
+
+				e.ConfirmedAt, e.EmailCode = chargeAt, nil
+				assertEnrolment(ctx, t, s, e)
+
+				refuseCompletion(ctx, t, s, g1, "a second completion")
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			// "Concurrent charges against one code", one charge after another.
+			name: "charges against one code count up to the cap and are then refused, the code kept",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				e := proveDevice(ctx, t, s, g1, 1000, emailCode)
+
+				for want := 1; want <= mfa.MaxEmailCodeAttempts; want++ {
+					count, charged, err := s.ChargeEmailCode(ctx, mfaUser, g1, chargeAt)
+					require.NoError(t, err)
+					assert.True(t, charged, "charge %d of %d must succeed", want, mfa.MaxEmailCodeAttempts)
+					assert.Equal(t, want, count, "the count after charge %d", want)
+				}
+
+				refuseCharge(ctx, t, s, g1, chargeAt, "a charge past the cap")
+
+				e.EmailCodeAttempts = mfa.MaxEmailCodeAttempts
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			name: "Expired code is not charged",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				e := proveDevice(ctx, t, s, g1, 1000, emailCode)
+
+				refuseCharge(ctx, t, s, g1, codeUntil.Add(time.Minute), "Expired code is not charged")
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			// A code stops being accepted at its expiry, not after it.
+			name: "Code charged at its expiry instant",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				e := proveDevice(ctx, t, s, g1, 1000, emailCode)
+
+				refuseCharge(ctx, t, s, g1, codeUntil, "Code charged at its expiry instant")
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			name: "a charge with no code issued is refused",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				e := proveDevice(ctx, t, s, g1, 1000, nil)
+
+				refuseCharge(ctx, t, s, g1, chargeAt, "a charge with no code issued")
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			// proveDevice leaves EmailCodeUntil at the zero time when code is
+			// nil, so a charge refused there could be caught by the expiry
+			// condition alone. Proving with an expiry that is still open at
+			// chargeAt isolates the missing code: only "email_code IS NOT
+			// NULL" can be refusing the charge below.
+			name: "a charge after a proof that issued no code is refused",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				proven, err := s.ProveDevice(ctx, mfaUser, g1, 1000, nil, codeUntil, provenAt)
+				require.NoError(t, err)
+				require.True(t, proven, "a proof issuing no code must still record the device proof")
+
+				e := pendingOn(mfaUser, "secret-1", 1, g1)
+				e.LastStep, e.DeviceProvenAt = 1000, provenAt
+				e.EmailCodeUntil = codeUntil
+
+				refuseCharge(ctx, t, s, g1, chargeAt, "a charge after a proof that issued no code")
+
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			name: "a charge before device proof, or naming another generation, is refused",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				e := begunOn(ctx, t, s, g1)
+				refuseCharge(ctx, t, s, g1, chargeAt, "a charge before device proof")
+				assertEnrolment(ctx, t, s, e)
+
+				e = proveDevice(ctx, t, s, g1, 1000, emailCode)
+				refuseCharge(ctx, t, s, g2, chargeAt, "a charge naming another generation")
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+		{
+			name: "a charge after completion is refused",
+			assert: func(t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock) {
+				begunOn(ctx, t, s, g1)
+				e := proveDevice(ctx, t, s, g1, 1000, emailCode)
+				completed, err := s.Complete(ctx, mfaUser, g1, chargeAt)
+				require.NoError(t, err)
+				require.True(t, completed)
+
+				refuseCharge(ctx, t, s, g1, chargeAt, "a charge after completion")
+
+				e.ConfirmedAt, e.EmailCode = chargeAt, nil
+				assertEnrolment(ctx, t, s, e)
+			},
+		},
+	}
+}
+
+// The enrolment suite's cases that hold the begin and the confirmation to the
+// enrolment path, seeding with ProveDevice.
 const (
 	newGenerationCase        = "A new pending enrolment starts a new generation"
 	confirmKeepsStepCase     = "Confirmation keeps a later device-proof step"
@@ -286,11 +617,11 @@ const (
 //
 //nolint:revive // context-as-argument: the table-test assert signature puts t before ctx.
 func assertNewGeneration(
-	t *testing.T, ctx context.Context, s mfa.EnrolmentStore, p mfa.DeviceProofStore, _ *clockwork.FakeClock,
+	t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock,
 ) {
 	begunOn(ctx, t, s, suiteID(1))
-	proveDevice(ctx, t, p, suiteID(1), 1000, emailCode)
-	_, charged, err := p.ChargeEmailCode(ctx, mfaUser, suiteID(1), chargeAt)
+	proveDevice(ctx, t, s, suiteID(1), 1000, emailCode)
+	_, charged, err := s.ChargeEmailCode(ctx, mfaUser, suiteID(1), chargeAt)
 	require.NoError(t, err)
 	require.True(t, charged, "the proven code must take a charge")
 
@@ -319,17 +650,17 @@ func refuseConfirmation(
 //
 //nolint:revive // context-as-argument: the table-test assert signature puts t before ctx.
 func assertConfirmKeepsStep(
-	t *testing.T, ctx context.Context, s mfa.EnrolmentStore, p mfa.DeviceProofStore, _ *clockwork.FakeClock,
+	t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock,
 ) {
 	begunOn(ctx, t, s, suiteID(1))
-	e := proveDevice(ctx, t, p, suiteID(1), 1001, emailCode)
+	e := proveDevice(ctx, t, s, suiteID(1), 1001, emailCode)
 
 	for _, at := range []time.Time{chargeAt, codeUntil.Add(time.Minute)} {
 		refuseConfirmation(ctx, t, s, suiteID(1), 1000, at, confirmKeepsStepCase)
 		assertEnrolment(ctx, t, s, e)
 	}
 
-	completed, err := p.Complete(ctx, mfaUser, suiteID(1), chargeAt)
+	completed, err := s.Complete(ctx, mfaUser, suiteID(1), chargeAt)
 	require.NoError(t, err)
 	require.True(t, completed, "the refused confirmation must leave the proof completable")
 
@@ -343,10 +674,10 @@ func assertConfirmKeepsStep(
 //
 //nolint:revive // context-as-argument: the table-test assert signature puts t before ctx.
 func assertConfirmRefusedNoCode(
-	t *testing.T, ctx context.Context, s mfa.EnrolmentStore, p mfa.DeviceProofStore, _ *clockwork.FakeClock,
+	t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock,
 ) {
 	begunOn(ctx, t, s, suiteID(1))
-	e := proveDevice(ctx, t, p, suiteID(1), 1001, nil)
+	e := proveDevice(ctx, t, s, suiteID(1), 1001, nil)
 
 	refuseConfirmation(ctx, t, s, suiteID(1), 1002, chargeAt, confirmRefusedNoCodeCase)
 
@@ -360,14 +691,14 @@ func assertConfirmRefusedNoCode(
 //
 //nolint:revive // context-as-argument: the table-test assert signature puts t before ctx.
 func assertConfirmRefusedDeadCode(
-	t *testing.T, ctx context.Context, s mfa.EnrolmentStore, p mfa.DeviceProofStore, _ *clockwork.FakeClock,
+	t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock,
 ) {
 	afterExpiry := codeUntil.Add(time.Minute)
 
 	begunOn(ctx, t, s, suiteID(1))
-	spent := proveDevice(ctx, t, p, suiteID(1), 1001, emailCode)
+	spent := proveDevice(ctx, t, s, suiteID(1), 1001, emailCode)
 	for range mfa.MaxEmailCodeAttempts {
-		_, charged, err := p.ChargeEmailCode(ctx, mfaUser, suiteID(1), chargeAt)
+		_, charged, err := s.ChargeEmailCode(ctx, mfaUser, suiteID(1), chargeAt)
 		require.NoError(t, err)
 		require.True(t, charged, "the code must take every attempt it allows")
 	}
@@ -380,7 +711,7 @@ func assertConfirmRefusedDeadCode(
 	assertEnrolment(ctx, t, s, spent)
 
 	begunOn(ctx, t, s, suiteID(2))
-	expired := proveDevice(ctx, t, p, suiteID(2), 1001, emailCode)
+	expired := proveDevice(ctx, t, s, suiteID(2), 1001, emailCode)
 
 	refuseConfirmation(ctx, t, s, suiteID(2), 1002, afterExpiry, "expired, with attempts left")
 	assertEnrolment(ctx, t, s, expired)
@@ -392,11 +723,11 @@ func assertConfirmRefusedDeadCode(
 //
 //nolint:revive // context-as-argument: the table-test assert signature puts t before ctx.
 func assertProofOnConfirmed(
-	t *testing.T, ctx context.Context, s mfa.EnrolmentStore, p mfa.DeviceProofStore, _ *clockwork.FakeClock,
+	t *testing.T, ctx context.Context, s mfa.EnrolmentStore, _ *clockwork.FakeClock,
 ) {
 	confirmed := confirmEnrolment(ctx, t, s, mfaUser, 1000)
 
-	refuseProof(ctx, t, p, confirmed.Generation, 1001, proofOnConfirmedCase)
+	refuseProof(ctx, t, s, confirmed.Generation, 1001, proofOnConfirmedCase)
 
 	assertEnrolment(ctx, t, s, confirmed)
 }
@@ -420,15 +751,13 @@ func assertProofOnConfirmed(
 // count and no window. That at most the limit of concurrent charges succeed
 // is RunVerifyChargeRace's to prove.
 //
-// For a store that also implements mfa.DeviceProofStore, more cases hold the
-// begin and the confirmation to the enrolment path: a begin starts a new
+// It holds the store to the enrolment path too: a begin starts a new
 // generation and clears the device proof, the emailed code, its expiry and its
 // attempts; a confirmation of a proven enrolment is refused and changes
 // nothing, whether the proof issued a code or not and whatever became of that
-// code; and a proof of a confirmed enrolment is refused. They need ProveDevice
-// to seed, so for a store without it, which has no device proofs to honour,
-// they are logged as not run. RunDeviceProofSuite runs them too, with the rest
-// of that port, and fails a store without it.
+// code; a proof of a confirmed enrolment is refused; and ProveDevice, Complete
+// and ChargeEmailCode each decide by their write (deviceProofCases). Every
+// case runs on every store.
 //
 // newStore is called once per case and must return an empty store. The store
 // takes every instant from its caller, so it needs no clock.
@@ -656,12 +985,13 @@ func RunEnrolmentStoreSuite(t *testing.T, newStore func(t *testing.T) mfa.Enrolm
 				assertEnrolment(ctx, t, s, confirmed)
 			},
 		},
-		optionalCase(false, newGenerationCase, assertNewGeneration),
-		optionalCase(false, confirmKeepsStepCase, assertConfirmKeepsStep),
-		optionalCase(false, confirmRefusedNoCodeCase, assertConfirmRefusedNoCode),
-		optionalCase(false, confirmRefusedDeadCase, assertConfirmRefusedDeadCode),
-		optionalCase(false, proofOnConfirmedCase, assertProofOnConfirmed),
+		{name: newGenerationCase, assert: assertNewGeneration},
+		{name: confirmKeepsStepCase, assert: assertConfirmKeepsStep},
+		{name: confirmRefusedNoCodeCase, assert: assertConfirmRefusedNoCode},
+		{name: confirmRefusedDeadCase, assert: assertConfirmRefusedDeadCode},
+		{name: proofOnConfirmedCase, assert: assertProofOnConfirmed},
 	}
+	cases = append(cases, deviceProofCases()...)
 	cases = append(cases, verifyAttemptCases()...)
 
 	runSuite(t, cases, withoutClock(newStore))

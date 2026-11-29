@@ -146,7 +146,7 @@ func RunStepAcceptRace[S any](t *testing.T, harness DurableHarness[S], race Race
 // completion of each must succeed. Seed begins an enrolment on a generation
 // of its own and proves its device, and returns a key Attempt can recover
 // both the user and the generation from; Attempt returns what
-// mfa.DeviceProofStore.Complete reports. storefix.CompleteRace is such a race.
+// mfa.EnrolmentStore.Complete reports. storefix.CompleteRace is such a race.
 //
 // Its inputs are checked as RunConsumeRace checks them.
 func RunCompleteRace[S any](t *testing.T, harness DurableHarness[S], race Race[S]) {
@@ -160,8 +160,8 @@ func RunCompleteRace[S any](t *testing.T, harness DurableHarness[S], race Race[S
 // of one generation are released together for each of Records independent
 // pending enrolments, and exactly one of the two must succeed. A store that
 // checks for a proof and writes the confirmation separately lets both through,
-// though it passes RunEnrolmentStoreSuite and RunDeviceProofSuite, where the
-// calls come one after the other. Seed begins an enrolment on a generation of
+// though it passes RunEnrolmentStoreSuite, where the calls come one after the
+// other. Seed begins an enrolment on a generation of
 // its own and returns a key Attempt can recover the user and the generation
 // from; Attempt confirms for an even racer and proves the device for an odd
 // one, reporting the bool the store returns. storefix.ConfirmProofRace is such
@@ -184,7 +184,7 @@ func RunConfirmProofRace[S any](t *testing.T, harness DurableHarness[S], race Ra
 // Seed begins an enrolment, proves its device with an emailed code that is
 // still outstanding when Attempt charges it, and returns a key Attempt can
 // recover the user and the generation from; Attempt reports the bool
-// mfa.DeviceProofStore.ChargeEmailCode returns. storefix.ChargeRace is such
+// mfa.EnrolmentStore.ChargeEmailCode returns. storefix.ChargeRace is such
 // a race.
 //
 // Racers defaults to 20 here, so a zero Racers needs a pool of 20

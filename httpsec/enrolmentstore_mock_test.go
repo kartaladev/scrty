@@ -83,6 +83,46 @@ func (c *MockEnrolmentStoreAcceptStepCall) DoAndReturn(f func(context.Context, i
 	return c
 }
 
+// ChargeEmailCode mocks base method.
+func (m *MockEnrolmentStore) ChargeEmailCode(ctx context.Context, user identity.UserID, gen id.ID, at time.Time) (int, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ChargeEmailCode", ctx, user, gen, at)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// ChargeEmailCode indicates an expected call of ChargeEmailCode.
+func (mr *MockEnrolmentStoreMockRecorder) ChargeEmailCode(ctx, user, gen, at any) *MockEnrolmentStoreChargeEmailCodeCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChargeEmailCode", reflect.TypeOf((*MockEnrolmentStore)(nil).ChargeEmailCode), ctx, user, gen, at)
+	return &MockEnrolmentStoreChargeEmailCodeCall{Call: call}
+}
+
+// MockEnrolmentStoreChargeEmailCodeCall wrap *gomock.Call
+type MockEnrolmentStoreChargeEmailCodeCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockEnrolmentStoreChargeEmailCodeCall) Return(arg0 int, arg1 bool, arg2 error) *MockEnrolmentStoreChargeEmailCodeCall {
+	c.Call = c.Call.Return(arg0, arg1, arg2)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockEnrolmentStoreChargeEmailCodeCall) Do(f func(context.Context, identity.UserID, id.ID, time.Time) (int, bool, error)) *MockEnrolmentStoreChargeEmailCodeCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockEnrolmentStoreChargeEmailCodeCall) DoAndReturn(f func(context.Context, identity.UserID, id.ID, time.Time) (int, bool, error)) *MockEnrolmentStoreChargeEmailCodeCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // ChargeVerifyAttempt mocks base method.
 func (m *MockEnrolmentStore) ChargeVerifyAttempt(ctx context.Context, user identity.UserID, at time.Time, limit int, window time.Duration) (time.Time, bool, error) {
 	m.ctrl.T.Helper()
@@ -119,6 +159,45 @@ func (c *MockEnrolmentStoreChargeVerifyAttemptCall) Do(f func(context.Context, i
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockEnrolmentStoreChargeVerifyAttemptCall) DoAndReturn(f func(context.Context, identity.UserID, time.Time, int, time.Duration) (time.Time, bool, error)) *MockEnrolmentStoreChargeVerifyAttemptCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// Complete mocks base method.
+func (m *MockEnrolmentStore) Complete(ctx context.Context, user identity.UserID, gen id.ID, at time.Time) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Complete", ctx, user, gen, at)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Complete indicates an expected call of Complete.
+func (mr *MockEnrolmentStoreMockRecorder) Complete(ctx, user, gen, at any) *MockEnrolmentStoreCompleteCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Complete", reflect.TypeOf((*MockEnrolmentStore)(nil).Complete), ctx, user, gen, at)
+	return &MockEnrolmentStoreCompleteCall{Call: call}
+}
+
+// MockEnrolmentStoreCompleteCall wrap *gomock.Call
+type MockEnrolmentStoreCompleteCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockEnrolmentStoreCompleteCall) Return(arg0 bool, arg1 error) *MockEnrolmentStoreCompleteCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockEnrolmentStoreCompleteCall) Do(f func(context.Context, identity.UserID, id.ID, time.Time) (bool, error)) *MockEnrolmentStoreCompleteCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockEnrolmentStoreCompleteCall) DoAndReturn(f func(context.Context, identity.UserID, id.ID, time.Time) (bool, error)) *MockEnrolmentStoreCompleteCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -236,6 +315,45 @@ func (c *MockEnrolmentStoreGetCall) Do(f func(context.Context, identity.UserID) 
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockEnrolmentStoreGetCall) DoAndReturn(f func(context.Context, identity.UserID) (mfa.Enrolment, bool, error)) *MockEnrolmentStoreGetCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// ProveDevice mocks base method.
+func (m *MockEnrolmentStore) ProveDevice(ctx context.Context, user identity.UserID, gen id.ID, step int64, code []byte, codeUntil, at time.Time) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ProveDevice", ctx, user, gen, step, code, codeUntil, at)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ProveDevice indicates an expected call of ProveDevice.
+func (mr *MockEnrolmentStoreMockRecorder) ProveDevice(ctx, user, gen, step, code, codeUntil, at any) *MockEnrolmentStoreProveDeviceCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ProveDevice", reflect.TypeOf((*MockEnrolmentStore)(nil).ProveDevice), ctx, user, gen, step, code, codeUntil, at)
+	return &MockEnrolmentStoreProveDeviceCall{Call: call}
+}
+
+// MockEnrolmentStoreProveDeviceCall wrap *gomock.Call
+type MockEnrolmentStoreProveDeviceCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockEnrolmentStoreProveDeviceCall) Return(arg0 bool, arg1 error) *MockEnrolmentStoreProveDeviceCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockEnrolmentStoreProveDeviceCall) Do(f func(context.Context, identity.UserID, id.ID, int64, []byte, time.Time, time.Time) (bool, error)) *MockEnrolmentStoreProveDeviceCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockEnrolmentStoreProveDeviceCall) DoAndReturn(f func(context.Context, identity.UserID, id.ID, int64, []byte, time.Time, time.Time) (bool, error)) *MockEnrolmentStoreProveDeviceCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

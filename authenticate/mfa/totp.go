@@ -53,10 +53,6 @@ type TOTP struct {
 	// against one enrolment: at most verifyLimit per window of verifyWindow.
 	verifyLimit  int
 	verifyWindow time.Duration
-
-	// proofs is the store as a DeviceProofStore, or nil when it does not
-	// implement the port. It is decided once, at construction.
-	proofs DeviceProofStore
 }
 
 // NewTOTP builds the method for issuer.
@@ -151,8 +147,6 @@ func NewTOTP(store EnrolmentStore, issuer string, opts ...Option) (*TOTP, error)
 	if nilcheck.IsNil(t.ids) {
 		return nil, fmt.Errorf("%w: totp identifier generator must not be nil", ErrConfig)
 	}
-
-	t.proofs, _ = t.store.(DeviceProofStore)
 
 	return t, nil
 }
@@ -471,7 +465,7 @@ func (t *TOTP) BeginEnrolmentGeneration(
 		return Provisioning{}, id.Nil, diag.Wrap(err, "mfa: totp could not draw an enrolment generation")
 	}
 
-	// The nil generation matches nothing on the device-proof port, so an
+	// The nil generation matches nothing on the enrolment path's writes, so an
 	// enrolment stored on it could never be proven or completed.
 	if gen == id.Nil {
 		return Provisioning{}, id.Nil, errors.New("mfa: totp identifier generator returned the nil identifier")
@@ -666,9 +660,10 @@ func enrolmentStoreFailed(err error, text string) error {
 	return storeFailed(err, text, enrolmentStoreBare)
 }
 
-// deviceProofStoreFailed is enrolmentStoreFailed for a DeviceProofStore, whose
-// contract names no sentinel a store returns bare.
-func deviceProofStoreFailed(err error, text string) error {
+// proofWriteFailed is enrolmentStoreFailed for the enrolment path's writes
+// (ProveDevice, Complete, ChargeEmailCode), whose contract names no sentinel a
+// store returns bare.
+func proofWriteFailed(err error, text string) error {
 	return storeFailed(err, text, nil)
 }
 

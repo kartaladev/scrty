@@ -15,11 +15,11 @@ import (
 	"github.com/kartaladev/scrty/pkg/id"
 )
 
-// blockingConfirmStore is the real in-memory store, device-proof port included,
+// blockingConfirmStore is the real in-memory store, device proofs included,
 // with one seam: Confirm announces it was reached, then waits to be released
 // before the real Confirm decides. Every outcome is the store's own. It is
-// local to this file because a generated mock of EnrolmentStore would not carry
-// the device-proof port a real proof has to pass through. A second seam,
+// local to this file because a generated mock of EnrolmentStore would answer
+// what it is told rather than decide as a real store does. A second seam,
 // beforeProve, runs what must land after a proof's read and before its write.
 type blockingConfirmStore struct {
 	*mfa.MemoryEnrolmentStore

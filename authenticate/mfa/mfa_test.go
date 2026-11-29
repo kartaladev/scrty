@@ -392,17 +392,9 @@ func TestUsernameAsAddress(t *testing.T) {
 	}
 }
 
-// pathStore is an enrolment store that also serves the enrolment path, built
-// from the two generated doubles.
-type pathStore struct {
-	*MockEnrolmentStore
-	*MockDeviceProofStore
-}
-
 // returnedErrorsDeps is what one row of TestMFAReturnedErrors works through.
 type returnedErrorsDeps struct {
 	store      *MockEnrolmentStore
-	proofs     *MockDeviceProofStore
 	method     *mfa.TOTP
 	enrolments *MockEnrolmentRemover
 	sessions   *MockSessionRevoker
@@ -649,7 +641,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "prove device: the device-proof store cannot record the proof",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.store.EXPECT().Get(gomock.Any(), user).Return(pending(d), true, nil)
-				d.proofs.EXPECT().
+				d.store.EXPECT().
 					ProveDevice(gomock.Any(), user, d.gen, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 					Return(false, errMFAFixture)
 			},
@@ -675,7 +667,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "complete: the device-proof store cannot complete",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.store.EXPECT().Get(gomock.Any(), user).Return(proven(d), true, nil)
-				d.proofs.EXPECT().Complete(gomock.Any(), user, d.gen, gomock.Any()).Return(false, errMFAFixture)
+				d.store.EXPECT().Complete(gomock.Any(), user, d.gen, gomock.Any()).Return(false, errMFAFixture)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
 				return d.method.CompleteEnrolment(ctx, user, d.gen)
@@ -686,7 +678,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 		{
 			name: "redeem: the device-proof store cannot charge the attempt",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
-				d.proofs.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(0, false, errMFAFixture)
+				d.store.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(0, false, errMFAFixture)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
 				return d.method.RedeemEmailCode(ctx, user, d.gen, "123456")
@@ -696,7 +688,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 		{
 			name: "redeem: the enrolment store cannot read",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
-				d.proofs.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(1, true, nil)
+				d.store.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(1, true, nil)
 				d.store.EXPECT().Get(gomock.Any(), user).Return(mfa.Enrolment{}, false, errMFAFixture)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
@@ -710,9 +702,9 @@ func TestMFAReturnedErrors(t *testing.T) {
 				e := proven(d)
 				e.EmailCode, e.EmailCodeUntil = []byte("123456"), d.now.Add(time.Minute)
 
-				d.proofs.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(1, true, nil)
+				d.store.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(1, true, nil)
 				d.store.EXPECT().Get(gomock.Any(), user).Return(e, true, nil)
-				d.proofs.EXPECT().Complete(gomock.Any(), user, d.gen, gomock.Any()).Return(false, errMFAFixture)
+				d.store.EXPECT().Complete(gomock.Any(), user, d.gen, gomock.Any()).Return(false, errMFAFixture)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
 				return d.method.RedeemEmailCode(ctx, user, d.gen, "123456")
@@ -808,7 +800,6 @@ func TestMFAReturnedErrors(t *testing.T) {
 
 			d := &returnedErrorsDeps{
 				store:      NewMockEnrolmentStore(ctrl),
-				proofs:     NewMockDeviceProofStore(ctrl),
 				enrolments: NewMockEnrolmentRemover(ctrl),
 				sessions:   NewMockSessionRevoker(ctrl),
 				users:      NewMockUserLoader(ctrl),
@@ -818,7 +809,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 				now:        time.Date(2026, 9, 24, 10, 0, 15, 0, time.UTC),
 			}
 
-			d.method, err = mfa.NewTOTP(pathStore{d.store, d.proofs}, "Example",
+			d.method, err = mfa.NewTOTP(d.store, "Example",
 				mfa.WithClock(clockwork.NewFakeClockAt(d.now)))
 			require.NoError(t, err)
 

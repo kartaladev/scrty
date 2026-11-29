@@ -40,9 +40,9 @@ import (
 // concurrent verifications of one step exactly one succeeds, on this process
 // or on another replica.
 //
-// The returned store implements mfa.DeviceProofStore, so the enrolment path
-// runs over it. PutPending starts the enrolment's generation, clearing any
-// device proof, emailed code and TOTP verification attempts; ProveDevice,
+// The enrolment path runs over the returned store. PutPending starts the
+// enrolment's generation, clearing any device proof, emailed code and TOTP
+// verification attempts; ProveDevice,
 // Complete, ChargeEmailCode, ChargeVerifyAttempt and RefundVerifyAttempt are
 // each one conditional statement with every condition in its WHERE clause, so
 // of concurrent completions of one generation exactly one succeeds, and of
@@ -362,7 +362,6 @@ func (s *enrolmentStore) ResealEnrolmentSecret(ctx context.Context, user identit
 
 var (
 	_ mfa.EnrolmentStore     = (*enrolmentStore)(nil)
-	_ mfa.DeviceProofStore   = (*enrolmentStore)(nil)
 	_ seal.EnrolmentResealer = (*enrolmentStore)(nil)
 )
 

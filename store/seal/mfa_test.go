@@ -107,9 +107,7 @@ func proveSealed(t *testing.T, inner mfa.EnrolmentStore, c seal.Cipher, gen, sea
 	sealed, err := c.Seal(t.Context(), []byte(codeSentinel), seal.MFAEmailCodeAAD(sealedFor, userRef))
 	require.NoError(t, err)
 
-	p, ok := inner.(mfa.DeviceProofStore)
-	require.True(t, ok)
-	proven, err := p.ProveDevice(t.Context(), userRef, gen, 9, sealed, codeUntil, codeIssuedAt)
+	proven, err := inner.ProveDevice(t.Context(), userRef, gen, 9, sealed, codeUntil, codeIssuedAt)
 	require.NoError(t, err)
 	require.True(t, proven)
 
@@ -153,21 +151,7 @@ func TestNewEnrolmentStore(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name:     "over a store with device proofs, the enrolment path stays available",
-			inner:    memory,
-			resealer: true,
-			cipher:   c,
-			assert: func(t *testing.T, store mfa.EnrolmentStore, err error) {
-				require.NoError(t, err)
-				assert.Implements(t, (*mfa.DeviceProofStore)(nil), store)
-
-				totp, err := mfa.NewTOTP(store, "scrty")
-				require.NoError(t, err)
-				assert.True(t, totp.SupportsEnrolmentPath())
-			},
-		},
-		{
-			name: "over a store without device proofs, the wrapper claims none",
+			name: "over a consumer's store, the enrolment path is available",
 			inner: func(ctrl *gomock.Controller) mfa.EnrolmentStore {
 				return NewMockEnrolmentStore(ctrl)
 			},
@@ -175,8 +159,10 @@ func TestNewEnrolmentStore(t *testing.T) {
 			cipher:   c,
 			assert: func(t *testing.T, store mfa.EnrolmentStore, err error) {
 				require.NoError(t, err)
-				_, ok := store.(mfa.DeviceProofStore)
-				assert.False(t, ok)
+
+				totp, err := mfa.NewTOTP(store, "scrty")
+				require.NoError(t, err)
+				assert.True(t, totp.SupportsEnrolmentPath())
 			},
 		},
 		{
@@ -527,10 +513,7 @@ func TestEnrolmentStore_ProveDevice(t *testing.T) {
 
 			store, err := seal.NewEnrolmentStore(inner, nil, c, seal.WithResealOnRead(false))
 			require.NoError(t, err)
-			p, isProof := store.(mfa.DeviceProofStore)
-			require.True(t, isProof)
-
-			ok, err := p.ProveDevice(t.Context(), userRef, e.Generation, 9, tc.code, until, at)
+			ok, err := store.ProveDevice(t.Context(), userRef, e.Generation, 9, tc.code, until, at)
 			tc.assert(t, proofFixture{inner: inner, gen: e.Generation}, ok, err)
 		})
 	}
@@ -754,8 +737,7 @@ func TestEnrolmentStore_Get(t *testing.T) {
 				sealed, err := cs.current.Seal(t.Context(), []byte(codeSentinel), seal.MFAEmailCodeAAD(e.Generation, userRef))
 				require.NoError(t, err)
 				sealed[len(sealed)-1] ^= 0x01
-				p, _ := f.inner.(mfa.DeviceProofStore)
-				ok, err := p.ProveDevice(t.Context(), userRef, e.Generation, 9, sealed, time.Now().Add(time.Hour), time.Now())
+				ok, err := f.inner.ProveDevice(t.Context(), userRef, e.Generation, 9, sealed, time.Now().Add(time.Hour), time.Now())
 				require.NoError(t, err)
 				require.True(t, ok)
 			},
@@ -798,8 +780,7 @@ func TestEnrolmentStore_Get(t *testing.T) {
 			setup: func(t *testing.T, f enrolmentFixture) {
 				e := pendingOnFixedGen(t, userRef)
 				putSealed(t, f.inner, cs.current, e)
-				p, _ := f.inner.(mfa.DeviceProofStore)
-				ok, err := p.ProveDevice(t.Context(), userRef, e.Generation, 9, []byte("not a sealed value"),
+				ok, err := f.inner.ProveDevice(t.Context(), userRef, e.Generation, 9, []byte("not a sealed value"),
 					codeUntil, codeIssuedAt)
 				require.NoError(t, err)
 				require.True(t, ok)
@@ -974,14 +955,6 @@ func TestEnrolmentStore_PassThrough(t *testing.T) {
 
 		return gen
 	}
-	proofs := func(t *testing.T, store mfa.EnrolmentStore) mfa.DeviceProofStore {
-		t.Helper()
-		p, ok := store.(mfa.DeviceProofStore)
-		require.True(t, ok)
-
-		return p
-	}
-
 	cases := []testCase{
 		{
 			name:  "Confirm confirms the pending enrolment",
@@ -1032,18 +1005,16 @@ func TestEnrolmentStore_PassThrough(t *testing.T) {
 			name:  "ProveDevice, ChargeEmailCode and Complete reach the inner store",
 			setup: pending,
 			run: func(t *testing.T, store mfa.EnrolmentStore, inner *mfa.MemoryEnrolmentStore, gen id.ID) {
-				p := proofs(t, store)
-
-				ok, err := p.ProveDevice(t.Context(), userRef, gen, 5, []byte("123456"), at.Add(time.Hour), at)
+				ok, err := store.ProveDevice(t.Context(), userRef, gen, 5, []byte("123456"), at.Add(time.Hour), at)
 				require.NoError(t, err)
 				require.True(t, ok)
 
-				attempts, ok, err := p.ChargeEmailCode(t.Context(), userRef, gen, at)
+				attempts, ok, err := store.ChargeEmailCode(t.Context(), userRef, gen, at)
 				require.NoError(t, err)
 				require.True(t, ok)
 				assert.Equal(t, 1, attempts)
 
-				ok, err = p.Complete(t.Context(), userRef, gen, at)
+				ok, err = store.Complete(t.Context(), userRef, gen, at)
 				require.NoError(t, err)
 				assert.True(t, ok)
 
@@ -1364,11 +1335,7 @@ func TestEnrolmentStore_CipherCarriesStoreContext(t *testing.T) {
 				return e
 			},
 			call: func(ctx context.Context, f enrolmentFixture, e mfa.Enrolment) error {
-				p, ok := f.store.(mfa.DeviceProofStore)
-				if !ok {
-					return errors.New("the store does not prove devices")
-				}
-				_, err := p.ProveDevice(ctx, userRef, e.Generation, 9, []byte(codeSentinel), codeUntil, codeIssuedAt)
+				_, err := f.store.ProveDevice(ctx, userRef, e.Generation, 9, []byte(codeSentinel), codeUntil, codeIssuedAt)
 
 				return err
 			},
@@ -1517,4 +1484,39 @@ func TestEnrolmentStore_OutageIsDistinguishable(t *testing.T) {
 	assert.False(t, found, "an enrolment that could not be opened was reported found")
 	assert.Empty(t, e.Secret)
 	assertNoLeak(t, err)
+}
+
+// TestSealedEnrolmentStore_SealsEmailedCode pins that the emailed code a device
+// proof records reaches the inner store sealed, bound to the generation and the
+// user, and that the sealed store reads it back opened.
+// Standalone: one flow (prove, read inner, read through the wrapper) with no varying input.
+func TestSealedEnrolmentStore_SealsEmailedCode(t *testing.T) {
+	t.Parallel()
+
+	c := newCiphers(t).current
+	inner := mfa.NewMemoryEnrolmentStore()
+	store, err := seal.NewEnrolmentStore(inner, nil, c, seal.WithResealOnRead(false), seal.WithClock(clockAt(codeLive)))
+	require.NoError(t, err)
+
+	e := pendingEnrolment(t, userRef)
+	require.NoError(t, store.PutPending(t.Context(), e))
+
+	proven, err := store.ProveDevice(t.Context(), userRef, e.Generation, 9, []byte(codeSentinel), codeUntil, codeIssuedAt)
+	require.NoError(t, err)
+	require.True(t, proven)
+
+	atRest, found, err := inner.Get(t.Context(), userRef)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NotEmpty(t, atRest.EmailCode)
+	assert.NotContains(t, string(atRest.EmailCode), codeSentinel, "the code is stored sealed, never in plaintext")
+
+	opened, _, err := c.Open(t.Context(), atRest.EmailCode, seal.MFAEmailCodeAAD(e.Generation, userRef))
+	require.NoError(t, err, "the stored code opens under the generation and the user")
+	assert.Equal(t, codeSentinel, string(opened))
+
+	read, found, err := store.Get(t.Context(), userRef)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, codeSentinel, string(read.EmailCode), "the sealed store reads the code back opened")
 }

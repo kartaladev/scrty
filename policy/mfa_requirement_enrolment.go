@@ -49,7 +49,7 @@ func (f enrolmentPathOption) applyEnrolmentPath(e *enrolmentPath) { f(e) }
 //     (WithEnrolmentFirstFactors);
 //   - at least one configured method supports the enrolment path — it
 //     implements SupportsEnrolmentPath() bool and reports true, as mfa.TOTP
-//     does over a store that can hold its proofs — and has a channel that
+//     does whatever its store — and has a channel that
 //     differs from the first factor's, because an enrolment on the first
 //     factor's own channel would leave the user no more usable than before.
 //

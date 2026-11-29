@@ -303,7 +303,7 @@ func (c *config) enrollableMethods(option string, names []string) (map[string]mf
 
 		if len(out) == 0 && !passkeys {
 			return nil, false, newConfigError("%s needs a method EnableMFA was given that implements "+
-				"mfa.Enroller over a store implementing mfa.DeviceProofStore, or the passkey method, "+
+				"mfa.Enroller and reports SupportsEnrolmentPath, or the passkey method, "+
 				"and none does: %s", option, strings.Join(reasons, "; "))
 		}
 
@@ -352,8 +352,7 @@ func enrollable(m mfa.Method) (mfa.Enroller, string) {
 	}
 
 	if !e.SupportsEnrolmentPath() {
-		return nil, fmt.Sprintf("the store of %q does not implement mfa.DeviceProofStore; it "+
-			"still serves out-of-band enrolment", m.Name())
+		return nil, fmt.Sprintf("%q reports it does not support the enrolment path", m.Name())
 	}
 
 	return e, ""

@@ -56,7 +56,7 @@ type Enroller interface {
 	// It must complete only when the device proof on gen issued no emailed
 	// code: a proof that issued one completes only through RedeemEmailCode,
 	// whether the code is outstanding, expired or out of attempts. An
-	// implementation over a DeviceProofStore reads the enrolment and goes on
+	// implementation reads the enrolment from its EnrolmentStore and goes on
 	// only when the read shows the device already proven on gen with
 	// EmailCodeUntil zero, then completes with the store's conditional
 	// Complete; a read showing the device not yet proven is refused, so a
@@ -74,9 +74,10 @@ type Enroller interface {
 	// completes nothing.
 	RedeemEmailCode(ctx context.Context, user identity.UserID, gen id.ID, code string) error
 
-	// SupportsEnrolmentPath reports whether the method's store implements
-	// DeviceProofStore. A method whose store does not cannot serve the path,
-	// and the path refuses it at construction.
+	// SupportsEnrolmentPath reports whether the method can serve the
+	// enrolment path. A method that reports false is refused by the path at
+	// construction. TOTP reports true whatever its store, because every
+	// EnrolmentStore records device proofs.
 	SupportsEnrolmentPath() bool
 }
 
@@ -92,14 +93,9 @@ const (
 // msgCompleteFailed is the text of a completion the store could not write.
 const msgCompleteFailed = "mfa: totp could not complete the enrolment"
 
-// errNoDeviceProofStore refuses an enrolment-path step on a method whose store
-// does not implement DeviceProofStore. It is a wiring mistake, not a wrong
-// code, so it is not ErrInvalidCode.
-var errNoDeviceProofStore = errors.New("mfa: totp store does not implement DeviceProofStore")
-
-// SupportsEnrolmentPath reports whether the store this method was built with
-// implements DeviceProofStore. It is decided once, at construction.
-func (t *TOTP) SupportsEnrolmentPath() bool { return t.proofs != nil }
+// SupportsEnrolmentPath reports true: every EnrolmentStore records the device
+// proofs the enrolment path needs, so TOTP serves the path whatever its store.
+func (t *TOTP) SupportsEnrolmentPath() bool { return true }
 
 // ProveDevice proves the device on the enrolment path: code must be a valid
 // code, within the window, from the pending secret of generation gen.
@@ -121,18 +117,14 @@ func (t *TOTP) SupportsEnrolmentPath() bool { return t.proofs != nil }
 //
 // A wrong, malformed or out-of-window code, a generation that is not the
 // current pending one, and a device already proven are ErrInvalidCode. A store
-// failure, a random-source failure, an emailCodeTTL of zero or less with
-// emailCode true, and a store without DeviceProofStore are errors that are not.
+// failure, a random-source failure, and an emailCodeTTL of zero or less with
+// emailCode true are errors that are not.
 // A store failure carries the package's own text, never the store's, and the
 // store's error still matches by identity.
 func (t *TOTP) ProveDevice(
 	ctx context.Context, user identity.UserID, gen id.ID,
 	code string, emailCode bool, emailCodeTTL time.Duration,
 ) (string, error) {
-	if t.proofs == nil {
-		return "", errNoDeviceProofStore
-	}
-
 	if emailCode && emailCodeTTL <= 0 {
 		return "", fmt.Errorf("mfa: totp emailed code lifetime must be positive, got %s", emailCodeTTL)
 	}
@@ -173,10 +165,10 @@ func (t *TOTP) ProveDevice(
 		codeBytes, codeUntil = []byte(emailed), now.Add(emailCodeTTL)
 	}
 
-	proven, err := t.proofs.ProveDevice(ctx, user, gen, step, codeBytes, codeUntil, now)
+	proven, err := t.store.ProveDevice(ctx, user, gen, step, codeBytes, codeUntil, now)
 	err = porterr.SanitizeTo(ctx, t.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
-		return "", deviceProofStoreFailed(err, "mfa: totp could not record the device proof")
+		return "", proofWriteFailed(err, "mfa: totp could not record the device proof")
 	}
 
 	if !proven {
@@ -226,10 +218,6 @@ func (t *TOTP) drawEmailCode(ctx context.Context) (string, error) {
 // the device not yet proven is refused, which also refuses a proof landing
 // between the read and the write.
 func (t *TOTP) CompleteEnrolment(ctx context.Context, user identity.UserID, gen id.ID) error {
-	if t.proofs == nil {
-		return errNoDeviceProofStore
-	}
-
 	e, ok, err := t.store.Get(ctx, user)
 	err = porterr.SanitizeTo(ctx, t.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
@@ -247,10 +235,10 @@ func (t *TOTP) CompleteEnrolment(ctx context.Context, user identity.UserID, gen 
 		return ErrInvalidCode
 	}
 
-	completed, err := t.proofs.Complete(ctx, user, gen, t.clock.Now())
+	completed, err := t.store.Complete(ctx, user, gen, t.clock.Now())
 	err = porterr.SanitizeTo(ctx, t.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
-		return deviceProofStoreFailed(err, msgCompleteFailed)
+		return proofWriteFailed(err, msgCompleteFailed)
 	}
 
 	if !completed {
@@ -286,14 +274,10 @@ func (t *TOTP) CompleteEnrolment(ctx context.Context, user identity.UserID, gen 
 // failure is returned with the package's own text, the store's error still
 // matching by identity.
 func (t *TOTP) RedeemEmailCode(ctx context.Context, user identity.UserID, gen id.ID, code string) error {
-	if t.proofs == nil {
-		return errNoDeviceProofStore
-	}
-
-	attempt, charged, err := t.proofs.ChargeEmailCode(ctx, user, gen, t.clock.Now())
+	attempt, charged, err := t.store.ChargeEmailCode(ctx, user, gen, t.clock.Now())
 	err = porterr.SanitizeTo(ctx, t.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
-		return deviceProofStoreFailed(err, "mfa: totp could not charge an attempt against the emailed code")
+		return proofWriteFailed(err, "mfa: totp could not charge an attempt against the emailed code")
 	}
 
 	if !charged {
@@ -322,10 +306,10 @@ func (t *TOTP) RedeemEmailCode(ctx context.Context, user identity.UserID, gen id
 		return ErrEmailCodeInvalid
 	}
 
-	completed, err := t.proofs.Complete(ctx, user, gen, t.clock.Now())
+	completed, err := t.store.Complete(ctx, user, gen, t.clock.Now())
 	err = porterr.SanitizeTo(ctx, t.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
-		return deviceProofStoreFailed(err, msgCompleteFailed)
+		return proofWriteFailed(err, msgCompleteFailed)
 	}
 
 	if !completed {

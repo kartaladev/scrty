@@ -82,7 +82,7 @@ type Enrolment struct {
 
 // EnrolmentStore holds enrolments.
 //
-// Five of its operations decide an outcome by the write rather than by a
+// Eight of its operations decide an outcome by the write rather than by a
 // preceding read, and an implementation that reads first and then writes is
 // wrong however careful the read is:
 //
@@ -108,6 +108,22 @@ type Enrolment struct {
 //     backend each is a single UPDATE with its condition in its WHERE
 //     clause. They are what bound the TOTP codes compared against one
 //     enrolment per window, however many verifications race.
+//   - ProveDevice, Complete and ChargeEmailCode, the enrolment path's
+//     operations, must each be one conditional update with every condition
+//     in its WHERE clause, reporting whether a row changed: a begin, a proof
+//     or a completion in another session can land between a read and a
+//     write.
+//
+// The nil generation matches nothing on any operation that names one: an
+// enrolment that was never given a generation cannot be confirmed, proven or
+// completed, and a caller that passes none changes nothing.
+//
+// Within one generation, the fields a device proof writes are written once:
+// an implementation clears EmailCodeUntil only in PutPending, and EmailCode
+// only in Complete or PutPending, never when the code expires or runs out of
+// attempts. A method reads them before completing to decide whether a proof
+// issued a code, so a store that clears either one early lets an enrolment
+// complete without the mailbox proof.
 //
 // A store failure, or a secret that cannot be read, is returned as an error.
 // Never as an absent enrolment: a caller reads absence as "this user has no
@@ -150,8 +166,7 @@ type EnrolmentStore interface {
 	//
 	// The write decides, not a preceding read: on a SQL backend it is one UPDATE
 	// with every condition in its WHERE clause, so a device proof landing after
-	// a caller's read still refuses it. A store without DeviceProofStore has no
-	// device proofs, so that condition never applies to it.
+	// a caller's read still refuses it.
 	Confirm(ctx context.Context, user identity.UserID, gen id.ID, step int64, at time.Time) (bool, error)
 
 	// AcceptStep records step for user in the same operation that decides
@@ -189,36 +204,7 @@ type EnrolmentStore interface {
 	// compares it at microsecond precision, so an until in the same
 	// microsecond as that value is treated as the same window end.
 	RefundVerifyAttempt(ctx context.Context, user identity.UserID, until time.Time) (bool, error)
-}
 
-// DeviceProofStore is what the enrolment path needs from a store beyond
-// EnrolmentStore: proving the device and completing the enrolment as two
-// separate writes, each bound to one generation.
-//
-// It is a port of its own, beside EnrolmentStore rather than on it, so a store
-// written against EnrolmentStore alone keeps compiling and keeps serving the
-// single-call confirmation of out-of-band enrolment. The enrolment path is
-// refused at construction when the method's store does not implement it.
-//
-// Every method decides its outcome by its write, never by a preceding read: on
-// a SQL backend each is a single UPDATE with every condition in its WHERE
-// clause, reporting whether a row changed. A read-then-write implementation is
-// wrong however careful the read is, because a begin, a proof or a completion
-// in another session can land between the two.
-//
-// The nil generation matches nothing: an enrolment that was never given a
-// generation cannot be proven or completed on this port, and a caller that
-// passes none proves and completes nothing.
-//
-// Within one generation, the fields a device proof writes are written once:
-// an implementation clears EmailCodeUntil only in PutPending, and EmailCode
-// only in Complete or PutPending — never when the code expires or
-// runs out of attempts. A method reads them before completing to decide
-// whether a proof issued a code, so a store that clears either one early
-// lets an enrolment complete without the mailbox proof.
-//
-// An implementation is expected to be safe for concurrent use.
-type DeviceProofStore interface {
 	// ProveDevice records step as the last accepted step, at as the
 	// device-proof time, and code with its expiry codeUntil, only where the
 	// user's enrolment is pending on generation gen, its device is not yet
