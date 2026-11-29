@@ -1,6 +1,7 @@
 package mfamethodtest
 
 import (
+	"crypto/rand"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -12,11 +13,15 @@ import (
 )
 
 // users numbers the users the cases enrol, so no two cases, and no two users
-// in one case, share an identifier.
-var users atomic.Uint64
+// in one case, share an identifier. run is drawn once per process, so a
+// method over a persistent store meets no user a previous run enrolled.
+var (
+	users atomic.Uint64
+	run   = rand.Text()
+)
 
 func freshUser() identity.UserID {
-	return identity.UserID(fmt.Sprintf("mfamethodtest-user-%d", users.Add(1)))
+	return identity.UserID(fmt.Sprintf("mfamethodtest-%s-user-%d", run, users.Add(1)))
 }
 
 // Run executes the suite against harness. Each case gets a method from
