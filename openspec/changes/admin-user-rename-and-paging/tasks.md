@@ -286,7 +286,7 @@ conformance cases and their defects); these tasks move it, and the rename, onto 
   Verify that the entry names each exported identifier, and that `make check`'s changelog checks
   pass, if any exist.
 
-- [ ] 7.2 Rewrite the 7.1 entry for the revised design: drop "consumer stores keep working" and the
+- [x] 7.2 Rewrite the 7.1 entry for the revised design: drop "consumer stores keep working" and the
   opt-in wording, and name `UserStore.UpdateUser`'s `renamed` result, `UserQuery.Offset` and
   `UserStore.CountUsers` instead of `UsernameUpdater` and `UserPager`. Add a `### BREAKING` subsection
   to `## [Unreleased]` naming every port folded by D15, its base interface, and the methods a
