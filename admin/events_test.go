@@ -136,6 +136,38 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 			}),
 		},
 		{
+			name: "username re-sent unchanged is not listed", event: event.UserUpdated, target: string(eventUser),
+			user: eventUser, changed: []string{"name"},
+			call: usersCall(func(s *MockUserStore) {
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, false, nil)
+			}, func(ctx context.Context, u *admin.Users) error {
+				current := "ada"
+				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{Username: &current, Name: &name})
+				return err
+			}),
+		},
+		{
+			name: "username renamed is listed first", event: event.UserUpdated, target: string(eventUser),
+			user: eventUser, changed: []string{"username", "name"},
+			call: usersCall(func(s *MockUserStore) {
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, true, nil)
+			}, func(ctx context.Context, u *admin.Users) error {
+				next := "ada2"
+				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{Username: &next, Name: &name})
+				return err
+			}),
+		},
+		{
+			name: "store reporting a rename for no username is not listed", event: event.UserUpdated,
+			target: string(eventUser), user: eventUser, changed: []string{"name"},
+			call: usersCall(func(s *MockUserStore) {
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, true, nil)
+			}, func(ctx context.Context, u *admin.Users) error {
+				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{Name: &name})
+				return err
+			}),
+		},
+		{
 			name: "user deactivated", event: event.UserArchived, target: string(eventUser), user: eventUser,
 			changed: []string{"active"},
 			call: usersCall(func(s *MockUserStore) {

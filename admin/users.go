@@ -376,7 +376,7 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 
 	report := changeReport{
 		actor: actor, name: event.UserUpdated, user: userID, target: string(userID),
-		changed: changedUserFields(change, updated),
+		changed: changedUserFields(change, renamed, updated),
 	}
 	if before != nil {
 		report.before, report.after = *before, cloneUser(updated)
@@ -661,11 +661,13 @@ const (
 	userFieldPassword        = "password"
 )
 
-// changedUserFields names the fields a change sets, never their values.
-func changedUserFields(c UserChange, updated User) []string {
+// changedUserFields names the fields a change sets, never their values. The
+// username is listed only when the store reports a rename and the change names
+// one: a re-sent current username changes nothing.
+func changedUserFields(c UserChange, renamed bool, updated User) []string {
 	var changed []string
 
-	if c.Username != nil {
+	if renamed && c.Username != nil {
 		changed = append(changed, userFieldUsername)
 	}
 

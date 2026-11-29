@@ -299,7 +299,7 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 			assert: func(t *testing.T, _ admin.User, err error, events []event.Event) {
 				require.NoError(t, err)
 				require.Len(t, events, 1)
-				assert.Equal(t, []string{"username", "name"}, events[0].Changed)
+				assert.Equal(t, []string{"name"}, events[0].Changed)
 			},
 		},
 		{
