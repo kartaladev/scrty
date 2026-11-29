@@ -94,6 +94,13 @@ var ErrTooLong = errors.New("password: password exceeds the algorithm's maximum 
 // fails, like an unknown user's. An encoder whose NeedsUpgrade is always true
 // has every successful login re-encode the password, when the caller asks for
 // the upgrade.
+//
+// An encoder that embeds another Encoder and overrides Match or Encode
+// inherits the embedded Recognizes and NeedsUpgrade, which judge a hash by the
+// embedded encoder's format and parameters, not the override's: the login path
+// then treats a hash the override verifies as unrecognised and spends a
+// reference verification instead, or never upgrades a hash the override
+// considers weak. Such an encoder overrides Recognizes and NeedsUpgrade too.
 type Encoder interface {
 	// Encode hashes input with a freshly read random salt.
 	Encode(input string) ([]byte, error)

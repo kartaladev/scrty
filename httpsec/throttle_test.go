@@ -383,6 +383,22 @@ func TestChain_IPv6Aggregate_FlowLimiter(t *testing.T) {
 			},
 		},
 		{
+			// Failure provoked: a consumer limiter reports a policy that cannot
+			// size an aggregate (limit 0, window 0), and nothing sizes one.
+			name: "an unusable policy is accepted when the aggregate is off",
+			factory: func(t *testing.T) *MockLimiterFactory {
+				return factoryExpecting(t)
+			},
+			opts: []httpsec.Option{httpsec.WithoutIPv6Aggregate()},
+			apiKey: func(t *testing.T) []httpsec.APIKeyOption {
+				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(reporting(t, 0, 0))}
+			},
+			assert: func(t *testing.T, _ *apiKeyHarness, c *httpsec.Chain, err error, _ *capturingHandler) {
+				require.NoError(t, err)
+				require.NotNil(t, c)
+			},
+		},
+		{
 			name: "no warning when the source prefix is wide",
 			factory: func(t *testing.T) *MockLimiterFactory {
 				return factoryExpecting(t)

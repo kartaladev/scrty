@@ -70,6 +70,12 @@ type Limiter interface {
 	// guard reports a key whose answer failed as one that has failures, so an
 	// implementation that answers false when it has failures only lets those
 	// requests skip the challenge; it never lifts the limit.
+	//
+	// A limiter that embeds another and overrides RecordFailure or Exceeded
+	// inherits the embedded HasRecentFailures, which reads the embedded
+	// limiter's failures and not the override's: the challenge then sees a key
+	// as clean while the override holds failures for it. Such a limiter
+	// overrides HasRecentFailures too.
 	HasRecentFailures(ctx context.Context, key string) (bool, error)
 
 	// Policy returns the number of failures a key may accumulate, and the
@@ -82,6 +88,12 @@ type Limiter interface {
 	// A limiter's policy is fixed when it is built, so Policy reports the same
 	// pair on every call, also while a shared limiter's backend is
 	// unavailable, and a caller may read it once. It does no I/O.
+	//
+	// A limiter that embeds another and overrides Exceeded or Charge to apply
+	// a different limit or window inherits the embedded Policy, which still
+	// reports the embedded pair: the chain then sizes the IPv6 aggregate and
+	// Retry-After from numbers the limiter does not enforce. Such a limiter
+	// overrides Policy too.
 	Policy() (limit int, window time.Duration)
 }
 

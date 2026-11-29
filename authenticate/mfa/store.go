@@ -211,6 +211,13 @@ type EnrolmentStore interface {
 	// proven, and step is later than its recorded step. code is nil when email
 	// confirmation is off; a durable store seals it at rest. It reports false
 	// when any condition does not hold, and changes nothing then.
+	//
+	// ProveDevice is where the emailed code first reaches the store, so a
+	// sealing store seals it here as well as in PutPending and Get. A store
+	// that embeds another EnrolmentStore and overrides PutPending or Get to
+	// seal inherits the embedded ProveDevice, Complete and ChargeEmailCode,
+	// which bypass the override: the emailed code is then stored unsealed. Such
+	// a store overrides ProveDevice, Complete and ChargeEmailCode too.
 	ProveDevice(
 		ctx context.Context, user identity.UserID, gen id.ID,
 		step int64, code []byte, codeUntil, at time.Time,
@@ -221,6 +228,11 @@ type EnrolmentStore interface {
 	// and it is not yet confirmed. It reports false otherwise, and changes
 	// nothing then. Of concurrent completions of one generation, exactly one
 	// reports true.
+	//
+	// Complete reads and clears the stored code, so a store that wraps another
+	// and overrides ProveDevice, PutPending or Get must override Complete and
+	// ChargeEmailCode too: an inherited one acts on the embedded store's
+	// unsealed or differently sealed copy.
 	Complete(ctx context.Context, user identity.UserID, gen id.ID, at time.Time) (bool, error)
 
 	// ChargeEmailCode charges one attempt against the emailed code of the
@@ -235,6 +247,12 @@ type EnrolmentStore interface {
 	// than MaxEmailCodeAttempts of them ever reach a comparison. A correct code
 	// charged as the last allowed attempt still completes; the attempt after it
 	// is refused whatever it presents.
+	//
+	// A store that overrides ProveDevice, PutPending or Get, for instance to
+	// seal the emailed code, overrides ChargeEmailCode and Complete too. An
+	// inherited ChargeEmailCode counts attempts against the embedded store's
+	// row, not the override's, so the attempt ceiling and the code's expiry are
+	// judged on a copy the override never wrote.
 	ChargeEmailCode(ctx context.Context, user identity.UserID, gen id.ID, at time.Time) (int, bool, error)
 }
 

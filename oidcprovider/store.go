@@ -167,6 +167,12 @@ type PendingRequestStore interface {
 	// It judges by now alone, writes nothing, and need not share a transaction with Create.
 	// WithPendingRequestLimit relies on it, and trusts the count. An error must carry no
 	// digest; a failure or a negative count is a dependency failure.
+	//
+	// A store that embeds another PendingRequestStore and overrides Create,
+	// Advance or DeleteExpired inherits the embedded CountLive, which counts
+	// the embedded store's records and not the override's: the ceiling then
+	// admits requests the override already holds, or refuses ones it does not.
+	// Such a store overrides CountLive too.
 	CountLive(ctx context.Context, now time.Time) (int, error)
 }
 

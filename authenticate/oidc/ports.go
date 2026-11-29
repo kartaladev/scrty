@@ -150,6 +150,12 @@ type LinkStore interface {
 	// user with no link yields an empty list and a nil error, never
 	// ErrLinkNotFound. A sign-in hook's one-link rule lists through it (see
 	// WithBrokerSignInHook).
+	//
+	// A store that embeds another LinkStore and overrides FindByExternal,
+	// Insert or DeleteByUser inherits the embedded ListByUser, which lists the
+	// embedded store and not the override, so the one-link rule judges links
+	// the override never saw. Such a store overrides ListByUser and DeleteLink
+	// too.
 	ListByUser(ctx context.Context, user identity.UserID) ([]Link, error)
 
 	// DeleteLink removes the stored link whose ID and provider, issuer and
@@ -160,6 +166,10 @@ type LinkStore interface {
 	// error, as Insert may; it never removes a link for one. A sign-in hook's
 	// one-link rule removes a link it inserted against the rule through it,
 	// which DeleteByUser, removing every link the user holds, cannot do.
+	//
+	// A store that overrides Insert or ListByUser overrides DeleteLink too: an
+	// inherited DeleteLink removes from the embedded store, so a link the
+	// override inserted stays, and the rule it was removed for stays broken.
 	DeleteLink(ctx context.Context, link Link) (bool, error)
 }
 

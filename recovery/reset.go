@@ -91,6 +91,12 @@ type AuthenticatorKind interface {
 	// cannot sign in with is never their way back in, and an email-channel one
 	// is not paired with an issued code. A lookup that fails is an error, never
 	// an empty list, so the check never reports no on a failed lookup.
+	//
+	// A kind that embeds another and overrides Held inherits the embedded
+	// Usable, which lists the embedded kind's authenticators and not the
+	// override's: the way-back check then counts a way back in the user does
+	// not hold, or none for one they do. Such a kind overrides Usable and
+	// Remove too.
 	Usable(ctx context.Context, user identity.UserID) ([]AuthenticatorRef, error)
 
 	// Remove removes user's authenticators named by refs, all of this kind.

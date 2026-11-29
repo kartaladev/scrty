@@ -129,6 +129,14 @@ func (s FailureStreak) Held() bool { return !s.HeldAt.IsZero() }
 // it must be safe for concurrent use. Purging failures is the separate,
 // optional AttemptReaper; purging streaks, DeleteStreaksBefore, is part of
 // Store, because a failure-streak limit's retention depends on it.
+//
+// A store that embeds another Store and overrides the attempt methods of
+// policy.AttemptStore inherits AddStreakFailure, FailureStreak and
+// DeleteStreaksBefore, which act on the embedded store's streaks and not the
+// override's: a failure-streak limit then holds, or releases, a user by
+// records the override never wrote. Such a store overrides the three streak
+// methods too, and overrides them as a set, since a streak written through
+// one and read through another is read from two places.
 type Store interface {
 	policy.AttemptStore
 

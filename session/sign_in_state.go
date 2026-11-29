@@ -28,9 +28,9 @@ type SignInState struct {
 	ExternalIssuer, ExternalSessionID string
 }
 
-// errListingAnsweredNotFound stands in for a store's ErrNotFound from a
-// listing. See SignInState.
-var errListingAnsweredNotFound = errors.New("session: the store answered a listing with not found")
+// errFamilyReadAnsweredNotFound stands in for a store's ErrNotFound from a
+// family read. See SignInState.
+var errFamilyReadAnsweredNotFound = errors.New("session: the store answered a family read with not found")
 
 // SignInState reads where one of user's sign-ins stands, from the current
 // session of family, at the manager's clock. It is the read for a long-lived
@@ -70,7 +70,7 @@ var errListingAnsweredNotFound = errors.New("session: the store answered a listi
 // match is an empty result (see Store.ListByFamily), so a store failing with ErrNotFound
 // is a failure too, and comes back as ErrListUnavailable without it.
 //
-// Two limits follow from what the store reads. Neither read shows a superseded
+// Two limits follow from what the store reads. The family read shows no superseded
 // session, so where a successor dies before its predecessor, under a successor
 // lifetime shorter than the grace window or idle timeout, the answer is
 // ErrNotFound while the predecessor can still load or renew. And a store fails a
@@ -90,7 +90,7 @@ func (m *Sessions) SignInState(ctx context.Context, user identity.UserID, family
 	err = porterr.SanitizeTo(ctx, m.logger, err, ErrListUnavailable)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			err = errListingAnsweredNotFound
+			err = errFamilyReadAnsweredNotFound
 		}
 
 		return SignInState{}, listingFailed(ctx, err)

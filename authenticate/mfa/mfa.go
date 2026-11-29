@@ -185,6 +185,13 @@ type Method interface {
 	// leaving the factor valid. Enrolled must therefore read the method's own
 	// writes: one served from a replica that lags the removal makes every
 	// reset fail.
+	//
+	// A method that embeds another Method and overrides Enrolled
+	// inherits the embedded RemoveEnrolment, which removes the embedded
+	// method's enrolment and not the one the override reads: the reset then
+	// reports the factor not removed (ErrEnrolmentNotRemoved), or removes a
+	// record the override never used. Such a method overrides RemoveEnrolment
+	// too.
 	RemoveEnrolment(ctx context.Context, user identity.UserID) error
 }
 
