@@ -26,7 +26,7 @@ import (
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/pkg/clock"
 	"github.com/kartaladev/scrty/pkg/id"
-	"github.com/kartaladev/scrty/policy"
+	"github.com/kartaladev/scrty/policy/lockout"
 	"github.com/kartaladev/scrty/recovery"
 	"github.com/kartaladev/scrty/session"
 	"github.com/kartaladev/scrty/store/gormstore"
@@ -312,7 +312,7 @@ func (b backends) signingKeyStore(t *testing.T, name string) signingkey.KeyStore
 }
 
 // attemptStore builds the login-attempt store of the named backend.
-func (b backends) attemptStore(t *testing.T, name string) policy.AttemptStore {
+func (b backends) attemptStore(t *testing.T, name string) lockout.Store {
 	t.Helper()
 
 	switch name {

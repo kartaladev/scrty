@@ -15,10 +15,7 @@ import (
 func (b backends) streakStoreOf(t *testing.T, name string) lockout.Store {
 	t.Helper()
 
-	s, ok := b.attemptStore(t, name).(lockout.Store)
-	require.True(t, ok, "the %s login-attempt store keeps no streaks", name)
-
-	return s
+	return b.attemptStore(t, name)
 }
 
 // TestCrossBackendFailureStreak proves every ordered pair of backends agrees on
