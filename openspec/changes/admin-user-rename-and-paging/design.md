@@ -486,7 +486,7 @@ CountUsers(ctx context.Context, query UserQuery) (int64, error)
 | Update statement hits a unique violation despite the checks | Handled, tested (D2 two-statement write) | `AlreadyExistsError` naming the field that collided |
 | Username and email set together, racing another writer | Handled, tested (barrier test, SQL stores) | At most one write succeeds |
 | Rename to own email in the same change | Handled, tested | Succeeds |
-| Username and email of one user equal ignoring case in the same change | Handled, tested | Succeeds, one lock taken |
+| Username and email of one user equal ignoring case in the same change | Handled, tested | Succeeds; the store takes one lock for the shared value (not asserted by a test) |
 | Case-only rename | Handled, tested | Succeeds, stored as given |
 | Rename between Unicode normalisation forms | Handled, tested | Succeeds, bytes stored as given |
 | Rename racing a deactivation | Handled, tested | The later write is `ErrStaleUpdate`; the deactivation stays |

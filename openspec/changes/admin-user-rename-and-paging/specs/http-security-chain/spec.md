@@ -30,7 +30,7 @@ Every source guard the chain builds SHALL also count IPv6 sources by an aggregat
 - **THEN** the aggregate is built from the limit and window that limiter reports, and no flow is left without an aggregate with only a warning
 
 ### Requirement: Contradictory aggregate settings fail at construction
-Building a chain SHALL fail with a configuration error, naming the aggregate option for a contradictory setting and the flow for a flow limiter's policy, when an explicitly set aggregate prefix is not wider than the chain's source prefix, is outside 1 to 127, or has a multiplier below 1, when the aggregate is both set and turned off, when a flow's own limiter reports a limit below 1 or a window of zero or less, and when an aggregate's limit, the multiplier times the flow's limit, does not fit in an int.
+Building a chain SHALL fail with a configuration error, naming the aggregate option for a contradictory setting and the flow for a flow limiter's policy, when an explicitly set aggregate prefix is not wider than the chain's source prefix, is outside 1 to 127, or has a multiplier below 1, when the aggregate is both set and turned off, when an aggregate is sized from a flow's own limiter that reports a limit below 1 or a window of zero or less (with the aggregate off nothing is sized from it, and construction succeeds), and when an aggregate's limit, the multiplier times the flow's limit, does not fit in an int.
 
 #### Scenario: Aggregate no wider than the source
 - **WHEN** a chain is configured with a 48-bit IPv6 source prefix and an explicit /56 aggregate
@@ -47,6 +47,10 @@ Building a chain SHALL fail with a configuration error, naming the aggregate opt
 #### Scenario: Consumer limiter reports an unusable policy
 - **WHEN** a chain with default settings gives the API-key flow its own limiter that reports a limit of 0 and a window of 0
 - **THEN** construction fails with an error naming the API-key flow, without asking the factory for an aggregate limiter
+
+#### Scenario: Unusable policy with the aggregate off
+- **WHEN** a chain with the aggregate turned off gives the API-key flow its own limiter that reports a limit of 0 and a window of 0
+- **THEN** construction succeeds
 
 #### Scenario: Consumer limit too large for the default aggregate
 - **WHEN** a chain with default settings gives the API-key flow its own limiter whose limit times 4 does not fit in an int
