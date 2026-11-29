@@ -333,7 +333,7 @@ dependents in every workspace module (`test-scope.md`).
   holds one. Red first: a consumer method whose `RemoveEnrolment` reports success without removing
   makes the reset return an error (spec scenario "Method that does not remove"). Pinned: the kind
   over a consumer method resets through that method (spec scenario "Method without a remover").
-- [ ] 8.5 Rate limiting: `RecentFailureReporter` and `PolicyReporter` into `ratelimit.Limiter`.
+- [x] 8.5 Rate limiting: `RecentFailureReporter` and `PolicyReporter` into `ratelimit.Limiter`.
   `internal/unavailable.Wrap` gains the limit and window as fields and answers `Policy()` from them;
   its backend type stays narrow. Remove the guard's "cannot report" branch (an answer that fails still
   counts as recent failures), the chain's warning and refusal for a limiter without a policy, and
