@@ -383,6 +383,7 @@ func TestMFAKind_ResetFailsWhenReReadFails(t *testing.T) {
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, errLookup, "the lookup's failure is returned")
+				assert.NotErrorIs(t, err, mfa.ErrEnrolmentNotRemoved, "a failed lookup is not reported as an enrolment kept")
 				assert.Contains(t, err.Error(), "totp", "the error names the method")
 				assert.NotContains(t, err.Error(), string(user), "the error never names the user")
 				assert.NotContains(t, err.Error(), "row 42", "the dependency's text is not echoed")
