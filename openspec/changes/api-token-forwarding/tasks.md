@@ -175,7 +175,8 @@ the changed packages and their transitive dependents. The full suite runs once, 
   "Default binding" (the claim part).
 - [ ] 7.3 Send DPoP-bound tokens through the transport with a fresh proof per send. Verify with
   "Default binding", "Proof claims" and "Verified by a DPoP resource server", the last end to end
-  against a chain with `EnableDPoP` and `EnableResourceServer`, no `WithUnboundTokens`.
+  against a chain with `EnableDPoP` (with `PublicURL` the API's origin) and `EnableResourceServer`,
+  no `WithUnboundTokens`.
 - [ ] 7.4 Add the per-origin nonce cache and the single retry (D11). Verify with "Nonce cached from a
   response", "Malformed nonce", "Replayable request", "Body cannot be replayed", "Challenged again",
   a cancelled context before the retry (F41), and a barrier test of concurrent sends with `-race`
@@ -196,12 +197,13 @@ the changed packages and their transitive dependents. The full suite runs once, 
 - [ ] 8.1 Write the consumer guide for the outbound hop. It covers:
   - the obligations the transport cannot enforce: `Cache-Control: private, no-store` on per-user
     responses, pass-through routes, and TLS on the app-to-API hop;
-  - how a downstream API verifies minted tokens with `EnableResourceServer` and opts its source out
-    of binding, naming the app's key set with `WithJWKSURL`, because `FromIssuer` discovers keys
-    from issuer metadata by default and an app that only serves a key set publishes none;
+  - how a downstream API verifies minted tokens with `EnableResourceServer`, naming the app's key
+    set with `WithJWKSURL`, because `FromIssuer` discovers keys from issuer metadata by default and
+    an app that only serves a key set publishes none;
   - the 5-minute revocation window, and introspection for APIs that need it;
-  - the binding modes and the API side of each: `EnableDPoP` with a replay store shared by the API's
-    replicas and synchronised clocks for DPoP, `EnableCertificateBinding` and TLS client
+  - the binding modes and the API side of each: `EnableDPoP` with `PublicURL` set to the API's
+    origin as the app sends to it, a replay store shared by the API's replicas and synchronised
+    clocks for DPoP, `EnableCertificateBinding` and TLS client
     certificates for mTLS, `WithUnboundTokens` only for an unbound API;
   - `AuthorizeOutbound` and `NoteOutboundResponse` for requests sent by another client, and
     certificate rotation with a certificate source;
