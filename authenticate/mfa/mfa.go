@@ -186,6 +186,11 @@ type Method interface {
 	// writes: one served from a replica that lags the removal makes every
 	// reset fail.
 	//
+	// Enrolled must report false once RemoveEnrolment returns nil. A method
+	// that keeps the enrolment fails every recovery after its proofs are
+	// spent, so each attempt costs the saved codes it spent. The suite in
+	// test/mfamethodtest checks this for a consumer's own method.
+	//
 	// A method that embeds another Method and overrides Enrolled
 	// inherits the embedded RemoveEnrolment, which removes the embedded
 	// method's enrolment and not the one the override reads: the reset then
