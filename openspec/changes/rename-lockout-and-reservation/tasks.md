@@ -1,0 +1,246 @@
+# Tasks
+
+Every task is test-first. For each one:
+
+1. Write the failing test.
+2. Run it with a focused `go test -run '<Name>' -count=1`.
+3. Confirm it fails for the intended reason. A compile error is not a red step, and neither is a
+   test that was skipped or never compiled.
+4. Implement.
+5. Re-run the test.
+
+Each task states how completion is verified. Scoped verification follows `test-scope.md`: the
+changed packages and their transitive dependents, in this module and in the workspace modules that
+import them (`test/`, `store/pgxstore`, `store/gormstore`, `httpsec/*sec`). The full suite runs
+once, in group 8.
+
+Lanes, by file ownership (`subagent-delegation.md`):
+
+- **Lane K (lockout keys):** groups 1 then 2. Group 1 owns `policy`, `policy/lockout` and, because
+  ownership follows the call graph, every caller of the lockout API and of the attempt view: the
+  attempt-key call sites in `httpsec` and the test-module callers (`test/httpsecconformance` and any
+  other gopls finds). Group 1 moves those callers to identifier keys without changing behaviour.
+  Group 2 owns `authenticate` and `httpsec` and switches them to account keys. Group 2 starts after
+  group 1 lands, because it compiles against group 1's API.
+- **Task 0.1** is its own small dispatch, before lane K, because it must run on today's API.
+- **Lane M (migration):** group 3 owns `store/migrate/securitystate` and its new test in `test/`.
+  It runs in parallel with lane K and lane R.
+- **Lane R (reservation):** groups 4 then 5. Group 4 owns `admin/ports.go`, `admin/records.go`'s
+  new type, `admin/users.go`'s call to `UpdateUser`, the regenerated `admin` mocks,
+  `internal/pgschema/admin.go`, the `admin_users.go` and `identity.go` of `store/pgxstore`,
+  `store/sqlstore` and `store/gormstore`, `store/migrate/identity`, `test/admin`,
+  `test/internal/adminfix` and the identity-store tests in `test/`. Group 5 owns the rest of
+  `admin`. It runs in parallel with lanes K and M.
+- **Group 6** (CHANGELOG, README, the `UserChange.Username` godoc) runs after groups 2, 3 and 5,
+  because every lane would otherwise write the same files.
+
+The toy-store conformance tests in `test/admin` carry the build tag `admin_stub`; a toy-store red or
+green step runs
+`(cd test && go test -tags admin_stub -run '^TestAdminSuiteIsLoadBearing$' -count=1 ./admin/)`.
+
+## 0. Reproduce what a rename leaves behind
+
+- [ ] 0.1 Before any code changes, add the two rename scenarios of `http-security-chain` ("Held
+  account renamed", "New holder of the old username") to `test/httpsecconformance` and run them
+  against the current tree. Record the failing output of each: the renamed account logs in past its
+  hold, and the new `ada` is refused. These become the red steps of 2.5. If either passes, stop:
+  the premise of D1 is wrong and the main session decides again (`defect-claims.md`).
+
+## 1. Lockout keys (`policy`, `policy/lockout`) — lane K, first dispatch
+
+- [ ] 1.1 Add `policy.AttemptKey`, `AccountKey`, `IdentifierKey`, `ParseAttemptKey`, the two prefix
+  constants, `AttemptKey.Account`, `AttemptKey.Identifier`, `IsZero` and `String` (D2). Verify with
+  a table test: round trip of both kinds; `AccountKey("")` is zero; `IdentifierKey("user:x")`
+  parses back as an identifier, never an account (spec scenario "Identifier shaped like an account
+  key", unit side); a bare `ada`, an empty string and an unknown prefix do not parse.
+- [ ] 1.2 Add `policy.Input.Account` and `Input.AttemptKey()` (D3). Verify with a table test:
+  account set gives the account key; no account gives the identifier key of `Username`, the empty
+  username included.
+- [ ] 1.3 `lockout.Policy.Evaluate` keys on `in.AttemptKey()`. Red first: spec scenario
+  "Username-only login" at the policy level (five failures recorded under `AccountKey(id)`, an input
+  carrying that account and the username `ada` is denied; the same input without the account is
+  allowed). Existing `Evaluate` tests move to keys and stay green.
+- [ ] 1.4 `RecordFailure` and `Reset` take an `AttemptKey`; a zero key returns
+  `ErrInvalidAttemptKey` and calls no store (D4). Red first: spec scenario "Missing key", with a
+  mockgen store that expects no call.
+- [ ] 1.5 The view (`Attempts()`) and its unreported methods refuse a string that does not parse,
+  before the store, with `ErrInvalidAttemptKey`. Red first: spec scenario "Bare username through the
+  view", for `RecordFailure`, `Reset`, `FailureCount`, `RecordFailureUnreported` and
+  `ResetUnreported`.
+- [ ] 1.6 `Report.Key` replaces `Report.Identifier` (D6). Red first: spec scenario "Unknown and known
+  identifiers are reported alike" (the account's report names the account, the unknown one names
+  the identifier, kinds and counts equal). Every other observer scenario moves to keys and stays
+  green.
+- [ ] 1.7 Spec scenario "Unlock by account" at the policy level: a held `AccountKey(id)` is cleared
+  by `Reset(AccountKey(id))` and reported as released.
+- [ ] 1.8 Move every caller of `RecordFailure`, `Reset`, `Report.Identifier` and the attempt view to
+  keys, found with gopls references: `httpsec` records, clears and reads under
+  `policy.IdentifierKey(key).String()` and `IdentifierKey(typed)`, which keeps today's behaviour
+  (identifier keying); the test-module callers (`test/httpsecconformance/hold_scenarios.go`,
+  `recovery_scenarios.go`, `httpsec/login_email_report_test.go`, and any other) pass keys. Verify the
+  existing `httpsec` and `test/httpsecconformance` suites pass unchanged in outcome.
+- [ ] 1.9 Documentation in the package docs and godoc of `policy` and `policy/lockout`: keys, the
+  administrator's unlock, the observer's account-revealing reports, the line for a consumer
+  authenticator without a resolver. Update `example_test.go` files to keys. Verify with
+  `go test ./policy/... -count=1`, `go vet ./policy/...`, `gofmt -l policy`.
+- [ ] 1.10 `lockout.Store.RecordFailures(ctx, key, typed string, at time.Time) error` (D5): one
+  statement in the memory store and the three SQL stores, recording a failure under `key` (its
+  streak advanced when a cap is set) and a window-only failure under `typed`, once when they are
+  equal. Add streak-suite cases in `test/storetest` that run on every store: both keys counted,
+  equal keys counted once, `typed`'s streak not advanced. Red first against a stub that records only
+  `key`. Callers of the store's two separate writes move to it with 2.4.
+- [ ] 1.11 Scoped verification: `policy`, `policy/lockout` and every package that imports them, in
+  this module and in `test/` (`httpsec` and its adapters included); read the output. Then an Opus reviewer checks the diff against D2, D4,
+  D6 and the `security-policy` requirements, enumerating failure modes first.
+
+## 2. Resolve before the lockout at every password login (`authenticate`, `httpsec`) — lane K, second dispatch
+
+- [ ] 2.1 `FirstOf.ResolveIdentifier` with no email-login member forwards to its first
+  `UsernamePasswordAuthenticator` member in offer order (D3). Red first: a `FirstOf` of one
+  username-only provider resolves `ada` with `Details.ID` set, where today it returns no details.
+- [ ] 2.2 A resolved account with an empty user identifier is refused as unknown and recorded as a
+  contract breach (`found`). Red first: spec scenario "Account without a user identifier".
+- [ ] 2.3 `httpsec.resolveIdentifier` runs for any `IdentifierResolver`, sets `Input.Account` from
+  `Details.ID`, and returns the attempt key; the post-authentication input keeps the username.
+  Red first: spec scenarios "One load without login by email" (a loader mock expecting exactly one
+  `LoadByUsername`) and "Lookup fails before the lockout" (no attempt-store call, one decoy).
+- [ ] 2.4 Form login, Basic, the re-proof and the recovery password proof record under the account
+  key and, unreported, under `IdentifierKey(typed)`; a success clears both; `hadRecentFailures` and
+  the automation challenge read the right keys (D5, D8). Every refused password makes exactly one
+  `lockout.Store.RecordFailures(ctx, key, typed, at)` call (D5). Red first: spec scenarios "Re-proof
+  clears the account" and "Known and unknown cost the same" (a store mock expecting exactly one
+  call for a known username and for an unknown one).
+- [ ] 2.5 Make the two scenarios from 0.1 pass on every adapter, and add "Unknown and known still
+  look alike" and "Identifier shaped like an account key" to `test/httpsecconformance`. Verify on
+  net/http, gin and fiber.
+- [ ] 2.6 The password-change gate clears `AccountKey(principal.ID)` and, unreported,
+  `IdentifierKey(principal.Username)`. Red first: spec scenario "Failures made before a rename".
+- [ ] 2.7 Move the test-module fixtures that seed lockout state for a known user
+  (`test/httpsecconformance/hold_scenarios.go`, `recovery_scenarios.go`) from identifier keys to the
+  user's account key, since the chain now judges that key. Verify each scenario passes on every
+  adapter.
+- [ ] 2.8 Documentation: `IdentifierResolver` (account keyed by `Details.ID`), `ResolverOf`,
+  `FirstOf`, the chain's login documentation, and `lockout`'s cross-references. Verify with
+  `go vet` and `gofmt -l` on the touched packages.
+- [ ] 2.9 Scoped verification: `authenticate`, `httpsec`, `httpsec/ginsec`, `httpsec/fibersec`,
+  `httpsec/prblmsec` and `test/` packages that import them; read the output. Then an Opus reviewer
+  checks the diff against D1, D3, D5, D8 and the `security-policy` and `http-security-chain`
+  requirements, enumerating failure modes first, with the timing rows of D3 and D5 in view.
+
+## 3. Rewrite existing lockout keys (`store/migrate/securitystate`) — lane M
+
+- [ ] 3.1 Add a security-state migration that rewrites `scrty_login_attempts.username` and
+  `scrty_login_failure_streaks.username` to `'name:' || username`, under `SET LOCAL lock_timeout`,
+  and a Down that deletes `user:` rows and strips `name:` (D7). Red first, against the PostgreSQL
+  helper on a populated database: spec scenarios "Unknown identifier's hold survives the upgrade"
+  and "Account state recorded under a username" (read back through a store: the row is found under
+  `name:ada` and not under `ada`).
+- [ ] 3.2 Spec scenario "Rollback": up, record under an account key and an identifier key, down;
+  only the identifier rows remain, without prefix.
+- [ ] 3.3 Update the schema inventory and the migration-count tests the new file changes. Verify
+  with `(cd test && go test -run 'Migrat|Inventory' -count=1 ./...)`. Then a Sonnet reviewer checks
+  the migration against D7 and the `schema-migrations` requirement.
+
+## 4. Reservations in the stores (`admin/ports.go`, `internal/pgschema`, the three stores, the identity migration) — lane R, first dispatch
+
+- [ ] 4.1 Identity migration creating `scrty_username_reservations` (`username text PRIMARY KEY`,
+  `released_by uuid NOT NULL`, `reserved_until timestamptz NOT NULL`, an index on
+  `reserved_until`), with Down. Red first: spec scenarios "Applied to a populated database" and
+  "Rollback" of `default-identity-store`. Update the identity schema inventory tests. If they share
+  a file with the security-state inventory that 3.3 updates (check `test/schema_inventory_test.go`
+  before dispatch), that file belongs to whichever of the two dispatches runs second.
+- [ ] 4.2 `admin.UsernameRelease`; `UserStore.UpdateUser` takes it; `UserStore` gains
+  `PurgeUsernameReservations`; `Users.Update` passes a zero release for now; regenerate the `admin`
+  mocks (`use-mockgen`); the toy store in `test/admin` and every SQL store implement the new shape.
+  Verify the tree compiles and the existing admin suites pass unchanged.
+- [ ] 4.3 `ImportStore.ImportUser` takes a `UsernameRelease` too, for 5.4. The stores record the
+  reservation only when they report `renamed` (an update, or an import that renames), inside the
+  rename's transaction, after reading the old username under the row lock and locking the old username's
+  identifier key with the new username and email (D10). Red first, as conformance cases on the toy
+  store and every SQL store: "Consumer opts in" (store side: a rename with a release, then a creation
+  of the old name, is refused), "Re-sent username reserves nothing", "Refused rename reserves
+  nothing".
+- [ ] 4.4 Every username write honours a live reservation (D11): `CreateUser`, `UpdateUser`,
+  `ImportUser`. Red first: "Another user renamed onto it", "Import of another identifier",
+  "Expired reservation" (store clock one second past the end), "Case differs".
+- [ ] 4.5 The releaser takes it back, and the reservation is removed. Red first: "The releaser takes
+  it back".
+- [ ] 4.6 `PurgeUsernameReservations` deletes ended reservations and refuses a zero cutoff. Red
+  first: "Purge" (store side) and "Zero cutoff".
+- [ ] 4.7 The default identity store's `Provision` refuses a live reserved username with
+  `identity.ErrUserExists`. Red first: `default-identity-store` scenarios "Reserved username
+  provisioned" and "Expired reservation", on every SQL store.
+- [ ] 4.8 Barrier race in `test/internal/adminfix`: a rename releasing `ada` under a release, racing
+  a creation of `ada`; the creation is refused in every interleaving the barrier forces (spec
+  scenario "Racing creation"), and a race of two users claiming one released name lets at most one
+  through.
+- [ ] 4.9 Make the reservation cases load-bearing: the toy store gains one named defect per case
+  ("records no reservation", "never lets the releaser back", "ignores expiry", "honours no
+  reservation on import"), and `TestAdminSuiteIsLoadBearing` shows each fails its named case (spec
+  scenarios "Conformance suite on a store that ignores reservations", "Conformance suite on a store
+  that never lets the releaser back").
+- [ ] 4.10 Scoped verification: `admin`, `internal/pgschema`, `store/sqlstore`, `store/pgxstore`,
+  `store/gormstore`, `store/migrate`, and the `test/` packages that import them (`test/admin`,
+  `test/sqlstore`, `test/pgxstore`, `test/gormstore`, `test/identity`); read the output. Then an Opus
+  reviewer checks the diff against D10, D11 and the reservation requirements, enumerating failure
+  modes first.
+
+## 5. The reservation option and its sweep (`admin`) — lane R, second dispatch
+
+- [ ] 5.1 `WithUsernameReservation(d)`; `d <= 0` fails `NewUsers` with `ErrConfig` (D9). Red first:
+  spec scenario "Invalid period", with zero and a negative period.
+- [ ] 5.2 `Users.Update` passes `UsernameRelease{ReservedUntil: now + d}` from the service clock when
+  the option is on and the change names a username, and a zero release otherwise. Red first, with
+  the mocked store: "Default" (zero release), "Consumer opts in" (service side: the release carries
+  the clock's now plus the period).
+- [ ] 5.3 `Users.PurgeExpiredReservations` and `UsernameReservationExpiryTask` named
+  `username-reservations` with no interval (D12). Red first: `expiry-sweeping` scenario "Expired and
+  live reservations" over the memory toy store and one SQL store, and a test that the task's name
+  and interval are as stated; a store error is returned wrapped.
+- [ ] 5.4 `admin.WithImportUsernameReservation(d)` on `NewImporter` (D11): `d <= 0` fails construction
+  with `ErrConfig`, and an import that renames passes the release. Red first: spec scenario "Import
+  that renames", over the toy store and one SQL store.
+- [ ] 5.5 Godoc of the option, the release, the purge and the task: the period covers the longest
+  username-subject token lifetime; the user-identifier subject is the fix; both clocks should be
+  the same; reservations outlive turning the option off; an import reserves only under its own option. Add an example test
+  of the option. Verify with `go test ./admin/ -count=1`, `go vet ./admin/`, `gofmt -l admin`.
+- [ ] 5.6 Scoped verification: `admin` and its dependents in `test/`; read the output. Then a Sonnet
+  reviewer checks the diff against D9, D12 and the option and purge requirements.
+
+## 6. Documentation shared by both halves
+
+- [ ] 6.1 `UserChange.Username` godoc (`admin/records.go`): lockout state stays with the account,
+  no `Reset` after a rename; the reservation option for username-subject tokens. Verify by reading
+  the rendered `go doc admin.UserChange`.
+- [ ] 6.2 CHANGELOG: BREAKING entries for the lockout API (`RecordFailure`, `Reset`, the view's
+  refusal), `Report.Key`, the upgrade's effect on stored lockout state with the query to list held
+  keys, and the `UserStore` change; Added entries for the option and the task. README: the lockout
+  key and the reservation option. Verify that every exported name the entries cite exists
+  (`go doc`).
+
+## 7. Integration
+
+- [ ] 7.1 A cross-package test in `test/`: a chain over the pgx store with a failure-streak cap and
+  the admin service with a one-hour reservation; hold `ada`, rename her to `ada.lovelace` through
+  `Users.Update`, then: a login as `ada.lovelace` is refused as held; creating a user `ada` is
+  refused as taken; after the reservation's end by the shared controlled clock, `ada` can be created
+  and logs in. Red step: run before groups 2 and 5 have both landed and record which assertion
+  fails.
+
+## 8. Final gate and review
+
+- [ ] 8.1 `make check` and `make spec-check`, run by the main session after the last code edit; read
+  the output.
+- [ ] 8.2 A whole-branch Opus review against every requirement of the six delta specs and every row
+  of the design's failure modes, enumerating failure modes first. A finding fixed after the gate
+  means running 8.1 again.
+
+## Workflow follow-up
+
+- Archive the change after `admin-user-rename-and-paging` is archived and this change's review
+  requirements are satisfied.
+- Verify that the archived `security-policy` spec carries the renamed requirement, and the
+  `security-administration`, `default-identity-store`, `expiry-sweeping` and `schema-migrations`
+  specs their added requirements.
+- `openspec/config.yaml`'s capability map names this change in place of the follow-up
+  `lockout-by-user-id` (done when the change was proposed).

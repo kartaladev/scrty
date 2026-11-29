@@ -101,7 +101,8 @@ context: |
     (token-forwarding, oidc-login, sessions, secrets-at-rest,
     security-state-stores), admin-user-rename-and-paging (security-administration),
     username-case-folding (security-administration, default-identity-store),
-    lockout-by-user-id (security-policy, security-state-stores), chain-time-source (http-security-chain),
+    rename-lockout-and-reservation (security-policy, http-security-chain, schema-migrations,
+    security-administration, default-identity-store, expiry-sweeping), chain-time-source (http-security-chain),
     endpoint-inventory-base-path (http-security-chain, oidc-login, oidc-logout,
     oidc-provider-metadata, multi-factor-auth, passkey-authentication, reauthentication,
     account-recovery, csrf-protection, framework-adapters, sender-constrained-tokens)
