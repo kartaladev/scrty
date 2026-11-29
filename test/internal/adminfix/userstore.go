@@ -1110,6 +1110,7 @@ func race(n int, f func(i int) error) []error {
 // runRename runs the rename cases only a real database shows.
 func runRename(t *testing.T, h Harness) {
 	t.Run("HitsUniqueIndex", func(t *testing.T) { runRenameHitsUniqueIndex(t, h) })
+	t.Run("EmailHitsUniqueIndex", func(t *testing.T) { runRenameEmailHitsUniqueIndex(t, h) })
 	t.Run("Racing", func(t *testing.T) { runRacingRename(t, h) })
 }
 
@@ -1168,4 +1169,71 @@ func runRenameHitsUniqueIndex(t *testing.T, h Harness) {
 	require.NoError(t, err)
 	assert.Equal(t, ada.Username, got.Username, "the refused rename changed nothing")
 	assert.Equal(t, ada.Version, got.Version, "the refused rename changed nothing")
+}
+
+// runRenameEmailHitsUniqueIndex checks that a change naming a free username
+// and an email whose collision only the unique index sees rolls the whole
+// change back and names the email: caller B, a writer outside the store's
+// identifier locks, inserts a user holding the email and leaves it
+// uncommitted, so the check does not see it. The change's username statement
+// succeeds inside its transaction, and its email statement waits on the
+// index. B commits, the email statement fails, and the already applied
+// username must not survive: the refusal names the email, without a value in
+// its text, and the username and version are as they were.
+func runRenameEmailHitsUniqueIndex(t *testing.T, h Harness) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ada := create(t, h, admin.NewUser{Username: uniq("ada"), Email: uniq("ada") + "@example.com"})
+
+	freeName := uniq("free-5c1d-")
+	takenEmail := uniq("collide-9e2b-") + "@example.com"
+
+	txB, err := h.DB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = txB.Rollback() })
+	var pidB int
+	require.NoError(t, txB.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pidB))
+	_, err = txB.ExecContext(ctx, `INSERT INTO scrty_users (id, name, username, password, role, email, created_at,
+  updated_at) VALUES ($1, 'Collider', $2, '\x01', '', $3, now(), now())`, string(newID(t)), uniq("collider"),
+		takenEmail)
+	require.NoError(t, err)
+
+	type renameResult struct {
+		renamed bool
+		err     error
+	}
+
+	done := make(chan renameResult, 1)
+	ctxA, cancelA := context.WithTimeout(ctx, importQueueBound)
+	defer cancelA()
+	go func() {
+		_, renamed, err := h.Users.UpdateUser(ctxA, ada.ID, ada.Version,
+			admin.UserChange{Username: &freeName, Email: &takenEmail})
+		done <- renameResult{renamed, err}
+	}()
+
+	waitBlockedBy(t, h.DB, pidB, done)
+	require.NoError(t, txB.Commit())
+
+	select {
+	case a := <-done:
+		requireExists(t, a.err, admin.FieldEmail)
+		assert.False(t, a.renamed, "a refused change reports no rename")
+		assert.NotContains(t, a.err.Error(), "collide-9e2b", "error text never contains the email")
+		assert.NotContains(t, a.err.Error(), "free-5c1d", "error text never contains the username")
+		noValues(t, a.err, takenEmail, freeName, ada.Username)
+	case <-time.After(importQueueBound):
+		require.Fail(t, "the waiting change never finished")
+	}
+
+	got, err := h.Users.GetUser(ctx, ada.ID)
+	require.NoError(t, err)
+	assert.Equal(t, ada.Username, got.Username, "the refused change rolled the rename back")
+	assert.Equal(t, ada.Version, got.Version, "the refused change changed nothing")
+
+	var held int
+	require.NoError(t, h.DB.QueryRowContext(ctx, `SELECT count(*) FROM scrty_users WHERE username = $1`,
+		freeName).Scan(&held))
+	assert.Zero(t, held, "the free username must not have been written")
 }

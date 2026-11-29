@@ -54,7 +54,8 @@ type UserStore interface {
 	// query.Offset and the After fields, which describe a page, not a match. A
 	// soft-deleted user is never counted. The count is a read of its own: it
 	// is not taken in the same snapshot as a page, and the service refuses a
-	// negative count.
+	// negative count. It scans every matching user, so its cost grows with the
+	// number of matches and it is bounded only by the deadline of ctx.
 	//
 	// A consumer store that embeds a scrty store and overrides ListUsers, for
 	// example to hide users from a tenant, inherits CountUsers unchanged, so

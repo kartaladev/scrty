@@ -166,7 +166,8 @@ func (u *Users) List(ctx context.Context, filter UserFilter) (UserPage, error) {
 // A store answering below zero is an error matching no administration reason.
 // The count and a page are separate reads: users created or deleted between
 // them make the two disagree, so treat the count as an estimate while a list
-// is being walked.
+// is being walked. A count scans every matching user, so its cost grows with
+// the number of matches and it is bounded only by the deadline of ctx.
 func (u *Users) Count(ctx context.Context, filter UserFilter) (int64, error) {
 	if filter.Attribute != nil {
 		m := *filter.Attribute

@@ -110,6 +110,9 @@ const (
 	defectRenameIgnored defect = "rename-ignored"
 	// UpdateUser skips the username clash checks.
 	defectRenameUnchecked defect = "rename-unchecked"
+	// UpdateUser writes the username before the email part of the same
+	// change is refused, so a refused change leaves the rename behind.
+	defectRenameBeforeEmailCheck defect = "rename-before-email-check"
 	// UpdateUser always reports renamed as false.
 	defectRenamedFalse defect = "renamed-false"
 	// UpdateUser always reports renamed as true, even for a change naming no
@@ -716,13 +719,18 @@ func (s *toyStore) UpdateUser(
 		return admin.User{}, false, admin.AlreadyExistsError{Field: admin.FieldUsername}
 	}
 
+	was := u.username
+	if s.d == defectRenameBeforeEmailCheck && c.Username != nil {
+		u.username = *c.Username
+	}
+
 	if err := s.applyChange(u, c); err != nil {
 		return admin.User{}, false, err
 	}
 
 	renamed := false
 	if c.Username != nil {
-		renamed = u.username != *c.Username
+		renamed = was != *c.Username
 		if s.d != defectRenameIgnored {
 			u.username = *c.Username
 		}

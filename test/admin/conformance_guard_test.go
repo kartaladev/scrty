@@ -106,6 +106,7 @@ var guards = []guard{
 	{defect: defectRenameIgnored, run: "Users/Rename", failing: "Users/Rename/Rename"},
 	{defect: defectRenameUnchecked, run: "Users/Rename", failing: "Users/Rename/Username_held_by_a_deleted_user"},
 	{defect: defectRenameUnchecked, run: "Users/Rename", failing: "Users/Rename/Username_equal_to_another_user's_email"},
+	{defect: defectRenameBeforeEmailCheck, run: "Users/Rename", failing: "Users/Rename/One_field_clashes"},
 	{defect: defectRenamedFalse, run: "Users/Rename", failing: "Users/Rename/Rename"},
 	{defect: defectRenamedTrue, run: "Users/Rename", failing: "Users/Rename/No_username_in_the_update"},
 	{defect: defectRenamedTrue, run: "Users/Rename", failing: "Users/Rename/Same_username_again"},
