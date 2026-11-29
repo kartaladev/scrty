@@ -1213,7 +1213,6 @@ func lockDecoyAuthenticator(t *testing.T, decoys int) authenticate.Authenticator
 	ctrl := gomock.NewController(t)
 	enc := NewMockEncoder(ctrl)
 	enc.EXPECT().Encode(gomock.Any()).Return(lockReferenceHash, nil).Times(1)
-	enc.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 	enc.EXPECT().Match(e2ePassword, lockReferenceHash).Return(false).Times(decoys)
 
 	provider, err := authenticate.NewUsernamePasswordAuthenticator(NewMockUserLoader(ctrl),

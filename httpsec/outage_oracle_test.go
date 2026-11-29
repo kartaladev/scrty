@@ -487,7 +487,6 @@ func TestPasswordLoginOutageIsChargedToTheSource(t *testing.T) {
 
 			enc := NewMockEncoder(ctrl)
 			enc.EXPECT().Encode(gomock.Any()).Return(lockReferenceHash, nil).AnyTimes()
-			enc.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 			enc.EXPECT().Match(gomock.Any(), gomock.Any()).
 				DoAndReturn(func(string, []byte) bool {
 					matches.Add(1)
