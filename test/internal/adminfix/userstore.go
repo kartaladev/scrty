@@ -1113,6 +1113,33 @@ func runRename(t *testing.T, h Harness) {
 	t.Run("EmailHitsUniqueIndex", func(t *testing.T) { runRenameEmailHitsUniqueIndex(t, h) })
 	t.Run("Racing", func(t *testing.T) { runRacingRename(t, h) })
 	t.Run("ResentUsernameOverClashingData", func(t *testing.T) { runRenameResentOverClashingData(t, h) })
+	t.Run("ResentUsernameStillChecksEmail", func(t *testing.T) { runRenameResentChecksEmail(t, h) })
+}
+
+// runRenameResentChecksEmail checks that re-sending the current username does
+// not switch off the email check: an update naming ada's current username and
+// an email another live user holds, in a different case, fails on the email,
+// reports no rename, changes nothing, and carries neither address.
+func runRenameResentChecksEmail(t *testing.T, h Harness) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ada := create(t, h, admin.NewUser{Username: uniq("ada"), Email: uniq("adamail") + "@example.com"})
+	bobMail := uniq("bobmail") + "@example.com"
+	create(t, h, admin.NewUser{Username: uniq("bob"), Email: bobMail})
+
+	username := ada.Username
+	email := strings.ToUpper(bobMail)
+	_, renamed, err := h.Users.UpdateUser(ctx, ada.ID, ada.Version,
+		admin.UserChange{Username: &username, Email: &email})
+	requireExists(t, err, admin.FieldEmail)
+	assert.False(t, renamed, "a refused update reports no rename")
+	noValues(t, err, bobMail, email, ada.Email)
+
+	got, err := h.Users.GetUser(ctx, ada.ID)
+	require.NoError(t, err)
+	assert.Equal(t, ada.Email, got.Email)
+	assert.Equal(t, ada.Version, got.Version)
 }
 
 // runRenameResentOverClashingData checks that a username re-sent unchanged is

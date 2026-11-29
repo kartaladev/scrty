@@ -1486,6 +1486,15 @@ func TestToyStore_ResentUsernameIsNotChecked(t *testing.T) {
 			},
 		},
 		{
+			name: "re-sent username still checks a changed email", change: admin.UserChange{Username: str("ada@example.com"), Email: str("BOB@example.com")}, version: 1,
+			assert: func(t *testing.T, renamed bool, err error) {
+				var ae admin.AlreadyExistsError
+				require.True(t, errors.As(err, &ae))
+				assert.Equal(t, admin.FieldEmail, ae.Field)
+				assert.False(t, renamed)
+			},
+		},
+		{
 			name: "stale version is refused before anything", change: admin.UserChange{Username: str("ada@example.com")}, version: 7,
 			assert: func(t *testing.T, renamed bool, err error) {
 				assert.ErrorIs(t, err, admin.ErrStaleUpdate)
@@ -1499,6 +1508,7 @@ func TestToyStore_ResentUsernameIsNotChecked(t *testing.T) {
 			s := newToyFixture(defectNone).s
 			s.users["ada"] = &toyUser{id: "ada", username: "ada@example.com", active: true, version: 1}
 			s.users["bob"] = &toyUser{id: "bob", username: "bob", email: "ADA@example.com", active: true, version: 1}
+			s.users["cy"] = &toyUser{id: "cy", username: "cy", email: "bob@example.com", active: true, version: 1}
 
 			_, renamed, err := s.UpdateUser(t.Context(), "ada", tt.version, tt.change)
 			tt.assert(t, renamed, err)
