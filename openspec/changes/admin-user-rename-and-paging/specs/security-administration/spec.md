@@ -29,6 +29,13 @@ An update SHALL change the username when the caller names one, alone or with oth
 - **WHEN** `ada` is renamed to ` ada.lovelace`
 - **THEN** the call fails with the invalid-input error and the store is not called
 
+### Requirement: A re-sent username is not checked again
+A username equal to the user's stored username, byte for byte, renames nothing. An update that re-sends it SHALL NOT check it for clashes, so the update is not refused over data that broke the clash rule before the rule existed.
+
+#### Scenario: Re-sent username over existing clashing data
+- **WHEN** `ada`'s stored username `ada@example.com` already equals live user `bob`'s email `ADA@example.com`, in data written before the rule, and an administrator updates `ada` with her current username and the name `Ada Lovelace`
+- **THEN** the update succeeds, and `ada` loads with the name `Ada Lovelace` and the username `ada@example.com`
+
 ### Requirement: A username and an email change in one write
 An update that names both the username and the email SHALL apply both or neither, in one write under one version check. The email's verification SHALL follow the rules of an email update. A user MAY take a username equal to the email set in the same update, in any case. Concurrent writes that would leave two live users with a clashing username and email SHALL NOT both succeed.
 
@@ -45,11 +52,15 @@ An update that names both the username and the email SHALL apply both or neither
 - **THEN** at most one of the two writes succeeds
 
 ### Requirement: A rename is reported as an update
-A committed rename SHALL emit one user-updated event naming the actor, the target and the field `username` among the changed fields, never the old or the new username. An audit port, when configured, SHALL receive the records before and after the rename. A refused rename SHALL emit nothing.
+A committed rename SHALL emit one user-updated event naming the actor, the target and the field `username` among the changed fields, never the old or the new username. An audit port, when configured, SHALL receive the records before and after the rename. A refused rename SHALL emit nothing. An update that re-sends the current username renames nothing, and its event SHALL NOT name `username` among the changed fields.
 
 #### Scenario: Rename event
 - **WHEN** an administrator renames `ada` to `ada.lovelace` and changes her email in the same update
 - **THEN** one user-updated event names the fields `username` and `email`, and contains neither username nor the address
+
+#### Scenario: Re-sent username
+- **WHEN** an administrator updates `ada` with her current username and a new name
+- **THEN** one user-updated event names the field `name` and not `username`
 
 #### Scenario: Refused rename
 - **WHEN** a rename fails with the already-exists error

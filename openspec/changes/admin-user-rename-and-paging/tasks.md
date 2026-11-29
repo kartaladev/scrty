@@ -379,10 +379,48 @@ dependents in every workspace module (`test-scope.md`).
   added and modified, and every row of `design.md`'s failure modes. Verify that each finding is
   fixed, with 9.1 re-run, or recorded as accepted in `design.md`.
 
+## 10. Pull-request review fixes
+
+- [ ] 10.1 Operator reset locks the account down when a removal fails (`authenticate/mfa/reset.go`).
+  A removal failure (an error, a failed re-read, or `ErrEnrolmentNotRemoved`) stops further
+  removals, then the reset still ends the user's sessions (unless `WithoutResetSessionRevocation`)
+  and revokes the grants (unless kept), reports no `MFARemoved` and sends no notice, and returns the
+  removal failure joined with any revocation failure. Red first: spec scenario "Method that does not
+  remove" (operator reset), whose sessions still load today. Then the scenarios "A removal fails",
+  "Enrolment confirmed during the reset" (a method double that confirms a new enrolment inside its
+  `RemoveEnrolment`), "Removal fails with session deletion off", a removal failure with grants
+  revoked, and a removal failure joined with a session-store failure, both matchable. Update the
+  godoc of `ResetEnrolment` to state the new order.
+- [ ] 10.2 Public MFA method suite (`test/mfamethodtest`): a consumer runs it against their own
+  method, given a way to enrol a user. Cases: a removal leaves `Enrolled` false; removing a user who
+  is not enrolled succeeds; removing one user leaves another enrolled. Run it against the TOTP method
+  over the memory store (load-bearing), and a guard shows a double with each defect fails its named
+  case (spec requirement "A public suite checks that an MFA method removes what it reports
+  enrolled"). The godoc of `mfa.Method.RemoveEnrolment` states the cost of a method that keeps the
+  enrolment: each recovery fails after its proofs are spent. CHANGELOG: the suite under Added, and
+  10.1's changed reset order under BREAKING.
+- [ ] 10.3 A re-sent username is not checked again, in every user store (`store/pgxstore`,
+  `store/sqlstore`, `store/gormstore`, the toy admin store): the row lock reads the stored username,
+  and the username is locked and checked only when the named one differs, byte for byte. Red first:
+  a conformance case `Rename/ResentUsernameOverClashingData` (spec scenario "Re-sent username over
+  existing clashing data"), seen red on every SQL store; the clashing data is written directly, as
+  data from before the rule would be.
+- [ ] 10.4 The event lists `username` only for a real rename (`admin/users.go`):
+  `changedUserFields` takes the store's `renamed`. Red first: spec scenario "Re-sent username" (the
+  event names `name`, not `username`).
+- [ ] 10.5 Re-run 9.1 after 10.1–10.4, and review section 10 against the spec scenarios and the
+  failure-mode rows it changed (an Opus reviewer for 10.1, a Sonnet reviewer for 10.2–10.4).
+
 ## Workflow follow-up
 
 - Archive the change after the project's review requirements are satisfied.
-- Verify that the archived `security-administration` spec carries the ten added requirements and
-  the three modified ones, and that the thirteen other capabilities carry their modified requirements.
-- Propose the follow-ups `username-case-folding` and `lockout-by-user-id`.
+- Verify that the archived `security-administration` spec carries the eleven added requirements and
+  the three modified ones, that `multi-factor-auth` carries its added suite requirement, and that the
+  thirteen other capabilities carry their modified requirements.
+- Propose the follow-up `username-case-folding`.
+- Propose a new change for what a rename leaves behind, decided with the user on 2026-11-30: lockout
+  state that stays under the old username (replacing the follow-up `lockout-by-user-id`), and an
+  opt-in reservation of a renamed-away username for the stateless username-subject tokens.
+- Propose a follow-up on whether a recovery whose reset fails at a removal should still end the
+  user's sessions, as the operator reset now does.
 - Explore sharing the logic the three SQL stores each write out (`/opsx:explore`).

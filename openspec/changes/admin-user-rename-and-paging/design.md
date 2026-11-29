@@ -131,15 +131,22 @@ change naming only the username is a change: the "names no field" refusal counts
   `UpdateAdminUserQuery` writes the other fields, `updated_at` and the version; a unique violation
   there is `FieldEmail`. Both run in the one transaction under the row lock, so either both apply
   or neither does. Neither error carries the value.
-- Renaming to the current username, byte for byte, is still a write: the version increases and the
-  field is reported, as `Update` treats every other field it is given. It is not a rename: the
-  store reports it as unchanged, and D6 revokes nothing for it.
+- Renaming to the current username, byte for byte, is still a write: the version increases, as
+  `Update` treats every other field it is given. It is not a rename: the store reports it as
+  unchanged, and D6 revokes nothing for it.
+- **The identifier checks run only for a username that changes.** The store compares the named
+  username with the stored one, byte for byte, under the row lock, and locks and checks the username
+  only when they differ, as the import path does. A re-sent current username is neither locked nor
+  checked, so a form that sends every field can save a user whose existing username already clashes
+  with another live user's email in data written before the rule. Revised on 2026-11-30 after the
+  pull-request review; until then the no-op save was refused.
 - **Override:** none. Uniqueness is a guarantee the stores make, not a policy.
 
 ### D3: The event and audit name `username`
 
-`changedUserFields` adds `"username"` when the change names it, first in the list, ahead of
-`name`. As today, `email_verified_at` also appears when a named email leaves the user unverified. The audit "before" and "after" records already carry `Username`. Error text never contains
+`changedUserFields` adds `"username"` when the store reports a rename, first in the list, ahead of
+`name`. A re-sent current username is not a rename and is not listed, so a sink watching for renames
+sees only real ones (revised on 2026-11-30 after the pull-request review). As today, `email_verified_at` also appears when a named email leaves the user unverified. The audit "before" and "after" records already carry `Username`. Error text never contains
 the username (the `security-administration` error requirement).
 
 - **Default / override:** none; the event's field names are a contract every caller relies on.
@@ -182,7 +189,7 @@ store transaction across the security-state and identity table groups, and the h
 `admin` depend on something beyond its store. The underlying issue is the key: NIST SP 800-63B and
 OWASP describe failure limits per account, not per name.
 
-- **Follow-up:** `lockout-by-user-id`, which re-keys lockout state by user identifier.
+- **Follow-up:** a new change, decided with the user on 2026-11-30 after the pull-request review, settles what a rename does to lockout state, from research, together with an opt-in reservation of renamed-away usernames.
 
 ### D6: An opt-in option ends the user's sessions after a rename
 
@@ -506,7 +513,8 @@ CountUsers(ctx context.Context, query UserQuery) (int64, error)
 | Revocation enabled and the update names no username | Handled, tested (D6) | Nothing revoked |
 | Revocation enabled and the update re-sends the current username | Handled, tested (D6) | The store reports no rename; nothing revoked |
 | The update runs inside the caller's own transaction, which later rolls back | Accepted (D6) | The revoker ran when the store returned, so sessions are ended for a rename that was rolled back; the godoc tells such callers to revoke after their own commit |
-| A re-sent current username clashes with another live user's email in data that already breaks the rule | Accepted (D2) | The no-op save is refused with `AlreadyExistsError{FieldUsername}`, as any write of that username would be |
+| A re-sent current username clashes with another live user's email in data that already breaks the rule | Handled, tested (D2) | The save succeeds; the unchanged username is neither locked nor checked again |
+| An update re-sends the current username | Handled, tested (D3) | The event and audit do not list `username`; only the fields that changed are listed |
 | Old-username tokens at the `httpsec` bearer (username-subject mode) | Accepted | The next request with them is refused as unauthenticated; the user signs in again |
 | Old-username tokens at the standalone `JWTAuthenticator` (username-subject mode) | Accepted | They keep authenticating under the old name until they expire; once another user takes that name, the principal's username names that other user. The godoc of `UserChange.Username` warns consumers of this mode to keep token lifetimes short or not to reuse released usernames |
 | ID tokens already issued carry the old `preferred_username` | Accepted | Stale until the client next receives an ID token; `sub` is unchanged |
@@ -565,9 +573,12 @@ CountUsers(ctx context.Context, query UserQuery) (int64, error)
 | A consumer MFA method whose `RemoveEnrolment` fails | Handled, tested (existing) | The recovery reset returns the error |
 | A consumer MFA method whose `RemoveEnrolment` reports success without removing | Handled, tested | The kind's re-read finds the enrolment and the reset returns an error |
 | The kind's re-read after a removal fails, or its context is cancelled between removal and re-read | Handled, tested | The reset returns that error wrapped with the method kind; it never reports success on a removal it could not confirm |
-| An operator reset (`mfa.ResetEnrolment`) over a method whose `RemoveEnrolment` reports success without removing, or whose re-read fails | Handled, tested | The operator reset re-reads the same way and returns an error: no `MFARemoved` event, no session revocation reported as a reset, no "factor reset" notice. Decided with the user on 2026-11-29 |
+| An operator reset (`mfa.ResetEnrolment`) over a method whose `RemoveEnrolment` reports success without removing, or whose re-read fails | Handled, tested | The operator reset re-reads the same way and returns an error: no `MFARemoved` event, no "factor reset" notice. Decided with the user on 2026-11-29 |
+| An operator reset fails at any removal: the removal errors, its re-read fails, or the user is still enrolled | Handled, tested | No further method is removed, but the later steps that lock the account down still run: the user's sessions are ended (unless `WithoutResetSessionRevocation`) and the grants revoked (unless kept). No `MFARemoved` event and no notice. The reset returns the removal failure, joined with any revocation failure, so a failed reset never leaves a session running. Decided with the user on 2026-11-30 after the pull-request review; before, a failed removal left every session alive |
 | A method still holds the enrolment after reporting its removal | Handled, tested | Both resets return an error matching the sentinel `mfa.ErrEnrolmentNotRemoved`, so a caller and the diagnostic log can tell it from any other removal failure |
-| An enrolment confirmed between the removal and the re-read | Handled (fails safe) | The reset fails as for a method that did not remove; a later reset removes the new enrolment |
+| An enrolment confirmed between the removal and the re-read | Handled, tested | The operator reset fails with `mfa.ErrEnrolmentNotRemoved` and still ends the user's sessions and revokes the grants, so the session that confirmed it does not survive; a later reset removes the new enrolment. A recovery fails as below |
+| A recovery's reset fails at a removal | Accepted (settled `account-recovery` rule) | The recovery stops: no recovery session is created and no other session is revoked, while the proofs stay spent. This differs from the operator reset; changing the settled rule is outside this change and is listed as a follow-up |
+| A consumer MFA method whose `Enrolled` does not follow what its `RemoveEnrolment` deletes | Accepted, tested by the method suite | Every recovery that removes through it fails with `mfa.ErrEnrolmentNotRemoved` after its proofs are spent, so each attempt costs the saved codes it spent. The proofs must be spent before anything is removed, because a removal cannot be undone. The public MFA method suite (`test/mfamethodtest`) fails on such a method; the godoc of `RemoveEnrolment` and the CHANGELOG state the cost. Decided with the user on 2026-11-30 |
 | A method leaves a pending, unconfirmed enrolment behind | Accepted | `Enrolled` reports confirmed enrolments only, so the re-read passes; a pending enrolment cannot complete a sign-in, and the next enrolment replaces it. scrty's own methods delete every state |
 | The re-read reads a lagging replica that still shows the enrolment | Accepted (fails safe) | The reset fails. Inside a recovery the proofs are already spent, so the user starts a new recovery; the method's godoc tells implementers to read their own writes |
 | The removals and re-reads of one kind exceed its `WriteTimeout` together | Accepted (fails safe) | The reset fails with the deadline error; the budget is per kind and the consumer can raise it |

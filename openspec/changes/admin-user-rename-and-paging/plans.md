@@ -87,6 +87,8 @@ Every plan task names the `tasks.md` numbers it carries out. This plan adds no s
 5. **Lockout keeps calling the streak methods only when a cap is set.** Task 8 guards it with a mock
    store holding no streak expectations, and runs the streak suite on the memory store and the three
    SQL stores, on PostgreSQL 18 and 15.
+6. **A failed operator reset must not leave a session running.** Task 14 tests every removal failure
+   with sessions and grants ended, and the one opt-out that keeps sessions.
 
 ---
 
@@ -105,6 +107,10 @@ Every plan task names the `tasks.md` numbers it carries out. This plan adds no s
 | H7 | 9 (8.4, 8.9) | see Task 9 Files | Opus: the reset's re-read is security-relevant refusal logic written for the first time. |
 | H8 | 10 (8.8) | see Task 10 Files | Sonnet: mechanical. |
 | F | 11 (7.2) | `CHANGELOG.md`, `README.md` | Sonnet: documentation text. |
+| R1 | 14 (10.1) | `authenticate/mfa/reset.go`, `authenticate/mfa/reset_*_test.go` | Opus: security-relevant refusal logic changes order: a failed reset must still end access. |
+| R2 | 15 (10.2) | `test/mfamethodtest/**` (new), `authenticate/mfa/mfa.go` (godoc only), `CHANGELOG.md` | Sonnet: a conformance suite in the pattern of `test/ratelimittest`, plus godoc and changelog text. |
+| R3 | 16 (10.3) | `internal/pgschema/admin.go`, `store/{sqlstore,pgxstore,gormstore}/admin_users.go`, `test/admin/toystore_test.go`, `test/internal/adminfix/userstore.go` | Sonnet: one stated rule applied in four stores, red first through a conformance case. |
+| R4 | 17 (10.4) | `admin/users.go`, `admin/events_test.go` | Sonnet: one function's input, one pinned scenario. |
 
 **Waves.**
 - G lanes run in the main tree. Each H lane runs in its own git worktree, branched from the tip of
@@ -117,6 +123,9 @@ Every plan task names the `tasks.md` numbers it carries out. This plan adds no s
 3. H4, H7 and H8 (worktrees). H4 waits for G2 because it edits `admin/importer.go` and regenerates
    `admin/limitedencoder_mock_test.go` and the `Recognizer` mock from `admin/ports.go:195`.
 4. Task 12 (8.10 sweep) in the main session, then F, then Task 13 (9.1 and 9.2).
+5. R1, R2, R3 and R4 (worktrees, branched from the tip after Task 13), then Task 18 (10.5). They own
+   disjoint files: R2 edits only the godoc of `mfa.Method` in `authenticate/mfa/mfa.go`, which R1
+   does not touch.
 
 **Files two lanes of one wave edit.** Rule 4 of `subagent-delegation.md` applies: separate
 worktrees, integrated by the main session. Each lane edits only its named hunks:
@@ -126,7 +135,7 @@ worktrees, integrated by the main session. Each lane edits only its named hunks:
   expectations; H7 (wave 3) owns `challengeStub` (around line 1784).
 - Regenerated mocks shared by lanes: re-run `go generate` after the merge, never hand-merge.
 
-**Reviewers:** Opus for G1, G2, H1, H3, H5, H6 and H7; Sonnet for H2, H4, H8 and F.
+**Reviewers:** Opus for G1, G2, H1, H3, H5, H6, H7 and R1; Sonnet for H2, H4, H8, F, R2, R3 and R4.
 
 ### Scoped verification
 
@@ -701,10 +710,129 @@ re-reads too, and both resets share one sentinel.
   - Findings go to a fresh dispatch of their lane, followed by Step 1 again.
 - [ ] **Step 3:** Tick 9.1 and 9.2, commit, and push.
 
+### Task 14 (tasks 10.1): A failed operator reset still ends the user's access
+
+**Files:**
+- Modify: `authenticate/mfa/reset.go` (`ResetEnrolment` from the removal loop on, and its godoc)
+- Test: `authenticate/mfa/reset_confirm_test.go`, `authenticate/mfa/reset_test.go`, `authenticate/mfa/reset_grants_test.go`
+
+**Interfaces:**
+- Consumes: `ResetEnrolment(ctx, user, deps ResetDeps, opts ...ResetOption) error`, `removeConfirmed`, `ErrEnrolmentNotRemoved` (all existing).
+- Produces: no new names. The returned error is `errors.Join(removalErr, sessionErr, grantErr)` over whichever failed, so `errors.Is` matches each.
+
+- [ ] **Step 1: Write the failing test.** In `TestResetEnrolment_FailsWhenMethodDoesNotRemove`, change the row's
+  assertions to the spec scenario "Method that does not remove" (operator reset): the error matches
+  `ErrEnrolmentNotRemoved`; **neither of `u-1`'s two session handles loads**; no `MFARemoved` event; no notice queued.
+- [ ] **Step 2: Run it and see it fail** because the sessions still load:
+  `go test -run '^TestResetEnrolment_FailsWhenMethodDoesNotRemove$' -count=1 ./authenticate/mfa/`.
+- [ ] **Step 3: Implement.** On the first removal failure, stop removing; then run the session deletion
+  (when on) and the grant revocation (when deps.Grants is set and not kept), each on the same bounded
+  path as today; skip the `MFARemoved` event and the notice; return the joined error. The success
+  path is unchanged.
+- [ ] **Step 4: Add the rest as rows** of the existing tables (table-test form), each seen red against
+  the old order where it differs from it:
+  - "A removal fails": second of two methods fails; first enrolment removed; neither session loads; no event, no notice.
+  - "Enrolment confirmed during the reset": a method double whose `RemoveEnrolment` deletes the
+    enrolment and then confirms a new one for `u-1` on the same memory store before returning nil;
+    error matches `ErrEnrolmentNotRemoved`; no session of `u-1` loads.
+  - "Removal fails with session deletion off" (`WithoutResetSessionRevocation`): error returned; both sessions still load.
+  - Grants: a removal failure with a grant revoker set calls `RevokeUserGrants` once; with grants kept, not at all.
+  - Joined failure: removal fails and `DeleteByUser` fails; the error matches both the removal cause and the session-store cause.
+- [ ] **Step 5: Godoc.** `ResetEnrolment` states: a removal failure stops further removals, the
+  sessions and grants are still ended as configured, no event or notice, and the failures are joined.
+- [ ] **Step 6: Verify.** Scoped run (`PKGS=github.com/kartaladev/scrty/authenticate/mfa`), `gofmt -l`.
+- [ ] **Step 7: Commit** in the worktree: `fix(mfa): a failed operator reset still ends the user's sessions and grants`.
+
+### Task 15 (tasks 10.2): A public suite for MFA methods
+
+**Files:**
+- Create: `test/mfamethodtest/doc.go`, `harness.go`, `suite.go`, `suite_test.go` (TOTP over the memory store), `broken_test.go` (guard)
+- Modify: `authenticate/mfa/mfa.go` (godoc of `Method.RemoveEnrolment` only), `CHANGELOG.md`
+
+**Interfaces:**
+- Produces:
+  ```go
+  package mfamethodtest
+  type Harness struct {
+      // New returns the method under test, fresh for each case.
+      New func(t *testing.T) mfa.Method
+      // Enrol leaves user with a confirmed enrolment on m.
+      Enrol func(t *testing.T, m mfa.Method, user identity.UserID)
+  }
+  func Run(t *testing.T, h Harness)
+  ```
+  Case names: `RemoveLeavesNotEnrolled`, `RemoveWhenNotEnrolled`, `RemoveLeavesOthersEnrolled`.
+
+- [ ] **Step 1: Write the guard first** (`broken_test.go`, `TestBrokenMethods`): three doubles, one per
+  defect (removal returns nil but `Enrolled` stays true; removal of an unenrolled user errors; removal
+  deletes every user's enrolment). Each is a `storefix.BrokenVariant` naming the case it
+  must fail (as `test/ratelimittest/broken_test.go` does) and asserts its named case failed.
+- [ ] **Step 2: Run it and see it fail** because `Run` does not exist yet, then with an empty `Run`
+  because no case fails: `(cd test && go test -run '^TestBrokenMethods$' -count=1 ./mfamethodtest/)`.
+- [ ] **Step 3: Implement `Run`** with the three cases; each uses `t.Context()` and fresh `identity.UserID`s.
+- [ ] **Step 4: Load-bearing run** (`suite_test.go`, `TestTOTPMethod`): TOTP over `mfa.NewMemoryEnrolmentStore`,
+  `Enrol` drives begin + confirm with a real code. Expected: every case passes; guard passes.
+- [ ] **Step 5: Godoc and changelog.** `RemoveEnrolment` states that `Enrolled` must report false once it
+  returns nil, that a method which keeps the enrolment fails every recovery after its proofs are
+  spent (each attempt costs the saved codes it spent), and points to `mfamethodtest`. CHANGELOG
+  Unreleased: Added `test/mfamethodtest`; BREAKING (Task 14) "an operator MFA reset that fails at a
+  removal now still ends the user's sessions and revokes their grants, and returns the failures joined".
+- [ ] **Step 6: Verify.** Scoped run (`PKGS=github.com/kartaladev/scrty/test/mfamethodtest github.com/kartaladev/scrty/authenticate/mfa`), `gofmt -l`.
+- [ ] **Step 7: Commit:** `test(mfa): a public suite checks that a method removes what it reports enrolled`.
+
+### Task 16 (tasks 10.3): A re-sent username is not checked again
+
+**Files:**
+- Modify: `internal/pgschema/admin.go` (`LockAdminUser` also selects `username`, after `active`), `store/sqlstore/admin_users.go`, `store/pgxstore/admin_users.go`, `store/gormstore/admin_users.go` (`lockedUser` gains `username string`, scanned in each `lockAdminUser`), `test/admin/toystore_test.go`
+- Test: `test/internal/adminfix/userstore.go` (new case), `test/admin/toystore_test.go`
+
+**Interfaces:**
+- Produces: conformance case `Rename/ResentUsernameOverClashingData` (`runRenameResentOverClashingData(t, h Harness)`).
+
+- [ ] **Step 1: Write the failing case.** Seed `ada` (username `ada@example.com`) and live `bob`; then,
+  through `h.DB`, set `bob`'s email to `ADA@example.com` (data from before the rule). Update `ada` at
+  her version with `Username: &"ada@example.com"`, `Name: &"Ada Lovelace"`. Assert: no error,
+  `renamed == false`, the loaded user has the new name and the same username.
+- [ ] **Step 2: Run it and see it fail** with `AlreadyExistsError{FieldUsername}` on each SQL store:
+  `(cd test && go test -run 'TestAdminUserStore/Rename/ResentUsernameOverClashingData' -count=1 ./pgxstore/ ./sqlstore/ ./gormstore/)`.
+- [ ] **Step 3: Implement.** In each store's `UpdateUser`, pass the username to `checkIdentifiers` only
+  when `*change.Username != cur.username` (byte compare); the email part is unchanged. The rename
+  statement still runs (it reports `renamed` from its own `username <> $2`).
+- [ ] **Step 4: Toy store.** Same rule in `toyStore.UpdateUser`, with a test that seeds the clash in its
+  map directly; the load-bearing guard run stays green (`-tags admin_stub`).
+- [ ] **Step 5: Verify.** Scoped run (`PKGS` = the three store packages, `internal/pgschema`, `test/internal/adminfix`), on PostgreSQL 18 and 15, plus the toy store's load-bearing run, `gofmt -l`.
+- [ ] **Step 6: Commit:** `fix(admin): a re-sent username is not checked for clashes again`.
+
+### Task 17 (tasks 10.4): The event lists `username` only for a real rename
+
+**Files:**
+- Modify: `admin/users.go` (`changedUserFields(c UserChange, renamed bool, updated User) []string` and its one caller at the update path)
+- Test: `admin/events_test.go`
+
+- [ ] **Step 1: Write the failing test.** A row in `TestEvents_OneAfterCommit`: the store mock returns
+  `renamed=false` for a change naming the current username and a new name; the event's changed
+  fields are exactly `["name"]`.
+- [ ] **Step 2: Run it and see it fail** with `["username","name"]`:
+  `go test -run '^TestEvents_OneAfterCommit$' -count=1 ./admin/`.
+- [ ] **Step 3: Implement**: list `username` only when `renamed`. A real rename still lists it first.
+- [ ] **Step 4: Verify.** Scoped run (`PKGS=github.com/kartaladev/scrty/admin`), plus the toy store's load-bearing run, `gofmt -l`.
+- [ ] **Step 5: Commit:** `fix(admin): the update event names the username only when it changed`.
+
+### Task 18 (tasks 10.5): Gate and review of section 10 (main session)
+
+- [ ] **Step 1:** Per lane: verify, review (Opus for R1, Sonnet for R2–R4), fold findings in a fresh
+  dispatch, cherry-pick into the branch one lane at a time, scoped run on the merged tree.
+- [ ] **Step 2:** `make check` and `make spec-check` after the last merge; read the output. Expected: both green.
+- [ ] **Step 3:** Tick 10.1–10.5, commit, push, and update the PR checklist.
+
 ## Workflow follow-up
 
 - `/opsx:archive admin-user-rename-and-paging`. Then check two things:
-  - `security-administration` carries ten added and three modified requirements;
+  - `security-administration` carries eleven added and three modified requirements;
+  - `multi-factor-auth` carries the added suite requirement;
   - each of the other thirteen capabilities carries its modified requirements.
-- Propose `username-case-folding` and `lockout-by-user-id`.
+- Propose `username-case-folding`.
+- Propose a new change for what a rename leaves behind: lockout state under the old username
+  (research gathered 2026-11-30), and the opt-in reservation of renamed-away usernames.
+- Propose a follow-up on whether a recovery whose reset fails at a removal still ends the sessions.
 - `/opsx:explore` sharing the three SQL stores' duplicated logic.

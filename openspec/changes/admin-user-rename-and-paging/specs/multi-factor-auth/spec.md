@@ -58,7 +58,7 @@ The library SHALL provide an authenticator kind for the recovery reset port over
 - **THEN** the listing returns an error
 
 ### Requirement: An operator reset removes the enrolment, ends sessions and notifies
-The library SHALL offer an operation that resets a user's second factors. It SHALL be given every MFA method to reset, and SHALL remove the user's enrolment on each, in order, then delete every session of the user, then notify the user. After removing through a method, it SHALL read the user's enrolments on that method again, and a method that still holds an enrolment, or whose lookup fails, SHALL fail the reset as a removal failure, never report it removed; the still-enrolled error SHALL be distinguishable from other removal failures. Every dependency SHALL be checked before anything is written; an empty list of methods, or an absent method, SHALL be a configuration error. A removal failure SHALL stop the reset and be returned: the user's sessions SHALL NOT be deleted, no removal event SHALL be reported and no notification SHALL be sent, and removals already done SHALL stay done. Any failure after the removals (deleting sessions, loading the user, resolving the address, sending) SHALL be returned after the removals, never swallowed. The user's MFA requirement SHALL be unchanged. A consumer SHALL be able to turn off session deletion and notification, each by an explicit option. A missing sender while notification is on SHALL be a configuration error, returned before any enrolment is removed. By default the notification SHALL name the time of the reset and carry no code, secret or identifier; a consumer SHALL be able to replace its subject and body by an option, while the library still sets the recipient. The operation SHALL NOT be exposed over HTTP by the library.
+The library SHALL offer an operation that resets a user's second factors. It SHALL be given every MFA method to reset, and SHALL remove the user's enrolment on each, in order, then delete every session of the user, then notify the user. After removing through a method, it SHALL read the user's enrolments on that method again, and a method that still holds an enrolment, or whose lookup fails, SHALL fail the reset as a removal failure, never report it removed; the still-enrolled error SHALL be distinguishable from other removal failures. Every dependency SHALL be checked before anything is written; an empty list of methods, or an absent method, SHALL be a configuration error. A removal failure, including a method that still holds an enrolment or whose lookup fails, SHALL stop further removals and be returned, joined with any failure of the steps that follow it. The steps that end the user's access SHALL still run, so a failed reset never leaves a session running: the user's sessions SHALL be deleted unless session deletion is off, and the user's provider grants SHALL be revoked unless the consumer keeps them. No removal event SHALL be reported, no notification SHALL be sent, and removals already done SHALL stay done. Any failure after the removals (deleting sessions, loading the user, resolving the address, sending) SHALL be returned after the removals, never swallowed. The user's MFA requirement SHALL be unchanged. A consumer SHALL be able to turn off session deletion and notification, each by an explicit option. A missing sender while notification is on SHALL be a configuration error, returned before any enrolment is removed. By default the notification SHALL name the time of the reset and carry no code, secret or identifier; a consumer SHALL be able to replace its subject and body by an option, while the library still sets the recipient. The operation SHALL NOT be exposed over HTTP by the library.
 
 #### Scenario: Reset
 - **WHEN** `u-1`, who holds two sessions and a confirmed enrolment, is reset
@@ -71,12 +71,22 @@ The library SHALL offer an operation that resets a user's second factors. It SHA
 
 #### Scenario: A removal fails
 - **WHEN** a reset is given two methods and the second's removal fails
-- **THEN** the reset returns that error, the first method's enrolment is removed, and `u-1`'s sessions still load
+- **THEN** the reset returns that error, the first method's enrolment is removed, and neither of `u-1`'s sessions loads
+- **AND** no removal event is reported and no notification is queued
 
 #### Scenario: Method that does not remove
 - **WHEN** a consumer's MFA method reports success removing `u-1`'s enrolment but `u-1` is still enrolled on it, and `u-1` is reset with that method
 - **THEN** the reset returns an error matching the still-enrolled error
-- **AND** `u-1`'s sessions still load, no removal event is reported and no notification is queued
+- **AND** `u-1`'s sessions do not load, no removal event is reported and no notification is queued
+
+#### Scenario: Enrolment confirmed during the reset
+- **WHEN** a session of `u-1` confirms a new TOTP enrolment after the reset removed the old one and before it reads the enrolments again
+- **THEN** the reset returns an error matching the still-enrolled error
+- **AND** that session, and every other session of `u-1`, no longer loads
+
+#### Scenario: Removal fails with session deletion off
+- **WHEN** session deletion is turned off and the only method's removal fails
+- **THEN** the reset returns that error and `u-1`'s sessions still load
 
 #### Scenario: Session store failure
 - **WHEN** deleting `u-1`'s sessions fails during a reset
@@ -99,3 +109,16 @@ The library SHALL offer an operation that resets a user's second factors. It SHA
 #### Scenario: Consumer keeps sessions
 - **WHEN** a reset is run with session deletion turned off
 - **THEN** the enrolment is removed and `u-1`'s sessions still load
+
+## ADDED Requirements
+
+### Requirement: A public suite checks that an MFA method removes what it reports enrolled
+The library SHALL publish a conformance suite that a consumer runs against their own MFA method, given a way to enrol a user on it. The suite SHALL fail a method whose `Enrolled` still reports a user enrolled after its `RemoveEnrolment` returned success, a method whose removal of a user who is not enrolled fails, and a method whose removal of one user changes another user's enrolment. The library's own MFA methods SHALL pass it, and a method with each of those defects SHALL be shown to fail it.
+
+#### Scenario: Method that keeps the enrolment
+- **WHEN** the suite runs against a method whose `RemoveEnrolment` returns nil and whose `Enrolled` keeps reporting the user enrolled
+- **THEN** the suite fails, naming the removal case
+
+#### Scenario: Library method
+- **WHEN** the suite runs against the TOTP method over the memory enrolment store
+- **THEN** every case passes
