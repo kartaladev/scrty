@@ -458,31 +458,29 @@ const (
 // extension: the enrolment suite's device-proof cases and the session suite's
 // enrolment fields.
 var enrolmentPathVariants = []brokenVariant{
-	deviceProofVariant(mfaGenerationBlindComplete,
+	mfaTextVariant(mfaGenerationBlindComplete,
 		"a completion naming an earlier generation of a proven enrolment is refused",
 		"a completion naming an earlier generation: Complete must report false"),
-	deviceProofVariant(mfaChargeWithoutCap,
+	mfaTextVariant(mfaChargeWithoutCap,
 		"charges against one code count up to the cap and are then refused, the code kept",
 		"a charge past the cap: ChargeEmailCode must report false"),
-	deviceProofVariant(mfaChargeIgnoresExpiry, "Expired code is not charged",
+	mfaTextVariant(mfaChargeIgnoresExpiry, "Expired code is not charged",
 		"Expired code is not charged: ChargeEmailCode must report false"),
-	deviceProofVariant(mfaCompleteClearsExpiry,
+	mfaTextVariant(mfaCompleteClearsExpiry,
 		"a completion on the proven generation confirms it once, clears the code and keeps its expiry",
 		"EmailCodeUntil is"),
-	deviceProofVariant(mfaNilGenerationMatches, "nil generation",
+	mfaTextVariant(mfaNilGenerationMatches, "nil generation",
 		"nil generation: ProveDevice must report false"),
 	mfaVariant(mfaGenerationBlindConfirm, "confirm naming a replaced generation is refused"),
 	mfaVariant(mfaGenerationBlindAccept, "accept naming a removed generation is refused"),
-	mfaVariant(mfaConfirmIgnoresProof, confirmKeepsStepCase),
-	deviceProofVariant(mfaConfirmIgnoresProof, confirmKeepsStepCase, "Confirm must report false"),
+	mfaTextVariant(mfaConfirmIgnoresProof, confirmKeepsStepCase, "Confirm must report false"),
 	mfaVariant(mfaConfirmHonoursOnlyLiveCode, confirmRefusedDeadCase),
-	deviceProofVariant(mfaConfirmHonoursOnlyLiveCode, confirmKeepsStepCase, "Confirm must report false"),
+	mfaTextVariant(mfaConfirmHonoursOnlyLiveCode, confirmKeepsStepCase, "Confirm must report false"),
 	mfaVariant(mfaConfirmHonoursOnlyUnspentCode, confirmRefusedDeadCase),
 	mfaVariant(mfaConfirmHonoursOnlyIssuedCode, confirmRefusedNoCodeCase),
 	mfaVariant(mfaProofOnConfirmed, proofOnConfirmedCase),
-	mfaVariant(mfaConfirmRefusalWrites, confirmKeepsStepCase),
-	deviceProofVariant(mfaConfirmRefusalWrites, confirmKeepsStepCase, "EmailCode"),
-	deviceProofVariant(mfaConfirmRefusalWrites, confirmRefusedDeadCase, "EmailCode"),
+	mfaTextVariant(mfaConfirmRefusalWrites, confirmKeepsStepCase, "EmailCode"),
+	mfaTextVariant(mfaConfirmRefusalWrites, confirmRefusedDeadCase, "EmailCode"),
 	// The sequential suites pass a confirmation that reads and then writes, as
 	// the calls never overlap there, which is what the race below is for.
 	mfaVariant(mfaConfirmReadThenWrite, ""),
@@ -500,7 +498,7 @@ var enrolmentPathVariants = []brokenVariant{
 	mfaVariant(mfaVerifyRefundZeroesCount, "Give-back in the window it was charged in"),
 	mfaVariant(mfaVerifyWindowEndUntruncated, "The window end a charge returns is the one a give-back matches"),
 	mfaVariant(mfaPutPendingKeepsGivenVerifyAttempts, "A new begin clears the count"),
-	deviceProofVariant(mfaPutPendingKeepsAttempts, newGenerationCase, "EmailCodeAttempts"),
+	mfaTextVariant(mfaPutPendingKeepsAttempts, newGenerationCase, "EmailCodeAttempts"),
 	sessionVariant(sessionSaveDropsEnrolmentDeadline, "Enrolment-only session round trip"),
 	sessionVariant(sessionSaveKeepsEnrolmentMarker, "Marker cleared on upgrade"),
 	sessionVariant(sessionLoadDropsEnrolmentGeneration, "Enrolment-only session round trip"),
@@ -512,11 +510,11 @@ var enrolmentPathVariants = []brokenVariant{
 	sessionVariant(sessionSaveClearsPersistentMark, "a save keeps the stored persistent cookie mark"),
 }
 
-// deviceProofVariant runs the enrolment suite on a store carrying d, as
+// mfaTextVariant runs the enrolment suite on a store carrying d, as
 // mfaVariant does, and also names the text the failing case must report.
-func deviceProofVariant(d mfaDefect, failsCase, failsWith string) brokenVariant {
+func mfaTextVariant(d mfaDefect, failsCase, failsWith string) brokenVariant {
 	return brokenVariant{
-		name: "deviceproof-" + string(d),
+		name: "mfa-text-" + string(d),
 		run: func(t *testing.T) {
 			storetest.RunEnrolmentStoreSuite(t, func(t *testing.T) mfa.EnrolmentStore {
 				t.Helper()

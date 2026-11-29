@@ -3,7 +3,7 @@ package mfa_test
 // This file covers the enrolment path's port calls: TestPortErrors_Enroller
 // the enrolment store's reads in ProveDevice, CompleteEnrolment and
 // RedeemEmailCode, the random source that draws the emailed code, and the
-// device-proof store's ProveDevice, ChargeEmailCode, and Complete in both
+// enrolment store's ProveDevice, ChargeEmailCode, and Complete in both
 // CompleteEnrolment and RedeemEmailCode. It
 // replaces slog.Default() for its duration, so it does not run in parallel,
 // and it restores the logger it found.
@@ -152,8 +152,8 @@ func runPenrSite(ctx context.Context, t *testing.T, site penrSite, portErr error
 }
 
 // TestPortErrors_Enroller pins that an enrolment-path port (the enrolment
-// store's reads, the emailed code's random source, and the device-proof
-// store's ProveDevice, ChargeEmailCode and both Completes) failing with an
+// store's reads, the emailed code's random source, and the
+// enrolment store's ProveDevice, ChargeEmailCode and both Completes) failing with an
 // error whose chain cannot
 // be walked ends exactly as a plain outage does: refused, no emailed code
 // handed back, nothing proven or confirmed, the same records, and never

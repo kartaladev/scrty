@@ -91,16 +91,6 @@ func mpeWithin(t *testing.T, call func() mpeOutcome) mpeOutcome {
 	}
 }
 
-// mpeProvingStore wraps a mock inner in the sealing enrolment store and
-// returns the mock, on which a case sets its enrolment-path expectations.
-func mpeProvingStore(t *testing.T, ctrl *gomock.Controller) (*MockEnrolmentStore, mfa.EnrolmentStore) {
-	t.Helper()
-
-	inner := NewMockEnrolmentStore(ctrl)
-
-	return inner, mpeStore(t, inner)
-}
-
 // mpeStore wraps inner in the sealing enrolment store.
 func mpeStore(t *testing.T, inner mfa.EnrolmentStore) mfa.EnrolmentStore {
 	t.Helper()
@@ -112,9 +102,7 @@ func mpeStore(t *testing.T, inner mfa.EnrolmentStore) mfa.EnrolmentStore {
 }
 
 // mpeSite is one call on the inner enrolment store in mfa.go: run arranges
-// the inner store's mock to return err and drives the sealing store. The
-// device-proof sites ignore the inner and the store they are handed and build
-// a proving pair of their own, because the inner needs the device-proof side.
+// the inner store's mock to return err and drives the sealing store.
 type mpeSite struct {
 	name string
 	run  func(t *testing.T, ctx context.Context, inner *MockEnrolmentStore, store mfa.EnrolmentStore, err error) mpeOutcome
@@ -188,35 +176,32 @@ func mpeSites() []mpeSite {
 					return mpeClassify(ok, got)
 				})
 			}},
-		{name: "ProveDevice asks the inner store's device proofs",
-			run: func(t *testing.T, ctx context.Context, _ *MockEnrolmentStore, _ mfa.EnrolmentStore, err error) mpeOutcome {
-				proofs, p := mpeProvingStore(t, gomock.NewController(t))
-				proofs.EXPECT().ProveDevice(gomock.Any(), userRef, gen, int64(9), nil, codeUntil, codeIssuedAt).Return(true, err)
+		{name: "ProveDevice asks the inner store",
+			run: func(t *testing.T, ctx context.Context, inner *MockEnrolmentStore, store mfa.EnrolmentStore, err error) mpeOutcome {
+				inner.EXPECT().ProveDevice(gomock.Any(), userRef, gen, int64(9), nil, codeUntil, codeIssuedAt).Return(true, err)
 
 				return mpeWithin(t, func() mpeOutcome {
-					ok, got := p.ProveDevice(ctx, userRef, gen, 9, nil, codeUntil, codeIssuedAt)
+					ok, got := store.ProveDevice(ctx, userRef, gen, 9, nil, codeUntil, codeIssuedAt)
 
 					return mpeClassify(ok, got)
 				})
 			}},
-		{name: "Complete asks the inner store's device proofs",
-			run: func(t *testing.T, ctx context.Context, _ *MockEnrolmentStore, _ mfa.EnrolmentStore, err error) mpeOutcome {
-				proofs, p := mpeProvingStore(t, gomock.NewController(t))
-				proofs.EXPECT().Complete(gomock.Any(), userRef, gen, codeIssuedAt).Return(true, err)
+		{name: "Complete asks the inner store",
+			run: func(t *testing.T, ctx context.Context, inner *MockEnrolmentStore, store mfa.EnrolmentStore, err error) mpeOutcome {
+				inner.EXPECT().Complete(gomock.Any(), userRef, gen, codeIssuedAt).Return(true, err)
 
 				return mpeWithin(t, func() mpeOutcome {
-					ok, got := p.Complete(ctx, userRef, gen, codeIssuedAt)
+					ok, got := store.Complete(ctx, userRef, gen, codeIssuedAt)
 
 					return mpeClassify(ok, got)
 				})
 			}},
-		{name: "ChargeEmailCode asks the inner store's device proofs",
-			run: func(t *testing.T, ctx context.Context, _ *MockEnrolmentStore, _ mfa.EnrolmentStore, err error) mpeOutcome {
-				proofs, p := mpeProvingStore(t, gomock.NewController(t))
-				proofs.EXPECT().ChargeEmailCode(gomock.Any(), userRef, gen, codeIssuedAt).Return(3, true, err)
+		{name: "ChargeEmailCode asks the inner store",
+			run: func(t *testing.T, ctx context.Context, inner *MockEnrolmentStore, store mfa.EnrolmentStore, err error) mpeOutcome {
+				inner.EXPECT().ChargeEmailCode(gomock.Any(), userRef, gen, codeIssuedAt).Return(3, true, err)
 
 				return mpeWithin(t, func() mpeOutcome {
-					n, ok, got := p.ChargeEmailCode(ctx, userRef, gen, codeIssuedAt)
+					n, ok, got := store.ChargeEmailCode(ctx, userRef, gen, codeIssuedAt)
 					o := mpeClassify(ok, got)
 					o.count = n
 

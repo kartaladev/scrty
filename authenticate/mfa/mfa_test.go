@@ -638,7 +638,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			assert: assertRedacted,
 		},
 		{
-			name: "prove device: the device-proof store cannot record the proof",
+			name: "prove device: the enrolment store cannot record the proof",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.store.EXPECT().Get(gomock.Any(), user).Return(pending(d), true, nil)
 				d.store.EXPECT().
@@ -664,7 +664,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			assert: assertRedacted,
 		},
 		{
-			name: "complete: the device-proof store cannot complete",
+			name: "complete: the enrolment store cannot complete",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.store.EXPECT().Get(gomock.Any(), user).Return(proven(d), true, nil)
 				d.store.EXPECT().Complete(gomock.Any(), user, d.gen, gomock.Any()).Return(false, errMFAFixture)
@@ -676,7 +676,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 		},
 		// TOTP.RedeemEmailCode
 		{
-			name: "redeem: the device-proof store cannot charge the attempt",
+			name: "redeem: the enrolment store cannot charge the attempt",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.store.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(0, false, errMFAFixture)
 			},
@@ -697,7 +697,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			assert: assertRedacted,
 		},
 		{
-			name: "redeem: the device-proof store cannot complete",
+			name: "redeem: the enrolment store cannot complete",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				e := proven(d)
 				e.EmailCode, e.EmailCodeUntil = []byte("123456"), d.now.Add(time.Minute)

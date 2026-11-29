@@ -612,10 +612,9 @@ func assertNilGenerationRefused(
 ) {
 	t.Helper()
 
-	p := s
 	at := storefix.EnrolmentBegun.Add(time.Minute)
 
-	proven, err := p.ProveDevice(ctx, user, id.Nil, 1000, []byte("314159"), at.Add(10*time.Minute), at)
+	proven, err := s.ProveDevice(ctx, user, id.Nil, 1000, []byte("314159"), at.Add(10*time.Minute), at)
 	require.NoError(t, err)
 	assert.False(t, proven, "a proof naming the nil generation matched an enrolment without one")
 
@@ -625,11 +624,11 @@ SET device_proven_at = $2, email_code = 'b3V0LW9mLWJhbmQ', email_code_until = $3
 	require.NoError(t, err)
 	before := enrolmentRow(ctx, t, raw, user)
 
-	completed, err := p.Complete(ctx, user, id.Nil, at)
+	completed, err := s.Complete(ctx, user, id.Nil, at)
 	require.NoError(t, err)
 	assert.False(t, completed, "a completion naming the nil generation matched an enrolment without one")
 
-	count, charged, err := p.ChargeEmailCode(ctx, user, id.Nil, at)
+	count, charged, err := s.ChargeEmailCode(ctx, user, id.Nil, at)
 	require.NoError(t, err)
 	assert.False(t, charged, "a charge naming the nil generation matched an enrolment without one")
 	assert.Zero(t, count)
@@ -647,7 +646,6 @@ func assertOutOfBandChargeRefused(
 	t.Helper()
 
 	s := newEnrolmentStore(t, db.Pool, keys.Rotated(t))
-	p := s
 	g, err := id.NewV7Generator().NewID()
 	require.NoError(t, err)
 
@@ -657,7 +655,7 @@ func assertOutOfBandChargeRefused(
 
 	provenAt := storefix.EnrolmentBegun.Add(time.Minute)
 	until := storefix.EnrolmentBegun.Add(11 * time.Minute)
-	proven, err := p.ProveDevice(ctx, user, g, 1000, []byte("314159"), until, provenAt)
+	proven, err := s.ProveDevice(ctx, user, g, 1000, []byte("314159"), until, provenAt)
 	require.NoError(t, err)
 	require.True(t, proven)
 
@@ -665,7 +663,7 @@ func assertOutOfBandChargeRefused(
 	require.NoError(t, err)
 	before := enrolmentRow(ctx, t, db.DB, user)
 
-	count, charged, err := p.ChargeEmailCode(ctx, user, g, provenAt.Add(time.Minute))
+	count, charged, err := s.ChargeEmailCode(ctx, user, g, provenAt.Add(time.Minute))
 	require.NoError(t, err)
 	assert.False(t, charged, why)
 	assert.Zero(t, count)
