@@ -74,18 +74,15 @@
 // the total from Users.Count. Offset zero is the first page and carries Next; a
 // page from a non-zero offset does not. Offset pages and counts are separate
 // reads and can skip or repeat a user, or disagree with each other, when users
-// are created or deleted in between. Both need a store that implements
-// UserPager, which scrty's stores do; over one that does not, they fail with an
-// error matching ErrConfig and cursor listing works as before.
+// are created or deleted in between. Both are part of UserStore: ListUsers
+// takes the offset (UserQuery.Offset) and CountUsers counts.
 //
 // # Errors
 //
 // Every failure an application can act on matches exactly one of ErrNotFound,
 // ErrAlreadyExists, ErrStillAssigned, ErrStaleUpdate, ErrUnknownPrivilege,
-// ErrInvalidInput, ErrNoActor, ErrConfig and ErrSessionsNotRevoked. ErrConfig
-// is also returned at call time when a call needs a store capability the store
-// lacks: an offset listing or a count asked of a store that does not
-// implement UserPager. ErrSessionsNotRevoked reports a committed rename whose
+// ErrInvalidInput, ErrNoActor, ErrConfig and ErrSessionsNotRevoked.
+// ErrSessionsNotRevoked reports a committed rename whose
 // opted-in session revocation failed; the error also wraps the revoker's cause,
 // so the change is stored and only the sign-out is in doubt. A storage failure
 // matches none of them. Error text never contains a username, an email, an

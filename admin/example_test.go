@@ -23,27 +23,25 @@ import (
 
 // exampleUserStore holds users in a map; it implements only what
 // ExampleUsers and ExampleWithSessionRevocation call in full, renames
-// included, and offset listing and counts
-// (admin.UserPager). It applies no filter, only the order and the page.
+// included, and offset listing and counts. It applies no filter and no cursor,
+// only the order, the offset and the page.
 type exampleUserStore struct {
 	users map[identity.UserID]admin.User
 }
 
-func (s *exampleUserStore) ListUsers(context.Context, admin.UserQuery) ([]admin.User, error) {
-	return slices.Collect(maps.Values(s.users)), nil
-}
-
-// ListUsersFrom lists in username order, skipping offset users.
-func (s *exampleUserStore) ListUsersFrom(_ context.Context, q admin.UserQuery, offset int) ([]admin.User, error) {
+// ListUsers lists in username order, skipping q.Offset users. A real store
+// also honours the cursor and the filters, and refuses a negative offset or an
+// offset given with a cursor.
+func (s *exampleUserStore) ListUsers(_ context.Context, q admin.UserQuery) ([]admin.User, error) {
 	all := slices.SortedFunc(maps.Values(s.users), func(a, b admin.User) int {
 		return strings.Compare(a.Username, b.Username)
 	})
 
-	if offset >= len(all) {
+	if q.Offset >= len(all) {
 		return nil, nil
 	}
 
-	all = all[offset:]
+	all = all[q.Offset:]
 
 	return all[:min(q.Limit, len(all))], nil
 }

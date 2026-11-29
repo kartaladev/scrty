@@ -43,8 +43,8 @@ FROM scrty_users WHERE id = $1 AND deleted_at IS NULL`
 FROM scrty_users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
 
 	// adminUserFilter is the WHERE clause every listing and count of users
-	// applies, over scrty_users aliased u, so the cursor listing, the offset
-	// listing and the count match the same users:
+	// applies, over scrty_users aliased u, so the listing (cursor or offset)
+	// and the count match the same users:
 	//   - only live users;
 	//   - $1 is a LIKE pattern (LikePattern) matched with ILIKE against the
 	//     username, the display name and the email; '' matches every user;
@@ -64,8 +64,13 @@ FROM scrty_users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
 
 	// ListAdminUsers reads up to $8 live users matching adminUserFilter's
 	// $1 to $5, ordered by (lower(username), id), in the columns of
-	// adminUserColumns. $6, when not '', keeps only users strictly after the
-	// pair (lower($6), $7) in the list order.
+	// adminUserColumns, after skipping the first $9 of them. $6, when not '',
+	// keeps only users strictly after the pair (lower($6), $7) in the list
+	// order. One statement serves both listings, so their order cannot drift:
+	// a cursor listing binds $9 = 0, and an offset listing binds $6 = '' and
+	// $7 = NULL. An offset past the last match reads no row. The caller
+	// refuses a negative $9, and a non-zero $9 together with a cursor, before
+	// running it.
 	//
 	// The order and the cursor comparison fold case with the same lower(), so
 	// they agree for every script; the index scrty_users_username_lower serves
@@ -75,20 +80,10 @@ FROM scrty_users u
 ` + adminUserFilter + `
   AND ($6::text = '' OR (lower(u.username), u.id) > (lower($6::text), $7::uuid))
 ` + adminUserOrder + `
-LIMIT $8`
-
-	// ListAdminUsersFrom reads up to $6 live users matching adminUserFilter's
-	// $1 to $5, in the columns and order of ListAdminUsers, after skipping the
-	// first $7 of them. It has no cursor: an offset and a cursor are
-	// alternatives. An offset past the last match reads no row.
-	ListAdminUsersFrom = `SELECT ` + adminUserColumns + `
-FROM scrty_users u
-` + adminUserFilter + `
-` + adminUserOrder + `
-LIMIT $6 OFFSET $7`
+LIMIT $8 OFFSET $9`
 
 	// CountAdminUsers counts the live users matching adminUserFilter's $1 to
-	// $5, the users ListAdminUsers and ListAdminUsersFrom list.
+	// $5, the users ListAdminUsers lists.
 	CountAdminUsers = `SELECT count(*) FROM scrty_users u
 ` + adminUserFilter
 

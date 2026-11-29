@@ -16,9 +16,8 @@ func TestCount(t *testing.T) {
 
 	type testCase struct {
 		name   string
-		plain  bool // the store lacks UserPager
 		filter admin.UserFilter
-		setup  func(s pagerStore)
+		setup  func(s *MockUserStore)
 		assert func(t *testing.T, n int64, err error)
 	}
 
@@ -28,16 +27,16 @@ func TestCount(t *testing.T) {
 		assert.NotErrorIs(t, err, admin.ErrConfig)
 		assert.Zero(t, n)
 	}
-	noCall := func(pagerStore) {}
+	noCall := func(*MockUserStore) {}
 
 	cases := []testCase{
 		{
 			name:   "count beside a page",
 			filter: admin.UserFilter{Search: "ada", Role: "editor", PageSize: 10, Offset: 20, Cursor: "x"},
-			setup: func(s pagerStore) {
+			setup: func(s *MockUserStore) {
 				// The page size, offset and cursor are the page's, not the count's; the count's query holds the
 				// filters alone, and an undecodable cursor does not refuse it.
-				s.MockUserPager.EXPECT().
+				s.EXPECT().
 					CountUsers(gomock.Any(), admin.UserQuery{Search: "ada", Role: "editor"}).
 					Return(int64(999), nil)
 			},
@@ -49,8 +48,8 @@ func TestCount(t *testing.T) {
 		{
 			name:   "an offset beyond the maximum does not refuse a count",
 			filter: admin.UserFilter{Offset: 1_000_000},
-			setup: func(s pagerStore) {
-				s.MockUserPager.EXPECT().CountUsers(gomock.Any(), gomock.Any()).Return(int64(3), nil)
+			setup: func(s *MockUserStore) {
+				s.EXPECT().CountUsers(gomock.Any(), gomock.Any()).Return(int64(3), nil)
 			},
 			assert: func(t *testing.T, n int64, err error) {
 				require.NoError(t, err)
@@ -64,20 +63,9 @@ func TestCount(t *testing.T) {
 			filter: admin.UserFilter{Attribute: &admin.AttributeMatch{Name: "", Value: "v"}}, setup: noCall, assert: invalid,
 		},
 		{
-			name: "invalid search on a store without support is the caller's mistake", plain: true,
-			filter: admin.UserFilter{Search: tooLong}, setup: noCall, assert: invalid,
-		},
-		{
-			name: "store without support", plain: true, filter: admin.UserFilter{Search: "ada"}, setup: noCall,
-			assert: func(t *testing.T, n int64, err error) {
-				require.ErrorIs(t, err, admin.ErrConfig)
-				assert.Zero(t, n)
-			},
-		},
-		{
 			name: "negative count",
-			setup: func(s pagerStore) {
-				s.MockUserPager.EXPECT().CountUsers(gomock.Any(), gomock.Any()).Return(int64(-1), nil)
+			setup: func(s *MockUserStore) {
+				s.EXPECT().CountUsers(gomock.Any(), gomock.Any()).Return(int64(-1), nil)
 			},
 			assert: func(t *testing.T, n int64, err error) {
 				require.Error(t, err)
@@ -87,11 +75,11 @@ func TestCount(t *testing.T) {
 		},
 		{
 			name: "store error matches no administration reason",
-			setup: func(s pagerStore) {
-				s.MockUserPager.EXPECT().CountUsers(gomock.Any(), gomock.Any()).Return(int64(0), errPager)
+			setup: func(s *MockUserStore) {
+				s.EXPECT().CountUsers(gomock.Any(), gomock.Any()).Return(int64(0), errUserStore)
 			},
 			assert: func(t *testing.T, n int64, err error) {
-				require.ErrorIs(t, err, errPager)
+				require.ErrorIs(t, err, errUserStore)
 				noAdminReason(t, err)
 				assert.Zero(t, n)
 			},
@@ -102,10 +90,10 @@ func TestCount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := newPagerStore(gomock.NewController(t))
+			s := NewMockUserStore(gomock.NewController(t))
 			tc.setup(s)
 
-			n, err := newUsers(t, storeFor(s, tc.plain)).Count(t.Context(), tc.filter)
+			n, err := newUsers(t, s).Count(t.Context(), tc.filter)
 			tc.assert(t, n, err)
 		})
 	}

@@ -68,9 +68,7 @@ type UserFilter struct {
 	// Offset is the number of users to skip before the page; zero, the
 	// default, is the first page. It is the alternative to Cursor, and naming
 	// both is ErrInvalidInput, as is a negative offset or one above the
-	// service's maximum (DefaultMaxListOffset, WithMaxListOffset). A non-zero
-	// offset needs a store that implements UserPager; over one that does not,
-	// List fails with an error matching ErrConfig.
+	// service's maximum (DefaultMaxListOffset, WithMaxListOffset).
 	//
 	// Offset paging lets a caller jump to page n, at a cost: the store reads
 	// and discards the skipped users, and users created or deleted between two
@@ -140,9 +138,10 @@ type UserChange struct {
 // UserQuery is a UserFilter the service has validated: the page size is the
 // bounded Limit and the cursor is decoded into the last pair of the previous
 // page. A store lists users ordered by (lower(username), id), strictly after
-// (AfterUsername, AfterID) when AfterUsername is not empty. UserPager's
-// CountUsers receives a query holding the filters only: Limit and the After
-// fields are zero, and a store ignores them.
+// (AfterUsername, AfterID) when AfterUsername is not empty, or after skipping
+// Offset users when Offset is not zero. UserStore.CountUsers receives a query
+// holding the filters only: Limit, Offset and the After fields are zero, and a
+// store ignores them.
 type UserQuery struct {
 	// Search is literal text matched as a substring of the username, the
 	// display name and the email, ignoring case; a store escapes its own
@@ -160,6 +159,12 @@ type UserQuery struct {
 	AfterID       identity.UserID
 	// Limit is between 1 and the service's maximum page size.
 	Limit int
+	// Offset is the number of users to skip, in list order, before the page.
+	// The service sets it only when AfterUsername and AfterID are empty, and
+	// never above its maximum (WithMaxListOffset); zero is the cursor listing.
+	// A store refuses a negative offset, and a non-zero one together with a
+	// cursor, with ErrInvalidInput (see UserStore.ListUsers).
+	Offset int
 }
 
 // ImportedUser is the input of Importer.Import: a user's values as another

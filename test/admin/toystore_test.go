@@ -115,17 +115,19 @@ const (
 	// UpdateUser always reports renamed as true, even for a change naming no
 	// username or re-sending the current one.
 	defectRenamedTrue defect = "renamed-true"
-	// The user port does not implement admin.UserPager: a consumer store
-	// that never pages by offset or counts, which must still pass the suite
-	// with the offset and count cases skipped (D14).
-	variantNoUserPager defect = "no-user-pager"
-	// ListUsersFrom skips twice the offset it is given.
+	// ListUsers skips twice the offset it is given.
 	defectOffsetTwice defect = "offset-twice"
 	// CountUsers counts soft-deleted users too.
 	defectCountDeleted defect = "count-deleted"
-	// ListUsersFrom orders by identifier only, not by the cursor listing's
-	// (lower(username), id).
+	// ListUsers orders an offset page by identifier only, not by the cursor
+	// listing's (lower(username), id).
 	defectOffsetOrder defect = "offset-order"
+	// ListUsers skips its refusal of a negative offset.
+	defectOffsetUnchecked defect = "offset-unchecked"
+	// ListUsers applies a cursor only on a listing from a non-zero offset, as
+	// a store that merged the two listing modes badly would: a cursor given
+	// with offset zero is ignored and the first page comes back.
+	defectCursorNeedsOffset defect = "cursor-needs-offset"
 )
 
 // defectDeletedWritable is the defect under which one operation, named after
@@ -154,21 +156,7 @@ func newToyFixture(d defect) toyFixture {
 
 var _ admintest.Fixture = toyFixture{}
 
-func (f toyFixture) Users() admin.UserStore {
-	if f.s.d == variantNoUserPager {
-		return toyUsersWithoutPager{UserStore: f.s, History: f.s}
-	}
-
-	return f.s
-}
-
-// toyUsersWithoutPager is the toy store's user port and password history
-// without ListUsersFrom and CountUsers: a consumer store that never pages by
-// offset or counts.
-type toyUsersWithoutPager struct {
-	admin.UserStore
-	password.History
-}
+func (f toyFixture) Users() admin.UserStore { return f.s }
 
 func (f toyFixture) Importer() admin.ImportStore {
 	if f.s.d == variantUserPortsOnly {
@@ -314,7 +302,6 @@ var (
 	_ identity.EmailLoader     = (*toyStore)(nil)
 	_ identity.UserProvisioner = (*toyStore)(nil)
 	_ password.History         = (*toyStore)(nil)
-	_ admin.UserPager          = (*toyStore)(nil)
 )
 
 var errInjected = errors.New("toy store: injected storage failure")
@@ -532,13 +519,18 @@ func (s *toyStore) ListUsers(_ context.Context, q admin.UserQuery) ([]admin.User
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if q.Limit < 1 {
+	if q.Limit < 1 || (q.Offset < 0 && s.d != defectOffsetUnchecked) ||
+		(q.Offset != 0 && (q.AfterUsername != "" || q.AfterID != "")) {
 		return nil, admin.ErrInvalidInput
 	}
 
 	picked := s.matching(q, false)
 
-	honourCursor := q.AfterUsername != "" &&
+	if q.Offset > 0 {
+		return s.listFrom(picked, q.Limit, q.Offset), nil
+	}
+
+	honourCursor := q.AfterUsername != "" && s.d != defectCursorNeedsOffset &&
 		!(s.d == defectIgnoresForgedCursor && !isCanonicalUUID(string(q.AfterID)))
 
 	afterKey := fold(q.AfterUsername)
@@ -565,17 +557,9 @@ func (s *toyStore) ListUsers(_ context.Context, q admin.UserQuery) ([]admin.User
 	return out, nil
 }
 
-// ListUsersFrom implements admin.UserPager.
-func (s *toyStore) ListUsersFrom(_ context.Context, q admin.UserQuery, offset int) ([]admin.User, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if q.Limit < 1 || offset < 0 || q.AfterUsername != "" || q.AfterID != "" {
-		return nil, admin.ErrInvalidInput
-	}
-
-	picked := s.matching(q, false)
-
+// listFrom is ListUsers's offset page: picked, in list order, from offset on,
+// up to limit users. Call it holding s.mu.
+func (s *toyStore) listFrom(picked []*toyUser, limit, offset int) []admin.User {
 	if s.d == defectOffsetOrder {
 		slices.SortFunc(picked, func(a, b *toyUser) int { return strings.Compare(string(a.id), string(b.id)) })
 	}
@@ -585,20 +569,20 @@ func (s *toyStore) ListUsersFrom(_ context.Context, q admin.UserQuery, offset in
 	}
 
 	if offset >= len(picked) {
-		return []admin.User{}, nil
+		return []admin.User{}
 	}
 
 	picked = picked[offset:]
-	out := make([]admin.User, 0, min(q.Limit, len(picked)))
+	out := make([]admin.User, 0, min(limit, len(picked)))
 
-	for _, u := range picked[:min(q.Limit, len(picked))] {
+	for _, u := range picked[:min(limit, len(picked))] {
 		out = append(out, s.record(u))
 	}
 
-	return out, nil
+	return out
 }
 
-// CountUsers implements admin.UserPager.
+// CountUsers implements admin.UserStore.
 func (s *toyStore) CountUsers(_ context.Context, q admin.UserQuery) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

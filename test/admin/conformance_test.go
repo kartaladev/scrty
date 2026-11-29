@@ -68,6 +68,10 @@ func (stubStore) ListUsers(context.Context, admin.UserQuery) ([]admin.User, erro
 	return nil, admin.ErrNotFound
 }
 
+func (stubStore) CountUsers(context.Context, admin.UserQuery) (int64, error) {
+	return 0, admin.ErrNotFound
+}
+
 func (stubStore) GetUser(context.Context, identity.UserID) (admin.User, error) {
 	return admin.User{}, admin.ErrNotFound
 }

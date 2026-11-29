@@ -43,6 +43,45 @@ func (m *MockUserStore) EXPECT() *MockUserStoreMockRecorder {
 	return m.recorder
 }
 
+// CountUsers mocks base method.
+func (m *MockUserStore) CountUsers(ctx context.Context, query admin.UserQuery) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountUsers", ctx, query)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountUsers indicates an expected call of CountUsers.
+func (mr *MockUserStoreMockRecorder) CountUsers(ctx, query any) *MockUserStoreCountUsersCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountUsers", reflect.TypeOf((*MockUserStore)(nil).CountUsers), ctx, query)
+	return &MockUserStoreCountUsersCall{Call: call}
+}
+
+// MockUserStoreCountUsersCall wrap *gomock.Call
+type MockUserStoreCountUsersCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockUserStoreCountUsersCall) Return(arg0 int64, arg1 error) *MockUserStoreCountUsersCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockUserStoreCountUsersCall) Do(f func(context.Context, admin.UserQuery) (int64, error)) *MockUserStoreCountUsersCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockUserStoreCountUsersCall) DoAndReturn(f func(context.Context, admin.UserQuery) (int64, error)) *MockUserStoreCountUsersCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // CreateUser mocks base method.
 func (m *MockUserStore) CreateUser(ctx context.Context, user admin.NewUser) (admin.User, error) {
 	m.ctrl.T.Helper()

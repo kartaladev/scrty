@@ -40,9 +40,6 @@ const (
 // when its store is.
 type Users struct {
 	store UserStore
-	// pager is the store as a UserPager, nil when it cannot list from an
-	// offset or count.
-	pager UserPager
 	cfg   usersConfig
 }
 
@@ -50,9 +47,8 @@ type Users struct {
 // up to 500, the attribute bounds of the Default constants, the default
 // password policy and Argon2id encoder, the system clock, version 7
 // identifiers, no event sink, no audit sink, no session revocation and the
-// routing logger; each option replaces one of those. It records whether store
-// implements UserPager, which List needs for a non-zero offset (up to
-// DefaultMaxListOffset) and Count needs.
+// routing logger; each option replaces one of those. A list may name an
+// offset up to DefaultMaxListOffset (WithMaxListOffset).
 //
 // A nil store, or an option that cannot work, fails with an error matching
 // ErrConfig. A nil option is ignored.
@@ -110,14 +106,7 @@ func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 		cfg.ids = id.NewV7Generator()
 	}
 
-	pager, _ := store.(UserPager)
-
-	if cfg.offsetGiven && pager == nil {
-		return nil, fmt.Errorf("%w: admin.WithMaxListOffset was given, but the user store does not implement "+
-			"admin.UserPager, so it can never list from an offset and the bound would never apply", ErrConfig)
-	}
-
-	return &Users{store: store, pager: pager, cfg: cfg}, nil
+	return &Users{store: store, cfg: cfg}, nil
 }
 
 // List returns a page of live users matching the filter, ordered by
@@ -129,12 +118,12 @@ func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 // A filter may instead name an Offset, to jump to a page. A negative offset,
 // one above the maximum (default DefaultMaxListOffset, WithMaxListOffset) and
 // one together with a Cursor are ErrInvalidInput, decided before the store is
-// called. A non-zero offset over a store that does not implement UserPager is
-// an error matching ErrConfig. Offset zero is the first page: it lists as
-// above and carries Next, while a page from a non-zero offset has an empty
-// Next. Offset paging can skip or repeat a user when users are created or
-// deleted between two requests; walk a whole list by cursor, which is
-// consistent. A count and a page are separate reads (Count).
+// called. The offset reaches UserStore.ListUsers as UserQuery.Offset, with no
+// cursor fields. Offset zero is the first page: it lists as above and carries
+// Next, while a page from a non-zero offset has an empty Next. Offset paging
+// can skip or repeat a user when users are created or deleted between two
+// requests; walk a whole list by cursor, which is consistent. A count and a page are
+// separate reads (Count).
 func (u *Users) List(ctx context.Context, filter UserFilter) (UserPage, error) {
 	if filter.Attribute != nil {
 		m := *filter.Attribute
@@ -144,10 +133,6 @@ func (u *Users) List(ctx context.Context, filter UserFilter) (UserPage, error) {
 	q, err := u.query(filter)
 	if err != nil {
 		return UserPage{}, err
-	}
-
-	if filter.Offset > 0 {
-		return u.listFrom(ctx, q, filter.Offset)
 	}
 
 	users, err := u.store.ListUsers(ctx, q)
@@ -161,7 +146,9 @@ func (u *Users) List(ctx context.Context, filter UserFilter) (UserPage, error) {
 
 	page := UserPage{Users: users}
 
-	if len(users) == q.Limit {
+	// A page from a non-zero offset has no cursor to continue: the cursor
+	// continues a keyed list, not a position.
+	if q.Offset == 0 && len(users) == q.Limit {
 		next, err := encodeCursor(users[len(users)-1])
 		if err != nil {
 			return UserPage{}, err
@@ -173,34 +160,13 @@ func (u *Users) List(ctx context.Context, filter UserFilter) (UserPage, error) {
 	return page, nil
 }
 
-// listFrom lists a page that starts offset users in. Such a page carries no
-// Next: the cursor continues a keyed list, not a position.
-func (u *Users) listFrom(ctx context.Context, q UserQuery, offset int) (UserPage, error) {
-	if u.pager == nil {
-		return UserPage{}, fmt.Errorf("admin: list users: %w: the filter names an offset, but the user store "+
-			"does not implement admin.UserPager", ErrConfig)
-	}
-
-	users, err := u.pager.ListUsersFrom(ctx, q, offset)
-	if err != nil {
-		return UserPage{}, fmt.Errorf("admin: list users: %w", err)
-	}
-
-	if len(users) > q.Limit {
-		users = users[:q.Limit]
-	}
-
-	return UserPage{Users: users}, nil
-}
-
 // Count returns how many live users match the filter's Search, Active, Role
 // and Attribute, validated as List validates them. PageSize, Offset and Cursor
 // describe a page, not a match, so they are ignored and never refuse a count.
-// A store without UserPager is an error matching ErrConfig, and a store
-// answering below zero is an error matching no administration reason. The
-// count and a page are separate reads: users created or deleted between them
-// make the two disagree, so treat the count as an estimate while a list is
-// being walked.
+// A store answering below zero is an error matching no administration reason.
+// The count and a page are separate reads: users created or deleted between
+// them make the two disagree, so treat the count as an estimate while a list
+// is being walked.
 func (u *Users) Count(ctx context.Context, filter UserFilter) (int64, error) {
 	if filter.Attribute != nil {
 		m := *filter.Attribute
@@ -217,11 +183,7 @@ func (u *Users) Count(ctx context.Context, filter UserFilter) (int64, error) {
 	// A count has no page: the store receives the filters alone.
 	q.Limit = 0
 
-	if u.pager == nil {
-		return 0, fmt.Errorf("admin: count users: %w: the user store does not implement admin.UserPager", ErrConfig)
-	}
-
-	n, err := u.pager.CountUsers(ctx, q)
+	n, err := u.store.CountUsers(ctx, q)
 	if err != nil {
 		return 0, fmt.Errorf("admin: count users: %w", err)
 	}
@@ -271,7 +233,9 @@ func (u *Users) query(f UserFilter) (UserQuery, error) {
 		}
 	}
 
-	q := UserQuery{Search: f.Search, Active: f.Active, Role: f.Role, Attribute: f.Attribute, Limit: limit}
+	q := UserQuery{
+		Search: f.Search, Active: f.Active, Role: f.Role, Attribute: f.Attribute, Limit: limit, Offset: f.Offset,
+	}
 
 	if f.Cursor != "" {
 		after, afterID, err := decodeCursor(f.Cursor)

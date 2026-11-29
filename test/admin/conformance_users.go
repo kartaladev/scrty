@@ -45,7 +45,7 @@ func runUserSuite(t *testing.T, newFixture Factory) {
 	t.Run("SetPasswordRecordsChange", func(t *testing.T) { runSetPasswordRecordsChangeCase(t, newFixture) })
 	t.Run("Rename", func(t *testing.T) { runRenameCases(t, newFixture) })
 	t.Run("RenameThroughService", func(t *testing.T) { runRenameThroughServiceCase(t, newFixture) })
-	t.Run("OffsetAndCount", func(t *testing.T) { runPagerCases(t, newFixture) })
+	t.Run("OffsetAndCount", func(t *testing.T) { runOffsetAndCountCases(t, newFixture) })
 }
 
 // userState is everything a refused user write must leave as it was.
@@ -1771,46 +1771,33 @@ func runRenameThroughServiceCase(t *testing.T, newFixture Factory) {
 	assert.Equal(t, ada.ID, d.ID)
 }
 
-// pagerSkip is the message the offset and count cases skip with on a store
-// that does not implement admin.UserPager (D14).
-const pagerSkip = "admintest: the store does not implement admin.UserPager; offset and count cases skipped"
-
-// runPagerCases checks admin.UserPager: an offset listing gives the users of
-// the cursor listing, in its order, from the offset on, and a count gives how
-// many live users the same filters match. A store that does not implement
-// admin.UserPager skips these cases (D14).
-func runPagerCases(t *testing.T, newFixture Factory) {
+// runOffsetAndCountCases checks UserStore's offset listing and count: a
+// listing from an offset gives the users of the cursor listing, in its order,
+// from the offset on; the cursor listing is unchanged by the offset; a store
+// refuses a negative offset and an offset with a cursor; and a count gives how
+// many live users the same filters match. Every store runs them (D14).
+func runOffsetAndCountCases(t *testing.T, newFixture Factory) {
 	t.Helper()
-
-	if _, ok := newFixture(t).Users().(admin.UserPager); !ok {
-		t.Skip(pagerSkip)
-	}
 
 	t.Run("Jump to a page", func(t *testing.T) { runJumpToPageCase(t, newFixture) })
 	t.Run("Consecutive offsets cover every user once, in order", func(t *testing.T) {
 		runConsecutiveOffsetsCase(t, newFixture)
 	})
+	t.Run("Offset zero with a cursor equals the cursor page", func(t *testing.T) {
+		runOffsetZeroWithCursorCase(t, newFixture)
+	})
+	t.Run("Store asked for a negative offset", func(t *testing.T) { runStoreRefusesOffsetCases(t, newFixture) })
 	t.Run("Offset past the end", func(t *testing.T) { runOffsetPastEndCase(t, newFixture) })
-	t.Run("Offset and count honour the filters", func(t *testing.T) { runPagerFilterCases(t, newFixture) })
+	t.Run("Offset and count honour the filters", func(t *testing.T) { runOffsetFilterCases(t, newFixture) })
 	t.Run("Count beside a page", func(t *testing.T) { runCountBesidePageCase(t, newFixture) })
 	t.Run("Deleted users are not counted", func(t *testing.T) { runDeletedNotCountedCase(t, newFixture) })
-	t.Run("Library stores", func(t *testing.T) { runPagerThroughServiceCase(t, newFixture) })
+	t.Run("Library stores", func(t *testing.T) { runOffsetThroughServiceCase(t, newFixture) })
 }
 
-// pagerOf returns the fixture's user store as an admin.UserPager.
-func pagerOf(t *testing.T, f Fixture) admin.UserPager {
-	t.Helper()
-
-	p, ok := f.Users().(admin.UserPager)
-	require.True(t, ok, "the fixture's user store stopped implementing admin.UserPager between fixtures")
-
-	return p
-}
-
-// seedPagerUsers creates n users whose usernames hold key and mix case and
+// seedOffsetUsers creates n users whose usernames hold key and mix case and
 // scripts, so a store whose offset order differs from its cursor order
 // (lower(username), id) lists them differently.
-func seedPagerUsers(ctx context.Context, t *testing.T, f Fixture, key string, n int) {
+func seedOffsetUsers(ctx context.Context, t *testing.T, f Fixture, key string, n int) {
 	t.Helper()
 
 	stems := []string{"Émile", "éclair", "Zed", "alpha", "ÖSTER", "beta", "Ärger", "zulu", "ÉTÉ", "Mañana"}
@@ -1839,12 +1826,12 @@ func runJumpToPageCase(t *testing.T, newFixture Factory) {
 	ctx := t.Context()
 	f := newFixture(t)
 	key := tag(t)
-	seedPagerUsers(ctx, t, f, key, 120)
+	seedOffsetUsers(ctx, t, f, key, 120)
 
 	paged, sizes := pageAll(ctx, t, f, admin.UserQuery{Search: key, Limit: 50}, 4)
 	require.Equal(t, []int{50, 50, 20}, sizes, "the cursor listing pages 120 users as 50, 50 and 20")
 
-	got, err := pagerOf(t, f).ListUsersFrom(ctx, admin.UserQuery{Search: key, Limit: 50}, 100)
+	got, err := f.Users().ListUsers(ctx, admin.UserQuery{Search: key, Limit: 50, Offset: 100})
 	require.NoError(t, err)
 	assert.Equal(t, userIDs(paged[100:]), userIDs(got), "offset 100 must give the third cursor page, in order")
 }
@@ -1859,12 +1846,11 @@ func runConsecutiveOffsetsCase(t *testing.T, newFixture Factory) {
 	ctx := t.Context()
 	f := newFixture(t)
 	key := tag(t)
-	seedPagerUsers(ctx, t, f, key, 120)
+	seedOffsetUsers(ctx, t, f, key, 120)
 
 	all := listAll(ctx, t, f, admin.UserQuery{Search: key})
 	require.Len(t, all, 120, "one large page lists every matching user")
 
-	pager := pagerOf(t, f)
 	spans := []struct{ offset, limit int }{{0, 7}, {7, 50}, {57, 50}, {107, 50}}
 
 	var (
@@ -1873,7 +1859,7 @@ func runConsecutiveOffsetsCase(t *testing.T, newFixture Factory) {
 	)
 
 	for _, s := range spans {
-		page, err := pager.ListUsersFrom(ctx, admin.UserQuery{Search: key, Limit: s.limit}, s.offset)
+		page, err := f.Users().ListUsers(ctx, admin.UserQuery{Search: key, Limit: s.limit, Offset: s.offset})
 		require.NoError(t, err, "offset %d", s.offset)
 
 		sizes = append(sizes, len(page))
@@ -1885,6 +1871,73 @@ func runConsecutiveOffsetsCase(t *testing.T, newFixture Factory) {
 		"consecutive offsets must give every user exactly once, in the order of the cursor listing")
 }
 
+// runOffsetZeroWithCursorCase checks that the one listing statement left the
+// cursor listing as it was: offset zero with a cursor after the 50th user
+// gives exactly users 51 to 100 of one large page, in order (Review Focus 2).
+func runOffsetZeroWithCursorCase(t *testing.T, newFixture Factory) {
+	t.Helper()
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newFixture(t)
+	key := tag(t)
+	seedOffsetUsers(ctx, t, f, key, 120)
+
+	all := listAll(ctx, t, f, admin.UserQuery{Search: key})
+	require.Len(t, all, 120, "one large page lists every matching user")
+
+	last := all[49]
+	got, err := f.Users().ListUsers(ctx, admin.UserQuery{
+		Search: key, Limit: 50, Offset: 0, AfterUsername: last.Username, AfterID: last.ID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, userIDs(all[50:100]), userIDs(got),
+		"offset zero with a cursor must give the cursor page, the users after the cursor, in order")
+}
+
+// runStoreRefusesOffsetCases checks that a store asked directly for a
+// negative offset, or for a non-zero offset together with a cursor, refuses
+// with ErrInvalidInput rather than querying: the service refuses both, but a
+// direct caller need not go through it. The cursor names a real user, so the
+// refusal cannot come from an unrepresentable identifier.
+func runStoreRefusesOffsetCases(t *testing.T, newFixture Factory) {
+	t.Helper()
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newFixture(t)
+	key := tag(t)
+	seedOffsetUsers(ctx, t, f, key, 3)
+
+	all := listAll(ctx, t, f, admin.UserQuery{Search: key})
+	require.Len(t, all, 3)
+
+	type testCase struct {
+		name  string
+		query admin.UserQuery
+	}
+
+	cases := []testCase{
+		{name: "negative offset", query: admin.UserQuery{Search: key, Limit: 50, Offset: -1}},
+		{
+			name:  "offset with a cursor",
+			query: admin.UserQuery{Search: key, Limit: 50, Offset: 5, AfterUsername: all[0].Username, AfterID: all[0].ID},
+		},
+		{name: "offset with a cursor identifier only", query: admin.UserQuery{Search: key, Limit: 50, Offset: 5, AfterID: all[0].ID}},
+	}
+
+	// Every row must be refused as invalid input, with no user's username in
+	// the error text.
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := f.Users().ListUsers(ctx, tc.query)
+			require.ErrorIs(t, err, admin.ErrInvalidInput, "the store must refuse it (reason matched: %s)", reasonOf(err))
+			assert.Empty(t, got)
+			assert.NotContains(t, err.Error(), all[0].Username, "the refusal must not quote a username")
+		})
+	}
+}
+
 // runOffsetPastEndCase checks that an offset at or past the last match is an
 // empty result and no error.
 func runOffsetPastEndCase(t *testing.T, newFixture Factory) {
@@ -1894,20 +1947,20 @@ func runOffsetPastEndCase(t *testing.T, newFixture Factory) {
 	ctx := t.Context()
 	f := newFixture(t)
 	key := tag(t)
-	seedPagerUsers(ctx, t, f, key, 3)
+	seedOffsetUsers(ctx, t, f, key, 3)
 
 	for _, offset := range []int{3, 500} {
-		got, err := pagerOf(t, f).ListUsersFrom(ctx, admin.UserQuery{Search: key, Limit: 50}, offset)
+		got, err := f.Users().ListUsers(ctx, admin.UserQuery{Search: key, Limit: 50, Offset: offset})
 		require.NoError(t, err, "offset %d past the end is not an error", offset)
 		assert.Empty(t, got, "offset %d past the end lists no user", offset)
 	}
 }
 
-// runPagerFilterCases checks that the offset listing and the count apply the
+// runOffsetFilterCases checks that the offset listing and the count apply the
 // search, active, role and attribute filters as the cursor listing does. The
 // role filter needs the role ports, so it is skipped when the fixture has
 // none (RunUserSuite alone).
-func runPagerFilterCases(t *testing.T, newFixture Factory) {
+func runOffsetFilterCases(t *testing.T, newFixture Factory) {
 	t.Helper()
 	t.Parallel()
 
@@ -1980,8 +2033,6 @@ func runPagerFilterCases(t *testing.T, newFixture Factory) {
 		},
 	}
 
-	pager := pagerOf(t, f)
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.needRoles && !withRoles {
@@ -1991,12 +2042,12 @@ func runPagerFilterCases(t *testing.T, newFixture Factory) {
 			all := listAll(ctx, t, f, tc.query)
 
 			q := tc.query
-			q.Limit = 500
-			fromOne, err := pager.ListUsersFrom(ctx, q, 1)
+			q.Limit, q.Offset = 500, 1
+			fromOne, err := f.Users().ListUsers(ctx, q)
 			require.NoError(t, err)
 
 			// The count gets the filters only, as admin.Users.Count sends them.
-			count, err := pager.CountUsers(ctx, tc.query)
+			count, err := f.Users().CountUsers(ctx, tc.query)
 			require.NoError(t, err)
 
 			tc.assert(t, all, fromOne, count)
@@ -2018,10 +2069,8 @@ func runCountBesidePageCase(t *testing.T, newFixture Factory) {
 		mustCreateUser(ctx, t, f, admin.NewUser{Username: "c-" + key + "-" + strconv.Itoa(i)})
 	}
 
-	pager := pagerOf(t, f)
-
 	for _, limit := range []int{0, 50} {
-		n, err := pager.CountUsers(ctx, admin.UserQuery{Search: key, Limit: limit})
+		n, err := f.Users().CountUsers(ctx, admin.UserQuery{Search: key, Limit: limit})
 		require.NoError(t, err)
 		assert.Equal(t, int64(999), n, "999 matching users count 999 (limit %d)", limit)
 	}
@@ -2044,32 +2093,32 @@ func runDeletedNotCountedCase(t *testing.T, newFixture Factory) {
 
 	require.NoError(t, f.Users().DeleteUser(ctx, users[1].ID, users[1].Version))
 
-	pager := pagerOf(t, f)
 	q := admin.UserQuery{Search: "u-" + tag(t) + "-"}
 
-	n, err := pager.CountUsers(ctx, q)
+	n, err := f.Users().CountUsers(ctx, q)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), n, "a deleted user is not counted")
 
 	q.Limit = 50
-	got, err := pager.ListUsersFrom(ctx, q, 0)
+	q.Offset = 1
+	got, err := f.Users().ListUsers(ctx, q)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []identity.UserID{users[0].ID, users[2].ID}, userIDs(got),
-		"a deleted user is not listed from an offset")
+	assert.Equal(t, []identity.UserID{users[2].ID}, userIDs(got),
+		"a deleted user is not listed from an offset: offset 1 of the two live users leaves the second")
 }
 
-// runPagerThroughServiceCase checks that the administration service lists
+// runOffsetThroughServiceCase checks that the administration service lists
 // from an offset and counts through the fixture's store: with 120 users,
 // List from offset 50 gives 50 users, those of the cursor listing from the
 // 51st, and Count gives 120.
-func runPagerThroughServiceCase(t *testing.T, newFixture Factory) {
+func runOffsetThroughServiceCase(t *testing.T, newFixture Factory) {
 	t.Helper()
 	t.Parallel()
 
 	ctx := t.Context()
 	f := newFixture(t)
 	key := tag(t)
-	seedPagerUsers(ctx, t, f, key, 120)
+	seedOffsetUsers(ctx, t, f, key, 120)
 
 	all := listAll(ctx, t, f, admin.UserQuery{Search: key})
 	require.Len(t, all, 120, "one large page lists every matching user")

@@ -116,11 +116,12 @@ func TestLockImportIdentifierUsesTwoKeyForm(t *testing.T) {
 	assert.Contains(t, pgschema.LockImportIdentifier, want)
 }
 
-// TestListAdminUsersUnchanged pins the cursor listing to the text it had
-// before its filters moved into a fragment shared with the offset listing and
-// the count: the same parameters $1 to $8, the same cursor comparison, order
-// and limit, so the refactor cannot change its behaviour.
-func TestListAdminUsersUnchanged(t *testing.T) {
+// TestListAdminUsersBindsCursorAndOffset pins the one listing statement that
+// serves both the cursor and the offset page: the filters on $1 to $5, the
+// cursor comparison on $6 and $7, the order, the limit $8 and the offset $9.
+// A cursor listing binds offset zero, so its rows are those it had before the
+// offset joined the statement.
+func TestListAdminUsersBindsCursorAndOffset(t *testing.T) {
 	t.Parallel()
 
 	const want = `SELECT id, username, name, email, email_verified_at, active, organization_id, version,
@@ -135,15 +136,15 @@ WHERE u.deleted_at IS NULL
        WHERE a.user_id = u.id AND a.name = $4::text AND a.value = $5::text))
   AND ($6::text = '' OR (lower(u.username), u.id) > (lower($6::text), $7::uuid))
 ORDER BY lower(u.username), u.id
-LIMIT $8`
+LIMIT $8 OFFSET $9`
 
 	assert.Equal(t, want, pgschema.ListAdminUsers)
 }
 
-// TestAdminUserListingStatements checks that the offset listing and the count
-// apply exactly the cursor listing's filters, $1 to $5, so the three cannot
-// drift apart: the offset listing keeps the order and takes a limit and an
-// offset instead of the cursor, and the count has neither.
+// TestAdminUserListingStatements checks that the listing and the count apply
+// exactly the same filters, $1 to $5, so the two cannot drift apart: the
+// listing adds the cursor, the order, the limit and the offset, and the count
+// has none of them.
 func TestAdminUserListingStatements(t *testing.T) {
 	t.Parallel()
 
@@ -167,22 +168,11 @@ func TestAdminUserListingStatements(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name: "the cursor listing",
+			name: "the listing",
 			stmt: pgschema.ListAdminUsers,
 			assert: func(t *testing.T, stmt string) {
 				assert.Contains(t, stmt, filters+"\n  AND ($6::text = '' OR "+cursor)
-				assert.True(t, strings.HasSuffix(stmt, order+"\nLIMIT $8"), stmt)
-			},
-		},
-		{
-			name: "the offset listing",
-			stmt: pgschema.ListAdminUsersFrom,
-			assert: func(t *testing.T, stmt string) {
-				assert.Equal(t, `SELECT id, username, name, email, email_verified_at, active, organization_id, version,
-  created_at, updated_at
-FROM scrty_users u
-`+filters+"\n"+order+"\nLIMIT $6 OFFSET $7", stmt)
-				assert.NotContains(t, stmt, cursor, "an offset listing names no cursor")
+				assert.True(t, strings.HasSuffix(stmt, order+"\nLIMIT $8 OFFSET $9"), stmt)
 			},
 		},
 		{

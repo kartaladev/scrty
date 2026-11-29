@@ -51,14 +51,12 @@ type usersConfig struct {
 	attributeLimits
 
 	pageDefault, pageMax int
-	// offsetMax bounds UserFilter.Offset; offsetGiven records that
-	// WithMaxListOffset set it, which a store without UserPager cannot honour.
-	offsetMax   int
-	offsetGiven bool
-	encoder     password.Encoder
-	policy      *password.Policy
-	ids         id.Generator
-	revoker     SessionRevoker
+	// offsetMax bounds UserFilter.Offset.
+	offsetMax int
+	encoder   password.Encoder
+	policy    *password.Policy
+	ids       id.Generator
+	revoker   SessionRevoker
 }
 
 // attributeLimits are the bounds on profile attributes Users and Importer
@@ -245,9 +243,7 @@ func WithSessionRevocation(r SessionRevoker) UsersOption {
 // inclusive; a larger offset is refused with ErrInvalidInput before the store
 // is called. The bound limits the cost of a deep offset page, which a store
 // reads and discards row by row. Zero allows only the first page; a negative
-// bound fails NewUsers with an error matching ErrConfig, and so does giving the
-// option over a store that does not implement UserPager, since the bound could
-// never apply there.
+// bound fails NewUsers with an error matching ErrConfig.
 //
 // Default: DefaultMaxListOffset.
 func WithMaxListOffset(n int) UsersOption {
@@ -256,7 +252,7 @@ func WithMaxListOffset(n int) UsersOption {
 			return fmt.Errorf("%w: the maximum list offset must not be negative", ErrConfig)
 		}
 
-		c.offsetMax, c.offsetGiven = n, true
+		c.offsetMax = n
 
 		return nil
 	})

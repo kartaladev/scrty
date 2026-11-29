@@ -7,12 +7,8 @@ import "errors"
 // a username, an email, an attribute value or a password hash.
 var (
 	// ErrConfig is wrapped by every error a constructor in this package
-	// returns for a wiring mistake. It is also returned at call time, before
-	// the store is called, for an operation the configured store does not
-	// support: Users.List naming a non-zero offset (UserFilter.Offset) or
-	// Users.Count over a store that does not implement UserPager. Nothing is
-	// written, and an input the caller got wrong, such as an offset above the
-	// maximum, is still ErrInvalidInput.
+	// returns for a wiring mistake. An input the caller got wrong, such as an
+	// offset above the maximum, is ErrInvalidInput instead.
 	ErrConfig = errors.New("admin: invalid configuration")
 
 	// ErrNotFound reports that no live user, role or assignment has the given

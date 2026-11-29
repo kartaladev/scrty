@@ -112,6 +112,8 @@ var guards = []guard{
 	{defect: defectOffsetTwice, run: "Users/OffsetAndCount/Jump to a page", failing: "Users/OffsetAndCount/Jump_to_a_page"},
 	{defect: defectCountDeleted, run: "Users/OffsetAndCount/Deleted users are not counted", failing: "Users/OffsetAndCount/Deleted_users_are_not_counted"},
 	{defect: defectOffsetOrder, run: "Users/OffsetAndCount/Consecutive offsets cover every user once, in order", failing: "Users/OffsetAndCount/Consecutive_offsets_cover_every_user_once,_in_order"},
+	{defect: defectOffsetUnchecked, run: "Users/OffsetAndCount/Store asked for a negative offset", failing: "Users/OffsetAndCount/Store_asked_for_a_negative_offset"},
+	{defect: defectCursorNeedsOffset, run: "Users/OffsetAndCount/Offset zero with a cursor equals the cursor page", failing: "Users/OffsetAndCount/Offset_zero_with_a_cursor_equals_the_cursor_page"},
 	{defect: defectDeletedWritable + "UpdateUser", run: "Users/DeletedUserWrites", failing: "Users/DeletedUserWrites/UpdateUser"},
 	{defect: defectDeletedWritable + "SetActive", run: "Users/DeletedUserWrites", failing: "Users/DeletedUserWrites/SetActive"},
 	{defect: defectDeletedWritable + "SetPassword", run: "Users/DeletedUserWrites", failing: "Users/DeletedUserWrites/SetPassword"},
@@ -163,19 +165,6 @@ func TestAdminSuiteIsLoadBearing(t *testing.T) {
 			guard: guard{defect: variantImportPortsOnly, part: "import"},
 			assert: passes("RunImportSuite required a port only the user or role part uses, so a store " +
 				"implementing the import port alone cannot run it"),
-		},
-		{
-			name:  "a store without offset and count support passes the whole suite with those cases skipped",
-			guard: guard{defect: variantNoUserPager},
-			assert: func(t *testing.T, err error, output string) {
-				t.Helper()
-				passes("the suite failed a store that does not implement admin.UserPager, so a consumer "+
-					"store that never pages by offset turns red on upgrade (D14)")(t, err, output)
-				assert.Contains(t, output, "--- SKIP: TestBrokenAdminStore/Users/OffsetAndCount ",
-					"the offset and count cases did not skip on a store without admin.UserPager:\n%s", output)
-				assert.Contains(t, output, "admintest: the store does not implement admin.UserPager; offset and count cases skipped",
-					"the skip does not name the missing port:\n%s", output)
-			},
 		},
 		{
 			name:  "the role part refuses a fixture without role ports at the preflight",

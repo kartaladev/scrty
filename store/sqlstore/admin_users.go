@@ -122,14 +122,21 @@ func emptyNull(s string) any {
 	return s
 }
 
-var _ admin.UserPager = (*IdentityStore)(nil)
-
-// ListUsers implements admin.UserStore.
+// ListUsers implements admin.UserStore: one statement serves the cursor page
+// and the offset page, so their order cannot drift. A limit below one, a
+// negative offset, and a non-zero offset together with a cursor are refused
+// before any query, since an offset and a cursor are alternatives.
 func (s *IdentityStore) ListUsers(ctx context.Context, query admin.UserQuery) ([]admin.User, error) {
 	const op = "list users"
 
 	if query.Limit < 1 {
 		return nil, invalidInput(op, "the limit is below one")
+	}
+	if query.Offset < 0 {
+		return nil, invalidInput(op, "the offset is below zero")
+	}
+	if query.Offset != 0 && (query.AfterUsername != "" || query.AfterID != "") {
+		return nil, invalidInput(op, "an offset listing names no cursor")
 	}
 	if !storekit.Storable(query.AfterUsername) {
 		return nil, invalidInput(op, "a filter holds text that cannot be stored")
@@ -150,37 +157,12 @@ func (s *IdentityStore) ListUsers(ctx context.Context, query admin.UserQuery) ([
 	}
 
 	return s.listAdminUsers(ctx, op, pgschema.ListAdminUsers,
-		append(args, query.AfterUsername, after, query.Limit)...)
+		append(args, query.AfterUsername, after, query.Limit, query.Offset)...)
 }
 
-// ListUsersFrom implements admin.UserPager: the users ListUsers lists for
-// query's filters, in its order, after skipping offset of them. A limit below
-// one, a negative offset and a cursor are refused, since an offset and a
-// cursor are alternatives.
-func (s *IdentityStore) ListUsersFrom(ctx context.Context, query admin.UserQuery, offset int) ([]admin.User, error) {
-	const op = "list users from an offset"
-
-	if query.Limit < 1 {
-		return nil, invalidInput(op, "the limit is below one")
-	}
-	if offset < 0 {
-		return nil, invalidInput(op, "the offset is below zero")
-	}
-	if query.AfterUsername != "" || query.AfterID != "" {
-		return nil, invalidInput(op, "an offset listing names no cursor")
-	}
-
-	args, err := userFilterArgs(op, query)
-	if err != nil {
-		return nil, err
-	}
-
-	return s.listAdminUsers(ctx, op, pgschema.ListAdminUsersFrom, append(args, query.Limit, offset)...)
-}
-
-// CountUsers implements admin.UserPager: the number of live users matching
-// query's filters, the users ListUsers lists. Limit and the cursor are
-// ignored.
+// CountUsers implements admin.UserStore: the number of live users matching
+// query's filters, the users ListUsers lists. Limit, the offset and the cursor
+// are ignored.
 func (s *IdentityStore) CountUsers(ctx context.Context, query admin.UserQuery) (int64, error) {
 	const op = "count users"
 
@@ -203,7 +185,7 @@ func (s *IdentityStore) CountUsers(ctx context.Context, query admin.UserQuery) (
 }
 
 // userFilterArgs binds query's filters to the parameters $1 to $5 of
-// pgschema's user listings and count, refusing text a column cannot store.
+// pgschema's user listing and count, refusing text a column cannot store.
 func userFilterArgs(op string, query admin.UserQuery) ([]any, error) {
 	if !storekit.Storable(query.Search, query.Role) {
 		return nil, invalidInput(op, "a filter holds text that cannot be stored")

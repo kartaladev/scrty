@@ -38,7 +38,28 @@ type UserStore interface {
 	// from caller input the service only bounds: a store that cannot represent
 	// such a value (scrty's stores hold identifiers as UUIDs) answers an error
 	// matching ErrInvalidInput, never a storage error.
+	//
+	// A non-zero query.Offset skips that many users, in the same order, before
+	// the page: one listing serves the cursor and the offset page, so the two
+	// cannot drift apart. An offset past the last match is an empty result and
+	// no error. The store refuses a negative offset, and a non-zero offset
+	// together with a non-empty AfterUsername or AfterID (an offset and a
+	// cursor are alternatives), with an error matching ErrInvalidInput, before
+	// it queries anything. The service already refuses both; the store checks
+	// again because a direct caller need not have gone through it.
 	ListUsers(ctx context.Context, query UserQuery) ([]User, error)
+
+	// CountUsers returns how many live users match query's Search, Active,
+	// Role and Attribute, by the rules of ListUsers. It ignores query.Limit,
+	// query.Offset and the After fields, which describe a page, not a match. A
+	// soft-deleted user is never counted. The count is a read of its own: it
+	// is not taken in the same snapshot as a page, and the service refuses a
+	// negative count.
+	//
+	// A consumer store that embeds a scrty store and overrides ListUsers, for
+	// example to hide users from a tenant, inherits CountUsers unchanged, so
+	// counts bypass that override. Override CountUsers too.
+	CountUsers(ctx context.Context, query UserQuery) (int64, error)
 
 	// GetUser returns the live user with the identifier.
 	GetUser(ctx context.Context, id identity.UserID) (User, error)
@@ -112,39 +133,6 @@ type UserStore interface {
 	// history: the password policy's reuse rule retires the replaced hash
 	// through its own history port before this is called.
 	SetPassword(ctx context.Context, id identity.UserID, version int64, hash []byte, at time.Time) (User, error)
-}
-
-//go:generate mockgen -destination=userpager_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin UserPager
-
-// UserPager is the optional store capability behind offset listing
-// (UserFilter.Offset) and Users.Count. NewUsers checks once whether the
-// UserStore implements it. Over a store without it, a list that names a
-// non-zero offset, and a count, are refused with an error matching ErrConfig
-// before the store is called; cursor listing and offset zero need nothing
-// more than UserStore.ListUsers. WithMaxListOffset over such a store fails
-// NewUsers.
-//
-// Every user store scrty ships implements it.
-//
-// A consumer store that embeds a scrty store and overrides ListUsers, for
-// example to hide users from a tenant, inherits ListUsersFrom and CountUsers
-// unchanged, so offset pages and counts bypass that override. Override
-// ListUsersFrom and CountUsers too.
-//
-// Default: none; a store opts in by implementing the methods.
-type UserPager interface {
-	// ListUsersFrom lists the users matching query's filters in the order of
-	// UserStore.ListUsers, skipping the first offset of them. query.Limit is
-	// the page size; query's After fields are empty, since an offset and a
-	// cursor are alternatives. offset is at least one and at most the
-	// service's maximum. The service truncates a longer result to the limit.
-	ListUsersFrom(ctx context.Context, query UserQuery, offset int) ([]User, error)
-
-	// CountUsers returns how many live users match query's Search, Active,
-	// Role and Attribute. It ignores Limit and the After fields, which are
-	// empty. A negative count is refused by the service. The count is a read
-	// of its own: it is not taken in the same snapshot as a page.
-	CountUsers(ctx context.Context, query UserQuery) (int64, error)
 }
 
 //go:generate mockgen -destination=sessionrevoker_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin SessionRevoker
