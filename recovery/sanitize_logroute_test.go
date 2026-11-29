@@ -84,7 +84,7 @@ func TestLogRoute_Sanitizers(t *testing.T) { //nolint:paralleltest // it replace
 			run: func(t *testing.T, ctx context.Context, ctrl *gomock.Controller, portErr error) error {
 				t.Helper()
 
-				set, methods := removableMethods(ctrl)
+				set, methods := mfaMethodSet(ctrl)
 				set.methods["totp"].EXPECT().Enrolled(gomock.Any(), anaID).Return(false, portErr)
 
 				kind, err := recovery.MFAEnrolments(methods...)
@@ -100,8 +100,25 @@ func TestLogRoute_Sanitizers(t *testing.T) { //nolint:paralleltest // it replace
 			run: func(t *testing.T, ctx context.Context, ctrl *gomock.Controller, portErr error) error {
 				t.Helper()
 
-				set, methods := removableMethods(ctrl)
-				set.removers["totp"].EXPECT().RemoveEnrolment(gomock.Any(), anaID).Return(portErr)
+				set, methods := mfaMethodSet(ctrl)
+				set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), anaID).Return(portErr)
+
+				kind, err := recovery.MFAEnrolments(methods...)
+				require.NoError(t, err)
+
+				return kind.Remove(ctx, anaID, []recovery.AuthenticatorRef{{Kind: recovery.MFAKind, ID: "totp"}})
+			},
+		},
+		{
+			name: "an MFA method's Enrolled, read again after a removal",
+			run: func(t *testing.T, ctx context.Context, ctrl *gomock.Controller, portErr error) error {
+				t.Helper()
+
+				set, methods := mfaMethodSet(ctrl)
+				gomock.InOrder(
+					set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), anaID).Return(nil),
+					set.methods["totp"].EXPECT().Enrolled(gomock.Any(), anaID).Return(false, portErr),
+				)
 
 				kind, err := recovery.MFAEnrolments(methods...)
 				require.NoError(t, err)
@@ -165,25 +182,8 @@ func TestLogRoute_Sanitizers(t *testing.T) { //nolint:paralleltest // it replace
 				users := NewMockUserLoader(ctrl)
 				users.EXPECT().LoadByUserID(gomock.Any(), anaID).Return(&identity.Details{ID: anaID, Active: true}, nil)
 
-				u := usableKind{MockAuthenticatorKind: namedKind(ctrl, "passkey"), MockUsableLister: NewMockUsableLister(ctrl)}
-				u.MockUsableLister.EXPECT().Usable(gomock.Any(), anaID).Return(nil, portErr)
-
-				c := wbCheck(t, recovery.WayBackDeps{Users: users, IssuedCodes: true, Kinds: []recovery.AuthenticatorKind{u}})
-				_, err := c.HasWayBack(ctx, anaID)
-
-				return err
-			},
-		},
-		{
-			name: "a kind's Held, read for a kind with no Usable",
-			run: func(t *testing.T, ctx context.Context, ctrl *gomock.Controller, portErr error) error {
-				t.Helper()
-
-				users := NewMockUserLoader(ctrl)
-				users.EXPECT().LoadByUserID(gomock.Any(), anaID).Return(&identity.Details{ID: anaID, Active: true}, nil)
-
 				k := oneKind(ctrl)
-				k.EXPECT().Held(gomock.Any(), anaID).Return(nil, portErr)
+				k.EXPECT().Usable(gomock.Any(), anaID).Return(nil, portErr)
 
 				c := wbCheck(t, recovery.WayBackDeps{Users: users, IssuedCodes: true, Kinds: []recovery.AuthenticatorKind{k}})
 				_, err := c.HasWayBack(ctx, anaID)

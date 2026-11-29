@@ -1807,6 +1807,9 @@ func (c *challengeStub) Enrolled(context.Context, identity.UserID) (bool, error)
 
 func (*challengeStub) Response() mfa.ResponseFormat { return mfa.JSONBody(16 << 10) }
 
+// RemoveEnrolment removes nothing: no case resets a challenge stub.
+func (*challengeStub) RemoveEnrolment(context.Context, identity.UserID) error { return nil }
+
 func (c *challengeStub) Verify(ctx context.Context, _ identity.UserID, response []byte) error {
 	c.verifyCalls.Add(1)
 

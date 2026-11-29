@@ -233,14 +233,14 @@ func TestLogRoute_Reset(t *testing.T) { //nolint:paralleltest // it replaces slo
 
 	cases := []testCase{
 		{
-			name: "hostile remover, inside a configured chain", chain: true, remove: lrPanicUnwrap{},
+			name: "hostile method, inside a configured chain", chain: true, remove: lrPanicUnwrap{},
 			assert: func(t *testing.T, b *lrBuffers) {
 				assert.Contains(t, b.chain.String(), "error classification aborted")
 				assert.Empty(t, b.def.String(), "the default logger must see nothing")
 			},
 		},
 		{
-			name: "hostile remover, no chain", remove: lrPanicUnwrap{},
+			name: "hostile method, no chain", remove: lrPanicUnwrap{},
 			assert: func(t *testing.T, b *lrBuffers) {
 				assert.Contains(t, b.def.String(), "error classification aborted")
 			},
@@ -265,14 +265,14 @@ func TestLogRoute_Reset(t *testing.T) { //nolint:paralleltest // it replaces slo
 			b := lrSetup(t)
 
 			ctrl := gomock.NewController(t)
-			remover := NewMockEnrolmentRemover(ctrl)
+			remover := NewMockMethod(ctrl)
 			remover.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(tc.remove)
 			sessions := NewMockSessionRevoker(ctrl)
 			sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil).AnyTimes()
 
 			opts := append([]mfa.ResetOption{mfa.WithoutResetNotification()}, tc.opts...)
 			err := mfa.ResetEnrolment(b.ctx(t, tc.chain), "u-1", mfa.ResetDeps{
-				Enrolments: []mfa.EnrolmentRemover{remover},
+				Enrolments: []mfa.Method{remover},
 				Sessions:   sessions,
 			}, opts...)
 

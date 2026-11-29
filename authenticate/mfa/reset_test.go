@@ -26,9 +26,9 @@ func TestResetEnrolment(t *testing.T) {
 	outage := errors.New("session store unavailable")
 
 	type mocks struct {
-		enrolments *MockEnrolmentRemover
-		// second is another method's remover, for the resets across methods.
-		second   *MockEnrolmentRemover
+		enrolments *MockMethod
+		// second is another method, for the resets across methods.
+		second   *MockMethod
 		sessions *MockSessionRevoker
 		users    *MockUserLoader
 		sender   *MockSender
@@ -70,7 +70,7 @@ func TestResetEnrolment(t *testing.T) {
 			name: "a consumer contact resolver chooses the address",
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{
-					Enrolments: []mfa.EnrolmentRemover{m.enrolments}, Sessions: m.sessions, Users: m.users, Sender: m.sender,
+					Enrolments: []mfa.Method{m.enrolments}, Sessions: m.sessions, Users: m.users, Sender: m.sender,
 					Contact: func(_ context.Context, d *identity.Details) (string, error) {
 						return "security+" + d.Name + "@example.org", nil
 					},
@@ -135,7 +135,7 @@ func TestResetEnrolment(t *testing.T) {
 			name: "a failing address resolution is returned after removal and session deletion",
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{
-					Enrolments: []mfa.EnrolmentRemover{m.enrolments}, Sessions: m.sessions, Users: m.users, Sender: m.sender,
+					Enrolments: []mfa.Method{m.enrolments}, Sessions: m.sessions, Users: m.users, Sender: m.sender,
 					Contact: func(context.Context, *identity.Details) (string, error) { return "", outage },
 				}
 			},
@@ -193,7 +193,7 @@ func TestResetEnrolment(t *testing.T) {
 			name: "sessions kept: no session is deleted",
 			opts: []mfa.ResetOption{mfa.WithoutResetSessionRevocation()},
 			deps: func(m mocks) mfa.ResetDeps {
-				return mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{m.enrolments}, Users: m.users, Sender: m.sender}
+				return mfa.ResetDeps{Enrolments: []mfa.Method{m.enrolments}, Users: m.users, Sender: m.sender}
 			},
 			expect: func(_ *testing.T, m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil)
@@ -206,7 +206,7 @@ func TestResetEnrolment(t *testing.T) {
 			name: "notification off: nothing is sent and no loader or sender is needed",
 			opts: []mfa.ResetOption{mfa.WithoutResetNotification()},
 			deps: func(m mocks) mfa.ResetDeps {
-				return mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{m.enrolments}, Sessions: m.sessions}
+				return mfa.ResetDeps{Enrolments: []mfa.Method{m.enrolments}, Sessions: m.sessions}
 			},
 			expect: func(_ *testing.T, m mocks) {
 				gomock.InOrder(
@@ -219,7 +219,7 @@ func TestResetEnrolment(t *testing.T) {
 		{
 			name: "a missing sender with notification on is a configuration error and removes nothing",
 			deps: func(m mocks) mfa.ResetDeps {
-				return mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{m.enrolments}, Sessions: m.sessions, Users: m.users}
+				return mfa.ResetDeps{Enrolments: []mfa.Method{m.enrolments}, Sessions: m.sessions, Users: m.users}
 			},
 			expect: func(*testing.T, mocks) {},
 			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, mfa.ErrConfig) },
@@ -227,7 +227,7 @@ func TestResetEnrolment(t *testing.T) {
 		{
 			name: "a missing loader with notification on is a configuration error and removes nothing",
 			deps: func(m mocks) mfa.ResetDeps {
-				return mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{m.enrolments}, Sessions: m.sessions, Sender: m.sender}
+				return mfa.ResetDeps{Enrolments: []mfa.Method{m.enrolments}, Sessions: m.sessions, Sender: m.sender}
 			},
 			expect: func(*testing.T, mocks) {},
 			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, mfa.ErrConfig) },
@@ -235,16 +235,16 @@ func TestResetEnrolment(t *testing.T) {
 		{
 			name: "a missing session revoker with revocation on is a configuration error and removes nothing",
 			deps: func(m mocks) mfa.ResetDeps {
-				return mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{m.enrolments}, Users: m.users, Sender: m.sender}
+				return mfa.ResetDeps{Enrolments: []mfa.Method{m.enrolments}, Users: m.users, Sender: m.sender}
 			},
 			expect: func(*testing.T, mocks) {},
 			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, mfa.ErrConfig) },
 		},
 		{
-			name: "reset across methods removes on every remover in order, then ends sessions and notifies",
+			name: "reset across methods removes on every method in order, then ends sessions and notifies",
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{
-					Enrolments: []mfa.EnrolmentRemover{m.enrolments, m.second},
+					Enrolments: []mfa.Method{m.enrolments, m.second},
 					Sessions:   m.sessions, Users: m.users, Sender: m.sender,
 				}
 			},
@@ -265,7 +265,7 @@ func TestResetEnrolment(t *testing.T) {
 			name: "a removal fails: the first stays removed, sessions are kept and nothing is sent",
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{
-					Enrolments: []mfa.EnrolmentRemover{m.enrolments, m.second},
+					Enrolments: []mfa.Method{m.enrolments, m.second},
 					Sessions:   m.sessions, Users: m.users, Sender: m.sender,
 				}
 			},
@@ -278,7 +278,7 @@ func TestResetEnrolment(t *testing.T) {
 			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, outage) },
 		},
 		{
-			name: "no removers is a configuration error and writes nothing",
+			name: "no methods is a configuration error and writes nothing",
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{Sessions: m.sessions, Users: m.users, Sender: m.sender}
 			},
@@ -286,30 +286,30 @@ func TestResetEnrolment(t *testing.T) {
 			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, mfa.ErrConfig) },
 		},
 		{
-			name: "an empty list of removers is a configuration error and writes nothing",
+			name: "an empty list of methods is a configuration error and writes nothing",
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{
-					Enrolments: []mfa.EnrolmentRemover{}, Sessions: m.sessions, Users: m.users, Sender: m.sender,
+					Enrolments: []mfa.Method{}, Sessions: m.sessions, Users: m.users, Sender: m.sender,
 				}
 			},
 			expect: func(*testing.T, mocks) {},
 			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, mfa.ErrConfig) },
 		},
 		{
-			name: "an absent remover is a configuration error",
+			name: "an absent method is a configuration error",
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{
-					Enrolments: []mfa.EnrolmentRemover{nil}, Sessions: m.sessions, Users: m.users, Sender: m.sender,
+					Enrolments: []mfa.Method{nil}, Sessions: m.sessions, Users: m.users, Sender: m.sender,
 				}
 			},
 			expect: func(*testing.T, mocks) {},
 			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, mfa.ErrConfig) },
 		},
 		{
-			name: "an absent remover after a present one is refused before the first removes anything",
+			name: "an absent method after a present one is refused before the first removes anything",
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{
-					Enrolments: []mfa.EnrolmentRemover{m.enrolments, (*MockEnrolmentRemover)(nil)},
+					Enrolments: []mfa.Method{m.enrolments, (*MockMethod)(nil)},
 					Sessions:   m.sessions, Users: m.users, Sender: m.sender,
 				}
 			},
@@ -338,8 +338,8 @@ func TestResetEnrolment(t *testing.T) {
 
 			ctrl := gomock.NewController(t)
 			m := mocks{
-				enrolments: NewMockEnrolmentRemover(ctrl),
-				second:     NewMockEnrolmentRemover(ctrl),
+				enrolments: NewMockMethod(ctrl),
+				second:     NewMockMethod(ctrl),
 				sessions:   NewMockSessionRevoker(ctrl),
 				users:      NewMockUserLoader(ctrl),
 				sender:     NewMockSender(ctrl),
@@ -347,7 +347,7 @@ func TestResetEnrolment(t *testing.T) {
 			tc.expect(t, m)
 
 			deps := mfa.ResetDeps{
-				Enrolments: []mfa.EnrolmentRemover{m.enrolments},
+				Enrolments: []mfa.Method{m.enrolments},
 				Sessions:   m.sessions, Users: m.users, Sender: m.sender,
 			}
 			if tc.deps != nil {
@@ -410,7 +410,7 @@ func TestResetEnrolmentClock(t *testing.T) {
 			t.Parallel()
 
 			ctrl := gomock.NewController(t)
-			enrolments := NewMockEnrolmentRemover(ctrl)
+			enrolments := NewMockMethod(ctrl)
 			users := NewMockUserLoader(ctrl)
 			sender := NewMockSender(ctrl)
 			enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil)
@@ -429,7 +429,7 @@ func TestResetEnrolmentClock(t *testing.T) {
 
 			before := time.Now()
 			err := mfa.ResetEnrolment(t.Context(), "u-1",
-				mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{enrolments}, Users: users, Sender: sender}, opts...)
+				mfa.ResetDeps{Enrolments: []mfa.Method{enrolments}, Users: users, Sender: sender}, opts...)
 			after := time.Now()
 
 			require.NoError(t, err)
@@ -452,7 +452,7 @@ func TestSecurityEvents_ResetOwnSink(t *testing.T) {
 	type testCase struct {
 		name string
 
-		// removal is what the remover returns.
+		// removal is what the method returns.
 		removal error
 
 		// panics makes the own sink panic after recording.
@@ -518,7 +518,7 @@ func TestSecurityEvents_ResetOwnSink(t *testing.T) {
 				sink = own.panicking
 			}
 
-			remover := NewMockEnrolmentRemover(gomock.NewController(t))
+			remover := NewMockMethod(gomock.NewController(t))
 			remover.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(tc.removal)
 
 			ctx := t.Context()
@@ -526,7 +526,7 @@ func TestSecurityEvents_ResetOwnSink(t *testing.T) {
 				ctx = eventsink.With(ctx, tc.chain.sink)
 			}
 
-			err := mfa.ResetEnrolment(ctx, "u-1", mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{remover}},
+			err := mfa.ResetEnrolment(ctx, "u-1", mfa.ResetDeps{Enrolments: []mfa.Method{remover}},
 				mfa.WithoutResetSessionRevocation(), mfa.WithoutResetNotification(),
 				mfa.WithResetClock(clockwork.NewFakeClockAt(at)), mfa.WithResetSecurityEvents(sink))
 			tc.assert(t, own, tc.chain, err)

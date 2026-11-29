@@ -102,7 +102,7 @@ func runRstSite(ctx context.Context, t *testing.T, site rstSite, portErr error) 
 	t.Helper()
 
 	ctrl := gomock.NewController(t)
-	remover := NewMockEnrolmentRemover(ctrl)
+	remover := NewMockMethod(ctrl)
 	sessions := NewMockSessionRevoker(ctrl)
 	grants := NewMockGrantRevoker(ctrl)
 	users := NewMockUserLoader(ctrl)
@@ -143,7 +143,7 @@ func runRstSite(ctx context.Context, t *testing.T, site rstSite, portErr error) 
 		DoAndReturn(func(context.Context, notify.Message) error { return step("send", rstSend) })
 
 	deps := mfa.ResetDeps{
-		Enrolments: []mfa.EnrolmentRemover{remover}, Sessions: sessions, Grants: grants, Users: users, Sender: sender,
+		Enrolments: []mfa.Method{remover}, Sessions: sessions, Grants: grants, Users: users, Sender: sender,
 		Contact: func(context.Context, *identity.Details) (string, error) {
 			if err := step("contact", rstContact); err != nil {
 				return "", err

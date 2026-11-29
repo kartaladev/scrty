@@ -1,6 +1,6 @@
 package recovery
 
-//go:generate mockgen -destination=mfamethod_mock_test.go -package=recovery_test -typed github.com/kartaladev/scrty/authenticate/mfa Method,EnrolmentRemover
+//go:generate mockgen -destination=mfamethod_mock_test.go -package=recovery_test -typed github.com/kartaladev/scrty/authenticate/mfa Method
 
 import (
 	"context"
@@ -31,18 +31,23 @@ const (
 // as an error, never taken as holding nothing, so a recovery is refused rather
 // than planned over an incomplete list.
 //
-// It also implements UsableLister: Usable lists what Held lists, with each
-// reference's Channel set to its method's declared channel.
+// Usable lists what Held lists, with each reference's Channel set to its
+// method's declared channel.
 //
-// Remove removes each named enrolment through that method's
-// mfa.EnrolmentRemover, in the order of the references, and stops at the first
-// error. A reference to a method not in the set is ignored.
+// Remove removes each named enrolment through that method's RemoveEnrolment,
+// in the order of the references, and stops at the first error. A reference to
+// a method not in the set is ignored. After a method reports the removal, the
+// kind reads that method's Enrolled again, and fails the removal when the user
+// is still enrolled, or when that lookup fails: a method that reports a removal
+// it did not make would otherwise leave a lost or stolen second factor valid
+// after the recovery. The error names the method, never the user. Removals
+// already made by earlier references stay made; the recovery reports the
+// failure and the caller retries, which removes an absent enrolment without
+// error.
 //
-// Every method must implement mfa.EnrolmentRemover, since a method whose
-// enrolment a recovery cannot remove would stay valid after the user reported
-// it lost. The set is validated by mfa.LookupsFor, so an empty set, a nil
-// method, duplicate names or any other wrongly declared method is refused too.
-// Every refusal wraps ErrConfig.
+// The set is validated by mfa.LookupsFor, so an empty set, a nil method,
+// duplicate names or any other wrongly declared method is refused. Every
+// refusal wraps ErrConfig.
 //
 // There is no default set: the library cannot guess which methods a consumer
 // serves.
@@ -55,23 +60,12 @@ func MFAEnrolments(methods ...mfa.Method) (AuthenticatorKind, error) {
 		return nil, fmt.Errorf("%w: mfa enrolments: %w", ErrConfig, err)
 	}
 
-	k := mfaKind{methods: slices.Clone(methods), removers: make(map[string]mfa.EnrolmentRemover, len(methods))}
-	for i, m := range methods {
-		r, ok := m.(mfa.EnrolmentRemover)
-		if !ok {
-			return nil, fmt.Errorf("%w: mfa enrolments: method %d (%q) cannot remove enrolments", ErrConfig, i, m.Name())
-		}
-
-		k.removers[m.Name()] = r
-	}
-
-	return k, nil
+	return mfaKind{methods: slices.Clone(methods)}, nil
 }
 
 // mfaKind is the AuthenticatorKind over a validated set of MFA methods.
 type mfaKind struct {
-	methods  []mfa.Method
-	removers map[string]mfa.EnrolmentRemover
+	methods []mfa.Method
 }
 
 func (mfaKind) Kind() string { return MFAKind }
@@ -114,16 +108,52 @@ func (k mfaKind) enrolled(ctx context.Context, user identity.UserID, withChannel
 
 func (k mfaKind) Remove(ctx context.Context, user identity.UserID, refs []AuthenticatorRef) error {
 	for _, ref := range refs {
-		r, ok := k.removers[ref.ID]
-		if !ok || ref.Kind != MFAKind {
+		if ref.Kind != MFAKind {
 			continue
 		}
 
-		err := r.RemoveEnrolment(ctx, user)
-		err = porterr.SanitizeTo(ctx, nil, err, porterr.ErrUnwalkable)
-		if err != nil {
-			return diag.Wrap(err, errTextMFARemoval)
+		m, ok := k.method(ref.ID)
+		if !ok {
+			continue
 		}
+
+		if err := removeConfirmed(ctx, m, user); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// method returns the method of the set named name.
+func (k mfaKind) method(name string) (mfa.Method, bool) {
+	i := slices.IndexFunc(k.methods, func(m mfa.Method) bool { return m.Name() == name })
+	if i < 0 {
+		return nil, false
+	}
+
+	return k.methods[i], true
+}
+
+// removeConfirmed removes user's enrolment through m, then reads m's Enrolled
+// again: a removal is done only once the method no longer reports the user
+// enrolled. A lookup that cannot confirm it is a failure too, never taken as
+// the enrolment gone. Each error names the method, which is a constant
+// identifier the set was validated with, and never the user.
+func removeConfirmed(ctx context.Context, m mfa.Method, user identity.UserID) error {
+	err := porterr.SanitizeTo(ctx, nil, m.RemoveEnrolment(ctx, user), porterr.ErrUnwalkable)
+	if err != nil {
+		return diag.Wrap(err, errTextMFARemoval)
+	}
+
+	enrolled, err := m.Enrolled(ctx, user)
+	err = porterr.SanitizeTo(ctx, nil, err, porterr.ErrUnwalkable)
+	if err != nil {
+		return diag.Wrap(err, fmt.Sprintf("recovery: mfa method %q could not confirm the enrolment was removed", m.Name()))
+	}
+
+	if enrolled {
+		return fmt.Errorf("recovery: mfa method %q reported the enrolment removed, but it is still enrolled", m.Name())
 	}
 
 	return nil

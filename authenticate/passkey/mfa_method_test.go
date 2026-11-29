@@ -20,10 +20,7 @@ import (
 	"github.com/kartaladev/scrty/session"
 )
 
-var (
-	_ mfa.ChallengeMethod  = (*passkey.MFAMethod)(nil)
-	_ mfa.EnrolmentRemover = (*passkey.MFAMethod)(nil)
-)
+var _ mfa.ChallengeMethod = (*passkey.MFAMethod)(nil)
 
 // slotChallenge stands for the token string the MFA slot issues and hands to
 // BeginChallenge; the slot itself checks and spends it before Verify.

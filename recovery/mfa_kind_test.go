@@ -1,7 +1,9 @@
 package recovery_test
 
 import (
+	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,27 +27,15 @@ func TestMFAEnrolments_Construction(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name: "removable methods build the mfa kind",
+			name: "declared methods build the mfa kind",
 			methods: func(ctrl *gomock.Controller) []mfa.Method {
-				_, methods := removableMethods(ctrl)
+				_, methods := mfaMethodSet(ctrl)
 
 				return methods
 			},
 			assert: func(t *testing.T, kind recovery.AuthenticatorKind, err error) {
 				require.NoError(t, err)
 				assert.Equal(t, recovery.MFAKind, kind.Kind())
-			},
-		},
-		{
-			name: "a method that cannot remove enrolments is a configuration error",
-			methods: func(ctrl *gomock.Controller) []mfa.Method {
-				_, methods := removableMethods(ctrl)
-
-				return append(methods, declaredMethod(ctrl, "sms", factor.Channel("phone")))
-			},
-			assert: func(t *testing.T, kind recovery.AuthenticatorKind, err error) {
-				require.ErrorIs(t, err, recovery.ErrConfig)
-				assert.Nil(t, kind)
 			},
 		},
 		{
@@ -59,10 +49,10 @@ func TestMFAEnrolments_Construction(t *testing.T) {
 		{
 			name: "duplicate method names are a configuration error",
 			methods: func(ctrl *gomock.Controller) []mfa.Method {
-				a := removableMethod{declaredMethod(ctrl, "totp", factor.AuthenticatorApp), NewMockEnrolmentRemover(ctrl)}
-				b := removableMethod{declaredMethod(ctrl, "totp", factor.AuthenticatorApp), NewMockEnrolmentRemover(ctrl)}
-
-				return []mfa.Method{a, b}
+				return []mfa.Method{
+					declaredMethod(ctrl, "totp", factor.AuthenticatorApp),
+					declaredMethod(ctrl, "totp", factor.AuthenticatorApp),
+				}
 			},
 			assert: func(t *testing.T, kind recovery.AuthenticatorKind, err error) {
 				require.ErrorIs(t, err, recovery.ErrConfig)
@@ -73,7 +63,7 @@ func TestMFAEnrolments_Construction(t *testing.T) {
 		{
 			name: "a nil method is a configuration error",
 			methods: func(ctrl *gomock.Controller) []mfa.Method {
-				_, methods := removableMethods(ctrl)
+				_, methods := mfaMethodSet(ctrl)
 
 				return append(methods, nil)
 			},
@@ -150,7 +140,7 @@ func TestMFAEnrolments_Held(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			set, methods := removableMethods(gomock.NewController(t))
+			set, methods := mfaMethodSet(gomock.NewController(t))
 			tc.setup(set)
 
 			kind, err := recovery.MFAEnrolments(methods...)
@@ -177,10 +167,13 @@ func TestMFAEnrolments_Remove(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name: "removes through the named method's remover only",
+			name: "removes through the named method only, then confirms it is gone",
 			refs: []recovery.AuthenticatorRef{{Kind: recovery.MFAKind, ID: "totp"}},
 			setup: func(set mfaMethods) {
-				set.removers["totp"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				gomock.InOrder(
+					set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil),
+					set.methods["totp"].EXPECT().Enrolled(gomock.Any(), user).Return(false, nil),
+				)
 			},
 			assert: func(t *testing.T, err error) { require.NoError(t, err) },
 		},
@@ -192,8 +185,10 @@ func TestMFAEnrolments_Remove(t *testing.T) {
 			},
 			setup: func(set mfaMethods) {
 				gomock.InOrder(
-					set.removers["email-code"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil),
-					set.removers["totp"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil),
+					set.methods["email-code"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil),
+					set.methods["email-code"].EXPECT().Enrolled(gomock.Any(), user).Return(false, nil),
+					set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil),
+					set.methods["totp"].EXPECT().Enrolled(gomock.Any(), user).Return(false, nil),
 				)
 			},
 			assert: func(t *testing.T, err error) { require.NoError(t, err) },
@@ -217,7 +212,7 @@ func TestMFAEnrolments_Remove(t *testing.T) {
 				{Kind: recovery.MFAKind, ID: "email-code"},
 			},
 			setup: func(set mfaMethods) {
-				set.removers["totp"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(errRemove)
+				set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(errRemove)
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, errRemove)
@@ -230,13 +225,172 @@ func TestMFAEnrolments_Remove(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			set, methods := removableMethods(gomock.NewController(t))
+			set, methods := mfaMethodSet(gomock.NewController(t))
 			tc.setup(set)
 
 			kind, err := recovery.MFAEnrolments(methods...)
 			require.NoError(t, err)
 
 			tc.assert(t, kind.Remove(t.Context(), user, tc.refs))
+		})
+	}
+}
+
+// TestMFAKind_ResetsThroughConsumerMethod pins the spec scenario "Method
+// without a remover": the kind builds over a consumer's own MFA method, and a
+// reset removes the user's enrolment through that method.
+func TestMFAKind_ResetsThroughConsumerMethod(t *testing.T) {
+	t.Parallel()
+
+	const user = identity.UserID("u-1")
+
+	ctrl := gomock.NewController(t)
+	set, methods := mfaMethodSet(ctrl)
+	consumer := declaredMethod(ctrl, "sms", factor.Channel("phone"))
+
+	// The consumer's store: u-1 is enrolled until the method removes it.
+	var mu sync.Mutex
+	enrolled := true
+	consumer.EXPECT().Enrolled(gomock.Any(), user).
+		DoAndReturn(func(context.Context, identity.UserID) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			return enrolled, nil
+		}).AnyTimes()
+	consumer.EXPECT().RemoveEnrolment(gomock.Any(), user).
+		DoAndReturn(func(context.Context, identity.UserID) error {
+			mu.Lock()
+			defer mu.Unlock()
+
+			enrolled = false
+
+			return nil
+		}).Times(1)
+	set.methods["totp"].EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
+	set.methods["email-code"].EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
+
+	kind, err := recovery.MFAEnrolments(append(methods, consumer)...)
+	require.NoError(t, err, "a consumer's method builds the kind")
+
+	held, err := kind.Held(t.Context(), user)
+	require.NoError(t, err)
+	require.Equal(t, []recovery.AuthenticatorRef{{Kind: recovery.MFAKind, ID: "sms"}}, held)
+
+	require.NoError(t, kind.Remove(t.Context(), user, held))
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.False(t, enrolled, "the reset removed u-1's enrolment through the consumer's method")
+}
+
+// TestMFAKind_ResetFailsWhenMethodDoesNotRemove pins the spec scenario "Method
+// that does not remove": a method that reports a removal it did not make must
+// not let the reset succeed, or an attacker's second factor would outlive the
+// recovery.
+func TestMFAKind_ResetFailsWhenMethodDoesNotRemove(t *testing.T) {
+	t.Parallel()
+
+	const user = identity.UserID("u-1")
+
+	set, methods := mfaMethodSet(gomock.NewController(t))
+	gomock.InOrder(
+		set.methods["totp"].EXPECT().Enrolled(gomock.Any(), user).Return(true, nil),
+		set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil),
+		set.methods["totp"].EXPECT().Enrolled(gomock.Any(), user).Return(true, nil),
+	)
+	set.methods["email-code"].EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
+
+	kind, err := recovery.MFAEnrolments(methods...)
+	require.NoError(t, err)
+
+	held, err := kind.Held(t.Context(), user)
+	require.NoError(t, err)
+	require.Equal(t, []recovery.AuthenticatorRef{{Kind: recovery.MFAKind, ID: "totp"}}, held)
+
+	err = kind.Remove(t.Context(), user, held)
+	require.Error(t, err, "a removal the method did not make fails the reset")
+	assert.Contains(t, err.Error(), "totp", "the error names the method")
+	assert.NotContains(t, err.Error(), string(user), "the error never names the user")
+}
+
+// TestMFAKind_ResetFailsWhenReReadFails pins that the reset refuses when it
+// cannot confirm a removal: a lookup that fails after the method reported the
+// removal is an error, never taken as the enrolment gone.
+func TestMFAKind_ResetFailsWhenReReadFails(t *testing.T) {
+	t.Parallel()
+
+	const user = identity.UserID("u-1")
+	errLookup := errors.New("enrolment store unreachable: u-1 row 42")
+
+	type testCase struct {
+		name string
+		// reread wires the removal and the lookup after it; cancel ends the
+		// reset's context.
+		reread func(set mfaMethods, cancel context.CancelFunc)
+		assert func(t *testing.T, err error)
+	}
+
+	cases := []testCase{
+		{
+			name: "the lookup after the removal fails",
+			reread: func(set mfaMethods, _ context.CancelFunc) {
+				gomock.InOrder(
+					set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil),
+					set.methods["totp"].EXPECT().Enrolled(gomock.Any(), user).Return(false, errLookup),
+				)
+			},
+			assert: func(t *testing.T, err error) {
+				require.ErrorIs(t, err, errLookup, "the lookup's failure is returned")
+				assert.Contains(t, err.Error(), "totp", "the error names the method")
+				assert.NotContains(t, err.Error(), string(user), "the error never names the user")
+				assert.NotContains(t, err.Error(), "row 42", "the dependency's text is not echoed")
+			},
+		},
+		{
+			name: "the context is cancelled between the removal and the lookup",
+			reread: func(set mfaMethods, cancel context.CancelFunc) {
+				gomock.InOrder(
+					set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), user).
+						DoAndReturn(func(context.Context, identity.UserID) error {
+							cancel()
+
+							return nil
+						}),
+					set.methods["totp"].EXPECT().Enrolled(gomock.Any(), user).
+						DoAndReturn(func(ctx context.Context, _ identity.UserID) (bool, error) {
+							return false, ctx.Err()
+						}),
+				)
+			},
+			assert: func(t *testing.T, err error) {
+				require.ErrorIs(t, err, context.Canceled, "an unconfirmed removal is an error")
+				assert.Contains(t, err.Error(), "totp", "the error names the method")
+				assert.NotContains(t, err.Error(), string(user), "the error never names the user")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			set, methods := mfaMethodSet(gomock.NewController(t))
+			set.methods["totp"].EXPECT().Enrolled(gomock.Any(), user).Return(true, nil)
+			set.methods["email-code"].EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
+
+			kind, err := recovery.MFAEnrolments(methods...)
+			require.NoError(t, err)
+
+			held, err := kind.Held(t.Context(), user)
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			tc.reread(set, cancel)
+
+			tc.assert(t, kind.Remove(ctx, user, held))
 		})
 	}
 }

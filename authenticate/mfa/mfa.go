@@ -1,5 +1,7 @@
 package mfa
 
+//go:generate mockgen -destination=method_mock_test.go -package=mfa_test -typed github.com/kartaladev/scrty/authenticate/mfa Method
+
 import (
 	"context"
 	"encoding/json"
@@ -149,6 +151,16 @@ type Method interface {
 	// failed one as nothing, so a method's own refusal that should be reported
 	// wraps one of those errors.
 	Verify(ctx context.Context, user identity.UserID, response []byte) error
+
+	// RemoveEnrolment removes user's enrolment, pending or confirmed, so an
+	// operator's reset or an account recovery can take a lost or compromised
+	// second factor away. Removing an absent enrolment is not an error.
+	//
+	// Success means the enrolment is gone. The account-recovery reset
+	// (recovery.MFAEnrolments) reads Enrolled again after it, and a method that
+	// still reports the user enrolled fails that reset rather than leaving the
+	// factor valid.
+	RemoveEnrolment(ctx context.Context, user identity.UserID) error
 }
 
 // ChallengeMethod is a Method whose response answers a challenge the server

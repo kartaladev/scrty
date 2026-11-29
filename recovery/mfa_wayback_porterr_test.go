@@ -40,11 +40,11 @@ type wbSite string
 const (
 	wbEnrolled wbSite = "an MFA method's Enrolled"
 	wbRemoval  wbSite = "an MFA method's RemoveEnrolment"
+	wbReRead   wbSite = "an MFA method's Enrolled, read again after a removal"
 	wbLinks    wbSite = "the linked-login lookup"
 	wbAdmits   wbSite = "the linked-login admission lookup"
 	wbUser     wbSite = "the user loader"
 	wbUsable   wbSite = "a kind's Usable"
-	wbHeld     wbSite = "a kind's Held, read for a kind with no Usable"
 )
 
 // wbOutcome is what one call through a failing port produced. Every error
@@ -163,17 +163,25 @@ func runWBSite(ctx context.Context, t *testing.T, site wbSite, portErr error) wb
 	var out wbOutcome
 
 	switch site {
-	case wbEnrolled, wbRemoval:
-		set, methods := removableMethods(ctrl)
+	case wbEnrolled, wbRemoval, wbReRead:
+		set, methods := mfaMethodSet(ctrl)
 
-		if site == wbEnrolled {
+		switch site {
+		case wbEnrolled:
 			set.methods["totp"].EXPECT().Enrolled(gomock.Any(), anaID).Return(false, portErr).Times(1)
 			// The second method has no Enrolled expectation: a lookup after
 			// the first failed would fail the mock.
-		} else {
-			set.removers["totp"].EXPECT().RemoveEnrolment(gomock.Any(), anaID).Return(portErr).Times(1)
-			// The second remover has none either: nothing is removed after a
+		case wbRemoval:
+			set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), anaID).Return(portErr).Times(1)
+			// The second method has none either: nothing is removed after a
 			// failed removal.
+		default:
+			gomock.InOrder(
+				set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), anaID).Return(nil).Times(1),
+				set.methods["totp"].EXPECT().Enrolled(gomock.Any(), anaID).Return(false, portErr).Times(1),
+			)
+			// Nor here: nothing is removed after a removal that could not be
+			// confirmed.
 		}
 
 		kind, err := recovery.MFAEnrolments(methods...)
@@ -228,7 +236,7 @@ func runWBSite(ctx context.Context, t *testing.T, site wbSite, portErr error) wb
 
 			return o
 		})
-	case wbUser, wbUsable, wbHeld:
+	case wbUser, wbUsable:
 		users := NewMockUserLoader(ctrl)
 
 		var kind recovery.AuthenticatorKind
@@ -243,14 +251,8 @@ func runWBSite(ctx context.Context, t *testing.T, site wbSite, portErr error) wb
 		case wbUsable:
 			users.EXPECT().LoadByUserID(gomock.Any(), anaID).Return(&identity.Details{ID: anaID, Active: true}, nil).Times(1)
 
-			u := usableKind{MockAuthenticatorKind: namedKind(ctrl, "passkey"), MockUsableLister: NewMockUsableLister(ctrl)}
-			u.MockUsableLister.EXPECT().Usable(gomock.Any(), anaID).Return(nil, portErr).Times(1)
-			kind = u
-		case wbHeld:
-			users.EXPECT().LoadByUserID(gomock.Any(), anaID).Return(&identity.Details{ID: anaID, Active: true}, nil).Times(1)
-
 			k := namedKind(ctrl, "passkey")
-			k.EXPECT().Held(gomock.Any(), anaID).Return(nil, portErr).Times(1)
+			k.EXPECT().Usable(gomock.Any(), anaID).Return(nil, portErr).Times(1)
 			kind = k
 		}
 
@@ -352,7 +354,7 @@ func TestPortErrors_MFAWayBack(t *testing.T) { //nolint:paralleltest // it repla
 		assert.Empty(t, got.aborts, "a walk that completes writes no abort record")
 	}
 
-	sites := []wbSite{wbEnrolled, wbRemoval, wbLinks, wbAdmits, wbUser, wbUsable, wbHeld}
+	sites := []wbSite{wbEnrolled, wbRemoval, wbReRead, wbLinks, wbAdmits, wbUser, wbUsable}
 
 	var cases []testCase
 

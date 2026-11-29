@@ -88,10 +88,7 @@ func TestRecoveryKindListing(t *testing.T) {
 		return k.Held
 	}
 	usable := func(k recovery.AuthenticatorKind) func(context.Context, identity.UserID) ([]recovery.AuthenticatorRef, error) {
-		ul, ok := k.(recovery.UsableLister)
-		require.True(t, ok, "the passkey kind implements recovery.UsableLister")
-
-		return ul.Usable
+		return k.Usable
 	}
 
 	type testCase struct {
@@ -598,10 +595,7 @@ func TestNewRecoveryKindNilStore(t *testing.T) {
 				require.ErrorIs(t, err, passkey.ErrConfig)
 				assert.Nil(t, refs)
 
-				ul, ok := k.(recovery.UsableLister)
-				require.True(t, ok)
-
-				refs, err = ul.Usable(t.Context(), "u-1")
+				refs, err = k.Usable(t.Context(), "u-1")
 				require.ErrorIs(t, err, passkey.ErrConfig)
 				assert.Nil(t, refs)
 

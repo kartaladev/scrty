@@ -33,10 +33,7 @@ type recoveryKind struct {
 	logger *slog.Logger
 }
 
-var (
-	_ recovery.AuthenticatorKind = recoveryKind{}
-	_ recovery.UsableLister      = recoveryKind{}
-)
+var _ recovery.AuthenticatorKind = recoveryKind{}
 
 // RecoveryKind returns the passkey authenticator kind, for the account-recovery
 // reset and the way-back check. Register it with
@@ -49,8 +46,8 @@ var (
 //
 //   - Held lists every passkey the user holds, in every state, so the default
 //     reset removes them all.
-//   - Usable, which also makes the kind a recovery.UsableLister, lists only
-//     the active ones: a pending or suspended passkey is never a way back in.
+//   - Usable lists only the active ones: a pending or suspended passkey is
+//     never a way back in.
 //   - Remove deletes the named passkeys of the user. A reference to a passkey
 //     the user does not hold, of another kind, or whose identifier does not
 //     parse is ignored.

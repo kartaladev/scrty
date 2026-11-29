@@ -56,6 +56,8 @@ func (s *stubMethod) Response() mfa.ResponseFormat {
 
 func (s *stubMethod) Verify(context.Context, identity.UserID, []byte) error { return s.err }
 
+func (s *stubMethod) RemoveEnrolment(context.Context, identity.UserID) error { return s.err }
+
 func TestMethodSatisfiesLookup(t *testing.T) {
 	t.Parallel()
 
@@ -396,7 +398,7 @@ func TestUsernameAsAddress(t *testing.T) {
 type returnedErrorsDeps struct {
 	store      *MockEnrolmentStore
 	method     *mfa.TOTP
-	enrolments *MockEnrolmentRemover
+	enrolments *MockMethod
 	sessions   *MockSessionRevoker
 	users      *MockUserLoader
 	sender     *MockSender
@@ -425,7 +427,7 @@ func (d *returnedErrorsDeps) code(t *testing.T) string {
 
 func (d *returnedErrorsDeps) reset(contact mfa.ContactResolver) mfa.ResetDeps {
 	return mfa.ResetDeps{
-		Enrolments: []mfa.EnrolmentRemover{d.enrolments},
+		Enrolments: []mfa.Method{d.enrolments},
 		Sessions:   d.sessions,
 		Users:      d.users,
 		Sender:     d.sender,
@@ -713,7 +715,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 		},
 		// ResetEnrolment
 		{
-			name: "reset: the enrolment remover fails",
+			name: "reset: the enrolment removal fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(errMFAFixture)
 			},
@@ -800,7 +802,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 
 			d := &returnedErrorsDeps{
 				store:      NewMockEnrolmentStore(ctrl),
-				enrolments: NewMockEnrolmentRemover(ctrl),
+				enrolments: NewMockMethod(ctrl),
 				sessions:   NewMockSessionRevoker(ctrl),
 				users:      NewMockUserLoader(ctrl),
 				sender:     NewMockSender(ctrl),

@@ -348,7 +348,7 @@ func TestSecurityEvents_Emitted(t *testing.T) {
 				w := newEventsWorld(t)
 				w.handler = func(ex *httpsec.Exchange) error {
 					return mfa.ResetEnrolment(ex.Context(), e2eUser,
-						mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{totp}},
+						mfa.ResetDeps{Enrolments: []mfa.Method{totp}},
 						mfa.WithoutResetSessionRevocation(), mfa.WithoutResetNotification())
 				}
 				tok := w.signedIn(t)

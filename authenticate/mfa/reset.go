@@ -38,24 +38,16 @@ type GrantRevoker interface {
 	RevokeUserGrants(ctx context.Context, user identity.UserID, cause string) error
 }
 
-// EnrolmentRemover removes a user's enrolment, pending or confirmed. TOTP
-// satisfies it through RemoveEnrolment.
-type EnrolmentRemover interface {
-	// RemoveEnrolment removes user's enrolment. Removing an absent one is not
-	// an error.
-	RemoveEnrolment(ctx context.Context, user identity.UserID) error
-}
-
 // ResetDeps is what ResetEnrolment works through. Which fields are required
 // depends on the options: every dependency a step needs must be given unless
 // that step is turned off by its explicit option, and a missing one is an
 // ErrConfig before anything is written. A nil dependency is never read as an
 // opt-out, apart from Grants, whose absence means no provider is in use.
 type ResetDeps struct {
-	// Enrolments removes the user's enrolment on every method to reset, in
-	// order. Always required: an empty list, or an absent entry, is an
-	// ErrConfig.
-	Enrolments []EnrolmentRemover
+	// Enrolments are the methods whose enrolment of the user the reset
+	// removes, through each one's RemoveEnrolment, in order. Always required:
+	// an empty list, or an absent entry, is an ErrConfig.
+	Enrolments []Method
 
 	// Sessions ends the user's sessions. Required unless
 	// WithoutResetSessionRevocation.
@@ -224,7 +216,7 @@ func defaultResetMessage(at time.Time) (subject, body string) {
 //
 // In order, it:
 //
-//  1. removes the user's enrolment on every remover in ResetDeps.Enrolments,
+//  1. removes the user's enrolment on every method in ResetDeps.Enrolments,
 //     in order;
 //  2. deletes every session of the user, so a session that satisfied MFA with
 //     the lost authenticator ends (default; WithoutResetSessionRevocation keeps
@@ -254,7 +246,7 @@ func defaultResetMessage(at time.Time) (subject, body string) {
 // errors.Is and errors.As.
 //
 // Every dependency and option is checked before anything is written: an empty
-// list of removers, an absent remover, a missing dependency that a step needs,
+// list of methods, an absent method, a missing dependency that a step needs,
 // a nil WithResetMessage builder, or a WithResetSecurityEvents given nil or
 // twice, is an ErrConfig and every enrolment stays in place.
 //
@@ -312,12 +304,12 @@ func ResetEnrolment(ctx context.Context, user identity.UserID, deps ResetDeps, o
 // check refuses a dependency a configured step needs and was not given.
 func (d ResetDeps) check(c resetConfig) error {
 	if len(d.Enrolments) == 0 {
-		return fmt.Errorf("%w: reset requires at least one enrolment remover", ErrConfig)
+		return fmt.Errorf("%w: reset requires at least one MFA method", ErrConfig)
 	}
 
 	for i, e := range d.Enrolments {
 		if nilcheck.IsNil(e) {
-			return fmt.Errorf("%w: reset enrolment remover %d is nil", ErrConfig, i)
+			return fmt.Errorf("%w: reset MFA method %d is nil", ErrConfig, i)
 		}
 	}
 

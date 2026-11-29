@@ -33,7 +33,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 	outage := errors.New("grant store secret text")
 
 	type mocks struct {
-		enrolments *MockEnrolmentRemover
+		enrolments *MockMethod
 		sessions   *MockSessionRevoker
 		grants     *MockGrantRevoker
 	}
@@ -48,7 +48,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 	}
 
 	all := func(m mocks) mfa.ResetDeps {
-		return mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{m.enrolments}, Sessions: m.sessions, Grants: m.grants}
+		return mfa.ResetDeps{Enrolments: []mfa.Method{m.enrolments}, Sessions: m.sessions, Grants: m.grants}
 	}
 
 	silent := []mfa.ResetOption{mfa.WithoutResetNotification()}
@@ -107,7 +107,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			name: "keeping the sessions does not keep the grants: the two choices are separate",
 			opts: append([]mfa.ResetOption{mfa.WithoutResetSessionRevocation()}, silent...),
 			deps: func(m mocks) mfa.ResetDeps {
-				return mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{m.enrolments}, Grants: m.grants}
+				return mfa.ResetDeps{Enrolments: []mfa.Method{m.enrolments}, Grants: m.grants}
 			},
 			expect: func(m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
@@ -119,7 +119,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			name: "with no revoker the reset behaves as it always did, and no provider is required",
 			opts: silent,
 			deps: func(m mocks) mfa.ResetDeps {
-				return mfa.ResetDeps{Enrolments: []mfa.EnrolmentRemover{m.enrolments}, Sessions: m.sessions}
+				return mfa.ResetDeps{Enrolments: []mfa.Method{m.enrolments}, Sessions: m.sessions}
 			},
 			expect: func(m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
@@ -132,7 +132,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			opts: silent,
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{
-					Enrolments: []mfa.EnrolmentRemover{m.enrolments},
+					Enrolments: []mfa.Method{m.enrolments},
 					Sessions:   must.Must(session.NewMemoryStore()),
 					Grants:     m.grants,
 				}
@@ -148,7 +148,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			opts: silent,
 			deps: func(m mocks) mfa.ResetDeps {
 				return mfa.ResetDeps{
-					Enrolments: []mfa.EnrolmentRemover{m.enrolments},
+					Enrolments: []mfa.Method{m.enrolments},
 					Sessions:   m.sessions,
 					Grants:     (*nilGrantRevoker)(nil),
 				}
@@ -180,7 +180,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 
 			ctrl := gomock.NewController(t)
 			m := mocks{
-				enrolments: NewMockEnrolmentRemover(ctrl),
+				enrolments: NewMockMethod(ctrl),
 				sessions:   NewMockSessionRevoker(ctrl),
 				grants:     NewMockGrantRevoker(ctrl),
 			}

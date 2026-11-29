@@ -2091,7 +2091,7 @@ func TestEnrolmentPathEndToEnd(t *testing.T) {
 		held := challengedFor(t, d.login(t), policy.ChallengeMFA)
 
 		require.NoError(t, mfa.ResetEnrolment(t.Context(), e2eUser, mfa.ResetDeps{
-			Enrolments: []mfa.EnrolmentRemover{d.totp}, Sessions: d.sessions, Users: d.users, Sender: d.sender,
+			Enrolments: []mfa.Method{d.totp}, Sessions: d.sessions, Users: d.users, Sender: d.sender,
 		}))
 
 		stale := d.invoices(t, held)
