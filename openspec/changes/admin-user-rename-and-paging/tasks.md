@@ -375,7 +375,7 @@ dependents in every workspace module (`test-scope.md`).
 
 - [x] 9.1 Run `make check` and `make spec-check` once, after the last code edit, and read the
   output. Verify that both are green, and record the output.
-- [ ] 9.2 Run a whole-branch review against every requirement in every spec delta of this change,
+- [x] 9.2 Run a whole-branch review against every requirement in every spec delta of this change,
   added and modified, and every row of `design.md`'s failure modes. Verify that each finding is
   fixed, with 9.1 re-run, or recorded as accepted in `design.md`.
 
