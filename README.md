@@ -521,13 +521,11 @@ and the next one succeeds. A sign-in through an existing link applies the rule t
 somehow holds two links from one provider and issuer is refused through either until one is removed.
 Links to other providers and issuers never count.
 
-The rule needs a link store that implements `oidc.LinkLister` (`ListByUser`) and `oidc.LinkRemover`
-(`DeleteLink`, which removes the one stored link and no other). Every link store scrty ships
-implements both. Both are optional beside `oidc.LinkStore`, so a consumer's own store keeps
-compiling, but `oidc.NewBroker` refuses a hook over a store that lacks either, and a wrapper that
-embeds only the `oidc.LinkStore` interface hides them. A hook over such a store needs
-`oidc.WithBrokerSignInHookAllowManyLinks(provider)`, which lifts the rule for a provider, and with it
-the need for both interfaces: a user may then be linked to several identities of one provider and
+The rule reads and removes links through `oidc.LinkStore`'s own `ListByUser` and `DeleteLink` (which
+removes the one stored link and no other), so every link store, a consumer's own included, must
+implement both; a store that lists or removes wrongly makes the rule act on what it reports, and the
+link store conformance suite checks both. `oidc.WithBrokerSignInHookAllowManyLinks(provider)` lifts
+the rule for a provider: a user may then be linked to several identities of one provider and
 issuer. Turning it off later refuses, through every such
 link, each user that already holds several, until an operator removes the extra links.
 
@@ -1100,7 +1098,7 @@ turns it off; a chain without a built-in bearer refuses the option.
 **Opt-in hardening, all off by default.**
 
 - `oidcprovider.WithPendingRequestLimit(n)` caps live parked requests; at the cap a new request is
-  answered `temporarily_unavailable`. The store must implement `oidcprovider.PendingRequestCounter`.
+  answered `temporarily_unavailable`. The ceiling counts through `oidcprovider.PendingRequestStore.CountLive`, which every store implements.
 - `httpsec.WithOIDCThrottle429()` answers a throttled source at the token, revocation, introspection
   and device-authorization endpoints with 429 and `Retry-After`, in place of `invalid_client`.
 - `oidcprovider.WithStrictRevocation()` answers the revocation of a valid JWT access token with
@@ -1614,7 +1612,7 @@ Go API (`BeginEnrolment` / `ConfirmEnrolment` on the method, e.g. `mfa.TOTP`) th
 behind their own authorised route, reached however they choose. The enrolment path is the
 alternative: turned on explicitly, it lets such a user bind a second factor themselves, from a
 session confined to that one purpose, right after they sign in. The path enrols every configured
-method that implements `mfa.Enroller` over a store that keeps device proofs, or those you name
+method that implements `mfa.Enroller`, or those you name
 with `httpsec.WithEnrolmentMethods`; `httpsec.EnableMFAEnrolment` checks that for you.
 
 `ConfirmEnrolment` serves consumers enrolling out of band, and must never be reachable from a
@@ -1796,7 +1794,7 @@ spent proofs if it fails); the chain supplies its own, which replaces one passed
 By default a recovery removes every authenticator the user holds, except one they proved
 possession of in that same recovery. `recovery.MFAEnrolments(totp, ...)` is the
 `recovery.AuthenticatorKind` that reaches MFA enrolments: it lists a user's confirmed enrolments and
-removes them through each method's `mfa.EnrolmentRemover`. Register it, and any of a consumer's own
+removes them through each method's `mfa.Method.RemoveEnrolment`, then reads each method's enrolment again and fails the reset, with an error matching `mfa.ErrEnrolmentNotRemoved`, when a method still holds one (or the re-read fails), so a method's `Enrolled` must read its own writes. Register it, and any of a consumer's own
 `recovery.AuthenticatorKind` implementations, with `recovery.WithAuthenticatorKinds`.
 `recovery.WithResetReported` removes only what the user names as lost instead, and
 `recovery.WithResetPolicy` hands the decision to a consumer function.
@@ -2760,15 +2758,13 @@ go to 60 seconds, which is about 170 of each. A shared bus lets you lengthen it 
 `session_ended`, because a signal wakes the stream at once. Without one, a sign-in ended on another
 replica takes up to a heartbeat and half a second to arrive.
 
-The session read is one sign-in's, not the user's. A store may offer `session.FamilyReader`
-(`ListByFamily(ctx, user, family, now)`), which is optional: a store without it is read through
-`ListByUser`, and nothing breaks. With it, a read costs one family's rows, and another family's row that
-will not decode cannot fail it. Every store in this repository offers it, and the sealing store does
-whatever it wraps. The memory store has no index, so its `ListByFamily` saves copying the user's other
+The session read is one sign-in's, not the user's. Every `session.Store`, a consumer's own included,
+implements `ListByFamily(ctx, user, family, now)`, so a read costs one family's rows, and another
+family's row that will not decode cannot fail it. The sealing store reads it without decrypting
+anything. The memory store has no index, so its `ListByFamily` saves copying the user's other
 sign-ins and still scans every record. A store of yours that embeds a concrete store, such as
 `*session.MemoryStore`, and overrides `ListByUser` inherits the embedded `ListByFamily`, which does not
-read the override: override both reads, or embed the `session.Store` interface, which hides the family
-read.
+read the override: override both reads, or embed the `session.Store` interface, which forwards both.
 
 Keep 1.1 × `Heartbeat` below the shortest idle timeout on the path. The longest gap between two bytes
 is 1.1 × `Heartbeat` plus the time of a write, because a comment goes out when its beat falls due,
@@ -3066,8 +3062,8 @@ Either way, a caller who cancelled the request gets the context's own error, not
 
 ### Upgrading outdated hashes at login
 
-The built-in encoders implement `password.Upgrader`, so they can say a stored hash was made with
-weaker parameters: any one parameter below the encoder's (Argon2id memory, iterations, threads,
+Every `password.Encoder` embeds `password.Upgrader` (and `password.Recognizer`), so each, a
+consumer's own included, can say a stored hash was made with weaker parameters: any one parameter below the encoder's (Argon2id memory, iterations, threads,
 salt or key length; scrypt N, r, p, salt or key length; bcrypt cost) is enough, even if another is
 above, and the new hash has exactly the encoder's parameters. By default nothing is rehashed. Give
 form login (`httpsec.WithLoginRehash`), Basic (`httpsec.WithBasicAuthRehash`) or the password
@@ -3841,9 +3837,8 @@ Once enabled:
     policy (`lockout.WithFailureWindow`), so the challenge and the lockout
     agree on what "recent" means.
 
-  Whatever cannot answer, a limiter or attempt store that fails, or a limiter
-  that does not implement `ratelimit.RecentFailureReporter`, reads as having
-  failures, so the verifier asks.
+  Whatever cannot answer, a limiter or attempt store that fails, reads as having
+  failures, so the verifier asks. A limiter that answers is trusted.
 
 ### Defaults
 
@@ -3858,10 +3853,10 @@ Once enabled:
 ### Stated limits
 
 - The in-memory limiter and the shared limiters of `redisstore`, `sqlstore` and
-  `pgxstore` all report recent failures (`ratelimit.RecentFailureReporter`). A
-  limiter you write yourself reports them by implementing that one optional
-  method; without it, every source reads as having failures, which can only
-  make the verifier ask more. A shared limiter that cannot reach its store, or
+  `pgxstore` all report recent failures (`ratelimit.Limiter.HasRecentFailures`). A
+  limiter you write yourself implements it too, and the verifier trusts its
+  answer: one that says "no recent failures" when it has some keeps the verifier
+  from being asked for that source. A shared limiter that cannot reach its store, or
   that is answering for an outage, reports failures too.
 - The magic-link request has no source limit, so a refusal there is counted
   nowhere. Adding one to that endpoint is outside this seam.
@@ -4604,9 +4599,8 @@ clears the selection.
 Refusals: a role not held (or a name no store can hold) is `httpsec.ErrRoleNotHeld`, which matches
 `authorize.ErrAccessDenied` and `authorize.ErrNoActiveRole`, and leaves the session unchanged; a
 context with no live session the chain resolved is `httpsec.ErrAuthenticationRequired`. The chain
-refuses to build when it has no session manager, or one that cannot record a selection
-(`session.Sessions.SelectsRoles`; the store must implement the optional `session.RoleSelector`, and
-every shipped store does).
+refuses to build when it has no session manager. Recording a selection is `session.Store.SelectRole`,
+which every session store implements.
 
 ## Database tables and migrations
 
