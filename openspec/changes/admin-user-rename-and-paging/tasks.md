@@ -247,7 +247,7 @@ conformance cases and their defects); these tasks move it, and the rename, onto 
     at `UpdateUser`, on PostgreSQL 18 and 15;
   - the godoc of `UserStore.UpdateUser`, `UserChange.Username`, `WithSessionRevocation` and
     `ErrConfig` no longer mentions an optional port or a call-time refusal.
-- [ ] 6.2 Fold offset and count into `UserStore` (D12, D13). `UserQuery` gains `Offset`, honoured by
+- [x] 6.2 Fold offset and count into `UserStore` (D12, D13). `UserQuery` gains `Offset`, honoured by
   `ListUsers`; `UserStore` gains `CountUsers`. Each store's `ListUsers` refuses a negative offset, and
   a non-zero offset together with a cursor, with `ErrInvalidInput`, as `ListUsersFrom` did. Remove
   `UserPager`, `ListUsersFrom`, the `pager` field,
@@ -262,7 +262,7 @@ conformance cases and their defects); these tasks move it, and the rename, onto 
   - a conformance case "Offset zero with a cursor equals the cursor page", and the conformance case
     "Store asked for a negative offset" (spec), each on every store;
   - every existing offset, count and listing test passes on PostgreSQL 18 and 15.
-- [ ] 6.3 Run the offset and count conformance cases for every store (D14): remove `pagerSkip`,
+- [x] 6.3 Run the offset and count conformance cases for every store (D14): remove `pagerSkip`,
   `variantNoUserPager`, `toyUsersWithoutPager` and its guard case. Keep the defects (offset applied
   twice, count including deleted users, offset listing in another order), each caught by its named
   case, and the paging "Library stores" case through `admin.Users`. Verify that each guard passes
