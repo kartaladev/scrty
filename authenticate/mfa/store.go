@@ -213,7 +213,8 @@ type EnrolmentStore interface {
 	// when any condition does not hold, and changes nothing then.
 	//
 	// ProveDevice is where the emailed code first reaches the store, so a
-	// sealing store seals it here as well as in PutPending and Get. A store
+	// sealing store seals it here, alongside the secret that PutPending seals
+	// and Get opens. A store
 	// that embeds another EnrolmentStore and overrides PutPending or Get to
 	// seal inherits the embedded ProveDevice, Complete and ChargeEmailCode,
 	// which bypass the override: the emailed code is then stored unsealed. Such
@@ -229,7 +230,7 @@ type EnrolmentStore interface {
 	// nothing then. Of concurrent completions of one generation, exactly one
 	// reports true.
 	//
-	// Complete reads and clears the stored code, so a store that wraps another
+	// Complete clears the stored code, so a store that wraps another
 	// and overrides ProveDevice, PutPending or Get must override Complete and
 	// ChargeEmailCode too: an inherited one acts on the embedded store's
 	// unsealed or differently sealed copy.
