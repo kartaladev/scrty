@@ -417,7 +417,10 @@ CountUsers(ctx context.Context, query UserQuery) (int64, error)
   a consumer may legitimately not make.
 - **How each non-mechanical point is settled:**
   - The streak methods fold into a new `lockout.Store`, which embeds `policy.AttemptStore` and adds
-    `AddStreakFailure`, `FailureStreak` and `DeleteStreaksBefore`; `lockout.New` takes it.
+    `AddStreakFailure`, `FailureStreak` and `DeleteStreaksBefore`; `lockout.New` takes it through
+    `WithAttemptStore`, whose parameter becomes `lockout.Store`. `New` keeps its options-only
+    signature and its bounded in-memory default store (`library-design.md`: a safe default needing
+    no configuration), which implements `lockout.Store`.
     `policy.AttemptStore`, the attempt view `Policy.Attempts()` hands the chain, and
     `lockout.FailureStreak` stay where they are, so no holder of the view can advance or purge a
     streak behind the observer. Every store `lockout.New` is given carries the streak methods, even
@@ -549,13 +552,15 @@ CountUsers(ctx context.Context, query UserQuery) (int64, error)
 | A consumer link store that cannot really list or remove | Accepted (D15) | The one-link rule and the freshness check act on what it reports; the link store suite, which now always runs its list and remove cases, fails on such a store |
 | A consumer encoder that reports it recognises nothing | Handled, tested | Every stored hash is unusable; each login costs one reference verification and fails, as for an unknown user |
 | A consumer encoder whose upgrade report is always true | Accepted (D15) | The password is re-encoded at every successful login, with the write cost that implies |
-| A consumer limiter that reports an unusable policy | Handled, tested (existing) | Construction fails naming the flow |
+| A consumer limiter that reports an unusable policy | Handled, tested (existing) | Under the default or an explicit IPv6 aggregate, which is sized from that policy, construction fails naming the flow. With the aggregate off (`WithoutIPv6Aggregate`, or a source prefix that leaves no aggregate) nothing is sized from it and construction succeeds, as before; the OIDC client-auth Retry-After then falls back to 1 second |
 | A consumer limiter whose reported policy differs from what it counts | Accepted (D15) | The aggregate is sized from the reported policy |
 | A consumer limiter that answers "no recent failures" when it has some | Accepted (D15) | The verifier is not asked for those requests, as with a scrty limiter that loses its records |
 | A limiter whose recent-failures answer fails | Handled, tested | The verifier is told the source has recent failures |
 | The shared limiter's backend is down when its policy is asked | Handled, tested | It reports the limit and window it was built with |
 | A consumer attempt store whose streak methods do nothing, with a cap set | Accepted (D15) | The cap never holds; the streak suite, which now always runs, fails on such a store. A policy without a cap never calls the streak methods |
+| A cap over a store that keeps streaks but is no `AttemptReaper`, when `PurgeExpired` runs | Accepted (unchanged by this change) | `PurgeExpired` returns `ErrReapUnsupported` before either purge, so the policy purges no streaks either; purging is left to the consumer's own job for both, as `AttemptReaper`'s optionality intends. `DeleteStreaksBefore` is required so that a store which does reap can always purge streaks too |
 | A consumer pending-request store that miscounts | Accepted (D15) | The ceiling trusts the count, as for scrty's stores; a negative count is already refused as a dependency failure |
+| A consumer MFA enrolment store whose device-proof methods are stubs | Accepted (D15) | A stub returning zero values fails safe: `ProveDevice` reporting false makes every proof a wrong code at run time (where it was a construction refusal before), and `Complete` or `ChargeEmailCode` reporting false refuses. A stub that claims success is trusted: a `ChargeEmailCode` always answering a charge within the limit lifts the cap on emailed-code guesses. The MFA store suite, which now always runs its device-proof cases, fails on either stub |
 | A consumer MFA method whose `RemoveEnrolment` fails | Handled, tested (existing) | The recovery reset returns the error |
 | A consumer MFA method whose `RemoveEnrolment` reports success without removing | Handled, tested | The kind's re-read finds the enrolment and the reset returns an error |
 | A consumer recovery kind that reports held authenticators as usable | Accepted (D15) | The "another way back in" check trusts the kind, as for scrty's kinds |

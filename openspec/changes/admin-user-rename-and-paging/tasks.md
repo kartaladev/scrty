@@ -349,7 +349,7 @@ dependents in every workspace module (`test-scope.md`).
   an upgrade" fallbacks. Pinned: a consumer encoder that reports it does not recognise a stored hash
   makes the login cost one reference verification and fail (spec scenario "Consumer encoder that does
   not recognise a hash").
-- [ ] 8.7 Lockout streaks: `FailureStreakStore` into a new `lockout.Store`, which embeds
+- [x] 8.7 Lockout streaks: `FailureStreakStore` into a new `lockout.Store`, which embeds
   `policy.AttemptStore`; `lockout.New` takes it. `policy.AttemptStore`, the attempt view and
   `lockout.FailureStreak` are unchanged. Remove the cap's construction refusal and the `streaks`
   field; the streak calls stay gated on a cap being set. First, a regression guard: a policy without a

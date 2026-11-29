@@ -541,7 +541,8 @@ The toy store's load-bearing run (Global Constraints) is added for G1 and G2.
       FailureStreak(ctx context.Context, username string, since time.Time) (FailureStreak, error)
       DeleteStreaksBefore(ctx context.Context, retainSince time.Time) (int, error)
   }
-  func New(store Store, opts ...Option) (*Policy, error) // the store parameter's type changes; options unchanged
+  func New(opts ...Option) (*Policy, error) // unchanged; the in-memory default store implements Store
+  func WithAttemptStore(store Store) Option // the parameter's type changes from policy.AttemptStore
   ```
 
 - Unchanged: `policy.AttemptStore`, the `Policy.Attempts()` view, `lockout.FailureStreak` and
