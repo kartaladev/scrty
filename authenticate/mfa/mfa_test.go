@@ -728,6 +728,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "reset: the session revoker fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				d.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				d.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(errMFAFixture)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
@@ -739,6 +740,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "reset: the user loader fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				d.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				d.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 				d.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(nil, errMFAFixture)
 			},
@@ -751,6 +753,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "reset: the contact resolver fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				d.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				d.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 				d.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(ada, nil)
 			},
@@ -764,6 +767,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "reset: the sender fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				d.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				d.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 				d.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(ada, nil)
 				d.sender.EXPECT().Send(gomock.Any(), gomock.Any()).Return(errMFAFixture)

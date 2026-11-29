@@ -50,6 +50,7 @@ func TestResetEnrolment(t *testing.T) {
 			expect: func(t *testing.T, m mocks) {
 				gomock.InOrder(
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil),
+					m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil),
 					m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil),
 					m.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(ada, nil),
 					m.sender.EXPECT().Send(gomock.Any(), gomock.Any()).
@@ -78,6 +79,7 @@ func TestResetEnrolment(t *testing.T) {
 			},
 			expect: func(t *testing.T, m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil)
+				m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil)
 				m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil)
 				m.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(ada, nil)
 				m.sender.EXPECT().Send(gomock.Any(), gomock.Any()).
@@ -94,6 +96,7 @@ func TestResetEnrolment(t *testing.T) {
 			expect: func(_ *testing.T, m mocks) {
 				gomock.InOrder(
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil),
+					m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil),
 					m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(outage),
 				)
 			},
@@ -113,6 +116,7 @@ func TestResetEnrolment(t *testing.T) {
 			expect: func(_ *testing.T, m mocks) {
 				gomock.InOrder(
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil),
+					m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil),
 					m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil),
 					m.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(ada, nil),
 					m.sender.EXPECT().Send(gomock.Any(), gomock.Any()).Return(errors.New("queue full")),
@@ -125,6 +129,7 @@ func TestResetEnrolment(t *testing.T) {
 			expect: func(_ *testing.T, m mocks) {
 				gomock.InOrder(
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil),
+					m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil),
 					m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil),
 					m.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(nil, outage),
 				)
@@ -142,6 +147,7 @@ func TestResetEnrolment(t *testing.T) {
 			expect: func(_ *testing.T, m mocks) {
 				gomock.InOrder(
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil),
+					m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil),
 					m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil),
 					m.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(ada, nil),
 				)
@@ -155,6 +161,7 @@ func TestResetEnrolment(t *testing.T) {
 			})},
 			expect: func(t *testing.T, m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil)
+				m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil)
 				m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil)
 				m.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(ada, nil)
 				m.sender.EXPECT().Send(gomock.Any(), gomock.Any()).
@@ -197,6 +204,7 @@ func TestResetEnrolment(t *testing.T) {
 			},
 			expect: func(_ *testing.T, m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil)
+				m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil)
 				m.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(ada, nil)
 				m.sender.EXPECT().Send(gomock.Any(), gomock.Any()).Return(nil)
 			},
@@ -211,6 +219,7 @@ func TestResetEnrolment(t *testing.T) {
 			expect: func(_ *testing.T, m mocks) {
 				gomock.InOrder(
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil),
+					m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil),
 					m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil),
 				)
 			},
@@ -251,7 +260,9 @@ func TestResetEnrolment(t *testing.T) {
 			expect: func(_ *testing.T, m mocks) {
 				gomock.InOrder(
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil),
+					m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil),
 					m.second.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil),
+					m.second.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil),
 					m.sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil),
 					m.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(ada, nil),
 					m.sender.EXPECT().Send(gomock.Any(), gomock.Any()).Return(nil),
@@ -272,6 +283,7 @@ func TestResetEnrolment(t *testing.T) {
 			expect: func(_ *testing.T, m mocks) {
 				gomock.InOrder(
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil),
+					m.enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil),
 					m.second.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(outage),
 				)
 			},
@@ -414,6 +426,7 @@ func TestResetEnrolmentClock(t *testing.T) {
 			users := NewMockUserLoader(ctrl)
 			sender := NewMockSender(ctrl)
 			enrolments.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(nil)
+			enrolments.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil)
 			users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(ada, nil)
 			sender.EXPECT().Send(gomock.Any(), gomock.Any()).Return(nil)
 
@@ -520,6 +533,9 @@ func TestSecurityEvents_ResetOwnSink(t *testing.T) {
 
 			remover := NewMockMethod(gomock.NewController(t))
 			remover.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(tc.removal)
+			if tc.removal == nil {
+				remover.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil)
+			}
 
 			ctx := t.Context()
 			if tc.chain != nil {

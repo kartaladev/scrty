@@ -97,6 +97,28 @@ var ErrEmailCodeInvalid = fmt.Errorf("%w: the emailed code is wrong or expired",
 // ErrVerifyThrottled, an undecidable limiter refuses rather than admits.
 var ErrEnrolmentThrottled = errors.New("mfa: too many enrolment attempts for this user")
 
+// ErrEnrolmentNotRemoved reports a method that said it removed a user's
+// enrolment while its Enrolled still reports the user enrolled.
+//
+// ResetEnrolment and the account-recovery reset (recovery.MFAEnrolments) read
+// the method's Enrolled again after every RemoveEnrolment. When the user is
+// still enrolled they fail with an error matching it, rather than leave a lost
+// or stolen second factor valid. That error's text is fixed, names the method
+// and never the user. A re-read that itself fails is returned as that lookup's
+// failure, which does not match it.
+//
+// Its dynamic type is its own, so a log record that names a failure's Go type
+// tells it from every other removal failure.
+var ErrEnrolmentNotRemoved error = enrolmentNotRemovedError{}
+
+// enrolmentNotRemovedError is ErrEnrolmentNotRemoved's type, which exists only
+// to give the sentinel a Go type no other error has.
+type enrolmentNotRemovedError struct{}
+
+func (enrolmentNotRemovedError) Error() string {
+	return "mfa: the method reported the enrolment removed, but the user is still enrolled"
+}
+
 // Method is one way a user proves a second factor.
 //
 // # The channel
@@ -156,10 +178,13 @@ type Method interface {
 	// operator's reset or an account recovery can take a lost or compromised
 	// second factor away. Removing an absent enrolment is not an error.
 	//
-	// Success means the enrolment is gone. The account-recovery reset
-	// (recovery.MFAEnrolments) reads Enrolled again after it, and a method that
-	// still reports the user enrolled fails that reset rather than leaving the
-	// factor valid.
+	// Success means the enrolment is gone. The operator reset
+	// (ResetEnrolment) and the account-recovery reset (recovery.MFAEnrolments)
+	// read Enrolled again after it, and a method that still reports the user
+	// enrolled fails that reset with ErrEnrolmentNotRemoved rather than
+	// leaving the factor valid. Enrolled must therefore read the method's own
+	// writes: one served from a replica that lags the removal makes every
+	// reset fail.
 	RemoveEnrolment(ctx context.Context, user identity.UserID) error
 }
 

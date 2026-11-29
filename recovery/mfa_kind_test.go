@@ -3,6 +3,7 @@ package recovery_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/factor"
 	"github.com/kartaladev/scrty/authenticate/mfa"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/recovery"
 )
 
@@ -310,8 +312,47 @@ func TestMFAKind_ResetFailsWhenMethodDoesNotRemove(t *testing.T) {
 
 	err = kind.Remove(t.Context(), user, held)
 	require.Error(t, err, "a removal the method did not make fails the reset")
+	require.ErrorIs(t, err, mfa.ErrEnrolmentNotRemoved, "the still-enrolled failure is distinguishable")
 	assert.Contains(t, err.Error(), "totp", "the error names the method")
 	assert.NotContains(t, err.Error(), string(user), "the error never names the user")
+}
+
+// TestMFAKind_NotRemovedRecordIsDistinguishable pins that the record a
+// recovery writes when its reset fails (diag.Failure over what the planner's
+// Execute returns, as the completion logs it) tells a method that kept the
+// enrolment from any other removal failure by its error_type, without the
+// error's text.
+func TestMFAKind_NotRemovedRecordIsDistinguishable(t *testing.T) {
+	t.Parallel()
+
+	const user = identity.UserID("u-1")
+
+	set, methods := mfaMethodSet(gomock.NewController(t))
+	gomock.InOrder(
+		set.methods["totp"].EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil),
+		set.methods["totp"].EXPECT().Enrolled(gomock.Any(), user).Return(true, nil),
+	)
+
+	kind, err := recovery.MFAEnrolments(methods...)
+	require.NoError(t, err)
+
+	p, err := recovery.NewPlanner([]recovery.AuthenticatorKind{kind}, recovery.ResetAll, nil)
+	require.NoError(t, err)
+
+	err = p.Execute(t.Context(), user, []recovery.AuthenticatorRef{{Kind: recovery.MFAKind, ID: "totp"}})
+	require.ErrorIs(t, err, mfa.ErrEnrolmentNotRemoved)
+
+	attrs := map[string]string{}
+	for _, a := range diag.Failure("authenticator-remove", err) {
+		attrs[a.Key] = a.Value.String()
+	}
+
+	assert.Equal(t, fmt.Sprintf("%T", mfa.ErrEnrolmentNotRemoved), attrs["error_type"],
+		"the record names the still-enrolled failure's own type")
+	assert.NotEqual(t, fmt.Sprintf("%T", errors.New("")), attrs["error_type"],
+		"a type every plain error shares tells nothing")
+	assert.NotEqual(t, fmt.Sprintf("%T", fmt.Errorf("%w", errors.New(""))), attrs["error_type"],
+		"a type every wrapped error shares tells nothing")
 }
 
 // TestMFAKind_ResetFailsWhenReReadFails pins that the reset refuses when it

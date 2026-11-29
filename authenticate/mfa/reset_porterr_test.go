@@ -78,6 +78,7 @@ type rstSite string
 
 const (
 	rstRemove   rstSite = "RemoveEnrolment"
+	rstReread   rstSite = "Enrolled after the removal"
 	rstSessions rstSite = "DeleteByUser"
 	rstGrants   rstSite = "RevokeUserGrants"
 	rstLoad     rstSite = "LoadByUserID"
@@ -85,7 +86,7 @@ const (
 	rstSend     rstSite = "Send"
 )
 
-var rstSites = []rstSite{rstRemove, rstSessions, rstGrants, rstLoad, rstContact, rstSend}
+var rstSites = []rstSite{rstRemove, rstReread, rstSessions, rstGrants, rstLoad, rstContact, rstSend}
 
 // rstOutcome is what one reset through a failing port produced.
 type rstOutcome struct {
@@ -127,6 +128,9 @@ func runRstSite(ctx context.Context, t *testing.T, site rstSite, portErr error) 
 
 	remover.EXPECT().RemoveEnrolment(gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(context.Context, identity.UserID) error { return step("remove", rstRemove) })
+	remover.EXPECT().Enrolled(gomock.Any(), gomock.Any()).AnyTimes().
+		DoAndReturn(func(context.Context, identity.UserID) (bool, error) { return false, step("reread", rstReread) })
+	remover.EXPECT().Name().Return("totp").AnyTimes()
 	sessions.EXPECT().DeleteByUser(gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(context.Context, identity.UserID) error { return step("sessions", rstSessions) })
 	grants.EXPECT().RevokeUserGrants(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().

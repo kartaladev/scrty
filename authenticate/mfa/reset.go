@@ -217,7 +217,7 @@ func defaultResetMessage(at time.Time) (subject, body string) {
 // In order, it:
 //
 //  1. removes the user's enrolment on every method in ResetDeps.Enrolments,
-//     in order;
+//     in order, reading each method's Enrolled again after its removal;
 //  2. deletes every session of the user, so a session that satisfied MFA with
 //     the lost authenticator ends (default; WithoutResetSessionRevocation keeps
 //     them);
@@ -229,10 +229,14 @@ func defaultResetMessage(at time.Time) (subject, body string) {
 //     the username (default; WithoutResetNotification turns it off).
 //
 // The removals come first and are never undone. A removal that fails stops the
-// reset and is returned: the sessions are kept and no notification is sent,
-// because telling the user their second factors were reset would be false
-// while one remains; the removals already done stay done. Any failure after
-// the removals — deleting sessions, revoking grants, loading the user, resolving the address or
+// reset and is returned: the sessions are kept, no grant is revoked, no
+// event.MFARemoved is reported and no notification is sent, because telling
+// the user their second factors were reset would be false while one remains;
+// the removals already done stay done. A removal counts as failed when
+// RemoveEnrolment returns an error, when the re-read of Enrolled after it
+// fails, and when that re-read still reports the user enrolled; the last
+// matches ErrEnrolmentNotRemoved. Any failure after the removals — deleting
+// sessions, revoking grants, loading the user, resolving the address or
 // sending the message — is returned after them, never swallowed, and the steps
 // after the failing one are not run. Either way the caller retries the reset,
 // which removes an absent enrolment without error. The user's MFA requirement is
@@ -268,9 +272,8 @@ func ResetEnrolment(ctx context.Context, user identity.UserID, deps ResetDeps, o
 	// user their second factors were reset would be false while one remains.
 	// The removals already done stay done.
 	for _, e := range deps.Enrolments {
-		err := porterr.SanitizeTo(ctx, nil, e.RemoveEnrolment(ctx, user), porterr.ErrUnwalkable)
-		if err != nil {
-			return diag.Wrap(err, "mfa: reset could not remove the enrolment")
+		if err := removeConfirmed(ctx, e, user); err != nil {
+			return err
 		}
 	}
 
@@ -299,6 +302,32 @@ func ResetEnrolment(ctx context.Context, user identity.UserID, deps ResetDeps, o
 	}
 
 	return deps.notify(ctx, user, c.clock.Now(), c.message)
+}
+
+// removeConfirmed removes user's enrolment through m, then reads m's Enrolled
+// again: the removal is done only once the method no longer reports the user
+// enrolled. A lookup that cannot confirm it is a failure too, never taken as
+// the enrolment gone. Both calls go through the same sanitising, and each
+// error carries fixed text naming the method, never the user or the
+// dependency's text.
+func removeConfirmed(ctx context.Context, m Method, user identity.UserID) error {
+	err := porterr.SanitizeTo(ctx, nil, m.RemoveEnrolment(ctx, user), porterr.ErrUnwalkable)
+	if err != nil {
+		return diag.Wrap(err, "mfa: reset could not remove the enrolment")
+	}
+
+	enrolled, err := m.Enrolled(ctx, user)
+	err = porterr.SanitizeTo(ctx, nil, err, porterr.ErrUnwalkable)
+	if err != nil {
+		return diag.Wrap(err, fmt.Sprintf("mfa: reset could not confirm that method %q removed the enrolment", m.Name()))
+	}
+
+	if enrolled {
+		return diag.Wrap(ErrEnrolmentNotRemoved,
+			fmt.Sprintf("mfa: reset method %q reported the enrolment removed, but the user is still enrolled", m.Name()))
+	}
+
+	return nil
 }
 
 // check refuses a dependency a configured step needs and was not given.

@@ -62,6 +62,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			expect: func(m mocks) {
 				gomock.InOrder(
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil),
+					m.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil),
 					m.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil),
 					m.grants.EXPECT().RevokeUserGrants(gomock.Any(), user, "mfa_reset").Return(nil),
 				)
@@ -74,6 +75,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			expect: func(m mocks) {
 				gomock.InOrder(
 					m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil),
+					m.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil),
 					m.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil),
 					m.grants.EXPECT().RevokeUserGrants(gomock.Any(), user, "mfa_reset").Return(outage),
 				)
@@ -99,6 +101,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			opts: append([]mfa.ResetOption{mfa.WithoutResetGrantRevocation()}, silent...),
 			expect: func(m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				m.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				m.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 			},
 			assert: succeeds,
@@ -111,6 +114,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			},
 			expect: func(m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				m.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				m.grants.EXPECT().RevokeUserGrants(gomock.Any(), user, "mfa_reset").Return(nil)
 			},
 			assert: succeeds,
@@ -123,6 +127,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			},
 			expect: func(m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				m.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				m.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 			},
 			assert: succeeds,
@@ -139,6 +144,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			},
 			expect: func(m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				m.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				m.grants.EXPECT().RevokeUserGrants(gomock.Any(), user, "mfa_reset").Return(nil)
 			},
 			assert: succeeds,
@@ -166,6 +172,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			},
 			expect: func(m mocks) {
 				m.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				m.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				m.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 				m.grants.EXPECT().RevokeUserGrants(gomock.Any(), user, "mfa_reset").DoAndReturn(
 					func(ctx context.Context, _ identity.UserID, _ string) error { return ctx.Err() })

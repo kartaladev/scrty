@@ -267,6 +267,9 @@ func TestLogRoute_Reset(t *testing.T) { //nolint:paralleltest // it replaces slo
 			ctrl := gomock.NewController(t)
 			remover := NewMockMethod(ctrl)
 			remover.EXPECT().RemoveEnrolment(gomock.Any(), identity.UserID("u-1")).Return(tc.remove)
+			if tc.remove == nil {
+				remover.EXPECT().Enrolled(gomock.Any(), identity.UserID("u-1")).Return(false, nil)
+			}
 			sessions := NewMockSessionRevoker(ctrl)
 			sessions.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("u-1")).Return(nil).AnyTimes()
 

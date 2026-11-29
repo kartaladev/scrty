@@ -40,10 +40,13 @@ const (
 // kind reads that method's Enrolled again, and fails the removal when the user
 // is still enrolled, or when that lookup fails: a method that reports a removal
 // it did not make would otherwise leave a lost or stolen second factor valid
-// after the recovery. The error names the method, never the user. Removals
-// already made by earlier references stay made; the recovery reports the
-// failure and the caller retries, which removes an absent enrolment without
-// error.
+// after the recovery. A user still enrolled fails with an error matching
+// mfa.ErrEnrolmentNotRemoved. The error names the method, never the user.
+// Removals already made by earlier references stay made.
+//
+// Inside a Recoverer the proofs are already spent when the reset runs, so a
+// failed reset ends that recovery: the user starts a new one. Only a caller of
+// Remove itself can retry it, which removes an absent enrolment without error.
 //
 // The set is validated by mfa.LookupsFor, so an empty set, a nil method,
 // duplicate names or any other wrongly declared method is refused. Every
@@ -137,9 +140,10 @@ func (k mfaKind) method(name string) (mfa.Method, bool) {
 
 // removeConfirmed removes user's enrolment through m, then reads m's Enrolled
 // again: a removal is done only once the method no longer reports the user
-// enrolled. A lookup that cannot confirm it is a failure too, never taken as
-// the enrolment gone. Each error names the method, which is a constant
-// identifier the set was validated with, and never the user.
+// enrolled, and a user still enrolled is mfa.ErrEnrolmentNotRemoved. A lookup
+// that cannot confirm it is a failure too, never taken as the enrolment gone.
+// Each error names the method, which is a constant identifier the set was
+// validated with, and never the user.
 func removeConfirmed(ctx context.Context, m mfa.Method, user identity.UserID) error {
 	err := porterr.SanitizeTo(ctx, nil, m.RemoveEnrolment(ctx, user), porterr.ErrUnwalkable)
 	if err != nil {
@@ -153,7 +157,8 @@ func removeConfirmed(ctx context.Context, m mfa.Method, user identity.UserID) er
 	}
 
 	if enrolled {
-		return fmt.Errorf("recovery: mfa method %q reported the enrolment removed, but it is still enrolled", m.Name())
+		return diag.Wrap(mfa.ErrEnrolmentNotRemoved,
+			fmt.Sprintf("recovery: mfa method %q reported the enrolment removed, but it is still enrolled", m.Name()))
 	}
 
 	return nil
