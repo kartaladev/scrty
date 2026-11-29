@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/kartaladev/scrty/admin"
@@ -19,6 +20,8 @@ import (
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/ascii"
 	admintest "github.com/kartaladev/scrty/test/admin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // defect is one deliberate flaw the toy store carries, so a guard test can
@@ -700,7 +703,8 @@ func (s *toyStore) applyChange(u *toyUser, c admin.UserChange) error {
 // UpdateUser implements admin.UserStore. Under the one lock, it checks the
 // version and, when the change names one, the username, applies the other
 // fields, and writes the username last, so a refusal writes nothing. A change
-// naming no username reports no rename.
+// naming no username reports no rename. A username re-sent unchanged, byte
+// for byte, is not checked again.
 func (s *toyStore) UpdateUser(
 	_ context.Context, id identity.UserID, version int64, c admin.UserChange,
 ) (admin.User, bool, error) {
@@ -715,7 +719,7 @@ func (s *toyStore) UpdateUser(
 		return admin.User{}, false, err
 	}
 
-	if c.Username != nil && s.d != defectRenameUnchecked && s.renameTaken(*c.Username, id) {
+	if c.Username != nil && *c.Username != u.username && s.d != defectRenameUnchecked && s.renameTaken(*c.Username, id) {
 		return admin.User{}, false, admin.AlreadyExistsError{Field: admin.FieldUsername}
 	}
 
@@ -1452,4 +1456,52 @@ func (s *toyStore) Update(_ context.Context, username string, opts ...identity.U
 	u.updated = now()
 
 	return s.details(u), nil
+}
+
+// TestToyStore_ResentUsernameIsNotChecked pins the rule of a re-sent username:
+// the toy store checks a username only when it differs, byte for byte, from the
+// stored one. The clash is seeded straight in the map, as data from before the
+// rule.
+func TestToyStore_ResentUsernameIsNotChecked(t *testing.T) {
+	str := func(v string) *string { return &v }
+
+	tests := []struct {
+		name    string
+		change  admin.UserChange
+		version int64
+		assert  func(t *testing.T, renamed bool, err error)
+	}{
+		{
+			name: "re-sent username over clashing data is accepted", change: admin.UserChange{Username: str("ada@example.com"), Name: str("Ada Lovelace")}, version: 1,
+			assert: func(t *testing.T, renamed bool, err error) {
+				require.NoError(t, err)
+				assert.False(t, renamed)
+			},
+		},
+		{
+			name: "case-only rename is still checked", change: admin.UserChange{Username: str("ADA@example.com")}, version: 1,
+			assert: func(t *testing.T, renamed bool, err error) {
+				assert.ErrorIs(t, err, admin.AlreadyExistsError{Field: admin.FieldUsername})
+				assert.False(t, renamed)
+			},
+		},
+		{
+			name: "stale version is refused before anything", change: admin.UserChange{Username: str("ada@example.com")}, version: 7,
+			assert: func(t *testing.T, renamed bool, err error) {
+				assert.ErrorIs(t, err, admin.ErrStaleUpdate)
+				assert.False(t, renamed)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newToyFixture(defectNone).s
+			s.users["ada"] = &toyUser{id: "ada", username: "ada@example.com", active: true, version: 1}
+			s.users["bob"] = &toyUser{id: "bob", username: "bob", email: "ADA@example.com", active: true, version: 1}
+
+			_, renamed, err := s.UpdateUser(t.Context(), "ada", tt.version, tt.change)
+			tt.assert(t, renamed, err)
+		})
+	}
 }

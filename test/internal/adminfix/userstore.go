@@ -1112,6 +1112,37 @@ func runRename(t *testing.T, h Harness) {
 	t.Run("HitsUniqueIndex", func(t *testing.T) { runRenameHitsUniqueIndex(t, h) })
 	t.Run("EmailHitsUniqueIndex", func(t *testing.T) { runRenameEmailHitsUniqueIndex(t, h) })
 	t.Run("Racing", func(t *testing.T) { runRacingRename(t, h) })
+	t.Run("ResentUsernameOverClashingData", func(t *testing.T) { runRenameResentOverClashingData(t, h) })
+}
+
+// runRenameResentOverClashingData checks that a username re-sent unchanged is
+// not checked again: another live user holds an email that matches ada's
+// username case-insensitively (data from before the rule, written through the
+// database), and an update naming ada's current username with a new name
+// still succeeds, reports no rename, and changes the name only.
+func runRenameResentOverClashingData(t *testing.T, h Harness) {
+	t.Parallel()
+
+	ctx := t.Context()
+	local := uniq("ada")
+	username := local + "@example.com"
+	ada := create(t, h, admin.NewUser{Username: username, Email: uniq("adamail") + "@example.com"})
+	bob := create(t, h, admin.NewUser{Username: uniq("bob"), Email: uniq("bobmail") + "@example.com"})
+
+	_, err := h.DB.ExecContext(ctx, `UPDATE scrty_users SET email = $2 WHERE id = $1`, string(bob.ID),
+		strings.ToUpper(local)+"@example.com")
+	require.NoError(t, err)
+
+	name := "Ada Lovelace"
+	_, renamed, err := h.Users.UpdateUser(ctx, ada.ID, ada.Version,
+		admin.UserChange{Username: &username, Name: &name})
+	require.NoError(t, err)
+	assert.False(t, renamed, "a re-sent username is no rename")
+
+	got, err := h.Users.GetUser(ctx, ada.ID)
+	require.NoError(t, err)
+	assert.Equal(t, name, got.Name)
+	assert.Equal(t, username, got.Username)
 }
 
 // runRenameHitsUniqueIndex checks that a rename whose username collision is

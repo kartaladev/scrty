@@ -372,8 +372,13 @@ func (s *IdentityStore) UpdateUser(
 		if change.Username != nil {
 			username = *change.Username
 		}
-		if email := upd.changedEmail(cur); username != "" || email != "" {
-			if err := checkIdentifiers(ctx, q, op, uid, username, email); err != nil {
+		// A username re-sent unchanged, byte for byte, is not checked again.
+		checked := username
+		if change.Username != nil && username == cur.username {
+			checked = ""
+		}
+		if email := upd.changedEmail(cur); checked != "" || email != "" {
+			if err := checkIdentifiers(ctx, q, op, uid, checked, email); err != nil {
 				return err
 			}
 		}
@@ -1065,6 +1070,7 @@ type lockedUser struct {
 	email    sql.NullString
 	password []byte
 	active   bool
+	username string
 }
 
 // verifiesNoEmail reports whether change sets a verification time while the
@@ -1089,7 +1095,7 @@ func lockAdminUser(ctx context.Context, q DBTX, op string, uid id.ID, version in
 		u      lockedUser
 		stored int64
 	)
-	err := q.QueryRowContext(ctx, pgschema.LockAdminUser, uid).Scan(&stored, &u.email, &u.password, &u.active)
+	err := q.QueryRowContext(ctx, pgschema.LockAdminUser, uid).Scan(&stored, &u.email, &u.password, &u.active, &u.username)
 	if errors.Is(err, sql.ErrNoRows) {
 		return lockedUser{}, notFound(op)
 	}

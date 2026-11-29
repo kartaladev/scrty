@@ -35,11 +35,11 @@ const (
 	AdminUserByID = `SELECT ` + adminUserColumns + `
 FROM scrty_users WHERE id = $1 AND deleted_at IS NULL`
 
-	// LockAdminUser reads the version, email, password and active flag of the live user
+	// LockAdminUser reads the version, email, password, active flag and username of the live user
 	// with id $1 and locks the row until the transaction ends. A soft-deleted
 	// user is no row. Every versioned write takes it first, then compares the
 	// version.
-	LockAdminUser = `SELECT version, email, password, active
+	LockAdminUser = `SELECT version, email, password, active, username
 FROM scrty_users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
 
 	// adminUserFilter is the WHERE clause every listing and count of users

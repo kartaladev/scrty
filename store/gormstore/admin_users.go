@@ -370,8 +370,13 @@ func (s *IdentityStore) UpdateUser(
 		if change.Username != nil {
 			username = *change.Username
 		}
-		if email := upd.changedEmail(cur); username != "" || email != "" {
-			if err := checkIdentifiers(q, op, uid, username, email); err != nil {
+		// A username re-sent unchanged, byte for byte, is not checked again.
+		checked := username
+		if change.Username != nil && username == cur.username {
+			checked = ""
+		}
+		if email := upd.changedEmail(cur); checked != "" || email != "" {
+			if err := checkIdentifiers(q, op, uid, checked, email); err != nil {
 				return err
 			}
 		}
@@ -1068,6 +1073,7 @@ type lockedUser struct {
 	email    *string
 	password []byte
 	active   bool
+	username string
 }
 
 // verifiesNoEmail reports whether change sets a verification time while the
@@ -1092,7 +1098,7 @@ func lockAdminUser(q *gorm.DB, op string, uid id.ID, version int64) (lockedUser,
 		u      lockedUser
 		stored int64
 	)
-	found, err := queryRow(q, op, pgschema.LockAdminUser, []any{uid}, &stored, &u.email, &u.password, &u.active)
+	found, err := queryRow(q, op, pgschema.LockAdminUser, []any{uid}, &stored, &u.email, &u.password, &u.active, &u.username)
 	if err != nil {
 		return lockedUser{}, err
 	}
