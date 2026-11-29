@@ -227,7 +227,9 @@ func WithMagicLinkCountRefusals(count bool) MagicLinkOption {
 // The flow's IPv6 aggregate (WithIPv6Aggregate) is sized from limiter: the
 // aggregate's multiplier, 4 by default, times the limit limiter reports, over the
 // window limiter reports (its Policy). A reported limit below 1 or window of
-// zero or less is a configuration error when the chain is built.
+// zero or less is a configuration error when the chain sizes an IPv6 aggregate
+// from it, under the default or an explicit aggregate; with the aggregate off,
+// construction succeeds.
 //
 // A nil limiter, including an interface holding a nil pointer, is refused: it
 // would read as "no limit" while the consumer believed they had replaced one.

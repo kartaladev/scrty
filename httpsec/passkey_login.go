@@ -245,7 +245,9 @@ func PasswordlessCookieName(name string) PasswordlessSetting {
 // The flow's IPv6 aggregate (WithIPv6Aggregate) is sized from limiter: the
 // aggregate's multiplier, 4 by default, times the limit limiter reports, over the
 // window limiter reports (its Policy). A reported limit below 1 or window of
-// zero or less is a configuration error when the chain is built.
+// zero or less is a configuration error when the chain sizes an IPv6 aggregate
+// from it, under the default or an explicit aggregate; with the aggregate off,
+// construction succeeds.
 //
 // A nil limiter is refused; omit the setting to keep the default.
 func PasswordlessLimiter(limiter ratelimit.Limiter) PasswordlessSetting {

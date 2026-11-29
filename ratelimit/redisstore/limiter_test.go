@@ -769,3 +769,62 @@ func TestLimiter_Policy(t *testing.T) {
 		})
 	}
 }
+
+// TestLimiter_PolicyWhileBackendDown pins that the policy is fixed at
+// construction: with the server unreachable, and an operation that has just
+// failed against it, Policy still reports the limit and window the limiter was
+// built with, and never zeros the chain would refuse.
+func TestLimiter_PolicyWhileBackendDown(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		act    func(ctx context.Context, l *redisstore.Limiter) error
+		assert func(t *testing.T, err error, limit int, window time.Duration)
+	}
+
+	down := func(t *testing.T, err error, limit int, window time.Duration) {
+		t.Helper()
+		require.Error(t, err, "the backend must really be down for this case to mean anything")
+		assert.Equal(t, 10, limit)
+		assert.Equal(t, 15*time.Minute, window)
+	}
+
+	cases := []testCase{
+		{
+			name:   "no operation attempted",
+			act:    func(context.Context, *redisstore.Limiter) error { return errors.New("not attempted") },
+			assert: down,
+		},
+		{
+			name: "after a failed read",
+			act: func(ctx context.Context, l *redisstore.Limiter) error {
+				_, err := l.HasRecentFailures(ctx, "k")
+				return err
+			},
+			assert: down,
+		},
+		{
+			name: "after a failed write",
+			act: func(ctx context.Context, l *redisstore.Limiter) error {
+				return l.RecordFailure(ctx, "k")
+			},
+			assert: down,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, ContextTimeoutEnabled: true})
+			t.Cleanup(func() { _ = client.Close() })
+			l, err := redisstore.NewLimiter(client, "ns", 10, 15*time.Minute)
+			require.NoError(t, err)
+
+			actErr := tc.act(t.Context(), l)
+			limit, window := l.Policy()
+			tc.assert(t, actErr, limit, window)
+		})
+	}
+}

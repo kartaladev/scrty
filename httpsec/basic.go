@@ -517,7 +517,9 @@ func WithBasicAuthRealm(realm string) BasicAuthOption {
 // sized from limiter's own
 // policy, the multiplier times the limit and window limiter reports (its
 // Policy). A reported limit below 1 or window of zero or less is a
-// configuration error at construction naming EnableBasicAuth.
+// configuration error naming EnableBasicAuth when the chain sizes an IPv6
+// aggregate from it, under the default or an explicit aggregate; with the
+// aggregate off, construction succeeds.
 //
 // A nil limiter, or a typed nil, is refused: it would read as "no limit"
 // while the consumer believed one was set.

@@ -74,8 +74,10 @@ type Limiter interface {
 
 	// Policy returns the number of failures a key may accumulate, and the
 	// window they are counted over. The httpsec chain reads it to size a
-	// flow's IPv6 aggregate and its Retry-After, and refuses at construction a
-	// limit below 1 or a window of zero or less.
+	// flow's IPv6 aggregate and its Retry-After. It refuses a limit below 1 or
+	// a window of zero or less at construction when it sizes an aggregate from
+	// the policy, under the default or an explicit aggregate; with the
+	// aggregate off, construction succeeds.
 	//
 	// A limiter's policy is fixed when it is built, so Policy reports the same
 	// pair on every call, also while a shared limiter's backend is
