@@ -595,7 +595,13 @@ The toy store's load-bearing run (Global Constraints) is added for G1 and G2.
   - A consumer method double's `RemoveEnrolment` returns nil but the enrolment lookup still reports
     `u-1` enrolled. The reset returns an error. This is the spec scenario "Method that does not
     remove".
-- [ ] **Step 2: Run** it. Expected: FAIL, because the reset succeeds.
+- [ ] **Step 1b: Write the failing test** `TestMFAKind_ResetFailsWhenReReadFails`.
+  - The method double's `RemoveEnrolment` returns nil; the enrolment lookup succeeds before the
+    removal and returns an error after it.
+  - Assert that the reset returns an error matching that lookup error (`errors.Is`), whose text names
+    the method kind and not `u-1`. This is design.md's failure-mode row "The kind's re-read after a
+    removal fails".
+- [ ] **Step 2: Run** both. Expected: FAIL, because the reset succeeds (no re-read exists yet).
 - [ ] **Step 2b: Pin, with the fold,** these:
   - `TestMFAKind_ResetsThroughConsumerMethod`: spec scenario "Method without a remover".
   - `TestAnotherWayBack_ConsumerKindWithOnlySuspended`: spec scenario "Consumer kind reports only usable
@@ -606,6 +612,32 @@ The toy store's load-bearing run (Global Constraints) is added for G1 and G2.
 - [ ] **Step 4: Run** the scoped verification for `authenticate/mfa`, `authenticate/passkey`,
   `recovery` and `httpsec`. Expected: PASS.
 - [ ] **Step 5: Commit** in the worktree as `refactor(recovery)!: MFA methods remove enrolments and kinds list usable authenticators`.
+
+**Follow-up dispatch (after review; decided with the user on 2026-11-29).** The operator reset
+re-reads too, and both resets share one sentinel.
+- Produces: `var ErrEnrolmentNotRemoved = errors.New(...)` in `authenticate/mfa`. The recovery
+  kind's still-enrolled error and the operator reset's both match it with `errors.Is`, and still
+  name the method, never the user.
+- [ ] **Step 6: Write the failing test** `TestResetEnrolment_FailsWhenMethodDoesNotRemove`
+  (`authenticate/mfa`), table-driven per `table-test`:
+  - "still enrolled": `RemoveEnrolment` returns nil and `Enrolled` reports `u-1` enrolled. The
+    reset returns an error matching `mfa.ErrEnrolmentNotRemoved`.
+  - "re-read fails": `Enrolled` errors after the removal. The reset returns an error matching that
+    lookup error.
+  - In both: no session is deleted, no `MFARemoved` event is emitted, no notification is sent, and
+    the error text holds neither `u-1` nor the dependency's text. This is the spec scenario
+    "Method that does not remove" under the operator-reset requirement.
+- [ ] **Step 7: Extend** `TestMFAKind_ResetFailsWhenMethodDoesNotRemove` to assert
+  `errors.Is(err, mfa.ErrEnrolmentNotRemoved)`.
+- [ ] **Step 8: Run** both. Expected: FAIL. The operator reset succeeds, and the kind's error does
+  not match the sentinel; a compile stub for the sentinel comes first.
+- [ ] **Step 9: Implement.** `ResetEnrolment` re-reads after each `RemoveEnrolment`, through the
+  same sanitising as the removal, before any session deletion, event or notice. The kind returns
+  the sentinel. Fix the godoc at `recovery/mfa_kind.go:44-46`: inside a recovery the proofs are
+  already spent, so a failed reset means the user starts a new recovery; only a direct caller of
+  `Remove` can retry.
+- [ ] **Step 10: Run** the Step 4 verification again, and commit as
+  `fix(mfa)!: the operator reset confirms each removal`.
 
 ### Task 10 (tasks 8.8): Pending-request stores count live requests
 

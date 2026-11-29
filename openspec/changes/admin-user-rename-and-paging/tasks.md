@@ -331,8 +331,12 @@ dependents in every workspace module (`test-scope.md`).
   takes `[]mfa.Method`. Remove the recovery kind's construction refusal and its `removers` map. After
   removing, the kind reads the user's enrolments again and fails the reset when the method still
   holds one. Red first: a consumer method whose `RemoveEnrolment` reports success without removing
-  makes the reset return an error (spec scenario "Method that does not remove"). Pinned: the kind
+  makes the reset return an error (spec scenario "Method that does not remove"). Also red first: a
+  re-read that fails after a successful removal makes the reset return that error. Pinned: the kind
   over a consumer method resets through that method (spec scenario "Method without a remover").
+  The operator reset `mfa.ResetEnrolment` re-reads the same way. Red first: a method that reports a
+  removal it did not make fails the operator reset, with no `MFARemoved` event and no notice. Both
+  resets' still-enrolled error matches a new sentinel `mfa.ErrEnrolmentNotRemoved`.
 - [x] 8.5 Rate limiting: `RecentFailureReporter` and `PolicyReporter` into `ratelimit.Limiter`.
   `internal/unavailable.Wrap` gains the limit and window as fields and answers `Policy()` from them;
   its backend type stays narrow. Remove the guard's "cannot report" branch (an answer that fails still
@@ -356,7 +360,7 @@ dependents in every workspace module (`test-scope.md`).
   cap, over a mock store with no streak expectations, records failures and resets without calling a
   streak method. Pinned: a cap over a consumer store is enforced from that store's streaks (spec
   scenario "Store without consecutive counts").
-- [ ] 8.8 OpenID provider: `PendingRequestCounter` into `oidcprovider.PendingRequestStore`. Remove the
+- [x] 8.8 OpenID provider: `PendingRequestCounter` into `oidcprovider.PendingRequestStore`. Remove the
   ceiling's construction refusal and `errNoCounter`. Pinned: a ceiling over a consumer pending-request
   store is enforced from its count (spec scenario "Store cannot count").
 - [ ] 8.9 Recovery: `UsableLister` into `recovery.AuthenticatorKind`. Remove the `usable` helper's

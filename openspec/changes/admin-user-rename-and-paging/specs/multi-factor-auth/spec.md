@@ -39,7 +39,7 @@ It SHALL also fail when the chain side is on and no MFA method is enabled, or no
 - **THEN** chain assembly succeeds, and that store records the device proof of each enrolment through the path
 
 ### Requirement: MFA enrolments take part in the authenticator reset of a recovery
-The library SHALL provide an authenticator kind for the recovery reset port over a set of MFA methods. It SHALL list, as the authenticators a user holds, the methods the user is enrolled on, and SHALL remove an enrolment through the method that holds it. Every MFA method SHALL be able to remove a user's enrolments. After removing, the kind SHALL read the user's enrolments again, and a method that still holds an enrolment SHALL fail the reset with an error, never report it removed. A failed enrolment lookup SHALL be returned as an error, never as holding nothing. An MFA method used as a proof in a recovery SHALL count as proven, so the default reset keeps it.
+The library SHALL provide an authenticator kind for the recovery reset port over a set of MFA methods. It SHALL list, as the authenticators a user holds, the methods the user is enrolled on, and SHALL remove an enrolment through the method that holds it. Every MFA method SHALL be able to remove a user's enrolments. After removing, the kind SHALL read the user's enrolments again, and a method that still holds an enrolment, or whose lookup fails, SHALL fail the reset with an error, never report it removed; the still-enrolled error SHALL be distinguishable from other removal failures. A failed enrolment lookup SHALL be returned as an error, never as holding nothing. An MFA method used as a proof in a recovery SHALL count as proven, so the default reset keeps it.
 
 #### Scenario: Listing
 - **WHEN** TOTP and `email-code` are configured and `u-1` is enrolled on TOTP only
@@ -56,3 +56,46 @@ The library SHALL provide an authenticator kind for the recovery reset port over
 #### Scenario: Lookup failure
 - **WHEN** the TOTP enrolment lookup fails while `u-1`'s authenticators are listed
 - **THEN** the listing returns an error
+
+### Requirement: An operator reset removes the enrolment, ends sessions and notifies
+The library SHALL offer an operation that resets a user's second factors. It SHALL be given every MFA method to reset, and SHALL remove the user's enrolment on each, in order, then delete every session of the user, then notify the user. After removing through a method, it SHALL read the user's enrolments on that method again, and a method that still holds an enrolment, or whose lookup fails, SHALL fail the reset as a removal failure, never report it removed; the still-enrolled error SHALL be distinguishable from other removal failures. Every dependency SHALL be checked before anything is written; an empty list of methods, or an absent method, SHALL be a configuration error. A removal failure SHALL stop the reset and be returned: the user's sessions SHALL NOT be deleted, no removal event SHALL be reported and no notification SHALL be sent, and removals already done SHALL stay done. Any failure after the removals (deleting sessions, loading the user, resolving the address, sending) SHALL be returned after the removals, never swallowed. The user's MFA requirement SHALL be unchanged. A consumer SHALL be able to turn off session deletion and notification, each by an explicit option. A missing sender while notification is on SHALL be a configuration error, returned before any enrolment is removed. By default the notification SHALL name the time of the reset and carry no code, secret or identifier; a consumer SHALL be able to replace its subject and body by an option, while the library still sets the recipient. The operation SHALL NOT be exposed over HTTP by the library.
+
+#### Scenario: Reset
+- **WHEN** `u-1`, who holds two sessions and a confirmed enrolment, is reset
+- **THEN** `u-1` is not enrolled, neither session handle loads, and a notification is queued
+- **AND** `u-1` is still required to use MFA
+
+#### Scenario: Reset across methods
+- **WHEN** `u-1` is enrolled on TOTP and on a consumer's method, and is reset with both methods
+- **THEN** `u-1` is enrolled on neither
+
+#### Scenario: A removal fails
+- **WHEN** a reset is given two methods and the second's removal fails
+- **THEN** the reset returns that error, the first method's enrolment is removed, and `u-1`'s sessions still load
+
+#### Scenario: Method that does not remove
+- **WHEN** a consumer's MFA method reports success removing `u-1`'s enrolment but `u-1` is still enrolled on it, and `u-1` is reset with that method
+- **THEN** the reset returns an error matching the still-enrolled error
+- **AND** `u-1`'s sessions still load, no removal event is reported and no notification is queued
+
+#### Scenario: Session store failure
+- **WHEN** deleting `u-1`'s sessions fails during a reset
+- **THEN** the reset returns that error
+- **AND** the enrolments are already removed
+
+#### Scenario: Consumer message
+- **WHEN** a reset is run with a consumer's message builder
+- **THEN** the notification carries the consumer's subject and body, addressed to the user's contact address
+
+#### Scenario: Missing sender
+- **WHEN** a reset is run with notification on and no sender
+- **THEN** it fails with a configuration error
+- **AND** the enrolment is still in place
+
+#### Scenario: No removers
+- **WHEN** a reset is run with an empty list of methods
+- **THEN** it fails with a configuration error and nothing is written
+
+#### Scenario: Consumer keeps sessions
+- **WHEN** a reset is run with session deletion turned off
+- **THEN** the enrolment is removed and `u-1`'s sessions still load
