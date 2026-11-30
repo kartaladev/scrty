@@ -1159,7 +1159,7 @@ func logPairWriteErr(ctx context.Context, log *slog.Logger, err error) {
 		return
 	}
 
-	drop, rest := splitTypedDrop(err)
+	rest, drop := splitTypedDrop(err)
 	if drop == nil {
 		logAttemptStoreErr(ctx, log, msgAttemptNotRecorded, err)
 
@@ -1174,22 +1174,22 @@ func logPairWriteErr(ctx context.Context, log *slog.Logger, err error) {
 }
 
 // splitTypedDrop finds the dropped typed record in err, a walkable error, and
-// returns it with the errors that sit beside it. drop is the error that holds
-// lockout.ErrTypedRecordNotStored as one of its own causes, and is nil when err
-// holds none. rest is every sibling of the drop, up the chain: what a store's
-// pair write joined to it, such as a failed streak write. A wrapper around the
-// drop adds only context, so it goes with it.
-func splitTypedDrop(err error) (drop error, rest []error) {
-	switch e := err.(type) {
+// returns the errors that sit beside it, and it. rest is every sibling of the
+// drop, up the chain: what a store's pair write joined to it, such as a failed
+// streak write. drop is the error that holds lockout.ErrTypedRecordNotStored
+// as one of its own causes, and is nil when err holds none. A wrapper around
+// the drop adds only context, so it goes with it.
+func splitTypedDrop(err error) (rest []error, drop error) {
+	switch e := err.(type) { //nolint:errorlint // reads err's own shape, node by node, to walk the tree: errors.As would skip to a nested node
 	case interface{ Unwrap() []error }:
 		children := e.Unwrap()
 		if slices.ContainsFunc(children, isTypedSentinel) {
-			return err, nil
+			return nil, err
 		}
 
 		for _, child := range children {
-			if d, r := splitTypedDrop(child); d != nil {
-				drop, rest = d, append(rest, r...)
+			if r, d := splitTypedDrop(child); d != nil {
+				rest, drop = append(rest, r...), d
 			} else {
 				rest = append(rest, child)
 			}
@@ -1199,18 +1199,18 @@ func splitTypedDrop(err error) (drop error, rest []error) {
 			return nil, nil
 		}
 
-		return drop, rest
+		return rest, drop
 	case interface{ Unwrap() error }:
 		child := e.Unwrap()
 		if isTypedSentinel(child) {
-			return err, nil
+			return nil, err
 		}
 
 		return splitTypedDrop(child)
 	}
 
 	if isTypedSentinel(err) {
-		return err, nil
+		return nil, err
 	}
 
 	return nil, nil
@@ -1219,7 +1219,7 @@ func splitTypedDrop(err error) (drop error, rest []error) {
 // isTypedSentinel reports whether err is lockout.ErrTypedRecordNotStored
 // itself, not an error wrapping it.
 func isTypedSentinel(err error) bool {
-	switch err.(type) {
+	switch err.(type) { //nolint:errorlint // asks whether err is itself a wrapper: unwrapping first would answer for its cause
 	case interface{ Unwrap() []error }, interface{ Unwrap() error }:
 		return false
 	}

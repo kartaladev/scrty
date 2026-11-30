@@ -495,8 +495,9 @@ func TestLogin_FullStoreStillLocksTheAccount(t *testing.T) {
 }
 
 // joinedPairStore is a store whose pair write records both keys and then
-// reports the typed record as dropped alongside a failed streak write, as a
-// lockout's view joins them.
+// returns one error that joins a failure to the dropped typed record. The
+// lockout's view reads what a store joins to the sentinel as part of the
+// drop's reason.
 type joinedPairStore struct {
 	*lockout.MemoryAttemptStore
 }
@@ -517,6 +518,32 @@ func (s bareDropStore) RecordFailures(ctx context.Context, key, typed string, at
 }
 
 func (bareDropStore) AddStreakFailure(context.Context, string, time.Time, time.Time, int) (lockout.FailureStreak, bool, error) {
+	return lockout.FailureStreak{}, false, errJoinedStreakDown
+}
+
+// isOnlyDrop is an error type that matches lockout.ErrTypedRecordNotStored
+// through an Is method and has no Unwrap.
+type isOnlyDrop struct{}
+
+func (isOnlyDrop) Error() string { return "test: dropped, matched by Is only" }
+
+func (isOnlyDrop) Is(target error) bool { return target == lockout.ErrTypedRecordNotStored } //nolint:errorlint // identity
+
+// isOnlyDropStore is a consumer store that records the pair and reports the
+// typed record dropped with an isOnlyDrop, while its streak write fails.
+type isOnlyDropStore struct {
+	*lockout.MemoryAttemptStore
+}
+
+func (s isOnlyDropStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	if err := s.MemoryAttemptStore.RecordFailures(ctx, key, typed, at); err != nil {
+		return err
+	}
+
+	return isOnlyDrop{}
+}
+
+func (isOnlyDropStore) AddStreakFailure(context.Context, string, time.Time, time.Time, int) (lockout.FailureStreak, bool, error) {
 	return lockout.FailureStreak{}, false, errJoinedStreakDown
 }
 
@@ -601,7 +628,7 @@ func TestLogin_LogsADroppedTypedRecordAsWhatItIs(t *testing.T) {
 			},
 		},
 		{
-			name: "typed record dropped alongside another failure",
+			name: "a failure a store joins to the dropped typed record is part of the drop",
 			store: func(t *testing.T) lockout.Store {
 				t.Helper()
 
@@ -611,8 +638,7 @@ func TestLogin_LogsADroppedTypedRecordAsWhatItIs(t *testing.T) {
 				t.Helper()
 
 				assert.Equal(t, []slog.Level{slog.LevelWarn}, recs[dropped], "the drop is a warning")
-				assert.Equal(t, []slog.Level{slog.LevelError}, recs[notRecorded],
-					"the other failure still reaches an error record")
+				assert.Empty(t, recs[notRecorded], "the joined failure is the drop's reason, not a separate failure")
 			},
 		},
 		{
@@ -621,6 +647,21 @@ func TestLogin_LogsADroppedTypedRecordAsWhatItIs(t *testing.T) {
 				t.Helper()
 
 				return bareDropStore{MemoryAttemptStore: must.Must(lockout.NewMemoryAttemptStore())}
+			},
+			assert: func(t *testing.T, recs map[string][]slog.Level) {
+				t.Helper()
+
+				assert.Equal(t, []slog.Level{slog.LevelWarn}, recs[dropped], "the drop is a warning")
+				assert.Equal(t, []slog.Level{slog.LevelError}, recs[notRecorded],
+					"the failed streak write still reaches an error record")
+			},
+		},
+		{
+			name: "an Is-only drop type from a consumer store beside a failed streak write",
+			store: func(t *testing.T) lockout.Store {
+				t.Helper()
+
+				return isOnlyDropStore{MemoryAttemptStore: must.Must(lockout.NewMemoryAttemptStore())}
 			},
 			assert: func(t *testing.T, recs map[string][]slog.Level) {
 				t.Helper()

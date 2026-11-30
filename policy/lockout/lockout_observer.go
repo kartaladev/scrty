@@ -446,13 +446,13 @@ func (o *observedAttempts) record(
 	// log. From here on streakErr carries it too, since every path below
 	// returns streakErr as the error of a failure that was recorded.
 	if errors.Is(logErr, ErrTypedRecordNotStored) {
-		// A store that returns the sentinel itself, with no reason, is given a
-		// node of its own before the join: a drop that is a direct child of a
-		// join is read by a logger as the whole join being the drop, and the
-		// streak error beside it would be logged as no more than a warning.
-		if logErr == ErrTypedRecordNotStored {
-			logErr = fmt.Errorf("%w: the store gave no reason", ErrTypedRecordNotStored)
-		}
+		// The drop is always given a node of its own, whatever shape the store
+		// returned it in (the bare sentinel, a wrapper, or a type that matches
+		// by an Is method and has no Unwrap): the sentinel is then a direct
+		// child of that node, never of the join. A drop that is a direct child
+		// of a join is read by a logger as the whole join being the drop, and
+		// the streak error beside it would be logged as no more than a warning.
+		logErr = fmt.Errorf("%w: %w", ErrTypedRecordNotStored, logErr)
 		streakErr = joinWriteErrors(streakErr, logErr)
 		logErr = nil
 	}

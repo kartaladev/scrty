@@ -237,8 +237,11 @@ type Store interface {
 	// room for it in a full in-memory store), key's failure is recorded alone
 	// and the error is ErrTypedRecordNotStored, wrapping the reason, so
 	// errors.Is matches both. A store with no reason to give may return
-	// ErrTypedRecordNotStored itself; the lockout's view accepts it and
-	// reports it as a drop with no reason. Nothing is written only when key itself cannot
+	// ErrTypedRecordNotStored itself, and a store may return its own type
+	// that matches it through an Is method. The lockout's view accepts every
+	// such shape and gives the drop a node of its own, with the sentinel as a
+	// direct child, so what the store joined to the sentinel is read as part
+	// of the drop's reason. Nothing is written only when key itself cannot
 	// be: text the store cannot hold, or no room for it (ErrAttemptStoreFull),
 	// and then the error is not ErrTypedRecordNotStored. Every error's text
 	// contains neither argument. The judged key is never dropped for the typed

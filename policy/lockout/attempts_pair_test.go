@@ -23,6 +23,14 @@ var errTypedDropped = fmt.Errorf("%w: %w", lockout.ErrTypedRecordNotStored, lock
 // one store call for both, the key's streak advanced under a cap and the typed
 // identifier's never, the key's lock reported once, and the store's error
 // returned as it is.
+// isOnlyDrop matches lockout.ErrTypedRecordNotStored through Is and has no
+// Unwrap.
+type isOnlyDrop struct{}
+
+func (isOnlyDrop) Error() string { return "test: dropped, matched by Is only" }
+
+func (isOnlyDrop) Is(target error) bool { return target == lockout.ErrTypedRecordNotStored } //nolint:errorlint // identity
+
 func TestPolicy_ViewRecordsPair(t *testing.T) {
 	t.Parallel()
 
@@ -230,6 +238,37 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 				for _, child := range joined.Unwrap() {
 					assert.NotEqual(t, lockout.ErrTypedRecordNotStored, child,
 						"a bare sentinel beside the streak error reads as the whole join being the drop")
+				}
+			},
+		},
+		{
+			// A consumer store may return a type that matches the sentinel
+			// through Is and has no Unwrap. The view gives every drop a node of
+			// its own, so no direct child of the returned join is a leaf that
+			// matches the sentinel: a logger reads such a child as the whole
+			// join being the drop.
+			name: "an Is-only dropped typed record beside a failing streak write is not a join child",
+			opts: capped(20),
+			mock: func(s *MockStore) {
+				gomock.InOrder(
+					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
+						lockoutNow.Add(-defaultCapRetention), 20).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
+					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(isOnlyDrop{}),
+					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(5, nil),
+				)
+			},
+			act: pairs(accountStored, adaStored, 1, lockoutNow),
+			assert: func(t *testing.T, _ *fixture, err error) {
+				require.ErrorIs(t, err, errAttemptStoreDown)
+				require.ErrorIs(t, err, lockout.ErrTypedRecordNotStored)
+
+				joined, ok := err.(interface{ Unwrap() []error })
+				require.True(t, ok, "the two failures are joined")
+				for _, child := range joined.Unwrap() {
+					_, multi := child.(interface{ Unwrap() []error })
+					_, single := child.(interface{ Unwrap() error })
+					assert.False(t, !multi && !single && errors.Is(child, lockout.ErrTypedRecordNotStored),
+						"a leaf drop beside the streak error reads as the whole join being the drop: %T", child)
 				}
 			},
 		},
