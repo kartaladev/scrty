@@ -188,3 +188,22 @@ func TestRealm_LoadPrivileges_ReturnsOwnedSlices(t *testing.T) {
 		})
 	}
 }
+
+// TestRealm_LoadPrivileges_RefusesAfterItsTestEnded pins that a realm used
+// once its test has ended refuses to load privileges, as every other entry
+// point does, and returns no grants.
+func TestRealm_LoadPrivileges_RefusesAfterItsTestEnded(t *testing.T) {
+	t.Parallel()
+
+	var realm *Realm
+
+	t.Run("build the realm", func(t *testing.T) {
+		realm = NewRealm(t, Role("auditor", Grants("g", "r", "read")))
+		require.NotNil(t, realm)
+	})
+
+	got, err := realm.LoadPrivileges(t.Context(), "auditor")
+
+	require.ErrorIs(t, err, ErrRealmClosed)
+	assert.Nil(t, got)
+}

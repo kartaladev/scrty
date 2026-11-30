@@ -847,9 +847,9 @@ const httpsectestPath = "github.com/kartaladev/scrty/httpsec/httpsectest"
 // testSupportImportViolations reports every non-test Go file under root, in
 // the root module and every nested module, that imports httpsectestPath or a
 // package below it. It reads imports only. It skips the root test module
-// (./test), and testdata, dot and underscore directories (.claude/.legacy
-// among them). Locations are slash-separated, relative to root. It also
-// returns the files it scanned, so callers can detect a walk that saw nothing.
+// (./test), and testdata, dot and underscore directories. Locations are
+// slash-separated, relative to root. It also returns the files it scanned, so
+// callers can detect a walk that saw nothing.
 func testSupportImportViolations(t *testing.T, root string) ([]violation, []string) {
 	t.Helper()
 	var vs []violation
@@ -901,7 +901,7 @@ func testSupportImportViolations(t *testing.T, root string) ([]violation, []stri
 func TestLayout_NoProductionImportOfTestSupport(t *testing.T) {
 	t.Parallel()
 
-	const importer = "package x\n\nimport _ \"" + httpsectestPath + "\"\n"
+	const importingSrc = "package x\n\nimport _ \"" + httpsectestPath + "\"\n"
 	const clean = "package x\n\nimport _ \"fmt\"\n"
 
 	type testCase struct {
@@ -913,7 +913,7 @@ func TestLayout_NoProductionImportOfTestSupport(t *testing.T) {
 	cases := []testCase{
 		{
 			name:  "non-test file in a nested module is named",
-			files: map[string]string{"httpsec/ginsec/x.go": importer},
+			files: map[string]string{"httpsec/ginsec/x.go": importingSrc},
 			assert: func(t *testing.T, vs []violation) {
 				require.Len(t, vs, 1)
 				require.Equal(t, "httpsec/ginsec/x.go", vs[0].Where)
@@ -921,21 +921,21 @@ func TestLayout_NoProductionImportOfTestSupport(t *testing.T) {
 		},
 		{
 			name:  "test file importing it passes",
-			files: map[string]string{"httpsec/ginsec/x_test.go": importer},
+			files: map[string]string{"httpsec/ginsec/x_test.go": importingSrc},
 			assert: func(t *testing.T, vs []violation) {
 				require.Empty(t, vs)
 			},
 		},
 		{
 			name:  "non-test file in the root test module passes",
-			files: map[string]string{"test/conformance/x.go": importer},
+			files: map[string]string{"test/conformance/x.go": importingSrc},
 			assert: func(t *testing.T, vs []violation) {
 				require.Empty(t, vs)
 			},
 		},
 		{
 			name:  "non-test file in a nested directory named test is flagged",
-			files: map[string]string{"store/test/x.go": importer},
+			files: map[string]string{"store/test/x.go": importingSrc},
 			assert: func(t *testing.T, vs []violation) {
 				require.Len(t, vs, 1)
 				require.Equal(t, "store/test/x.go", vs[0].Where)
@@ -953,9 +953,9 @@ func TestLayout_NoProductionImportOfTestSupport(t *testing.T) {
 		{
 			name: "testdata, dot and underscore directories are not scanned",
 			files: map[string]string{
-				"a/testdata/x.go": importer,
-				"a/.hidden/x.go":  importer,
-				"a/_x/x.go":       importer,
+				"a/testdata/x.go": importingSrc,
+				"a/.hidden/x.go":  importingSrc,
+				"a/_x/x.go":       importingSrc,
 			},
 			assert: func(t *testing.T, vs []violation) {
 				require.Empty(t, vs)

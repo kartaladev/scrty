@@ -17,8 +17,13 @@ var _ identity.RoleLoader = (*Realm)(nil)
 // A role the realm does not declare, a role that grants nothing, and the nil
 // realm of a failed build all answer an error matching
 // identity.ErrPrivilegesNotFound, so the authorizer refuses with 403. A
-// cancelled ctx answers its own error instead, which is an outage and no
-// decision about the caller.
+// realm whose test has ended answers an error matching ErrRealmClosed, which is
+// no ErrPrivilegesNotFound: an authorizer built over a closed realm reports an
+// outage (the role's privileges could not be loaded), never a 403 denial. The
+// error matches httpsec.ErrConfig, so the chain answers 500 (a configuration
+// error), never 403, to a request that outlives its test. A cancelled ctx
+// answers its own error instead, which is an outage and no decision about the
+// caller.
 //
 // Every call returns slices of its own: nothing the caller edits reaches the
 // realm or a later result.
@@ -27,6 +32,10 @@ func (r *Realm) LoadPrivileges(ctx context.Context, role string) ([]*identity.Re
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+	}
+
+	if r != nil && r.closed.Load() {
+		return nil, ErrRealmClosed
 	}
 
 	var declared *declaredRole

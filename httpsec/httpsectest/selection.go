@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kartaladev/scrty/httpsec"
 )
 
 // DefaultHeader is the header a realm carries its per-request selection in,
@@ -56,15 +58,17 @@ type selection struct {
 //
 // A reserved name fails construction too, naming the header and saying it is
 // reserved, never a token. The refused names are Authorization,
-// Proxy-Authorization and Cookie, which are credentials the chain reads, and
+// Proxy-Authorization, Cookie, DPoP and X-CSRF-Token
+// (httpsec.DefaultCSRFTokenHeader), which are credentials the chain reads, and
 // Host, Connection, Content-Length, Transfer-Encoding, Te, Trailer, Upgrade and
 // Keep-Alive, which the transport owns: removing one before the route would
 // break the request or erase a real credential, and a client or proxy may
 // rewrite or drop one in transit. The comparison ignores case, so "cookie" is
-// refused as "Cookie". A header the consumer's own configuration uses for
-// credentials, such as an API-key header name, is the consumer's to avoid:
-// the realm cannot know it, and a real request carrying that header is refused
-// with 500 ErrUnknownSelection, as any value the realm did not issue is.
+// refused as "Cookie". A credential header the consumer configures, such as
+// an API-key header name or a CSRF header name set with
+// httpsec.WithCSRFTokenNames, is the consumer's to avoid, because the realm
+// cannot know it. A real request carrying such a header fails with 500 and
+// ErrUnknownSelection, as any value the realm did not issue does.
 //
 // The forwarded names are refused too: Forwarded and every X-Forwarded-*
 // header, in any case. With httpsec.EnableTrustedProxies the chain hides and
@@ -104,6 +108,13 @@ var reservedHeaders = []string{
 	"Authorization", "Proxy-Authorization", "Cookie",
 	"Host", "Connection", "Content-Length", "Transfer-Encoding", "Te", "Trailer", "Upgrade", "Keep-Alive",
 	"Forwarded",
+	// Kept in canonical spelling, as the refusal names it. The CSRF name is
+	// httpsec's own default; the DPoP proof header is the one the DPoP stage
+	// reads (httpsec's unexported dpopHeader, "DPoP").
+	textproto.CanonicalMIMEHeaderKey(httpsec.DefaultCSRFTokenHeader),
+	// Must match the header name httpsec reads for DPoP proofs (dpopHeader in
+	// httpsec/dpop.go); the two are not linked by code.
+	textproto.CanonicalMIMEHeaderKey("DPoP"),
 }
 
 // forwardedPrefix starts every header the trusted-proxy stage treats as
@@ -345,6 +356,14 @@ func mark(req *http.Request, name, value string) *http.Request {
 	marked := req.Clone(req.Context())
 	if marked.Header == nil {
 		marked.Header = make(http.Header, 1)
+	}
+
+	// A selection held under a non-canonical key is still a selection: drop
+	// every spelling of the name so the one set below is the only one.
+	for key := range marked.Header {
+		if strings.EqualFold(key, name) {
+			delete(marked.Header, key)
+		}
 	}
 
 	marked.Header.Set(name, value)

@@ -1042,3 +1042,35 @@ func TestRealm_SelectionFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+// TestRealm_As_ReplacesNonCanonicalSelection pins that As replaces a selection
+// already on the request even when a hand-built header map holds it under a
+// non-canonical key: the request that goes on the wire carries one selection,
+// and runs as the user As names.
+func TestRealm_As_ReplacesNonCanonicalSelection(t *testing.T) {
+	t.Parallel()
+
+	realm := NewRealm(t, User("reader", readerGrants()))
+	router, _ := newGuardedRouter(t, realm)
+
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	_, anonymous := realm.AnonymousHeader(t)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+vesselsPath, nil)
+	require.NoError(t, err)
+
+	req.Header["scrty-test-identity"] = []string{anonymous}
+
+	marked := realm.As(t, "reader", req)
+
+	assert.Len(t, marked.Header, 1, "the selection is held under one key")
+
+	resp, err := server.Client().Do(marked)
+	require.NoError(t, err)
+
+	defer func() { require.NoError(t, resp.Body.Close()) }()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}

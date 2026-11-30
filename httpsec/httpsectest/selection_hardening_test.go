@@ -311,6 +311,12 @@ func TestWithHeader_RefusesEveryReservedName(t *testing.T) {
 		{name: "X-Forwarded-Who", header: "X-Forwarded-Who", canonical: "X-Forwarded-Who"},
 		{name: "x-forwarded-for in lower case", header: "x-forwarded-for", canonical: "X-Forwarded-For"},
 		{name: "X-FORWARDED-HOST in upper case", header: "X-FORWARDED-HOST", canonical: "X-Forwarded-Host"},
+		// Credentials the library itself reads: a DPoP proof and the default
+		// CSRF token. The refusal names the canonical spelling.
+		{name: "DPoP proof header", header: "DPoP", canonical: "Dpop"},
+		{name: "dpop proof header in lower case", header: "dpop", canonical: "Dpop"},
+		{name: "default CSRF token header", header: "X-CSRF-Token", canonical: "X-Csrf-Token"},
+		{name: "x-csrf-token in lower case", header: "x-csrf-token", canonical: "X-Csrf-Token"},
 	}
 
 	for _, name := range names {
