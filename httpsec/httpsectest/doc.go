@@ -87,7 +87,8 @@
 // on it, and recency reads the session's time. The chain's clock drives its
 // interceptors and gates, and the guards' clock (httpsec.WithGuardClock) judges
 // recency. A test that controls time gives all four the same fake clock. The
-// realm and the chain must also share one session manager: pass the manager the chain is wired with to [WithSessions].
+// realm and the chain must also share one session manager: pass the manager the
+// chain is wired with to [WithSessions].
 //
 // The realm judges only the requests that reach its slot. An endpoint the chain
 // answers at an earlier slot (sign-in, OIDC, passkey login, the
@@ -107,13 +108,27 @@
 //   - A forgotten selection in a realm of several users: the request runs as the
 //     default user, or anonymous. The test's status assertion fails, so the
 //     mistake shows.
+//   - A reserved name given to WithHeader (a credential such as Authorization
+//     or Cookie, a name the transport owns such as Host, or a forwarded name,
+//     Forwarded or any X-Forwarded-*): construction fails, naming the header
+//     and saying it is reserved, never a token.
+//   - A single-valued option given twice (WithClock, WithHeader, WithSessions,
+//     DefaultUser, or a user option such as ID or SignedInAgo), both
+//     PendingSecondFactor and PendingPasswordChange on one user, a negative
+//     SignedInAgo, or a nil clock or session manager: construction fails.
+//   - A realm used through Context, As, Anonymous, SelectionHeader or
+//     AnonymousHeader after its test ended: the calling test fails, while over
+//     HTTP the request gets 500.
 //   - A selection the realm did not issue (another realm's, forged or malformed):
 //     500, matching ErrUnknownSelection and httpsec.ErrConfig.
 //   - A selection on a request that already carries a caller, whether a real
 //     first factor on the chain, the consumer's own middleware or a context from
-//     Realm.Context: 500, matching ErrIdentityConflict. With no selection, a
-//     caller a real first factor already published stays as it is, and the
-//     real credential wins over the default user.
+//     Realm.Context: 500, matching ErrIdentityConflict. With no selection, any
+//     caller already on the request stays as it is, and wins over the default
+//     user.
+//   - An exchange whose authentication result a consumer interceptor set before
+//     the realm's slot: it counts as a caller, so a selection is refused with
+//     ErrIdentityConflict, and with no selection the result is left in place.
 //   - A request that reaches a closed realm, one whose test has ended: 500,
 //     matching ErrRealmClosed.
 //   - A request that cannot have a header removed, because the consumer's adapter

@@ -106,10 +106,19 @@ func TestNewRealm_PanicsInBuiltBinary(t *testing.T) {
 		"go.sum": string(sum),
 		"main.go": `package main
 
-import "github.com/kartaladev/scrty/httpsec/httpsectest"
+import (
+	"testing"
+
+	"github.com/kartaladev/scrty/httpsec/httpsectest"
+)
+
+// fakeTB satisfies testing.TB through the embedded nil interface: the guard
+// must refuse before any method is called, so a program cannot bypass it by
+// passing a fake instead of a real test.
+type fakeTB struct{ testing.TB }
 
 func main() {
-	httpsectest.NewRealm(nil, httpsectest.User("u"))
+	httpsectest.NewRealm(fakeTB{}, httpsectest.User("u"))
 }
 `,
 	}

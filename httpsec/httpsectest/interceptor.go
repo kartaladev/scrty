@@ -49,8 +49,8 @@ import (
 // failing port.
 //
 // The published authentication carries the user's principal, a fresh
-// identifier and a time: the realm clock's (WithClock) with no session, the
-// session's AuthenticatedAt with one.
+// identifier and a time: the realm clock's (WithClock), on every request. A
+// session keeps its own AuthenticatedAt, which is what recency reads.
 //
 // Order matters in one place: Option must come before
 // httpsec.EnableRecoveryCooldown when the chain has one. The cool-down shares
@@ -223,7 +223,7 @@ var authIDs = id.NewV7Generator()
 func (r *Realm) authentication(u *declaredUser) (*authenticate.Authentication, error) {
 	authID, err := authIDs.NewID()
 	if err != nil {
-		return nil, fmt.Errorf("httpsectest: numbering the authentication for user %q: %w", u.key, err)
+		return nil, fmt.Errorf("httpsectest: numbering the authentication: %w", err)
 	}
 
 	return &authenticate.Authentication{

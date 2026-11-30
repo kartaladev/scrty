@@ -14,13 +14,15 @@ import (
 	"github.com/kartaladev/scrty/policy"
 )
 
-// RealmScenarios is the group of rows that put the test realm of httpsectest
+// realmScenarios is the group of rows that put the test realm of httpsectest
 // through an adapter, so that a test written against it behaves the same on
 // every framework.
 //
-// Run includes it. Each row builds its own realm with the row's own t, so the
-// realm closes when that row ends and no row sees another's users.
-func RealmScenarios() []Scenario {
+// Scenarios includes it, so it is not exported: reusing one call's slice
+// across adapters would share state. Each row builds its own realm with the
+// row's own t, so the realm closes when that row ends and no row sees
+// another's users.
+func realmScenarios() []Scenario {
 	return []Scenario{
 		realmDefaultUser(),
 		realmSelectedUser(),
@@ -37,7 +39,7 @@ func RealmScenarios() []Scenario {
 
 // realmHeader holds the selection header a row's Build produced, for the row's
 // Request, which is called after Build and is given only the built spec. Each
-// call to RealmScenarios makes new ones, and Build runs once per adapter.
+// call to realmScenarios makes new ones, and Build runs once per adapter.
 type realmHeader struct{ name, value string }
 
 func (h *realmHeader) request() func(ChainSpec) RequestSpec {

@@ -617,12 +617,13 @@ func PendingPasswordChange() UserOption
 
 **Files:**
 - Create: `test/httpsecconformance/realm_scenarios.go`
-- Modify: the scenario registry in `test/httpsecconformance/scenarios.go` so that `RealmScenarios()`
+- Modify: the scenario registry in `test/httpsecconformance/scenarios.go` so that `realmScenarios()`
   is included where the other `*Scenarios()` are collected
 
 **Interfaces:**
 - **Consumes:** the public `httpsectest` API.
-- **Produces:** `func RealmScenarios() []Scenario`.
+- **Produces:** `func realmScenarios() []Scenario`. It is unexported, because `Scenarios()`
+  already collects it and a shared slice would share state across adapters.
 
 - [ ] **Step 1 (7.1):** Write the eight scenarios as `Scenario{Name, Build, Request, Assert}`.
   - `Build` constructs the realm with its `t` and returns the `ChainSpec` options.

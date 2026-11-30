@@ -781,6 +781,16 @@ func TestRealm_RemovesSelectionHeader(t *testing.T) {
 			assert: servedWithoutSelection("reader"),
 		},
 		{
+			name: "trusted-proxies chain with a custom, non-reserved WithHeader still selects",
+			serve: func(t *testing.T) seen {
+				realm := NewRealm(t, User("reader"), User("nobody"), WithHeader("X-Who"))
+
+				return overRouter(t, realm, func(r *http.Request) *http.Request { return realm.As(t, "reader", r) },
+					httpsec.EnableTrustedProxies(tp))
+			},
+			assert: servedWithoutSelection("reader"),
+		},
+		{
 			name: "WithHeader: the selection travels in the named header and is removed",
 			serve: func(t *testing.T) seen {
 				realm := NewRealm(t, User("reader"), User("nobody"), WithHeader("x-who"))

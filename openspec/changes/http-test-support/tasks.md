@@ -177,7 +177,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
 
 - [x] 3.11 Add `Example_anyClient`. A real `httptest.Server` with an `http.Client` carries
   `req.Header.Set(realm.SelectionHeader(t, key))` and `realm.AnonymousHeader(t)`, and the example
-  prints the statuses. Verify with `go test -run Example_anyClient ./httpsec/httpsectest`.
+  asserts the statuses (D12: no `// Output:` block). Verify with `go test -run Example_anyClient ./httpsec/httpsectest`.
 - [x] 3.12 Add `Example_realCredential`. A valid bearer token wins over the default user, and a
   token sent together with `As` is refused with `ErrIdentityConflict`. Verify with
   `go test -run Example_realCredential ./httpsec/httpsectest`.

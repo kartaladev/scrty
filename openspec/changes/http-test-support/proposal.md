@@ -54,12 +54,14 @@ change.
 ## Impact
 
 - **New package** `github.com/kartaladev/scrty/httpsec/httpsectest` in the core module. It imports
-  `httpsec`, `identity`, `authenticate`, `authorize` and the standard library's `testing`. It does
-  not import testify, mock, testcontainers or clockwork, so the production-import check is
-  unaffected.
+  `httpsec`, `identity`, `authenticate`, `session`, `pkg/clock`, `pkg/id` and the standard library's
+  `testing`. It does not import testify, mock, testcontainers or clockwork, so the
+  production-import check is unaffected.
 - **Not in the `test` module.** That module is for helpers shared across scrty's own modules, and
   importing it would add its container drivers to a consumer's module graph.
 - **Layout check**: extended so that no non-test file in any scrty module imports `httpsectest`.
+  The shared `test` module is exempt, because no other module requires it, and its conformance
+  suite imports the package.
 - **Parity tests** for the realm on net/http, gin and fiber. These live where the existing adapter
   parity tests live.
 - **Documentation**: package godoc and runnable examples for both modes and the context helper.

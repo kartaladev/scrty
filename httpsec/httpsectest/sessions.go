@@ -120,8 +120,11 @@ func PendingSecondFactor() UserOption {
 // stored session in that state.
 //
 // The session is signed in at the request's time unless SignedInAgo says
-// otherwise. It contradicts PendingSecondFactor, may be given once, and the
-// realm needs WithSessions; any mistake fails construction.
+// otherwise. Like every session option it creates a fresh stored session per
+// request, which stays until the manager's absolute timeout, so a route or
+// store that counts a user's sessions sees one per request. It contradicts
+// PendingSecondFactor, may be given once, and the realm needs WithSessions;
+// any mistake fails construction.
 func PendingPasswordChange() UserOption {
 	return userOptionFunc(func(c *userConfig) error {
 		if err := c.once("PendingPasswordChange"); err != nil {

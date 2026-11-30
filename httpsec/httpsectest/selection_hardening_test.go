@@ -287,6 +287,7 @@ func TestWithHeader_RefusesEveryReservedName(t *testing.T) {
 	documented := []string{
 		"Authorization", "Proxy-Authorization", "Cookie",
 		"Host", "Connection", "Content-Length", "Transfer-Encoding", "Te", "Trailer", "Upgrade", "Keep-Alive",
+		"Forwarded",
 	}
 
 	names := slices.Clone(documented)
@@ -304,7 +305,13 @@ func TestWithHeader_RefusesEveryReservedName(t *testing.T) {
 		canonical string
 	}
 
-	var cases []testCase
+	// The forwarded family is matched by prefix, so it is written out by
+	// example: any X-Forwarded-* name, in any case, is refused.
+	cases := []testCase{
+		{name: "X-Forwarded-Who", header: "X-Forwarded-Who", canonical: "X-Forwarded-Who"},
+		{name: "x-forwarded-for in lower case", header: "x-forwarded-for", canonical: "X-Forwarded-For"},
+		{name: "X-FORWARDED-HOST in upper case", header: "X-FORWARDED-HOST", canonical: "X-Forwarded-Host"},
+	}
 
 	for _, name := range names {
 		cases = append(cases,

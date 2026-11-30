@@ -39,7 +39,8 @@ import (
 // canonicalises names), and match must compare names case-insensitively, for
 // example with strings.EqualFold. A case-sensitive match can leave the
 // integration's request and the chain's request disagreeing about which
-// headers are removed.
+// headers are removed. Like the integrations' own requests, the chain's wrapper
+// is per request and not safe for concurrent use.
 type Request interface {
 	Method() string
 

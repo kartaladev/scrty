@@ -157,7 +157,7 @@ types are `Realm`, `User`, `Role` and options.
 
 **Choice.** `NewRealm(t testing.TB, opts...)` builds a realm of named users and roles.
 
-- **Explicit roles.** `Role("editor", Privileges(group, resource, names...)...)` declares a role
+- **Explicit roles.** `Role("editor", Grants(group, resource, names...)...)` declares a role
   that users can share.
 - **Inline privileges.** `User("reader", Privileges(...))` gives that user an implicit role of
   its own, named so that it cannot collide with a declared role.
@@ -280,9 +280,15 @@ the default name.
 - **Names the transport owns:** `Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Te`,
   `Trailer`, `Upgrade` and `Keep-Alive`. A real client rewrites or drops them, so the mark would
   never arrive.
+- **Forwarded names the trusted-proxy stage consumes:** `Forwarded`, and any name starting with
+  `X-Forwarded-`. Both are compared case-insensitively, as the stage compares them. Behind
+  `EnableTrustedProxies` the stage hides and removes these, so a marked request would silently
+  run unmarked. The stage also consumes a client-certificate header when the consumer configures
+  one. Its name cannot be known at construction, so it is the consumer's to avoid.
 
-A header the consumer configured for credentials, such as an API-key header, is the consumer's to
-avoid. Real requests carrying one fail with 500 and `ErrUnknownSelection`, so the mistake is loud.
+A header the consumer configured for credentials, such as an API-key header, or as forwarded, such
+as a custom client-certificate header, is the consumer's to avoid. Real requests carrying one fail
+with 500 and `ErrUnknownSelection`, so the mistake is loud.
 
 **Token lookup.** The interceptor finds a token by scanning every token the realm issued, without
 stopping early, rather than through a map. At a handful of users the scan costs nothing, and it
@@ -478,7 +484,7 @@ because the conformance suite sends one request per scenario.
 | Mark on a request that already carries a caller when the realm runs (a real first factor, the consumer's middleware, or a `realm.Context` context) | Handled, tested | 500, identity-conflict sentinel |
 | Mark on a request answered by an endpoint below slot 500 | Accepted: the realm never runs | The endpoint answers by its own credentials. The mark is not checked or removed, and a closed realm does not refuse. The godoc states the scope |
 | `As`/`Context` names an undeclared user, or `As`/`Anonymous` is given a nil request | Handled, tested | The calling test fails immediately with the name (or "nil request"); the request or context is returned unchanged |
-| `WithHeader` names a credential header or a transport-owned header | Handled, tested | `NewRealm` fails the test naming the header as reserved |
+| `WithHeader` names a credential header, a transport-owned header or a forwarded header the trusted-proxy stage consumes | Handled, tested | `NewRealm` fails the test naming the header as reserved |
 | Two issued selection tokens are equal | Handled, tested | `NewRealm` fails the test (a token collision); reachable only through the test seam on the random source |
 | Reading selection tokens from `crypto/rand` fails | Accepted: unreachable | Since Go 1.24 the read crashes the process rather than return an error. The error check stays and would fail construction |
 | A selection header stored under a non-canonical key on a hand-built request | Accepted: a server always canonicalises names | The request is not read as marked and runs as default or anonymous. When the request can remove headers, the header is still removed, so the route never reads it |
@@ -578,8 +584,8 @@ The package godoc carries this mapping in scrty's own terms, without naming any 
 
 ### Primary documentation
 
-- [Go `testing.TB`](https://pkg.go.dev/testing#TB): carries an unexported method, so only the
-  `testing` package's types implement it (D9).
+- [Go `testing.TB`](https://pkg.go.dev/testing#TB): carries an unexported method, but a struct
+  that embeds a `testing.TB` value satisfies it, so requiring one is a hint and not a guard (D9).
 
 ### Project
 

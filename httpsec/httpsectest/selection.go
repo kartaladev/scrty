@@ -65,6 +65,14 @@ type selection struct {
 // credentials, such as an API-key header name, is the consumer's to avoid:
 // the realm cannot know it, and a real request carrying that header is refused
 // with 500 ErrUnknownSelection, as any value the realm did not issue is.
+//
+// The forwarded names are refused too: Forwarded and every X-Forwarded-*
+// header, in any case. With httpsec.EnableTrustedProxies the chain hides and
+// removes them before the realm reads the request, so a selection carried in
+// one would read as unmarked and the request would run as the default user. A
+// header the consumer configures as forwarded, such as a custom
+// client-certificate header, is the consumer's to avoid, as an API-key header
+// is.
 func WithHeader(name string) Entry {
 	return entryFunc(func(cfg *realmConfig) error {
 		switch {
@@ -78,7 +86,7 @@ func WithHeader(name string) Entry {
 
 		canonical := textproto.CanonicalMIMEHeaderKey(name)
 		if isReservedHeader(canonical) {
-			return fmt.Errorf("header %q is reserved: a credential the chain reads or a name the transport owns", canonical)
+			return fmt.Errorf("header %q is reserved: a credential the chain reads, a name the transport owns or a forwarded header", canonical)
 		}
 
 		cfg.headerSet = true
@@ -89,15 +97,26 @@ func WithHeader(name string) Entry {
 }
 
 // reservedHeaders are the names WithHeader refuses: credentials the chain
-// reads and names the transport owns.
+// reads, names the transport owns, and the forwarded header the trusted-proxy
+// stage hides and removes. The X-Forwarded-* family is refused by prefix, see
+// forwardedPrefix.
 var reservedHeaders = []string{
 	"Authorization", "Proxy-Authorization", "Cookie",
 	"Host", "Connection", "Content-Length", "Transfer-Encoding", "Te", "Trailer", "Upgrade", "Keep-Alive",
+	"Forwarded",
 }
+
+// forwardedPrefix starts every header the trusted-proxy stage treats as
+// forwarded, besides Forwarded itself.
+const forwardedPrefix = "X-Forwarded-"
 
 // isReservedHeader reports whether name, compared without regard to case, is
 // one WithHeader refuses.
 func isReservedHeader(name string) bool {
+	if len(name) >= len(forwardedPrefix) && strings.EqualFold(name[:len(forwardedPrefix)], forwardedPrefix) {
+		return true
+	}
+
 	return slices.ContainsFunc(reservedHeaders, func(r string) bool { return strings.EqualFold(r, name) })
 }
 
