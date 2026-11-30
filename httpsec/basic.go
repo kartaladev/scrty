@@ -185,7 +185,7 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 	// without asking the authenticator, as at the login form: the lock of an
 	// account nobody could name cannot be judged. It is charged to the source
 	// as an outage is, and answered 401 like one, so Intercept challenges it.
-	ctx, key, err := resolveIdentifier(ctx, b.authn, username)
+	ctx, at, err := resolveIdentifier(ctx, b.authn, username, now)
 	if err != nil {
 		recordSourceFailure(ctx, b.guard, src)
 
@@ -196,10 +196,7 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 
 	// Before the credential is checked, for the same reason as at the login
 	// form: a locked account must not answer differently for a right guess.
-	pre := evaluatePhase(ctx, b.engine, policy.PreAuthentication, &policy.Input{
-		Username: key,
-		Now:      now,
-	})
+	pre := evaluatePreAuthentication(ctx, b.engine, at)
 	if err := refusePreAuthentication(pre, b.enforced); err != nil {
 		if !errors.Is(err, lockout.ErrAccountLocked) {
 			return nil, err
@@ -254,16 +251,11 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 			bounded, cancel := detach.Bounded(ctx, detach.WriteTimeout)
 			defer cancel()
 
-			// Under the account's key, which lockout judges and reports, and
-			// also under the identifier as typed when it differs, which the
-			// automation challenge reads, unreported so one account's lock is
-			// reported once: see the login form's verifyPassword.
-			recordCtx := eventsink.WithFactor(bounded, factor.Basic)
-			logAttemptStoreErr(ctx, b.log, msgAttemptNotRecorded, b.attempts.RecordFailure(recordCtx, policy.IdentifierKey(key).String(), now))
-			if username != key {
-				logAttemptStoreErr(ctx, b.log, msgAttemptNotRecorded,
-					recordUnreported(recordCtx, b.attempts, policy.IdentifierKey(username), now))
-			}
+			// Under the key the pre-authentication phase judged, which lockout
+			// reports, and under the identifier as typed, which the automation
+			// challenge reads, unreported so one account's lock is reported
+			// once, in one pair write: see recordAttemptFailure.
+			recordAttemptFailure(eventsink.WithFactor(bounded, factor.Basic), ctx, b.log, b.attempts, at, now)
 		}
 
 		recordSourceFailure(ctx, b.guard, src)
@@ -289,16 +281,13 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 	// hitting with the right password.
 	// The identifier as typed is cleared too, when it carries failures of its
 	// own, unreported: the clearing is reported once, under the account.
-	logAttemptStoreErr(ctx, b.log, msgAttemptsNotReset, b.attempts.Reset(ctx, policy.IdentifierKey(key).String()))
-	if username != key {
-		logAttemptStoreErr(ctx, b.log, msgAttemptsNotReset, resetUnreported(ctx, b.attempts, policy.IdentifierKey(username)))
-	}
+	resetAttempt(ctx, b.log, b.attempts, at)
 
 	// Stateless: there is no later request in which this caller could answer a
 	// challenge, so the phase decides outright and its challenge carries
 	// nothing to come back to.
 	d := evaluatePhase(ctx, b.engine, policy.StatelessAuthentication, postAuthenticationInput(
-		auth.Principal, factor.Basic, key, auth.PasswordChangedAt, now))
+		auth.Principal, factor.Basic, at.in.Username, auth.PasswordChangedAt, now))
 
 	switch d.Outcome {
 	case policy.Deny:

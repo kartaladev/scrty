@@ -23,6 +23,11 @@ type FirstOf struct {
 	delegates []Authenticator
 	// resolver is the one delegate that logs in by email, nil when none does.
 	resolver IdentifierResolver
+	// password is the first of scrty's username-only password providers in
+	// offer order, which resolves for the FirstOf when no member logs in by
+	// email. It is nil when there is an email-login member, or no such
+	// provider.
+	password *UsernamePasswordAuthenticator
 }
 
 // NewFirstOf returns a FirstOf that offers credentials to delegates in the
@@ -87,9 +92,18 @@ func NewFirstOf(delegates ...Authenticator) (*FirstOf, error) {
 			"so it would authenticate an account the lockout did not judge; place the email-login member first", ErrConfig)
 	}
 
+	// Without an email-login member, the member that decides a username and
+	// password is the first password provider credentials are offered to, so
+	// it is the one that resolves: the lockout is then keyed on the account
+	// it authenticates.
+	var first *UsernamePasswordAuthenticator
+	if resolver == nil {
+		first = firstPasswordProvider(delegates)
+	}
+
 	// Cloned so a caller that keeps and rewrites the slice it passed cannot
 	// change which providers run, or in which order, after construction.
-	return &FirstOf{delegates: slices.Clone(delegates), resolver: resolver}, nil
+	return &FirstOf{delegates: slices.Clone(delegates), resolver: resolver, password: first}, nil
 }
 
 // Authenticate offers credentials to each delegate in turn and returns the first answer
@@ -223,19 +237,27 @@ var _ logsample.Flusher = (*FirstOf)(nil)
 func (m *FirstOf) EmailLogin() bool { return m.resolver != nil }
 
 // ResolveIdentifier forwards to the one member that logs in by email, found at
-// construction however deeply it is nested. The resolution it returns is that
-// member's: handed to Authenticate through WithResolved, it is honoured by that
-// member alone, and every other member ignores it and loads for itself.
+// construction however deeply it is nested. With no such member, it forwards
+// to the first of scrty's username-only password providers
+// (UsernamePasswordAuthenticator) in the order Authenticate offers
+// credentials, nested FirstOfs included: the member that decides a username
+// and password, so the account the lockout is keyed on is the account it
+// authenticates. The resolution it returns is that member's: handed to
+// Authenticate through WithResolved, it is honoured by that member alone, and
+// every other member ignores it and loads for itself.
 //
-// With no such member there is nothing to resolve: it returns the identifier
-// as typed as the Key, no Details and a nil error, loading nothing. Every
-// member ignores that result.
+// With neither there is nothing to resolve: it returns the identifier as typed
+// as the Key, no Details and a nil error, loading nothing. Every member ignores
+// that result.
 func (m *FirstOf) ResolveIdentifier(ctx context.Context, identifier string) (ResolvedIdentifier, error) {
-	if m.resolver == nil {
+	switch {
+	case m.resolver != nil:
+		return m.resolver.ResolveIdentifier(ctx, identifier)
+	case m.password != nil:
+		return m.password.ResolveIdentifier(ctx, identifier)
+	default:
 		return ResolvedIdentifier{Key: identifier}, nil
 	}
-
-	return m.resolver.ResolveIdentifier(ctx, identifier)
 }
 
 var _ IdentifierResolver = (*FirstOf)(nil)
@@ -259,6 +281,24 @@ func passwordBeforeResolver(delegates []Authenticator) bool {
 	})
 
 	return found
+}
+
+// firstPasswordProvider returns the first of scrty's password providers among
+// delegates in the order Authenticate offers credentials, through nested
+// FirstOfs, or nil when there is none.
+func firstPasswordProvider(delegates []Authenticator) *UsernamePasswordAuthenticator {
+	var first *UsernamePasswordAuthenticator
+	walkMembers(delegates, func(d Authenticator) bool {
+		p, ok := d.(*UsernamePasswordAuthenticator)
+		if !ok {
+			return true
+		}
+		first = p
+
+		return false
+	})
+
+	return first
 }
 
 // walkMembers calls visit on each member that is not a FirstOf, in the order

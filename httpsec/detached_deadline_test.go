@@ -887,6 +887,7 @@ func runRehash(ctx context.Context, t *testing.T, p *deadlineProbe, fail error) 
 	t.Helper()
 
 	r := newRehashRig(t, rehashOldMemory) //nolint:contextcheck // the case's ctx is the caller's; fixtures are built on t.Context()
+	r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
 	r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 	r.h.expectSessionOpened("issued-token")
 

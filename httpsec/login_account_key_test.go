@@ -1,0 +1,429 @@
+package httpsec_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/kartaladev/scrty/authenticate"
+	"github.com/kartaladev/scrty/event"
+	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/must"
+	"github.com/kartaladev/scrty/policy"
+	"github.com/kartaladev/scrty/policy/lockout"
+)
+
+// emailLoginAdaID is ada's user identifier, the account key her failures are
+// judged under.
+const emailLoginAdaID identity.UserID = "u-1"
+
+// acctKey is the attempt key's text for the account id.
+func acctKey(id identity.UserID) string { return policy.AccountKey(id).String() }
+
+// failuresUnder counts the failures recorded under key in the last hour.
+func failuresUnder(t *testing.T, store policy.AttemptStore, key string) int {
+	t.Helper()
+
+	n, err := store.FailureCount(t.Context(), key, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+
+	return n
+}
+
+// TestLogin_ResolvesBeforeLockout pins that both password endpoints resolve
+// the identifier through the provider before the pre-authentication phase,
+// with or without login by email: one load per attempt, a found account
+// judged and counted under its account key and the identifier as typed
+// counted for the automation challenge, and a lookup that fails refused as
+// unavailable after one decoy, with the lockout never consulted and nothing
+// written to any attempt store.
+func TestLogin_ResolvesBeforeLockout(t *testing.T) {
+	t.Parallel()
+
+	errUsersDown := errors.New("test: user store connection refused")
+
+	type testCase struct {
+		name       string
+		endpoint   emailLoginEndpoint
+		emailLogin bool
+		identifier string
+		// strictStore puts the lockout over a store mock that expects no
+		// call, so any read or write of lockout state fails the row.
+		strictStore bool
+		expect      func(f *emailLoginFixture)
+		assert      func(t *testing.T, f *emailLoginFixture, out served)
+	}
+
+	var cases []testCase
+	for _, ep := range emailLoginEndpoints {
+		cases = append(cases,
+			testCase{
+				name: ep.name + ": one load without login by email, counted under the account", endpoint: ep,
+				identifier: emailLoginUsername,
+				expect: func(f *emailLoginFixture) {
+					f.users.EXPECT().LoadByUsername(gomock.Any(), emailLoginUsername).Return(emailLoginAda(), nil).Times(1)
+				},
+				assert: func(t *testing.T, f *emailLoginFixture, out served) {
+					require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed)
+					assert.Equal(t, int32(1), f.matched.Load(), "verified against ada's hash, once")
+					assert.Zero(t, f.referenced.Load())
+					assert.Equal(t, 1, failuresUnder(t, f.attempts, acctKey(emailLoginAdaID)), "judged and counted under the account")
+					assert.Equal(t, 1, failuresUnder(t, f.attempts, identKey(emailLoginUsername)),
+						"the identifier as typed is counted for the automation challenge")
+				},
+			},
+			testCase{
+				name: ep.name + ": lookup fails before the lockout, nothing consulted or recorded", endpoint: ep,
+				identifier: emailLoginUsername, strictStore: true,
+				expect: func(f *emailLoginFixture) {
+					f.users.EXPECT().LoadByUsername(gomock.Any(), emailLoginUsername).Return(nil, errUsersDown).Times(1)
+				},
+				assert: func(t *testing.T, f *emailLoginFixture, out served) {
+					require.ErrorIs(t, out.err, authenticate.ErrUnavailable)
+					assert.NotErrorIs(t, out.err, errUsersDown, "the store's own error stays inside the provider")
+					assert.Equal(t, int32(1), f.referenced.Load(), "one decoy verification")
+					assert.Zero(t, f.matched.Load())
+				},
+			},
+			testCase{
+				name: ep.name + ": an account without a user identifier is counted under the identifier", endpoint: ep,
+				identifier: emailLoginUsername,
+				expect: func(f *emailLoginFixture) {
+					idless := emailLoginAda()
+					idless.ID = ""
+					f.users.EXPECT().LoadByUsername(gomock.Any(), emailLoginUsername).Return(idless, nil).Times(1)
+				},
+				assert: func(t *testing.T, f *emailLoginFixture, out served) {
+					require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed)
+					assert.Equal(t, int32(1), f.referenced.Load(), "refused as an unknown identifier is")
+					assert.Zero(t, f.matched.Load())
+					assert.Equal(t, 1, failuresUnder(t, f.attempts, identKey(emailLoginUsername)))
+					assert.Zero(t, failuresUnder(t, f.attempts, policy.AccountKeyPrefix), "never the shared key user:")
+				},
+			},
+		)
+	}
+
+	// Basic cannot carry a colon in the username, so the key-shaped identifier
+	// is presented to form login alone.
+	cases = append(cases,
+		testCase{
+			name: "form login: an identifier shaped like an account key is an identifier", endpoint: emailLoginEndpoints[0],
+			identifier: policy.AccountKeyPrefix + string(emailLoginAdaID),
+			expect: func(f *emailLoginFixture) {
+				f.users.EXPECT().LoadByUsername(gomock.Any(), policy.AccountKeyPrefix+string(emailLoginAdaID)).
+					Return(nil, identity.ErrUserNotFound).Times(1)
+			},
+			assert: func(t *testing.T, f *emailLoginFixture, out served) {
+				require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed)
+				assert.Equal(t, 1, failuresUnder(t, f.attempts, "name:user:"+string(emailLoginAdaID)))
+				assert.Zero(t, failuresUnder(t, f.attempts, acctKey(emailLoginAdaID)), "the account is never touched")
+			},
+		},
+	)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var lockOpts []lockout.Option
+			if tc.strictStore {
+				lockOpts = append(lockOpts, lockout.WithAttemptStore(NewMockLockoutStore(gomock.NewController(t))))
+			}
+
+			// Strict loaders: any lookup the row does not expect fails it.
+			f := newEmailLoginFixture(t, append([]lockout.Option{lockout.WithSliding(5, time.Hour)}, lockOpts...)...)
+			tc.expect(f)
+			c := f.chain(t, tc.emailLogin)
+
+			tc.assert(t, f, tc.endpoint.present(t, c, tc.identifier, emailLoginWrong))
+		})
+	}
+}
+
+// TestLogin_AccountLockedWhicheverIdentifier pins that five refused passwords
+// lock the account they resolved to, under its account key: by its username
+// alone without login by email, and by username and email sharing one budget
+// with it. An identifier shaped like the account's key never reaches it.
+func TestLogin_AccountLockedWhicheverIdentifier(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name       string
+		endpoint   emailLoginEndpoint
+		emailLogin bool
+		// guesses are the five identifiers presented with a wrong password.
+		guesses []string
+		assert  func(t *testing.T, f *emailLoginFixture, c *httpsec.Chain, endpoint emailLoginEndpoint)
+	}
+
+	locked := func(t *testing.T, f *emailLoginFixture, c *httpsec.Chain, endpoint emailLoginEndpoint) {
+		t.Helper()
+
+		out := endpoint.present(t, c, emailLoginUsername, emailLoginRight)
+		require.ErrorIs(t, out.err, lockout.ErrAccountLocked)
+		assert.Equal(t, 5, failuresUnder(t, f.attempts, acctKey(emailLoginAdaID)))
+	}
+
+	attacker := policy.AccountKeyPrefix + string(emailLoginAdaID)
+
+	var cases []testCase
+	for _, ep := range emailLoginEndpoints {
+		cases = append(cases,
+			testCase{
+				name: ep.name + ": username only", endpoint: ep,
+				guesses: []string{emailLoginUsername, emailLoginUsername, emailLoginUsername, emailLoginUsername, emailLoginUsername},
+				assert:  locked,
+			},
+			testCase{
+				name: ep.name + ": username and email share the budget", endpoint: ep, emailLogin: true,
+				guesses: []string{emailLoginUsername, emailLoginAddress, emailLoginUsername, emailLoginAddress, emailLoginUsername},
+				assert: func(t *testing.T, f *emailLoginFixture, c *httpsec.Chain, endpoint emailLoginEndpoint) {
+					t.Helper()
+
+					locked(t, f, c, endpoint)
+					out := endpoint.present(t, c, emailLoginAddress, emailLoginRight)
+					require.ErrorIs(t, out.err, lockout.ErrAccountLocked, "locked by its email too")
+				},
+			},
+		)
+	}
+
+	// Basic cannot carry a colon in the username.
+	cases = append(cases,
+		testCase{
+			name: "form login: the identifier user:<id> locks itself, never the account", endpoint: emailLoginEndpoints[0],
+			guesses: []string{attacker, attacker, attacker, attacker, attacker},
+			assert: func(t *testing.T, f *emailLoginFixture, c *httpsec.Chain, endpoint emailLoginEndpoint) {
+				t.Helper()
+
+				assert.Equal(t, 5, failuresUnder(t, f.attempts, "name:"+attacker))
+				assert.Zero(t, failuresUnder(t, f.attempts, acctKey(emailLoginAdaID)))
+
+				out := endpoint.present(t, c, emailLoginUsername, emailLoginWrong)
+				require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed)
+				assert.NotErrorIs(t, out.err, lockout.ErrAccountLocked, "ada's account is not locked")
+			},
+		},
+	)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newEmailLoginFixture(t, lockout.WithSliding(5, time.Hour))
+			f.knowsAda()
+			f.users.EXPECT().LoadByUsername(gomock.Any(), attacker).Return(nil, identity.ErrUserNotFound).AnyTimes()
+			c := f.chain(t, tc.emailLogin)
+
+			for i, identifier := range tc.guesses {
+				out := tc.endpoint.present(t, c, identifier, emailLoginWrong)
+				require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed, "failure %d", i+1)
+				require.NotErrorIs(t, out.err, lockout.ErrAccountLocked, "failure %d is within the budget", i+1)
+			}
+
+			tc.assert(t, f, c, tc.endpoint)
+		})
+	}
+}
+
+// recordingLockoutStore is a lockout store that records the name of every
+// method called on it, in order, before forwarding to the memory store it
+// embeds. Every method of lockout.Store is overridden, so none is promoted
+// past the record.
+type recordingLockoutStore struct {
+	lockout.Store
+
+	mu    sync.Mutex
+	calls []string
+}
+
+func newRecordingLockoutStore(t *testing.T) *recordingLockoutStore {
+	t.Helper()
+
+	return &recordingLockoutStore{Store: must.Must(lockout.NewMemoryAttemptStore())}
+}
+
+func (s *recordingLockoutStore) record(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.calls = append(s.calls, name)
+}
+
+func (s *recordingLockoutStore) sequence() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]string(nil), s.calls...)
+}
+
+func (s *recordingLockoutStore) RecordFailure(ctx context.Context, key string, at time.Time) error {
+	s.record("RecordFailure")
+
+	return s.Store.RecordFailure(ctx, key, at)
+}
+
+func (s *recordingLockoutStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	s.record("RecordFailures")
+
+	return s.Store.RecordFailures(ctx, key, typed, at)
+}
+
+func (s *recordingLockoutStore) Reset(ctx context.Context, key string) error {
+	s.record("Reset")
+
+	return s.Store.Reset(ctx, key)
+}
+
+func (s *recordingLockoutStore) FailureCount(ctx context.Context, key string, since time.Time) (int, error) {
+	s.record("FailureCount")
+
+	return s.Store.FailureCount(ctx, key, since)
+}
+
+func (s *recordingLockoutStore) AddStreakFailure(
+	ctx context.Context, key string, at, since time.Time, limit int,
+) (lockout.FailureStreak, bool, error) {
+	s.record("AddStreakFailure")
+
+	return s.Store.AddStreakFailure(ctx, key, at, since, limit)
+}
+
+func (s *recordingLockoutStore) FailureStreak(ctx context.Context, key string, since time.Time) (lockout.FailureStreak, error) {
+	s.record("FailureStreak")
+
+	return s.Store.FailureStreak(ctx, key, since)
+}
+
+func (s *recordingLockoutStore) DeleteStreaksBefore(ctx context.Context, retainSince time.Time) (int, error) {
+	s.record("DeleteStreaksBefore")
+
+	return s.Store.DeleteStreaksBefore(ctx, retainSince)
+}
+
+// TestLogin_KnownAndUnknownCostTheSame pins that a refused password makes the
+// same lockout-store calls, in the same order, whether its identifier names an
+// account or not, with exactly one pair write each, the same number of user
+// lookups and one password verification each: with and without login by
+// email, a failure-streak cap, an observer and a security-event sink.
+func TestLogin_KnownAndUnknownCostTheSame(t *testing.T) {
+	t.Parallel()
+
+	type config struct {
+		name       string
+		emailLogin bool
+		lockOpts   []lockout.Option
+		sink       bool
+	}
+
+	type testCase struct {
+		name     string
+		endpoint emailLoginEndpoint
+		config   config
+		// known and unknown are the identifiers presented.
+		known, unknown string
+	}
+
+	observer := lockout.WithObserver(func(context.Context, lockout.Report) {})
+	configs := []config{
+		{name: "plain"},
+		{name: "streak cap", lockOpts: []lockout.Option{lockout.WithFailureStreakLimit(10)}},
+		{name: "observer", lockOpts: []lockout.Option{observer}},
+		{name: "event sink", sink: true},
+		{name: "cap, observer and sink", lockOpts: []lockout.Option{lockout.WithFailureStreakLimit(10), observer}, sink: true},
+		{name: "email login, cap, observer and sink", emailLogin: true,
+			lockOpts: []lockout.Option{lockout.WithFailureStreakLimit(10), observer}, sink: true},
+	}
+
+	var cases []testCase
+	for _, ep := range emailLoginEndpoints {
+		for _, cfg := range configs {
+			cases = append(cases, testCase{
+				name: ep.name + ": " + cfg.name + ", by username", endpoint: ep, config: cfg,
+				known: emailLoginUsername, unknown: "nobody",
+			})
+			if cfg.emailLogin {
+				cases = append(cases, testCase{
+					name: ep.name + ": " + cfg.name + ", by email", endpoint: ep, config: cfg,
+					known: emailLoginAddress, unknown: "nobody@example.com",
+				})
+			}
+		}
+	}
+
+	// run presents identifier once with a wrong password and returns the
+	// lockout-store calls it made, the user lookups and the verifications.
+	run := func(t *testing.T, tc testCase, identifier string) (calls []string, loads int, verified int32) {
+		t.Helper()
+
+		store := newRecordingLockoutStore(t)
+		f := newEmailLoginFixture(t, append([]lockout.Option{
+			lockout.WithSliding(5, time.Hour), lockout.WithAttemptStore(store),
+		}, tc.config.lockOpts...)...)
+
+		var mu sync.Mutex
+		count := func() { mu.Lock(); loads++; mu.Unlock() }
+
+		ada := func(string) (*identity.Details, error) { count(); return emailLoginAda(), nil }
+		missing := func(string) (*identity.Details, error) { count(); return nil, identity.ErrUserNotFound }
+
+		switch identifier {
+		case emailLoginUsername:
+			f.users.EXPECT().LoadByUsername(gomock.Any(), identifier).DoAndReturn(
+				func(_ context.Context, id string) (*identity.Details, error) { return ada(id) }).AnyTimes()
+		case emailLoginAddress:
+			f.users.EXPECT().LoadByUsername(gomock.Any(), identifier).DoAndReturn(
+				func(_ context.Context, id string) (*identity.Details, error) { return missing(id) }).AnyTimes()
+			f.emails.EXPECT().LoadByEmail(gomock.Any(), identifier).DoAndReturn(
+				func(_ context.Context, id string) (*identity.Details, error) { return ada(id) }).AnyTimes()
+		default:
+			f.users.EXPECT().LoadByUsername(gomock.Any(), identifier).DoAndReturn(
+				func(_ context.Context, id string) (*identity.Details, error) { return missing(id) }).AnyTimes()
+			f.emails.EXPECT().LoadByEmail(gomock.Any(), identifier).DoAndReturn(
+				func(_ context.Context, id string) (*identity.Details, error) { return missing(id) }).AnyTimes()
+		}
+
+		var opts []httpsec.Option
+		if tc.config.sink {
+			opts = append(opts, httpsec.EnableSecurityEvents(func(context.Context, event.Event) {}))
+		}
+		c := f.chain(t, tc.config.emailLogin, opts...)
+
+		out := tc.endpoint.present(t, c, identifier, emailLoginWrong)
+		require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed)
+
+		return store.sequence(), loads, f.matched.Load() + f.referenced.Load()
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			knownCalls, knownLoads, knownVerified := run(t, tc, tc.known)
+			unknownCalls, unknownLoads, unknownVerified := run(t, tc, tc.unknown)
+
+			assert.Equal(t, knownCalls, unknownCalls, "the same lockout-store calls in the same order")
+
+			pairs := 0
+			for _, c := range knownCalls {
+				if c == "RecordFailures" {
+					pairs++
+				}
+			}
+			assert.Equal(t, 1, pairs, "exactly one pair write records the refusal: %v", knownCalls)
+			assert.NotContains(t, knownCalls, "RecordFailure", "no single-key write beside the pair")
+
+			assert.Equal(t, knownLoads, unknownLoads, "the same user lookups")
+			assert.Equal(t, int32(1), knownVerified, "one verification for the known identifier")
+			assert.Equal(t, int32(1), unknownVerified, "one verification (the decoy) for the unknown identifier")
+		})
+	}
+}

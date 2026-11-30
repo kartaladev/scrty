@@ -204,13 +204,25 @@ func newPwFixtureOn(t *testing.T, h *reauthHarness) *pwFixture {
 	return f
 }
 
-// resets pins that a success clears ada's recorded failures, once.
+// resets pins that a success clears ada's recorded failures once: under her
+// account, whatever username she had when they were recorded, and under the
+// identifier as typed. The store offers no unreported path, so the second is
+// a plain Reset.
 func (f *pwFixture) resets() {
-	f.attempts.EXPECT().Reset(gomock.Any(), identKey(mfaUsername)).Return(nil)
+	f.resetsTimes(1)
 }
 
-// recordsAttempt pins that exactly one failed attempt is recorded, against ada.
+// resetsTimes is resets for n successes.
+func (f *pwFixture) resetsTimes(n int) {
+	f.attempts.EXPECT().Reset(gomock.Any(), acctKey(testMFAUser)).Return(nil).Times(n)
+	f.attempts.EXPECT().Reset(gomock.Any(), identKey(mfaUsername)).Return(nil).Times(n)
+}
+
+// recordsAttempt pins that exactly one failed attempt is recorded, against
+// ada's account, and once under the identifier as typed. The store offers no
+// pair write, so they are two plain writes.
 func (f *pwFixture) recordsAttempt() {
+	f.attempts.EXPECT().RecordFailure(gomock.Any(), acctKey(testMFAUser), gomock.Any()).Return(nil)
 	f.attempts.EXPECT().RecordFailure(gomock.Any(), identKey(mfaUsername), gomock.Any()).Return(nil)
 }
 
@@ -481,8 +493,9 @@ func TestReauthPassword(t *testing.T) {
 
 	cases := []testCase{
 		{
-			// "Correct password", "A user without a second factor".
-			name:    "the correct password re-proves and clears the user's failures",
+			// "Correct password", "A user without a second factor", "Re-proof
+			// clears the account".
+			name:    "the correct password re-proves and clears the user's failures under her account",
 			wire:    func(_ *testing.T, f *pwFixture) { f.resets() },
 			request: passwordOf(reauthAdaPassword),
 			assert: func(t *testing.T, f *pwFixture, s *session.Session, out served) {
@@ -928,7 +941,7 @@ func TestReauthPassword(t *testing.T) {
 			wire: func(t *testing.T, f *pwFixture) {
 				f.capture = new([]policy.Input)
 				f.chainOpts = append(f.chainOpts, httpsec.WithPolicyEngine(capturingInputs(t, f.capture)))
-				f.attempts.EXPECT().Reset(gomock.Any(), identKey(mfaUsername)).Return(nil).Times(2)
+				f.resetsTimes(2)
 			},
 			before: func(t *testing.T, f *pwFixture, c *httpsec.Chain, _ string) {
 				out := adaLogin(t, c)

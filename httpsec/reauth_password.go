@@ -140,7 +140,13 @@ func (i *reauthInterceptor) reprove(ex *Exchange) error {
 		return err
 	}
 
-	l.resetFailures(ctx, policy.IdentifierKey(username))
+	// The session's account is cleared, by its user identifier, so failures
+	// recorded under it while it had another username are cleared too, and so
+	// is the username as typed, unreported: the clearing is reported once,
+	// under the account. The session's user identifier was checked to be the
+	// principal's above, and an empty one names no key, so nothing is cleared
+	// under the zero key.
+	resetKeys(ctx, l.log, l.attempts, policy.AccountKey(s.UserID), policy.IdentifierKey(username))
 
 	return i.resolve(ex, s, nil, binding)
 }

@@ -192,6 +192,7 @@ func TestLogin_Rehash(t *testing.T) {
 				return serve(t, chain, formRequest(t.Context(), httpsec.DefaultLoginPath, "username=ada&password="+pw))
 			},
 			expectSuccess: func(r *rehashRig) {
+				r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
 				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				r.h.expectSessionOpened("issued-token")
 			},
@@ -221,6 +222,7 @@ func TestLogin_Rehash(t *testing.T) {
 				return serve(t, chain, basicRequest(t.Context(), "ada", pw))
 			},
 			expectSuccess: func(r *rehashRig) {
+				r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
 				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			},
 			success: func(t *testing.T, out served) {
@@ -320,6 +322,7 @@ func TestLogin_Rehash(t *testing.T) {
 				if tc.password == rehashPassword {
 					sf.expectSuccess(r)
 				} else {
+					r.h.attempts.EXPECT().RecordFailure(gomock.Any(), acctKey("u-1"), gomock.Any()).Return(nil)
 					r.h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).Return(nil)
 				}
 
@@ -346,6 +349,7 @@ func TestLogin_Rehash(t *testing.T) {
 
 		r := newRehashRig(t, rehashOldMemory)
 		rec := &rehashRecorder{}
+		r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
 		r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 		r.h.expectSessionOpened("issued-token")
 
@@ -390,6 +394,7 @@ func TestLogin_RehashEncodesOnlyForALoginThatIsNotRefused(t *testing.T) {
 		{
 			name: "refused by a post-authentication policy: nothing is encoded and nothing written",
 			expect: func(r *rehashRig) {
+				r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
 				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			},
 			engine: func(t *testing.T) []httpsec.Option {
@@ -408,6 +413,7 @@ func TestLogin_RehashEncodesOnlyForALoginThatIsNotRefused(t *testing.T) {
 		{
 			name: "allowed: the password is encoded once more and written once",
 			expect: func(r *rehashRig) {
+				r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
 				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				r.h.expectSessionOpened("issued-token")
 			},
@@ -460,6 +466,7 @@ func TestLogin_RehashRetryAfterARefusal(t *testing.T) {
 	r := newRehashRig(t, rehashOldMemory)
 	rec := &rehashRecorder{}
 
+	r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil).Times(2)
 	r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil).Times(2)
 	r.h.expectSessionOpened("issued-token")
 
@@ -543,6 +550,7 @@ func TestLogin_RehashBasicRefusedAfterVerify(t *testing.T) {
 
 			r := newRehashRig(t, rehashOldMemory)
 			rec := &rehashRecorder{}
+			r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
 			r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 
 			chain, err := httpsec.New(append([]httpsec.Option{
@@ -695,6 +703,7 @@ func TestLogin_RehashConditionalWriteKeepsAConcurrentChange(t *testing.T) {
 			t.Parallel()
 
 			r := newRehashRig(t, rehashOldMemory)
+			r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
 			r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			r.h.expectSessionOpened("issued-token")
 
@@ -752,6 +761,7 @@ func TestLogin_RehashDiscardsTheHandleWhenTheRequestEnds(t *testing.T) {
 		{
 			name: "refused by a post-authentication policy: the handle is discarded",
 			expect: func(r *rehashRig) {
+				r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
 				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			},
 			engine: func(t *testing.T) []httpsec.Option {
@@ -770,6 +780,7 @@ func TestLogin_RehashDiscardsTheHandleWhenTheRequestEnds(t *testing.T) {
 		{
 			name: "allowed: the answer the login took is kept",
 			expect: func(r *rehashRig) {
+				r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
 				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				r.h.expectSessionOpened("issued-token")
 			},

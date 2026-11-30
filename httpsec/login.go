@@ -380,9 +380,9 @@ func (l *formLogin) Intercept(ex *Exchange, next Next) error {
 	// password does not outlive the request.
 	defer upgrade.Discard()
 
-	// key is the account the identifier resolved to, under which the
-	// failures were judged and a success clears them (see judgePassword).
-	auth, key, err := l.attemptPasswordAs(verifyCtx, ex.Request.ClientIP(), username, password, now,
+	// at is the attempt as the lockout judged it (see judgePassword): the
+	// keys a success clears, and the username the login goes on with.
+	auth, at, err := l.attemptPasswordAs(verifyCtx, ex.Request.ClientIP(), username, password, now,
 		func(ctx context.Context) {
 			emitEvent(ctx, userEvent(event.AuthnLoginFail, event.OutcomeFailure, "", factor.Password))
 		},
@@ -402,7 +402,7 @@ func (l *formLogin) Intercept(ex *Exchange, next Next) error {
 
 	// Read before the failures are cleared, and only on a request a sink
 	// watches: it decides nothing, and names the success's event.
-	afterFailures := l.hadRecentFailures(ctx, policy.IdentifierKey(key), now)
+	afterFailures := l.hadRecentFailures(ctx, at.key, now)
 
 	// Only a login that named a principal supersedes the failures: one the
 	// tail is about to refuse for want of one proved no one.
@@ -410,10 +410,7 @@ func (l *formLogin) Intercept(ex *Exchange, next Next) error {
 		// The identifier as typed carries failures of its own when it is not
 		// the account's key (see verifyPassword), cleared with the account's
 		// and, like them, reported once: under the account.
-		l.resetFailures(ctx, policy.IdentifierKey(key))
-		if username != key {
-			l.resetTypedFailures(ctx, policy.IdentifierKey(username))
-		}
+		resetAttempt(ctx, l.log, l.attempts, at)
 	}
 
 	// A provider that answers neither an authentication nor an error has
@@ -449,7 +446,7 @@ func (l *formLogin) Intercept(ex *Exchange, next Next) error {
 		binding:           binding,
 		afterFailures:     afterFailures,
 	}, postAuthenticationInput(
-		auth.Principal, factor.Password, key, auth.PasswordChangedAt, now), create...)
+		auth.Principal, factor.Password, at.in.Username, auth.PasswordChangedAt, now), create...)
 
 	// The password verified, so a login that is answered, or is challenged for a
 	// second factor the user can still present, upgrades an outdated hash. Any
@@ -501,9 +498,9 @@ func (l *formLogin) attemptPassword(
 	return auth, err
 }
 
-// attemptPasswordAs is attemptPassword, also returning the key the attempt was
-// judged under (see judgePassword), so a login clears its failures under the
-// same key.
+// attemptPasswordAs is attemptPassword, also returning the attempt as it was
+// judged (see judgePassword), so a login clears its failures under the same
+// keys.
 //
 // The automation challenge, like the source guard, runs before the identifier
 // is resolved, so nothing about the account is read for a request either
@@ -518,15 +515,15 @@ func (l *formLogin) attemptPasswordAs(
 	now time.Time,
 	refused func(ctx context.Context),
 	challenge func(ctx context.Context, src ratelimit.Source) error,
-) (*authenticate.Authentication, string, error) {
+) (*authenticate.Authentication, passwordAttempt, error) {
 	src, err := sourceThrottled(ctx, l.guard, clientIP, l.flow, l.sampler, l.log, now)
 	if err != nil {
-		return nil, username, err
+		return nil, passwordAttempt{}, err
 	}
 
 	if challenge != nil {
 		if err := challenge(ctx, src); err != nil {
-			return nil, username, err
+			return nil, passwordAttempt{}, err
 		}
 	}
 
@@ -579,7 +576,8 @@ func (l *formLogin) authenticatePassword(
 //
 // The identifier is resolved first (resolveIdentifier), and everything the
 // lockout sees is keyed on the result, which is returned: the
-// pre-authentication phase, and the failure a refused password records. The
+// pre-authentication phase judges its input, and a refused password is
+// recorded under the key derived once from that same input. The
 // authenticator is still asked about the identifier as typed, carrying the
 // resolution so it does not load the user again. A resolution that fails is
 // refused (refuseUnresolved) before the pre-authentication phase and without
@@ -592,29 +590,29 @@ func (l *formLogin) judgePassword(
 	now time.Time,
 	charge func(),
 	refused func(ctx context.Context),
-) (*authenticate.Authentication, string, error) {
-	ctx, key, err := resolveIdentifier(ctx, l.authn, username)
+) (*authenticate.Authentication, passwordAttempt, error) {
+	ctx, at, err := resolveIdentifier(ctx, l.authn, username, now)
 	if err != nil {
 		charge()
 
-		return nil, key, refuseUnresolved(ctx, unresolvedDeps{
+		return nil, at, refuseUnresolved(ctx, unresolvedDeps{
 			authn: l.authn, log: l.log, sampler: l.sampler, flow: l.flow, now: now,
 		}, identity.NewUsernamePassword(username, password), err)
 	}
 
-	if err := l.preAuthenticate(ctx, key, now); err != nil {
+	if err := l.preAuthenticate(ctx, at); err != nil {
 		if !errors.Is(err, lockout.ErrAccountLocked) {
-			return nil, key, err
+			return nil, at, err
 		}
 
 		charge()
 		reportRefused(ctx, refused)
 
-		return nil, key, refuseLocked(ctx, l.authn, l.discloseLocks,
+		return nil, at, refuseLocked(ctx, l.authn, l.discloseLocks,
 			identity.NewUsernamePassword(username, password), err)
 	}
 
-	auth, err := l.verifyPassword(ctx, username, key, password, now)
+	auth, err := l.verifyPassword(ctx, at, password, now)
 	if err != nil {
 		charge()
 
@@ -622,47 +620,94 @@ func (l *formLogin) judgePassword(
 			reportRefused(ctx, refused)
 		}
 
-		return nil, key, discloseInactive(l.discloseInactive, err)
+		return nil, at, discloseInactive(l.discloseInactive, err)
 	}
 
-	return auth, key, nil
+	return auth, at, nil
 }
 
-// resolveIdentifier resolves identifier to the key the lockout judges it under,
-// when authn logs in by something other than a username
-// (authenticate.ResolverOf), and returns ctx carrying the resolution for authn
-// to authenticate without loading the user again.
+// passwordAttempt is one password attempt as the lockout sees it: the
+// pre-authentication input its identifier resolved to, the attempt key derived
+// once from that input, and the identifier as typed.
 //
-// With no such resolver, identifier is its own key and ctx is returned as it
-// is: the path, and its cost, are those of a username-only login. A consumer's
-// resolver whose answer carries no key is keyed on the identifier as typed.
+// The key is derived from in, the very input the pre-authentication phase
+// evaluates (policy.Input.AttemptKey), and every failure the attempt records
+// and every clearing a success makes goes through it, so a failure is recorded
+// under the key it was judged under. It is never recomputed from a string.
+type passwordAttempt struct {
+	// in is the pre-authentication input: Username is the resolved account's
+	// username, or the identifier as resolution left it, and Account the
+	// resolved user's identifier, empty when it resolved to none.
+	in policy.Input
+	// key is in.AttemptKey(): the account's key when an account was resolved,
+	// else the identifier key of in.Username. It is never the zero key.
+	key policy.AttemptKey
+	// identifier is the identifier as typed, which the authenticator is asked
+	// about.
+	identifier string
+	// typed is the identifier key of identifier, which the automation
+	// challenge reads. It equals key when the identifier resolved to no
+	// account and was not rewritten.
+	typed policy.AttemptKey
+}
+
+// newPasswordAttempt is the attempt for identifier, typed as presented, that
+// resolved to username and account (empty when it named none), at now.
+func newPasswordAttempt(typed, username string, account identity.UserID, now time.Time) passwordAttempt {
+	in := policy.Input{Username: username, Account: account, Now: now}
+
+	return passwordAttempt{in: in, key: in.AttemptKey(), identifier: typed, typed: policy.IdentifierKey(typed)}
+}
+
+// resolveIdentifier resolves identifier to the attempt the lockout judges,
+// through the identifier resolver authn exposes
+// (authenticate.IdentifierResolver), with or without login by email, and
+// returns ctx carrying the resolution for authn to authenticate without
+// loading the user again.
 //
-// A resolution that failed returns its error, with identifier as the key and
-// ctx as it was given. The caller refuses it (refuseUnresolved) and never asks
-// authn: the account the identifier names is unknown, so its lock and holds
-// cannot be judged, and authenticating anyway would let a failing resolver
-// bypass them.
+// A resolution naming a user (Details with a non-empty ID) is keyed on that
+// user's account key, with the resolved Key as the username; one naming no
+// user is keyed on its Key, or on the identifier as typed when Key is empty. A
+// Details with an empty ID names no account, so it is keyed as no user: never
+// the zero key.
+//
+// An authn exposing no resolver cannot be resolved before the
+// pre-authentication phase: identifier is keyed as typed, and ctx is returned
+// as it is. A consumer's own authenticator wrapping scrty's provider keeps
+// identifier keying unless it forwards IdentifierResolver.
+//
+// A resolution that failed returns its error, with the attempt keyed on the
+// identifier as typed and ctx as it was given. The caller refuses it
+// (refuseUnresolved) and never asks authn, and records nothing: the account
+// the identifier names is unknown, so its lock and holds cannot be judged, and
+// authenticating anyway would let a failing resolver bypass them.
 func resolveIdentifier(
 	ctx context.Context,
 	authn authenticate.Authenticator,
 	identifier string,
-) (context.Context, string, error) {
-	r, ok := authenticate.ResolverOf(authn)
-	if !ok {
-		return ctx, identifier, nil
+	now time.Time,
+) (context.Context, passwordAttempt, error) {
+	r, ok := authn.(authenticate.IdentifierResolver)
+	if !ok || nilcheck.IsNil(r) {
+		return ctx, newPasswordAttempt(identifier, identifier, "", now), nil
 	}
 
 	resolved, err := r.ResolveIdentifier(ctx, identifier)
 	if err != nil {
-		return ctx, identifier, err
+		return ctx, newPasswordAttempt(identifier, identifier, "", now), err
 	}
 
-	key := resolved.Key
-	if key == "" {
-		key = identifier
+	username := resolved.Key
+	if username == "" {
+		username = identifier
 	}
 
-	return authenticate.WithResolved(ctx, resolved), key, nil
+	var account identity.UserID
+	if resolved.Details != nil {
+		account = resolved.Details.ID
+	}
+
+	return authenticate.WithResolved(ctx, resolved), newPasswordAttempt(identifier, username, account, now), nil
 }
 
 // unresolvedDeps is what refuseUnresolved needs from the endpoint refusing:
@@ -748,21 +793,25 @@ const (
 	msgResolveCallerEnded = "httpsec: the caller left while the login identifier was resolved"
 )
 
-// preAuthenticate is the pre-authentication phase's refusal of username, or
-// nil when the phase lets the password be checked.
-func (l *formLogin) preAuthenticate(ctx context.Context, username string, now time.Time) error {
-	pre := evaluatePhase(ctx, l.engine, policy.PreAuthentication, &policy.Input{
-		Username: username,
-		Now:      now,
-	})
-
-	return refusePreAuthentication(pre, l.enforced)
+// preAuthenticate is the pre-authentication phase's refusal of the attempt at,
+// or nil when the phase lets the password be checked.
+func (l *formLogin) preAuthenticate(ctx context.Context, at passwordAttempt) error {
+	return refusePreAuthentication(evaluatePreAuthentication(ctx, l.engine, at), l.enforced)
 }
 
-// verifyPassword checks the password presented for username, recording a
-// refused one as a failed attempt against the account, under key (see
-// judgePassword), and also under username, the identifier as typed, when it is
-// not key (recordFailure). Lockout judges key alone; the second record is what
+// evaluatePreAuthentication evaluates the pre-authentication phase on a copy
+// of at's input, so a policy that writes to the input it is given cannot move
+// the key at's failures are recorded under.
+func evaluatePreAuthentication(ctx context.Context, engine *policy.Engine, at passwordAttempt) policy.Decision {
+	in := at.in
+
+	return evaluatePhase(ctx, engine, policy.PreAuthentication, &in)
+}
+
+// verifyPassword checks the password presented for the identifier as typed,
+// recording a refused one as a failed attempt against the account, under the
+// attempt's key (see judgePassword), and also under the identifier as typed
+// (recordFailure). Lockout judges key alone; the second record is what
 // the automation challenge reads (see attemptPasswordAs), so a registered
 // email accrues failures under itself exactly as an unknown one does. With
 // scrty's provider an identifier that resolved to a different key is no
@@ -780,11 +829,11 @@ func (l *formLogin) preAuthenticate(ctx context.Context, username string, now ti
 // charge to the source.
 func (l *formLogin) verifyPassword(
 	ctx context.Context,
-	username, key string,
+	at passwordAttempt,
 	password []byte,
 	now time.Time,
 ) (*authenticate.Authentication, error) {
-	auth, err := l.authn.Authenticate(ctx, identity.NewUsernamePassword(username, password))
+	auth, err := l.authn.Authenticate(ctx, identity.NewUsernamePassword(at.identifier, password))
 	// The authenticator may be the consumer's, and so is its error. One whose
 	// chain cannot be walked becomes a fault matching ErrUnavailable, so it is
 	// answered, charged and recorded exactly as a user-store outage is.
@@ -793,7 +842,7 @@ func (l *formLogin) verifyPassword(
 		return nil, err
 	}
 	if err != nil {
-		l.recordFailure(ctx, policy.IdentifierKey(key), policy.IdentifierKey(username), now)
+		l.recordFailure(ctx, at, now)
 
 		return nil, err
 	}
@@ -990,10 +1039,8 @@ func (l *formLogin) hadRecentFailures(ctx context.Context, key policy.AttemptKey
 // of the row the library never saw. A consumer who wants that detail logs it
 // inside their own policy.AttemptStore.
 //
-// It records under key, the account's, and, when typed differs from key, under
-// typed too, unreported (recordUnreported). Each write is attempted and logged
-// on its own, so a store that fails one still gets the other.
-func (l *formLogin) recordFailure(ctx context.Context, key, typed policy.AttemptKey, now time.Time) {
+// It records under at's key and its identifier as typed (recordAttemptFailure).
+func (l *formLogin) recordFailure(ctx context.Context, at passwordAttempt, now time.Time) {
 	// The client's cancellation is not passed on: a client that hangs up after
 	// sending its guess must still be charged for it, and an attempt store that
 	// honours cancellation would otherwise drop the failure. The context names
@@ -1001,30 +1048,65 @@ func (l *formLogin) recordFailure(ctx context.Context, key, typed policy.Attempt
 	bounded, cancel := detach.Bounded(ctx, detach.WriteTimeout)
 	defer cancel()
 
-	recordCtx := eventsink.WithFactor(bounded, factor.Password)
-	logAttemptStoreErr(ctx, l.log, msgAttemptNotRecorded, l.attempts.RecordFailure(recordCtx, key.String(), now))
+	recordAttemptFailure(eventsink.WithFactor(bounded, factor.Password), ctx, l.log, l.attempts, at, now)
+}
 
-	if typed != key {
-		logAttemptStoreErr(ctx, l.log, msgAttemptNotRecorded, recordUnreported(recordCtx, l.attempts, typed, now))
+// recordAttemptFailure records a refused password for the attempt at into
+// store, on recordCtx, logging on logCtx a write the store refused.
+//
+// The failure is recorded under at's key, which the lockout judges and
+// reports, and under its identifier as typed, which the automation challenge
+// reads, unreported. When store offers it (policy.AttemptPairRecorder), both
+// go in one pair write, which records once when the two keys are equal, so a
+// refusal makes the same store calls whether its identifier names an account
+// or not. A store that does not offers two writes when the keys differ:
+// RecordFailure under the key and recordUnreported under the identifier as
+// typed, each attempted and logged on its own, so a store that fails one still
+// gets the other.
+func recordAttemptFailure(
+	recordCtx, logCtx context.Context,
+	log *slog.Logger,
+	store policy.AttemptStore,
+	at passwordAttempt,
+	now time.Time,
+) {
+	if p, ok := store.(policy.AttemptPairRecorder); ok {
+		logAttemptStoreErr(logCtx, log, msgAttemptNotRecorded,
+			p.RecordFailures(recordCtx, at.key.String(), at.typed.String(), now))
+
+		return
+	}
+
+	logAttemptStoreErr(logCtx, log, msgAttemptNotRecorded, store.RecordFailure(recordCtx, at.key.String(), now))
+
+	if at.typed != at.key {
+		logAttemptStoreErr(logCtx, log, msgAttemptNotRecorded, recordUnreported(recordCtx, store, at.typed, now))
 	}
 }
 
-// resetFailures clears what a successful login supersedes, logging a store
-// that could not: an account whose failures outlive the login that cleared
-// them locks a user who has just proved they are not guessing.
+// resetAttempt clears what a successful attempt at supersedes, logging a
+// store that could not: an account whose failures outlive the login that
+// cleared them locks a user who has just proved they are not guessing.
 //
-// As with recordFailure, the record names the fixed reason and the store's
-// error type, never its text.
-func (l *formLogin) resetFailures(ctx context.Context, key policy.AttemptKey) {
-	logAttemptStoreErr(ctx, l.log, msgAttemptsNotReset, l.attempts.Reset(ctx, key.String()))
+// It clears at's key and, when it differs, the identifier as typed, without
+// reporting that clearing (resetUnreported): the account's own clearing is
+// reported under its key. As with recordAttemptFailure, the record names the
+// fixed reason and the store's error type, never its text.
+func resetAttempt(ctx context.Context, log *slog.Logger, store policy.AttemptStore, at passwordAttempt) {
+	resetKeys(ctx, log, store, at.key, at.typed)
 }
 
-// resetTypedFailures clears the failures recorded under typed, the identifier
-// as presented when it resolved to another account key, without reporting the
-// clearing (resetUnreported): the account's own clearing is reported under its
-// key. A store that could not is logged as resetFailures logs it.
-func (l *formLogin) resetTypedFailures(ctx context.Context, typed policy.AttemptKey) {
-	logAttemptStoreErr(ctx, l.log, msgAttemptsNotReset, resetUnreported(ctx, l.attempts, typed))
+// resetKeys clears key and, when it differs, typed, unreported. A zero key is
+// never passed to the store: it names nothing, and a raw store would clear
+// whatever the empty text keys.
+func resetKeys(ctx context.Context, log *slog.Logger, store policy.AttemptStore, key, typed policy.AttemptKey) {
+	if !key.IsZero() {
+		logAttemptStoreErr(ctx, log, msgAttemptsNotReset, store.Reset(ctx, key.String()))
+	}
+
+	if !typed.IsZero() && typed != key {
+		logAttemptStoreErr(ctx, log, msgAttemptsNotReset, resetUnreported(ctx, store, typed))
+	}
 }
 
 // logAttemptStoreErr logs err, a write the attempt store refused, if any,

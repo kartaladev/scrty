@@ -279,7 +279,7 @@ func TestPasswordRefusalRecords(t *testing.T) {
 		},
 		{
 			name:      "a known user's wrong password is refused, and the record carries no username",
-			user:      &identity.Details{Username: "ada", Password: stubHash, Active: true},
+			user:      &identity.Details{ID: "u1", Username: "ada", Password: stubHash, Active: true},
 			matches:   false,
 			usernames: []string{"ada"},
 			assert: func(t *testing.T, buf *bytes.Buffer) {
@@ -1063,7 +1063,7 @@ func TestRefusalLogRecords(t *testing.T) {
 		},
 		{
 			name:       "a wrong password is a routine event, recorded at debug",
-			user:       &identity.Details{Username: "ada", Password: stubHash, Active: true},
+			user:       &identity.Details{ID: "u1", Username: "ada", Password: stubHash, Active: true},
 			matches:    false,
 			wantRecord: true,
 			assert: func(t *testing.T, record map[string]any) {
@@ -1075,7 +1075,7 @@ func TestRefusalLogRecords(t *testing.T) {
 		},
 		{
 			name:       "the right password for a disabled account is worth an operator's attention",
-			user:       &identity.Details{Username: "ada", Password: stubHash, Active: false},
+			user:       &identity.Details{ID: "u1", Username: "ada", Password: stubHash, Active: false},
 			matches:    true,
 			wantRecord: true,
 			assert: func(t *testing.T, record map[string]any) {
@@ -1087,7 +1087,7 @@ func TestRefusalLogRecords(t *testing.T) {
 		},
 		{
 			name:    "a success is not a refusal, and writes no refusal record",
-			user:    &identity.Details{Username: "ada", Password: stubHash, Active: true},
+			user:    &identity.Details{ID: "u1", Username: "ada", Password: stubHash, Active: true},
 			matches: true,
 		},
 	}
@@ -1343,6 +1343,7 @@ func runUnusableHashCases(t *testing.T, cases []unusableHashCase) {
 
 			users := NewMockUserLoader(ctrl)
 			users.EXPECT().LoadByUsername(gomock.Any(), "ada").Return(&identity.Details{
+				ID:       "u1",
 				Username: "ada",
 				Password: tc.stored(t, inner),
 				Active:   true,
