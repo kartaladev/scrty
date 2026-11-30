@@ -21,6 +21,10 @@ When the consumer's function at the password-change resolve endpoint succeeds, t
 - **WHEN** a session of `ada` resolves a password change successfully, and the attempt store fails to clear
 - **THEN** the consumer's function still owns the response, and one error record names the failed clearing
 
+#### Scenario: Without an account resolver
+- **WHEN** the chain's authenticator exposes no account resolver, `ada` is held, an observer is supplied, and a session of `ada` resolves a password change successfully
+- **THEN** the observer is told that the hold on `ada` was lifted
+
 #### Scenario: Failures made before a rename
 - **WHEN** `ada` has seven failures in the window, is renamed to `ada.lovelace`, and a session of hers resolves a password change successfully
 - **THEN** a form login by `ada.lovelace` with the new password, posted at once, succeeds

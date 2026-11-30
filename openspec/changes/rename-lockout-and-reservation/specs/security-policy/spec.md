@@ -38,6 +38,10 @@ At every password login, with or without login by email, an identifier that reso
 - **WHEN** the loader answers `ada` with a record whose user identifier is empty
 - **THEN** the attempt is refused as for an unknown identifier and counted under `ada` as presented
 
+#### Scenario: Full in-memory store
+- **WHEN** login by email is on, the in-memory attempt store is full and holds `ada`'s account record, and five wrong passwords are posted for her, each typed as a different case variant of her email
+- **THEN** the five failures are counted under her account, and pre-authentication for `ada` is denied as locked
+
 ### Requirement: Resolving an identifier for lockout loads the user once
 At every password login, the user found while resolving the identifier for lockout SHALL be the user the provider authenticates, without a second load, so a user changed between the two cannot be locked under one account and authenticated as another.
 

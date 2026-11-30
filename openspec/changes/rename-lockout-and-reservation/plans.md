@@ -301,6 +301,50 @@ func UsernameReservationExpiryTask(u *Users) expiry.Task // name "username-reser
   every failure-mode row; findings to a fresh dispatch of their lane, then Step 1 again.
 - [ ] **Step 3:** Tick, commit, push, update the PR checklist.
 
+### Task P10 (tasks 9.1–9.6): Review findings
+
+Found after the final gate by `/code-review high`; `/security-review` reported nothing (design.md,
+"Security review notes"). Each is UNREPRODUCED until its red step.
+
+| Lane | Tasks | Owns | Model (reason) |
+|---|---|---|---|
+| F1 | 9.1 | `policy/lockout/{attempts,lockout_observer}.go` and tests, `internal/pgschema/attempts.go`, `store/{sqlstore,pgxstore,gormstore}/attempts.go`, `test/storetest/streak_suite.go`, store attempt tests in `test/{sqlstore,pgxstore,gormstore}`, one chain test in `httpsec/login_account_key_test.go` | Opus: lockout-bypass fix in a store contract |
+| F2 | 9.2, 9.3 | `httpsec/{password_change,reauth_password,basic}.go` and tests, `CHANGELOG.md` | Opus: reporting on a security path |
+| F3 | 9.4 | `store/migrate/securitystate/20261130000000_attempt_keys.sql`, `test/migrate_attempt_keys_test.go`, the CHANGELOG rollback line (handed to F2 as text) | Sonnet: one stated SQL fix |
+
+F1, F2 and F3 run in parallel in their own worktrees; F1's `login_account_key_test.go` addition is
+the only `httpsec` file it touches, and F2 does not touch it.
+
+**Interfaces (produces):**
+```go
+package lockout
+// ErrTypedRecordNotStored: RecordFailures wrote key but not typed; wraps the reason
+// (ErrAttemptStoreFull, or the store's unstorable-text error).
+var ErrTypedRecordNotStored error
+```
+
+- [ ] **Step 1 (9.1):** Red: `TestMemoryAttemptStore_ConsumerCapacity` case "a full store holding
+  the key counts it and drops a new typed identifier" (`errors.Is(err, ErrTypedRecordNotStored)`,
+  `errors.Is(err, ErrAttemptStoreFull)`, the key's `FailureCount` grew by one); streak-suite case
+  `RecordFailuresKeyWrittenTypedUnstorable` on every store (`typed` = `"caf\xe9"`, the key counted,
+  the typed not); `TestLogin_FullStoreStillLocksTheAccount` (memory store sized to fill, five
+  wrong passwords typed `Ada@x.com`, `aDa@x.com`, … → `ErrAccountLocked` on the sixth). Implement
+  per D14; the view's `RecordFailures` treats `ErrTypedRecordNotStored` as recorded; godoc. The
+  equal-calls tests stay green.
+- [ ] **Step 2 (9.2):** Red: `TestChangePasswordEndpointReportsReleaseWithoutResolver` (no resolver,
+  `ada` held under `name:ada`, observer → one `ReportReleased` keyed `IdentifierKey("ada")`) and the
+  re-proof counterpart in `httpsec/reauth_password_test.go`. Implement: the gate and the re-proof
+  decide the judged key from whether the chain's authenticator exposes an `IdentifierResolver`;
+  clear it reported, the other unreported. `TestChangePasswordEndpointReportsOneClearing` stays green.
+- [ ] **Step 3 (9.3):** CHANGELOG BREAKING (behaviour) entry for the empty-identifier refusal;
+  `BasicAuthDeps` godoc corrected; `go doc` check.
+- [ ] **Step 4 (9.4):** Red: `TestAttemptKeysMigration_RollbackAfterMixedRollout` (Down fails today on
+  the unique key); implement the merge in Down, one statement per line; CHANGELOG rollback text.
+- [ ] **Step 5 (9.5):** Scoped verification per lane (`PKGS` as in "Scoped verification" above for
+  `policy/lockout`, the stores, `httpsec`, `authenticate`, `store/migrate`); Opus review of the
+  group-9 diff against D7, D8, D14 and the three new scenarios.
+- [ ] **Step 6 (9.6):** `make check` and `make spec-check` by the main session; push; update PR #169.
+
 ## Workflow follow-up
 
 - Archive after `admin-user-rename-and-paging` is archived and this change's review is satisfied.

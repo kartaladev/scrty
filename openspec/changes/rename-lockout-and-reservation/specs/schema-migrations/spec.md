@@ -16,3 +16,7 @@ A security-state migration SHALL rewrite every stored login failure and consecut
 #### Scenario: Rollback
 - **WHEN** the migration is applied, failures are recorded for `ada`'s account and for the unknown `nobody`, and the migration is rolled back
 - **THEN** the failures of `nobody` read back under `nobody`, and no account record remains
+
+#### Scenario: Rollback after a mixed-version rollout
+- **WHEN** the migration is applied, `nobody` is held under its migrated key, an earlier version then records a consecutive failure for `nobody` under the bare key, and the migration is rolled back
+- **THEN** the rollback succeeds, and `nobody` reads back held, with the larger of the two failure counts

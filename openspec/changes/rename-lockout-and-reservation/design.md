@@ -188,7 +188,7 @@ What the code does today, as far as reservation goes:
   `RecordFailures(ctx, key, typed string, at time.Time) error`: one atomic write (one statement in a
   SQL store) that records a failure under `key` and a window-only failure under `typed` in the
   failure log, and records once when the two are equal. Decided by the main session on 2026-11-30,
-  from the draft's open question.
+  from the draft's open question. What it writes when one of the two cannot be stored is D14.
 - **The streak stays its own write.** Under a failure-streak cap, the policy advances `key`'s streak
   through `AddStreakFailure` before the pair write, exactly as `RecordFailure` does. The two are kept
   apart on purpose: a failing streak write does not skip the log, so the windowed lock keeps
@@ -230,7 +230,12 @@ What the code does today, as far as reservation goes:
 
 - **Decision:** a security-state migration rewrites every key in `scrty_login_attempts` and
   `scrty_login_failure_streaks` to `'name:' || username`, under the `lock_timeout` the other
-  migrations use. Down removes `user:` rows and strips the `name:` prefix.
+  migrations use. Down removes `user:` rows and strips the `name:` prefix. Where a bare key written
+  by an earlier version during a mixed-version rollout already exists beside its `name:` form in the
+  streak table, Down merges the two into the bare row before stripping (the larger failure count,
+  the newest failure, and the hold if either row holds), so the rollback cannot fail on the unique
+  key and never lifts a hold (code review of the branch, 2026-11-30; task 9.4). The attempts table
+  has no unique key and needs no merge.
 - **Consequence, accepted:** state recorded under an existing account's username becomes identifier
   state that the lockout no longer applies to that account. Window counts would have aged out within
   a day; a hold on an existing account is lifted at upgrade. An unknown identifier's counts and hold
@@ -260,6 +265,15 @@ What the code does today, as far as reservation goes:
   was the username, so a success cleared it; this keeps that. Clearing happens only after a correct
   password, so it reveals nothing a success does not. Decided by the main session on 2026-11-30,
   from the implementer's report on tasks 2.1–2.4.
+- **The key the chain judges is cleared reported.** Of the two keys the gate and the re-proof clear,
+  the one the chain judges for the principal is cleared through the reporting `Reset`, so a lifted
+  hold or cleared window reaches the observer and the security events; the other is cleared
+  unreported. With an authenticator that exposes an `IdentifierResolver`, the judged key is
+  `AccountKey(principal.ID)`. With one that exposes none (D1's line: identifier keying), the judged
+  key is `IdentifierKey(principal.Username)`, and the account key holds nothing. Clearing that key
+  unreported would lift a hold with no `ReportReleased`, so an observer would keep showing the
+  account as held. Decided by the main session on 2026-11-30, from the code review of the branch
+  (task 9.2).
 - **Why:** these clear an account's state; keyed by a username they would miss it after a rename.
 - **Default / override:** unchanged; clearing is the chain's behaviour.
 
@@ -373,6 +387,33 @@ What the code does today, as far as reservation goes:
 - `test`: migration tests for the key rewrite (populated database, up and down) and for the
   reservations table.
 
+### D14: The judged key is always counted; the typed record is best effort
+
+- **Decision:** `lockout.Store.RecordFailures(ctx, key, typed, at)` records the failure under `key`
+  whenever `key` can be stored, still in the one store call (D5). The window-only record under
+  `typed` is best effort: when it cannot be written (a full in-memory store has room for `key` but
+  not for a new `typed`; `typed` is text a store cannot hold), the store writes `key` alone and
+  returns `lockout.ErrTypedRecordNotStored`, which wraps the reason. The lockout's view treats that
+  error as a recorded failure for `key`: it reports `key`'s transitions as usual and returns the
+  error so the chain logs it. Only when `key` itself cannot be written (a full in-memory store with
+  no room for a new `key`, or unstorable `key` text, which for an unknown identifier is also
+  `typed`) is nothing written and the error returned, as `RecordFailure` does.
+- **Why:** the judged key is the lockout; the typed record only feeds the automation challenge. The
+  earlier all-or-nothing pair let an attacker who filled the in-memory store keep an account's
+  count from growing by typing a new case variant of its email on every guess: each variant
+  resolved to the account, the account's existing entry kept pre-authentication readable, and each
+  refused password's pair was refused whole, so the account never locked (code review of the
+  branch, 2026-11-30, UNREPRODUCED until task 9.1's red step). Before this change the account's
+  own `RecordFailure` succeeded on its existing entry. Counting the judged key matters more than
+  keeping the two records atomic.
+- **Equal calls are kept:** the login still makes one `RecordFailures` call whether or not an
+  account was found (D5); only what the store manages to write inside that call differs, and only
+  under store exhaustion or unstorable text.
+- **Supersedes** D5's "all or nothing" wording and the accepted full-store row of the failure-modes
+  table. Decided by the main session on 2026-11-30.
+- **Default / override:** none; the store contract. A consumer store implements the same contract;
+  the `RecordFailures` godoc states it.
+
 ## Failure modes
 
 ### Lockout keyed by account (D1 to D8)
@@ -387,7 +428,7 @@ What the code does today, as far as reservation goes:
 | The request's own context ends during resolution | Handled, tested (existing path) | The uniform failure joined with the context's error; nothing recorded |
 | The identifier is one user's username and another user's verified email | Handled, tested (existing conflict) | Keyed by identifier; uniform failure and the conflict event |
 | A loader returns an account with an empty username | Handled, tested (existing) | Refused as unknown, keyed by identifier |
-| A loader returns an account with an empty user identifier | Handled, tested | Refused as unknown, keyed by identifier, a contract-breach record; never the shared key `user:` |
+| A loader returns an account with an empty user identifier (at any login, Basic included) | Handled, tested; BREAKING, recorded in the CHANGELOG (task 9.3) | Refused as unknown, keyed by identifier, a contract-breach record; never the shared key `user:` |
 | A consumer resolver returns `Key` without `Details` | Handled, tested | Keyed by `IdentifierKey(Key)`, as its key is used today |
 | A consumer resolver's `Details.ID` names an account other than the one its authenticator authenticates | Accepted | The resolver's documented contract, as today for `Key`; scrty cannot check it |
 | A `FirstOf` without an email-login member puts a consumer's password member before scrty's | Accepted (D3), documented | Resolution goes through scrty's member, so the lockout keys the attempt under scrty's account for that username while the consumer's member decides the password; each attempt also costs one scrty user load. Order the members so the deciding one comes first, or expose no resolver; the `NewFirstOf` godoc says so |
@@ -401,20 +442,24 @@ What the code does today, as far as reservation goes:
 | The view given a bare username or any string of neither kind | Handled, tested | `ErrInvalidAttemptKey`, store not called |
 | Consumer code reads a raw attempt store (not the policy's view) by bare username | Accepted (D2, D4) | It finds nothing, without an error: every row the chain and the lockout write is `name:` or `user:` prefixed, and raw stores accept any string. The `AttemptStore` godoc and the CHANGELOG say the string is an attempt key |
 | An administrator resets with a bare username, as the old godoc said | Handled (compile time) | The method takes an `AttemptKey`; the code does not compile until it passes one |
-| The typed-identifier record fails while the account's succeeds | Handled, tested (D5) | Through `policy.AttemptPairRecorder` (every scrty store) the pair write is all or nothing. A consumer store without it gets the two separate writes, each attempted and logged on its own |
+| The typed-identifier record fails while the account's succeeds | Handled, tested (D14) | Through `policy.AttemptPairRecorder` (every scrty store) the judged key is written and the typed record dropped, with `lockout.ErrTypedRecordNotStored` logged. A consumer store without it gets the two separate writes, each attempted and logged on its own |
 | A known account's failure makes two writes, an unknown's one | Handled, tested (D5) | One `RecordFailures` pair write for both, through `policy.AttemptPairRecorder`; the same call sequence for known and unknown |
 | A consumer wrapper embeds `lockout.Store` and overrides only `RecordFailure` (metrics, filtering, fault injection) | Accepted (D5), documented | It compiles, and the pair write is promoted from the inner store, skipping the wrapper's override. The `RecordFailures` godoc and the CHANGELOG say an embedding wrapper must override it too |
-| The in-memory store has room for one more identifier, and a known account's typed identifier is new | Accepted (existing capacity limit) | The pair needs two entries and is refused with `ErrAttemptStoreFull`, where an unknown identifier's single entry fits; this depends on what the full store holds, not on the call sequence, and arises only while a capacity flood is already refusing writes |
+| The in-memory store is full, holds a known account's key, and its typed identifier is new (an attacker flooding the store, then typing a new case variant per guess) | Handled, tested (D14) | The account's failure is counted under its key; only the typed record is dropped, with `ErrTypedRecordNotStored` logged. The account locks as configured |
+| The in-memory store is full and a known account's key is not yet in it | Accepted (existing capacity limit) | Nothing is written and `ErrAttemptStoreFull` is logged, as `RecordFailure` on a full store always did; the capacity flood is the documented limit of the in-memory store, which a durable store does not have |
+| A consumer resolver maps text a store cannot hold to an account | Handled, tested (D14) | The account key is written; the unstorable typed record is dropped with `ErrTypedRecordNotStored` |
 | The streak write fails and the pair write succeeds (or the reverse) | Handled, tested (existing) | Each is attempted; the errors are joined; the window keeps counting while the streak store fails |
 | The chain's attempt store is a consumer's that does not implement `policy.AttemptPairRecorder` | Accepted (D5) | Two writes for a known account against one for an unknown: one extra round trip after equal password work. The godoc tells consumer stores to implement it |
 | An observer exposes reports outside the server | Accepted (D6) | The key tells an account from an unknown identifier; the godoc warns |
 | A user is soft-deleted with a hold | Accepted | The hold stays under the user identifier, which is never reused; `Reset(AccountKey(id))` removes it. The deleted user's username stays taken, so no one inherits anything |
 | Account holds and counts recorded before the upgrade | Accepted (D7) | No longer applied to the account; the CHANGELOG gives the query to list held keys first |
 | The key-rewrite migration meets a long transaction on the table | Handled (migration bound) | It fails within `lock_timeout` and leaves nothing changed |
+| A rollback (Down) after a mixed-version window, with `x` and `name:x` both in the streak table | Handled, tested (D7) | The two rows merge into `x`: larger count, newest failure, the hold kept; the rollback completes |
 | The new version runs before the key-rewrite migration, or old and new versions run side by side during a rollout | Accepted (D7, decided by the user 2026-11-30) | The set must be applied before the new version runs. Run first, the new version's keys are prefixed a second time and its account state is orphaned, and a bare `x` beside `name:x` in the streak table fails the migration on the unique key, which rolls back and changes nothing. While old and new versions run together, each writes keys the other never reads, so the window is a lockout gap. The rewrite stays exact (no guard on existing prefixes), because a guard would misread a pre-upgrade identifier typed as `name:x`; the CHANGELOG and the migration's comment state the order |
 | The key-rewrite migration meets a large attempt table | Accepted | `lock_timeout` bounds only the wait for the lock; the two table-wide updates then run to completion in one transaction, holding row locks and leaving dead tuples for vacuum. Window rows age out within a day, so the tables stay small in practice |
 | A user who failed typing the username signs in by email | Handled, tested (D8) | The success clears the account key, the typed email and the username's identifier record, so the automation challenge is not left raised for the username |
 | The attempt store is slow when the password-change gate clears | Accepted (existing bound) | The gate clears two keys in each attempt store, each write under its own detached `detach.WriteTimeout`, so the response can wait up to twice that per store |
+| A chain whose authenticator exposes no resolver: a password change or re-proof clears a held identifier | Handled, tested (D8) | The identifier key the chain judges is cleared reported: the observer gets `ReportReleased` (or `ReportCleared`) and the security events are emitted |
 | The password-change gate's clearing fails | Handled, tested | Logged as one error record per store, joining the account's and the username's failures; the consumer's response stands |
 
 ### Username reservation (D9 to D12)
@@ -447,6 +492,37 @@ What the code does today, as far as reservation goes:
 | An import whose insert collides with a creation of the same identifier, racing a third write on the created user's username | Accepted | The import's second batch of identifier locks is out of key order, since the colliding row's username is known only after the insert waits; PostgreSQL detects the deadlock (40P01) and aborts one transaction, returned as a database failure; nothing written; a retry succeeds |
 | A consumer `Provisioner` outside scrty's stores | Accepted (D11 line) | It honours reservations only if it checks them; documented |
 | A token outlives the reservation period | Accepted (D9) | The consumer chose the period; the godoc says to cover the longest username-subject lifetime |
+
+## Security review notes
+
+Recorded on 2026-11-30, after the final gate (8.1) and the whole-branch review (8.2).
+
+- **Focused security review of the branch** (`/security-review`, read-only, the `.go` and `.sql`
+  diff against `main`): no vulnerability met the reporting bar (exploitable, confidence 8/10 or
+  more). Checked and found sound:
+  - lockout bypass: key-prefix confusion (`user:<id>` typed lands under `name:user:<id>`), the empty
+    identifier (`AccountKey("")` is the zero key; `ParseAttemptKey("user:")` refuses), the judged
+    key equal to the recorded key on every path (form, Basic, re-proof, recovery), a failing lookup
+    refused before the authenticator;
+  - clearing another user's state: every clearing path clears only the caller's own keys;
+  - enumeration: no new difference in status, error or call sequence between known and unknown
+    identifiers;
+  - reservations: all statements parameterised; `released_by` is `NOT NULL`, so provisioning's
+    NULL never matches the releaser exclusion; every write path checks under the username's lock;
+  - data exposure: error texts name fields, never values.
+  It noted, as operational rather than exploitable, that the key-rewrite migration lifts holds
+  recorded under existing accounts' usernames at upgrade (D7, CHANGELOG).
+- **Automated security guidance during implementation:** flagged that `Provision` did not yet honour
+  reservations (closed by task 4.7) and that stored lockout state would be ignored after the key
+  change (closed by the migration, D7, and the migration order recorded in the failure modes).
+- **Code review of the branch** (`/code-review high`), four gaps, each UNREPRODUCED until its task's
+  red step, planned as group 9:
+  - a full in-memory store could keep a known account from locking (D14, task 9.1), the most
+    important, since it is a lockout bypass under store exhaustion;
+  - without a resolver, a password change or re-proof lifted a hold unreported (D8, task 9.2);
+  - the refusal of an account with an empty user identifier was missing from the CHANGELOG and
+    contradicted by the Basic godoc (task 9.3);
+  - Down could fail on the streak table's unique key after a mixed-version window (D7, task 9.4).
 
 ## Risks / Trade-offs
 
