@@ -2,9 +2,12 @@ package redisstore_test
 
 import (
 	"context"
+	"crypto/sha1" //nolint:gosec // SCRIPT LOAD digests are SHA-1 by protocol, not a security use.
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 
@@ -21,7 +24,8 @@ type recorder struct {
 	dials int
 	reply any
 	// info is the reply to INFO; CONFIG GET answers noeviction, and SCRIPT
-	// LOAD a digest, so Verify can run against a recorder.
+	// LOAD answers the SHA-1 of its source, so Verify can run against a
+	// recorder.
 	info string
 	// configErr, when set, is the reply to CONFIG GET.
 	configErr error
@@ -45,7 +49,15 @@ func (r *recorder) ProcessHook(redis.ProcessHook) redis.ProcessHook {
 		case *redis.Cmd:
 			c.SetVal(r.reply)
 		case *redis.StringCmd:
-			c.SetVal(r.info) // INFO, and SCRIPT LOAD, whose digest is unused
+			if src, ok := scriptLoadSource(cmd.Args()); ok {
+				// Mirror a real server: SCRIPT LOAD replies with the
+				// lowercase hex SHA-1 of the source, and go-redis
+				// verifies it.
+				sum := sha1.Sum([]byte(src)) //nolint:gosec // protocol-mandated digest.
+				c.SetVal(hex.EncodeToString(sum[:]))
+				return nil
+			}
+			c.SetVal(r.info) // INFO
 		case *redis.MapStringStringCmd:
 			if r.configErr != nil {
 				c.SetErr(r.configErr)
@@ -55,6 +67,24 @@ func (r *recorder) ProcessHook(redis.ProcessHook) redis.ProcessHook {
 		}
 		return nil
 	}
+}
+
+// scriptLoadSource returns the script source of a SCRIPT LOAD command, and
+// false for any other command or malformed arguments.
+func scriptLoadSource(args []any) (string, bool) {
+	if len(args) < 3 {
+		return "", false
+	}
+	name, ok := args[0].(string)
+	if !ok || !strings.EqualFold(name, "script") {
+		return "", false
+	}
+	sub, ok := args[1].(string)
+	if !ok || !strings.EqualFold(sub, "load") {
+		return "", false
+	}
+	src, ok := args[2].(string)
+	return src, ok
 }
 
 func (r *recorder) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
