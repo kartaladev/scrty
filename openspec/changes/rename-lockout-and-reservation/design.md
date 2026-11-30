@@ -415,10 +415,14 @@ What the code does today, as far as reservation goes:
   error so the chain logs it, at WARN under its own message (the failure was counted under the
   judged key; only the record under the identifier as typed was dropped), not as an unrecorded
   attempt: a store flood must not read as the lockout having stopped counting (decided by the user on
-  2026-11-30, from the review of group 9; task 9.7). A consumer store may return the sentinel bare, with
-  no reason; the view wraps it in its own error before joining a failed streak write to it, so the
-  chain can always tell the drop from the failure beside it and logs the latter at ERROR (review of
-  9.5–9.7, REPRODUCED: the streak failure was logged only at WARN). Only when `key` itself cannot be written (a full in-memory store with
+  2026-11-30, from the review of group 9; task 9.7). Whatever shape a store gives the drop (the bare
+  sentinel, a wrap with a reason, a type that matches it through `Is` alone), the view wraps it in a
+  node of its own, with the sentinel as a direct cause, before joining a failed streak write to it, so
+  the chain can always tell the drop from the failure beside it and logs the latter at ERROR (reviews
+  of 9.5–9.7, REPRODUCED for the bare sentinel and for an `Is`-only type: the streak failure was
+  logged only at WARN). An error a store itself joins to the sentinel cannot be told from the reason
+  a store wraps with it, so it is read as part of the drop and logged at WARN (accepted; the
+  `RecordFailures` godoc says so). Only when `key` itself cannot be written (a full in-memory store with
   no room for a new `key`, or unstorable `key` text, which for an unknown identifier is also
   `typed`) is nothing written and the error returned, as `RecordFailure` does.
 - **Why:** the judged key is the lockout; the typed record only feeds the automation challenge. The
