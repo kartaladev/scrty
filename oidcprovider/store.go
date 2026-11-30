@@ -168,6 +168,12 @@ type PendingRequestStore interface {
 	// WithPendingRequestLimit relies on it, and trusts the count. An error must carry no
 	// digest; a failure or a negative count is a dependency failure.
 	//
+	// A count lower than the records held lifts the ceiling: more requests
+	// are parked than the limit allows, and nothing reports it. A negative
+	// count is refused, a low one is not. PendingRequestSuite in package storetest
+	// fails a store that undercounts (its case "count live counts the records
+	// that have not expired, whatever their stage").
+	//
 	// A store that embeds another PendingRequestStore and overrides Create,
 	// Advance or DeleteExpired inherits the embedded CountLive, which counts
 	// the embedded store's records and not the override's: the ceiling then

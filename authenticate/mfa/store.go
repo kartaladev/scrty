@@ -219,6 +219,15 @@ type EnrolmentStore interface {
 	// seal inherits the embedded ProveDevice, Complete and ChargeEmailCode,
 	// which bypass the override: the emailed code is then stored unsealed. Such
 	// a store overrides ProveDevice, Complete and ChargeEmailCode too.
+	//
+	// A store that reports true without checking the conditions accepts a
+	// proof on a stale generation, a replayed step or a confirmed enrolment.
+	// One that reports true without recording the proof has the caller report
+	// the proof accepted, and return the emailed code to be sent, on an
+	// enrolment that stays unproven. Reporting false fails safe, since every
+	// proof is then refused. The device-proof cases of RunEnrolmentStoreSuite,
+	// in package storetest, fail on a store that reports true unconditionally
+	// (for instance "Device proven twice").
 	ProveDevice(
 		ctx context.Context, user identity.UserID, gen id.ID,
 		step int64, code []byte, codeUntil, at time.Time,
@@ -234,6 +243,17 @@ type EnrolmentStore interface {
 	// and overrides ProveDevice, PutPending or Get must override Complete and
 	// ChargeEmailCode too: an inherited one acts on the embedded store's
 	// unsealed or differently sealed copy.
+	//
+	// The callers read the enrolment first and refuse one that is unproven, on
+	// another generation, or with an email code outstanding (CompleteEnrolment),
+	// or whose emailed code does not match (RedeemEmailCode). A store that
+	// reports true without checking the device proof, the generation and the
+	// unconfirmed state confirms on the strength of that earlier read alone: a
+	// begin that lands in between is not seen, and a store that confirms
+	// nothing leaves the caller reporting a confirmed enrolment that is still
+	// pending. Reporting false fails safe: the enrolment is refused. The case
+	// "Completion before device proof" of RunEnrolmentStoreSuite, in package
+	// storetest, fails on a store that reports true unconditionally.
 	Complete(ctx context.Context, user identity.UserID, gen id.ID, at time.Time) (bool, error)
 
 	// ChargeEmailCode charges one attempt against the emailed code of the
@@ -248,6 +268,15 @@ type EnrolmentStore interface {
 	// than MaxEmailCodeAttempts of them ever reach a comparison. A correct code
 	// charged as the last allowed attempt still completes; the attempt after it
 	// is refused whatever it presents.
+	//
+	// The cap on emailed-code guesses is only as strong as this write. A store
+	// that reports a charge within the limit without charging, or without
+	// counting, lifts the cap on guesses against the emailed code, until
+	// it expires, the cap being the only bound on them besides the code's
+	// lifetime. Reporting false fails safe, since the attempt is refused. The
+	// case "charges against one code count up to the cap and are then refused,
+	// the code kept" of RunEnrolmentStoreSuite, in package storetest, fails on
+	// a store that does not charge.
 	//
 	// A store that overrides ProveDevice, PutPending or Get, for instance to
 	// seal the emailed code, overrides ChargeEmailCode and Complete too. An

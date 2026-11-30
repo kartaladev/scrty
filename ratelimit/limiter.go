@@ -69,7 +69,12 @@ type Limiter interface {
 	// treats the key as one that has failures rather than as a clean one. A
 	// guard reports a key whose answer failed as one that has failures, so an
 	// implementation that answers false when it has failures only lets those
-	// requests skip the challenge; it never lifts the limit.
+	// requests skip the challenge; it never lifts the limit. A stub that
+	// always answers false leaves SourceHasFailures false for every source
+	// (and the guard's aggregate signal false too), so a verifier that
+	// challenges only suspicious sources never challenges, silently. The case
+	// "one failure below the limit is a recent failure" of ratelimittest.Run
+	// fails on such a limiter, for a consumer who runs it.
 	//
 	// A limiter that embeds another and overrides RecordFailure or Exceeded
 	// inherits the embedded HasRecentFailures, which reads the embedded

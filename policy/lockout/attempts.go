@@ -174,6 +174,13 @@ type Store interface {
 	//
 	// The caller passes a non-zero since. A store need not validate it, and its
 	// behaviour for a zero since is unspecified.
+	//
+	// The policy trusts this read and AddStreakFailure to hold a cap on
+	// consecutive failures. A store whose FailureStreak always reads the zero
+	// streak, or whose AddStreakFailure records nothing, never reaches the cap
+	// and never holds an identifier, with no error to show for it. The
+	// "advances by one per add" case of RunFailureStreakSuite, in package
+	// storetest, fails on such a store.
 	FailureStreak(ctx context.Context, username string, since time.Time) (FailureStreak, error)
 
 	// DeleteStreaksBefore removes every streak that is not held and whose

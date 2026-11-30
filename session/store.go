@@ -549,6 +549,11 @@ type Store interface {
 	// Save keeps the role SelectRole recorded, and a supersession's successor
 	// takes it (see Save and Supersede), so a store that overrides one of
 	// them overrides the others to match.
+	//
+	// A store that reports success without changing the role keeps the old
+	// one while the caller reports the switch as done, so the session goes on
+	// acting under the role it had. The role cases of RunSessionStoreSuite in
+	// package storetest (for instance "SelectRole") fail on such a store.
 	SelectRole(ctx context.Context, id string, role string) error
 
 	// DeleteExpired removes every expired session and reports how many went:
