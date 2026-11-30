@@ -205,6 +205,35 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 			},
 		},
 		{
+			// A consumer store may return the bare sentinel, with no reason. The
+			// view gives it a node of its own before joining it to the streak
+			// error, so the drop that reaches a logger is never the join: no
+			// direct child of the returned error is the bare sentinel.
+			name: "a bare dropped typed record beside a failing streak write is not a join child",
+			opts: capped(20),
+			mock: func(s *MockStore) {
+				gomock.InOrder(
+					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
+						lockoutNow.Add(-defaultCapRetention), 20).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
+					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(lockout.ErrTypedRecordNotStored),
+					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(5, nil),
+				)
+			},
+			act: pairs(accountStored, adaStored, 1, lockoutNow),
+			assert: func(t *testing.T, _ *fixture, err error) {
+				require.ErrorIs(t, err, errAttemptStoreDown)
+				require.ErrorIs(t, err, lockout.ErrTypedRecordNotStored)
+				assert.NotEqual(t, lockout.ErrTypedRecordNotStored, err, "the drop is the sentinel itself")
+
+				joined, ok := err.(interface{ Unwrap() []error })
+				require.True(t, ok, "the two failures are joined")
+				for _, child := range joined.Unwrap() {
+					assert.NotEqual(t, lockout.ErrTypedRecordNotStored, child,
+						"a bare sentinel beside the streak error reads as the whole join being the drop")
+				}
+			},
+		},
+		{
 			// A real full memory store that holds the account: the key counts
 			// toward its lock however many new typed identifiers are dropped.
 			name: "a full memory store holding the key locks it while dropping each new typed identifier",

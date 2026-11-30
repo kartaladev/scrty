@@ -356,9 +356,13 @@ func TestAttemptKeysMigration_LiteralPrefixedIdentifier(t *testing.T) {
 			name:  "x inserted first beside name:x",
 			seeds: []seed{{key: "x", n: 1}, {key: "name:x", n: 9, held: true}},
 			assertUp: func(t *testing.T, rows []string) {
+				t.Helper()
+
 				assert.Equal(t, []string{"name:name:x|9|held", "name:x|1|none"}, rows)
 			},
 			assertAfter: func(t *testing.T, rows []string) {
+				t.Helper()
+
 				assert.Equal(t, []string{"name:x|9|held", "x|1|none"}, rows)
 			},
 		},
@@ -366,9 +370,13 @@ func TestAttemptKeysMigration_LiteralPrefixedIdentifier(t *testing.T) {
 			name:  "name:x inserted first beside x",
 			seeds: []seed{{key: "name:x", n: 9, held: true}, {key: "x", n: 1}},
 			assertUp: func(t *testing.T, rows []string) {
+				t.Helper()
+
 				assert.Equal(t, []string{"name:name:x|9|held", "name:x|1|none"}, rows)
 			},
 			assertAfter: func(t *testing.T, rows []string) {
+				t.Helper()
+
 				assert.Equal(t, []string{"name:x|9|held", "x|1|none"}, rows)
 			},
 		},
@@ -376,9 +384,13 @@ func TestAttemptKeysMigration_LiteralPrefixedIdentifier(t *testing.T) {
 			name:  "three levels",
 			seeds: []seed{{key: "name:name:x", n: 3}, {key: "x", n: 1}, {key: "name:x", n: 2, held: true}},
 			assertUp: func(t *testing.T, rows []string) {
+				t.Helper()
+
 				assert.Equal(t, []string{"name:name:name:x|3|none", "name:name:x|2|held", "name:x|1|none"}, rows)
 			},
 			assertAfter: func(t *testing.T, rows []string) {
+				t.Helper()
+
 				assert.Equal(t, []string{"name:name:x|3|none", "name:x|2|held", "x|1|none"}, rows)
 			},
 		},

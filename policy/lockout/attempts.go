@@ -236,7 +236,9 @@ type Store interface {
 	// effort. When typed cannot be written (text the store cannot hold, or no
 	// room for it in a full in-memory store), key's failure is recorded alone
 	// and the error is ErrTypedRecordNotStored, wrapping the reason, so
-	// errors.Is matches both. Nothing is written only when key itself cannot
+	// errors.Is matches both. A store with no reason to give may return
+	// ErrTypedRecordNotStored itself; the lockout's view accepts it and
+	// reports it as a drop with no reason. Nothing is written only when key itself cannot
 	// be: text the store cannot hold, or no room for it (ErrAttemptStoreFull),
 	// and then the error is not ErrTypedRecordNotStored. Every error's text
 	// contains neither argument. The judged key is never dropped for the typed

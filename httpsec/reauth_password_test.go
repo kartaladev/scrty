@@ -1285,3 +1285,66 @@ func TestReauthPasswordReportsEachJudgedKeyOfASharedStore(t *testing.T) {
 	assert.Equal(t, lockout.ReportReleased, reports[0].Kind, "the lifted hold is reported as a release")
 	assert.Equal(t, identifier, reports[0].Key, "it is reported under the key Basic judges")
 }
+
+// TestReauthPasswordReportsReleaseOfASeparateBasicStore pins what a password
+// re-proof does with a store only Basic uses: form login keeps its resolving
+// provider on one store, Basic judges ada by the username as typed on a
+// separate store that carries the observer, and Basic's failures hold her
+// there. The re-proof clears every store of the chain, so the hold on the
+// separate store is lifted and reported as a release.
+func TestReauthPasswordReportsReleaseOfASeparateBasicStore(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu      sync.Mutex
+		reports []lockout.Report
+	)
+
+	basicPolicy, err := lockout.New(lockout.WithAttemptStore(must.Must(lockout.NewMemoryAttemptStore())),
+		lockout.WithFailureStreakLimit(6),
+		lockout.WithObserver(func(_ context.Context, r lockout.Report) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			reports = append(reports, r)
+		}))
+	require.NoError(t, err)
+
+	formPolicy, err := lockout.New(lockout.WithAttemptStore(must.Must(lockout.NewMemoryAttemptStore())),
+		lockout.WithFailureStreakLimit(6))
+	require.NoError(t, err)
+
+	identifier := policy.IdentifierKey(mfaUsername)
+	for range 6 {
+		require.NoError(t, basicPolicy.RecordFailure(t.Context(), identifier))
+	}
+
+	mu.Lock()
+	require.NotEmpty(t, reports)
+	require.Equal(t, lockout.ReportHeld, reports[len(reports)-1].Kind, "ada is held on Basic's store before the re-proof")
+	reports = nil
+	mu.Unlock()
+
+	f := newPwFixture(t)
+	f.attemptStore = formPolicy.Attempts()
+	f.chainOpts = append(f.chainOpts, httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{
+		Authenticator: resolverlessAuthenticator{Authenticator: f.password},
+		Attempts:      basicPolicy.Attempts(),
+	}))
+
+	s := f.newSession(t, factor.Password, session.MFANone)
+	f.clock.Advance(10 * time.Minute)
+
+	c, err := f.build(nil)
+	require.NoError(t, err)
+
+	passwordReproved(t, f.reauthHarness, s,
+		serve(t, c, passwordOf(reauthAdaPassword)(t.Context(), t, mfaTokenFor(s.ID))))
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	require.Len(t, reports, 1, "the lifted hold is reported once: %v", reports)
+	assert.Equal(t, lockout.ReportReleased, reports[0].Kind, "the lifted hold is reported as a release")
+	assert.Equal(t, identifier, reports[0].Key, "it is reported under the key Basic judges")
+}

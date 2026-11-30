@@ -3,6 +3,7 @@ package lockout
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -445,6 +446,13 @@ func (o *observedAttempts) record(
 	// log. From here on streakErr carries it too, since every path below
 	// returns streakErr as the error of a failure that was recorded.
 	if errors.Is(logErr, ErrTypedRecordNotStored) {
+		// A store that returns the sentinel itself, with no reason, is given a
+		// node of its own before the join: a drop that is a direct child of a
+		// join is read by a logger as the whole join being the drop, and the
+		// streak error beside it would be logged as no more than a warning.
+		if logErr == ErrTypedRecordNotStored {
+			logErr = fmt.Errorf("%w: the store gave no reason", ErrTypedRecordNotStored)
+		}
 		streakErr = joinWriteErrors(streakErr, logErr)
 		logErr = nil
 	}

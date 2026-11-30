@@ -501,6 +501,25 @@ type joinedPairStore struct {
 	*lockout.MemoryAttemptStore
 }
 
+// bareDropStore is a consumer store that records the pair and reports the
+// typed record dropped with the bare lockout.ErrTypedRecordNotStored, giving
+// no reason, while its streak write fails in the same call.
+type bareDropStore struct {
+	*lockout.MemoryAttemptStore
+}
+
+func (s bareDropStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	if err := s.MemoryAttemptStore.RecordFailures(ctx, key, typed, at); err != nil {
+		return err
+	}
+
+	return lockout.ErrTypedRecordNotStored
+}
+
+func (bareDropStore) AddStreakFailure(context.Context, string, time.Time, time.Time, int) (lockout.FailureStreak, bool, error) {
+	return lockout.FailureStreak{}, false, errJoinedStreakDown
+}
+
 // refusingPairStore is a store whose pair write refuses the judged key, as a
 // store does for text it cannot hold: nothing is recorded, and the error is
 // not a dropped typed record.
@@ -594,6 +613,21 @@ func TestLogin_LogsADroppedTypedRecordAsWhatItIs(t *testing.T) {
 				assert.Equal(t, []slog.Level{slog.LevelWarn}, recs[dropped], "the drop is a warning")
 				assert.Equal(t, []slog.Level{slog.LevelError}, recs[notRecorded],
 					"the other failure still reaches an error record")
+			},
+		},
+		{
+			name: "bare drop from a consumer store beside a failed streak write",
+			store: func(t *testing.T) lockout.Store {
+				t.Helper()
+
+				return bareDropStore{MemoryAttemptStore: must.Must(lockout.NewMemoryAttemptStore())}
+			},
+			assert: func(t *testing.T, recs map[string][]slog.Level) {
+				t.Helper()
+
+				assert.Equal(t, []slog.Level{slog.LevelWarn}, recs[dropped], "the drop is a warning")
+				assert.Equal(t, []slog.Level{slog.LevelError}, recs[notRecorded],
+					"the failed streak write still reaches an error record")
 			},
 		},
 	}
