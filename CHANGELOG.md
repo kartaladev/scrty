@@ -56,7 +56,7 @@ Lockout follows the account, and a rename can reserve the old username. These br
   SELECT username, held_at FROM scrty_login_failure_streaks WHERE held_at IS NOT NULL
   ```
 
-  **Order.** Apply the security-state set before any instance runs the new version. A new version run first prefixes keys a second time and orphans its account state, and a key the new version wrote is prefixed a second time like any other, so it is orphaned. During a mixed-version rollout each version writes keys the other never reads, so the lockout has a gap until the last old instance stops: finish the rollout promptly. Down removes the `user:` rows, merges an unprefixed `x` beside `name:x` in the streak table into the bare row (the merge applies only to an unprefixed `x`) (the larger failure count, the newer last failure, the later hold, a hold kept if either row has one), and strips the `name:` prefix from the rest, so a rollback after a mixed-version rollout does not fail on the unique key.
+  **Order.** Apply the security-state set before any instance runs the new version. A new version run first writes keys the migration then prefixes a second time, orphaning its account state. During a mixed-version rollout each version writes keys the other never reads, so the lockout has a gap until the last old instance stops: finish the rollout promptly. Down removes the `user:` rows, merges a `name:x` streak into an unprefixed `x` beside it, as an earlier version writes during a mixed rollout (the larger failure count, the newer last failure, the later hold, a hold kept if either row has one), and strips the `name:` prefix from the rest, so a rollback after a mixed-version rollout does not fail on the unique key.
 
 ### Changed
 
