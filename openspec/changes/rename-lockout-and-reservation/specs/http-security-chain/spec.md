@@ -28,7 +28,7 @@ When the consumer's function at the password-change resolve endpoint succeeds, t
 ## ADDED Requirements
 
 ### Requirement: The password logins keep a renamed account's lockout
-Form login, Basic authentication, the password re-proof and account recovery's password proof SHALL judge and record lockout under the account the identifier resolves to, with or without login by email, and a successful login or re-proof SHALL clear it there; recovery's failures are cleared by the password change that ends recovery. A renamed account SHALL stay locked or held under its new username, and a later holder of its old username SHALL NOT be refused for the renamed account's failures. Both SHALL hold on every framework adapter.
+The password logins (form, Basic, re-proof, recovery's password proof) SHALL judge and record lockout under the account the identifier resolves to, with or without login by email; a successful login or re-proof SHALL clear it there. A renamed account SHALL stay locked or held under its new username, and a later holder of its old username SHALL NOT be refused for its failures, on every framework adapter.
 
 #### Scenario: Held account renamed
 - **WHEN** `ada` is held, an administrator renames her to `ada.lovelace`, and a form login by `ada.lovelace` posts her correct password
