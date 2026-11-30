@@ -136,6 +136,18 @@ func TestPolicy_ViewRefusesTextThatIsNoKey(t *testing.T) {
 				return view.(policy.UnreportedAttemptRecorder).ResetUnreported(ctx, text)
 			},
 		},
+		{
+			name: "RecordFailures key",
+			call: func(ctx context.Context, view policy.AttemptStore, text string) error {
+				return view.(policy.AttemptPairRecorder).RecordFailures(ctx, text, policy.IdentifierKey("x").String(), lockoutNow)
+			},
+		},
+		{
+			name: "RecordFailures typed",
+			call: func(ctx context.Context, view policy.AttemptStore, text string) error {
+				return view.(policy.AttemptPairRecorder).RecordFailures(ctx, policy.AccountKey("u-x").String(), text, lockoutNow)
+			},
+		},
 	}
 
 	texts := []struct{ name, text string }{

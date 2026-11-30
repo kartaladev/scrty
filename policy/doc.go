@@ -26,6 +26,35 @@
 // AttemptStore, is a port declared here, because the engine's attempt-view
 // check returns it.
 //
+// # Attempt keys
+//
+// Failed logins are counted under an AttemptKey. When the identifier a login
+// submitted resolves to an account, its key is the account, AccountKey(id),
+// so a rename moves nothing and the next holder of a released username starts
+// clean. When it resolves to no account (unknown, ambiguous, or an account the
+// loader returned without a user identifier) its key is the identifier exactly
+// as submitted, IdentifierKey(identifier). Input.AttemptKey chooses between
+// them from Input.Account and Input.Username, and the lockout judges and
+// records by it. Unknown and known identifiers are counted, locked and held
+// alike; only the key differs, and it never reaches the client.
+//
+// An attempt store keeps a key as its text, AttemptKey.String: AccountKeyPrefix
+// ("user:") followed by the user identifier, or IdentifierKeyPrefix ("name:")
+// followed by the identifier. It stores and matches that text byte for byte. A
+// consumer reading their own attempt or streak tables tells the two kinds apart
+// by the prefix, and a consumer reading a store directly asks by key: a bare
+// username matches nothing. ParseAttemptKey reads the text back.
+//
+// The optional interfaces UnreportedAttemptRecorder and AttemptPairRecorder
+// let a component record a login's second key, the identifier as typed,
+// without reporting it twice, and record both keys in one store call.
+//
+// A login keyed by account needs the identifier resolved before the
+// pre-authentication phase, which the HTTP security chain does through the
+// authenticator's authenticate.IdentifierResolver. A consumer's own authenticator that
+// exposes no resolver is keyed by the identifier as typed, as before: a rename
+// then leaves its lockout state under the old name.
+//
 // # A store that fails
 //
 // When a store or lookup the consumer supplies cannot answer, the policy

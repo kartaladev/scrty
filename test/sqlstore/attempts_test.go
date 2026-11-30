@@ -23,10 +23,12 @@ import (
 	"github.com/kartaladev/scrty/test/storetest"
 )
 
-// The durable login-attempt store carries the reaper as well as the store.
+// The durable login-attempt store carries the reaper as well as the store, and
+// records the login path's pair of keys in one call.
 var _ interface {
 	policy.AttemptStore
 	lockout.AttemptReaper
+	policy.AttemptPairRecorder
 } = (*sqlstore.AttemptStore)(nil)
 
 // newAttemptStore builds the login-attempt store over db, failing t on a
@@ -352,6 +354,109 @@ func TestNewAttemptStore(t *testing.T) {
 
 			s, err := sqlstore.NewAttemptStore(tc.db, tc.opts...)
 			tc.assert(t, s, err)
+		})
+	}
+}
+
+// TestAttemptStore_PairIDs pins that RecordFailures mints an identifier for
+// each row it writes, and that a generator failing on either of them leaves
+// neither row written.
+func TestAttemptStore_PairIDs(t *testing.T) {
+	t.Parallel()
+
+	db := migratedDB(t).DB
+	at := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
+	errGenerator := errors.New("generator exhausted")
+
+	type testCase struct {
+		name   string
+		key    string
+		typed  string
+		ids    func() id.Generator
+		assert func(t *testing.T, err error, key, typed string)
+	}
+
+	// failingAfter answers good identifiers n times, then err.
+	failingAfter := func(n int, err error) func() id.Generator {
+		return func() id.Generator {
+			var calls int
+			v7 := id.NewV7Generator()
+
+			return storefix.GeneratorFunc(func() (id.ID, error) {
+				calls++
+				if calls > n {
+					return id.Nil, err
+				}
+
+				return v7.NewID()
+			})
+		}
+	}
+
+	nothingWritten := func(t *testing.T, key, typed string) {
+		t.Helper()
+
+		assert.Empty(t, storefix.AttemptIDs(t.Context(), t, db, key), "the key's row was written")
+		assert.Empty(t, storefix.AttemptIDs(t.Context(), t, db, typed), "the typed identifier's row was written")
+	}
+
+	cases := []testCase{
+		{
+			name:  "each row has an identifier of its own",
+			key:   "user:pair-ids",
+			typed: "name:pair-ids",
+			assert: func(t *testing.T, err error, key, typed string) {
+				require.NoError(t, err)
+				keyIDs := storefix.AttemptIDs(t.Context(), t, db, key)
+				typedIDs := storefix.AttemptIDs(t.Context(), t, db, typed)
+				require.Len(t, keyIDs, 1)
+				require.Len(t, typedIDs, 1)
+				assert.NotEqual(t, keyIDs[0], typedIDs[0])
+			},
+		},
+		{
+			name:  "a generator failing on the first identifier writes nothing",
+			key:   "user:pair-fail-first",
+			typed: "name:pair-fail-first",
+			ids:   failingAfter(0, errGenerator),
+			assert: func(t *testing.T, err error, key, typed string) {
+				require.ErrorIs(t, err, errGenerator)
+				nothingWritten(t, key, typed)
+			},
+		},
+		{
+			name:  "a generator failing on the second identifier writes nothing",
+			key:   "user:pair-fail-second",
+			typed: "name:pair-fail-second",
+			ids:   failingAfter(1, errGenerator),
+			assert: func(t *testing.T, err error, key, typed string) {
+				require.ErrorIs(t, err, errGenerator)
+				assert.Contains(t, err.Error(), "record login failures")
+				nothingWritten(t, key, typed)
+			},
+		},
+		{
+			name:  "a generator answering the nil id writes nothing",
+			key:   "user:pair-nil",
+			typed: "name:pair-nil",
+			ids:   failingAfter(1, nil),
+			assert: func(t *testing.T, err error, key, typed string) {
+				require.ErrorIs(t, err, idgen.ErrNil)
+				nothingWritten(t, key, typed)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var opts []sqlstore.Option
+			if tc.ids != nil {
+				opts = append(opts, sqlstore.WithIDGenerator(tc.ids()))
+			}
+			err := newAttemptStore(t, db, opts...).RecordFailures(t.Context(), tc.key, tc.typed, at)
+			tc.assert(t, err, tc.key, tc.typed)
 		})
 	}
 }

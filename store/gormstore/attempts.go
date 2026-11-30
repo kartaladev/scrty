@@ -11,6 +11,7 @@ import (
 	"github.com/kartaladev/scrty/internal/idgen"
 	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/internal/storekit"
+	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 )
 
@@ -21,8 +22,10 @@ import (
 // lockout.Store (policy.AttemptStore and the streaks) and lockout.AttemptReaper, and
 // is safe for concurrent use.
 //
-// The submitted identifier is stored and matched byte for byte, never folded
-// or trimmed. Every instant comes from the caller.
+// The string every method takes is an attempt key's text
+// (policy.AttemptKey.String, such as "user:<id>" or "name:<identifier>"),
+// stored in the tables' username column and matched byte for byte, never
+// folded or trimmed. Every instant comes from the caller.
 type AttemptStore struct{ c *config }
 
 // NewAttemptStore returns a durable login-attempt store on db.
@@ -126,8 +129,9 @@ func (s *AttemptStore) DeleteAttemptsBefore(ctx context.Context, retainSince tim
 }
 
 var (
-	_ lockout.Store         = (*AttemptStore)(nil)
-	_ lockout.AttemptReaper = (*AttemptStore)(nil)
+	_ lockout.Store              = (*AttemptStore)(nil)
+	_ lockout.AttemptReaper      = (*AttemptStore)(nil)
+	_ policy.AttemptPairRecorder = (*AttemptStore)(nil)
 )
 
 // AddStreakFailure adds one failure at at to username's streak, in one
@@ -258,4 +262,36 @@ func (s *AttemptStore) DeleteStreaksBefore(ctx context.Context, retainSince time
 	}
 
 	return int(res.RowsAffected), nil
+}
+
+// RecordFailures records one failure under key and one under typed at at, in
+// one statement (pgschema.AttemptRecordPair), so both rows are written or
+// neither is. When key and typed are the same string, byte for byte, one row
+// is written. Neither streak is touched. Text PostgreSQL cannot hold, in
+// either argument, is refused with an error naming neither, and nothing is
+// written.
+func (s *AttemptStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	const op = "record login failures"
+
+	if err := storekit.CheckStorable(storekit.Text("key", key), storekit.Text("typed identifier", typed)); err != nil {
+		return failed(op, err)
+	}
+	keyRowID, err := idgen.New(s.c.ids)
+	if err != nil {
+		return failed(op, err)
+	}
+	typedRowID, err := idgen.New(s.c.ids)
+	if err != nil {
+		return failed(op, err)
+	}
+
+	q, _, err := s.c.conn(ctx)
+	if err != nil {
+		return failed(op, err)
+	}
+	if err := q.Exec(pgschema.AttemptRecordPair, keyRowID, typedRowID, key, typed, storekit.Time(at)).Error; err != nil {
+		return failed(op, err)
+	}
+
+	return nil
 }

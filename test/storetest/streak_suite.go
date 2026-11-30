@@ -61,6 +61,13 @@ var (
 	streakOldSince = streakOld.Add(-streakRetention)
 )
 
+// The pair the RecordFailures cases record: an account's attempt key, and the
+// identifier as typed that resolved to it.
+const (
+	pairKey   = "user:u-ada"
+	pairTyped = "name:ada"
+)
+
 // addStreak adds a failure for username at each instant, against since and
 // limit, and returns the streak after the last.
 func addStreak(
@@ -376,6 +383,81 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 				assertStreak(t, readStreak(ctx, t, s, "edge", streakSince.Add(-time.Second)),
 					1, streakSince, time.Time{})
 				assertStreak(t, readStreak(ctx, t, s, "recent", streakSince), 1, suiteStart, time.Time{})
+			},
+		},
+		{
+			// A login that resolved to an account records the failure under the
+			// account and under the identifier as typed, in one write.
+			name: "RecordFailuresBothKeys",
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
+				require.NoError(t, s.RecordFailure(ctx, pairTyped, suiteStart.Add(-time.Second)))
+
+				require.NoError(t, s.RecordFailures(ctx, pairKey, pairTyped, suiteStart))
+
+				assertFailureCount(ctx, t, s, pairKey, streakSince, 1)
+				assertFailureCount(ctx, t, s, pairTyped, streakSince, 2)
+				assertFailureCount(ctx, t, s, pairKey, suiteStart, 0)
+			},
+		},
+		{
+			// A login that resolved to no account has one key: the pair is the
+			// same string, and must count as one failure, not two.
+			name: "RecordFailuresEqualKeysOnce",
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
+				require.NoError(t, s.RecordFailures(ctx, pairTyped, pairTyped, suiteStart))
+
+				assertFailureCount(ctx, t, s, pairTyped, streakSince, 1)
+			},
+		},
+		{
+			// The pair is recorded as RecordFailure records: in the failure log
+			// only. The policy advances the key's streak itself, and the typed
+			// identifier's never.
+			name: "RecordFailuresTypedNoStreak",
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
+				addStreak(ctx, t, s, pairKey, streakSince, streakLimit, suiteStart)
+
+				require.NoError(t, s.RecordFailures(ctx, pairKey, pairTyped, suiteStart))
+
+				assertStreak(t, readStreak(ctx, t, s, pairKey, streakSince), 1, suiteStart, time.Time{})
+				assertStreakEmpty(t, readStreak(ctx, t, s, pairTyped, streakSince))
+			},
+		},
+		{
+			// An empty key is stored as any other text, as RecordFailure stores
+			// it: the store attaches no meaning to the string.
+			name: "RecordFailuresEmptyKey",
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
+				require.NoError(t, s.RecordFailures(ctx, "", pairTyped, suiteStart))
+
+				assertFailureCount(ctx, t, s, "", streakSince, 1)
+				assertFailureCount(ctx, t, s, pairTyped, streakSince, 1)
+			},
+		},
+		{
+			// Either argument holding a NUL byte is refused, with an error that
+			// echoes neither, and then nothing is written under the other; or
+			// both are kept. Never one without the other.
+			name: "RecordFailuresAllOrNothing",
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
+				const canary = "canary-7e2a"
+				bad := "name:ada\x00" + canary
+
+				for _, pair := range [][2]string{{bad, pairTyped}, {pairKey, bad}} {
+					err := s.RecordFailures(ctx, pair[0], pair[1], suiteStart)
+					if err == nil {
+						assertFailureCount(ctx, t, s, pair[0], streakSince, 1)
+						assertFailureCount(ctx, t, s, pair[1], streakSince, 1)
+						require.NoError(t, s.Reset(ctx, pair[0]))
+						require.NoError(t, s.Reset(ctx, pair[1]))
+
+						continue
+					}
+					assert.NotContains(t, err.Error(), canary, "the refusal must not echo the identifier")
+					assert.NotContains(t, err.Error(), "ada", "the refusal must not echo the other identifier")
+					assertFailureCount(ctx, t, s, pairKey, streakSince, 0)
+					assertFailureCount(ctx, t, s, pairTyped, streakSince, 0)
+				}
 			},
 		},
 	}
