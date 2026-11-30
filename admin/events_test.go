@@ -89,6 +89,9 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 		target  string
 		user    identity.UserID
 		changed []string
+		// noFields marks a write that changed no field: the event must carry
+		// none, whether the list is nil or empty.
+		noFields bool
 	}
 
 	cases := []testCase{
@@ -164,6 +167,22 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, true, nil)
 			}, func(ctx context.Context, u *admin.Users) error {
 				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{Name: &name})
+				return err
+			}),
+		},
+		{
+			name: "username only re-sent is still a write with no changed field", event: event.UserUpdated,
+			target: string(eventUser), user: eventUser, noFields: true,
+			call: usersCall(func(s *MockUserStore) {
+				next := stored
+				next.Version = 5
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(next, false, nil)
+			}, func(ctx context.Context, u *admin.Users) error {
+				current := "ada"
+				got, err := u.Update(ctx, eventUser, 4, admin.UserChange{Username: &current})
+				if err == nil && got.Version != 5 {
+					return fmt.Errorf("version %d, want 5", got.Version)
+				}
 				return err
 			}),
 		},
@@ -293,7 +312,11 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 			assert.Equal(t, "admin-1", e.Actor)
 			assert.Equal(t, tc.target, e.Target)
 			assert.Equal(t, tc.user, e.User)
-			assert.Equal(t, tc.changed, e.Changed)
+			if tc.noFields {
+				assert.Empty(t, e.Changed)
+			} else {
+				assert.Equal(t, tc.changed, e.Changed)
+			}
 			assert.False(t, e.At.IsZero())
 
 			dump := fmt.Sprintf("%+v", e)

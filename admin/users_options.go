@@ -200,7 +200,11 @@ func WithIDGenerator(generator id.Generator) UsersOption {
 // WithSessionRevocation makes Update end every session of a user whose
 // username it changed: after the store commits an update that names a username
 // and for which UserStore.UpdateUser reports renamed, Update calls
-// r.DeleteByUser with the user's identifier, on the caller's context. An update
+// r.DeleteByUser with the user's identifier, on a context detached from the
+// caller's cancellation and deadline (its values are kept) and bounded to the
+// library's revocation limit (ten seconds, which this text follows when it
+// changes), so a caller that hangs up after the commit still ends the
+// sessions. A revoker that ignores its context is not bounded by it. An update
 // that names no username, re-sends the current one byte for byte, or fails or
 // is refused, revokes nothing, even when a store reports renamed for an update
 // naming no username, so a profile form that sends every field on each
@@ -213,8 +217,12 @@ func WithIDGenerator(generator id.Generator) UsersOption {
 // When the revocation fails, the update stays committed and its event and
 // audit record are delivered: Update returns the renamed user together with an
 // error matching ErrSessionsNotRevoked that wraps the cause (the revoker's
-// error, or the context's when it was cancelled after the store committed), so
-// the caller can retry the revocation.
+// error, the deadline's when the bound passed, which the error's text then
+// states), so the caller can retry the
+// revocation.
+//
+// Only Update revokes. Importer.Import never does, even when it changes a
+// username; a consumer who wants that revokes after such an import.
 //
 // The revoker runs when the store returns, not when a transaction the caller
 // holds commits. A caller that wraps updates in its own transaction, which

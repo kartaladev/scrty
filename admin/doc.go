@@ -45,10 +45,11 @@
 // event.PrivilegePermissionsChanged, event.AuthzChange, event.AuthzAdmin) and
 // under the scrty_ prefix otherwise (event.UserReactivated,
 // event.UserImported). The event names the actor, the target and the changed
-// fields, never a value. A refused or failed call, and a call that changed
-// nothing, reports nothing. A committed change whose follow-up session
-// revocation fails is the exception: it still emits its event and returns
-// ErrSessionsNotRevoked. The default is no sink; on a request whose chain
+// fields, never a value. A refused or failed call, and a call that wrote
+// nothing, reports nothing. An update naming only the current username is
+// still a write: it is reported, with no changed field. A committed change
+// whose follow-up session revocation fails is the exception: it still emits
+// its event and returns ErrSessionsNotRevoked. The default is no sink; on a request whose chain
 // reports security events, the services report through the chain.
 //
 // WithAudit adds an audit sink that receives each committed change with the

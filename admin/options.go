@@ -59,7 +59,9 @@ func WithClock(clk clock.Clock) Option {
 // WithEventSink sets the sink each committed change is reported to, under the
 // names of package event (event.UserCreated, event.AuthzAdmin, ...), with the
 // actor, the target and the names of the changed fields, never a value. A
-// refused or failed call, and a call that changed nothing, reports nothing.
+// refused or failed call, and a call that wrote nothing, reports nothing; an
+// update naming only the current username is still a write, reported with no
+// changed field.
 //
 // The sink is called synchronously after the store call returned, with a
 // context from which the caller's cancellation has been removed; a panic in it

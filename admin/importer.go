@@ -105,6 +105,11 @@ func NewImporter(store ImportStore, recognizer password.Recognizer, opts ...Impo
 // UpdatedAt before CreatedAt, when both are given, is ErrInvalidInput. The
 // store's AlreadyExistsError passes through unchanged. Import keeps no
 // reference to the caller's slices and map.
+//
+// Import never revokes sessions, even when it changes a username; sessions are
+// keyed by the user identifier, which an import leaves alone. A consumer who
+// wants them ended revokes after an import that changes a username (see
+// WithSessionRevocation).
 func (im *Importer) Import(ctx context.Context, user ImportedUser) (ImportOutcome, error) {
 	actor, err := ActorFrom(ctx)
 	if err != nil {

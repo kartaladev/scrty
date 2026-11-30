@@ -10,6 +10,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/pkg/id"
 )
@@ -349,7 +350,14 @@ func (u *Users) validateNew(nu NewUser) error {
 // With WithSessionRevocation, a rename the store reports as a change of the
 // stored username then revokes the user's sessions; when that fails, Update
 // returns the renamed user together with an error matching
-// ErrSessionsNotRevoked.
+// ErrSessionsNotRevoked. The revocation runs on a context detached from the
+// caller's cancellation and deadline (its values are kept) and bounded to the
+// library's revocation limit (ten seconds, which this text follows when it
+// changes), so a caller that hangs up after the commit still ends the
+// sessions, and a revoker that hangs ends in a deadline error instead of
+// holding the caller. A revoker that ignores its context is not bounded by it:
+// the limit only works through the context. When the limit ended the
+// revocation, the error says so and still matches context.DeadlineExceeded.
 func (u *Users) Update(ctx context.Context, userID identity.UserID, version int64, change UserChange) (User, error) {
 	actor, err := ActorFrom(ctx)
 	if err != nil {
@@ -392,7 +400,19 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 	// and ending sessions on its word alone would sign the user out of a
 	// profile edit, so the change must name a username too.
 	if change.Username != nil && renamed && u.cfg.revoker != nil {
-		if err := u.cfg.revoker.DeleteByUser(ctx, userID); err != nil {
+		// The revoker runs on a context the caller's cancellation does not
+		// reach, bounded so a hung revoker cannot hold the caller: a caller
+		// that hangs up after the commit must not leave the old sessions alive.
+		bc, cancel := detach.Bounded(ctx, detach.RevocationTimeout)
+		defer cancel()
+
+		if err := u.cfg.revoker.DeleteByUser(bc, userID); err != nil {
+			// The bound's own failure says so, in fixed text; it still
+			// matches context.DeadlineExceeded through err.
+			if detach.BoundReached(bc) {
+				return updated, fmt.Errorf("%w before its time limit passed: %w", ErrSessionsNotRevoked, err)
+			}
+
 			return updated, fmt.Errorf("%w: %w", ErrSessionsNotRevoked, err)
 		}
 	}

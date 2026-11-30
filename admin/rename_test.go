@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +16,7 @@ import (
 	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/detach"
 )
 
 var errBoom = errors.New("session store unavailable")
@@ -369,24 +371,6 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 				assert.Equal(t, []string{"username"}, events[0].Changed)
 			},
 		},
-		{
-			name: "context cancelled after commit", revoke: true, change: rename,
-			setup: func(s *MockUserStore, r *MockSessionRevoker, cancel context.CancelFunc) {
-				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-					DoAndReturn(func(context.Context, identity.UserID, int64, admin.UserChange) (admin.User, bool, error) {
-						cancel()
-						return adaRenamed, true, nil
-					})
-				r.EXPECT().DeleteByUser(gomock.Any(), eventUser).
-					DoAndReturn(func(ctx context.Context, _ identity.UserID) error { return ctx.Err() }).Times(1)
-			},
-			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
-				require.ErrorIs(t, err, admin.ErrSessionsNotRevoked)
-				require.ErrorIs(t, err, context.Canceled)
-				assert.Equal(t, adaRenamed, u)
-				assert.Len(t, events, 1)
-			},
-		},
 	}
 
 	for _, tc := range cases {
@@ -410,6 +394,165 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 
 			u, err := newUsers(t, store, opts...).Update(ctx, eventUser, 4, tc.change)
 			tc.assert(t, u, err, events.all())
+		})
+	}
+}
+
+// TestUpdate_SessionRevocationDetached asserts the revoker runs on a context
+// the caller's cancellation and deadline do not reach and that carries a bound
+// of the library's own, so a caller that hangs up after the commit cannot leave
+// the sessions alive, and a revoker that never returns cannot hold the caller.
+// Time is the synctest bubble's, so the bound passes without a real wait.
+func TestUpdate_SessionRevocationDetached(t *testing.T) {
+	t.Parallel()
+
+	// observed is what the revoker saw of its context when it was called.
+	type observed struct {
+		called      bool
+		err         error
+		deadline    time.Time
+		hasDeadline bool
+		now         time.Time
+	}
+
+	type testCase struct {
+		name string
+		// ctx modifies the context Update runs on; nil leaves it as it is.
+		ctx func(ctx context.Context) context.Context
+		// setup sets the expectations; seen receives the revoker's view of
+		// its context and cancel cancels the context Update runs on.
+		setup  func(s *MockUserStore, r *MockSessionRevoker, cancel context.CancelFunc, seen *observed)
+		assert func(t *testing.T, u admin.User, err error, seen observed, events []event.Event)
+	}
+
+	// observe records the revoker's context, then returns what answer says.
+	observe := func(seen *observed, answer func(ctx context.Context) error) func(context.Context, identity.UserID) error {
+		return func(ctx context.Context, _ identity.UserID) error {
+			deadline, ok := ctx.Deadline()
+			*seen = observed{called: true, err: ctx.Err(), deadline: deadline, hasDeadline: ok, now: time.Now()}
+
+			return answer(ctx)
+		}
+	}
+
+	commit := func(s *MockUserStore, cancel context.CancelFunc) {
+		s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+			DoAndReturn(func(context.Context, identity.UserID, int64, admin.UserChange) (admin.User, bool, error) {
+				cancel()
+				return adaRenamed, true, nil
+			})
+	}
+
+	// commitIgnoringCtx is a store that commits whatever its context says.
+	commitIgnoringCtx := func(s *MockUserStore) {
+		s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(adaRenamed, true, nil)
+	}
+
+	cases := []testCase{
+		{
+			name: "caller hangs up after the commit",
+			setup: func(s *MockUserStore, r *MockSessionRevoker, cancel context.CancelFunc, seen *observed) {
+				commit(s, cancel)
+				r.EXPECT().DeleteByUser(gomock.Any(), eventUser).
+					DoAndReturn(observe(seen, func(ctx context.Context) error { return ctx.Err() })).Times(1)
+			},
+			assert: func(t *testing.T, u admin.User, err error, seen observed, events []event.Event) {
+				require.NoError(t, err)
+				assert.Equal(t, adaRenamed, u)
+				assert.Len(t, events, 1)
+				require.True(t, seen.called)
+				require.True(t, seen.hasDeadline, "the revoker's context is bounded")
+				assert.False(t, seen.deadline.After(seen.now.Add(detach.RevocationTimeout)))
+			},
+		},
+		{
+			name: "caller's deadline passed before the commit",
+			ctx: func(ctx context.Context) context.Context {
+				expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				context.AfterFunc(ctx, cancel)
+
+				return expired
+			},
+			setup: func(s *MockUserStore, r *MockSessionRevoker, _ context.CancelFunc, seen *observed) {
+				commitIgnoringCtx(s)
+				r.EXPECT().DeleteByUser(gomock.Any(), eventUser).
+					DoAndReturn(observe(seen, func(context.Context) error { return nil })).Times(1)
+			},
+			assert: func(t *testing.T, u admin.User, err error, seen observed, events []event.Event) {
+				require.NoError(t, err)
+				assert.Equal(t, adaRenamed, u)
+				assert.Len(t, events, 1)
+				require.True(t, seen.called)
+				assert.NoError(t, seen.err, "the caller's expired deadline does not reach the revoker")
+				require.True(t, seen.hasDeadline, "the revoker's context is bounded")
+				assert.True(t, seen.deadline.After(seen.now), "the bound is still ahead")
+				assert.False(t, seen.deadline.After(seen.now.Add(detach.RevocationTimeout)))
+			},
+		},
+		{
+			name: "revoker never returns",
+			setup: func(s *MockUserStore, r *MockSessionRevoker, _ context.CancelFunc, seen *observed) {
+				commitIgnoringCtx(s)
+				r.EXPECT().DeleteByUser(gomock.Any(), eventUser).
+					DoAndReturn(observe(seen, func(ctx context.Context) error {
+						<-ctx.Done()
+
+						return ctx.Err()
+					})).Times(1)
+			},
+			assert: func(t *testing.T, u admin.User, err error, _ observed, events []event.Event) {
+				require.ErrorIs(t, err, admin.ErrSessionsNotRevoked)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.ErrorContains(t, err, "before its time limit passed")
+				assert.Equal(t, adaRenamed, u)
+				assert.Len(t, events, 1)
+			},
+		},
+		{
+			name: "revoker fails before the bound",
+			setup: func(s *MockUserStore, r *MockSessionRevoker, _ context.CancelFunc, seen *observed) {
+				commitIgnoringCtx(s)
+				r.EXPECT().DeleteByUser(gomock.Any(), eventUser).
+					DoAndReturn(observe(seen, func(context.Context) error { return errBoom })).Times(1)
+			},
+			assert: func(t *testing.T, u admin.User, err error, _ observed, events []event.Event) {
+				require.ErrorIs(t, err, admin.ErrSessionsNotRevoked)
+				require.ErrorIs(t, err, errBoom)
+				assert.NotContains(t, err.Error(), "time limit", "the bound did not end it")
+				assert.Equal(t, adaRenamed, u)
+				assert.Len(t, events, 1)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				store := NewMockUserStore(ctrl)
+				revoker := NewMockSessionRevoker(ctrl)
+
+				ctx, cancel := context.WithCancel(actorCtx(t))
+				defer cancel()
+
+				var seen observed
+
+				tc.setup(store, revoker, cancel, &seen)
+
+				runCtx := ctx
+				if tc.ctx != nil {
+					runCtx = tc.ctx(ctx)
+				}
+
+				events := &eventRecorder{}
+
+				u, err := newUsers(t, store, admin.WithEventSink(events.sink), admin.WithSessionRevocation(revoker)).
+					Update(runCtx, eventUser, 4, admin.UserChange{Username: ptr(newUsername)})
+				tc.assert(t, u, err, seen, events.all())
+			})
 		})
 	}
 }
