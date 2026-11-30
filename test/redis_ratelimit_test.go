@@ -69,8 +69,8 @@ func (h *redisHarness) clearNamespace(t *testing.T, prefix, namespace string) {
 
 	ctx := t.Context()
 	iter := h.client.Scan(ctx, 0, prefix+namespace+":*", 100).Iterator()
-	for iter.Next(ctx) {
-		require.NoError(t, h.client.Del(ctx, iter.Val()).Err())
+	for key := range iter.Vals(ctx) {
+		require.NoError(t, h.client.Del(ctx, key).Err())
 	}
 	require.NoError(t, iter.Err())
 }
