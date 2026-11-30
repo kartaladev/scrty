@@ -75,7 +75,7 @@ func TestUpdate_UsernameValidation(t *testing.T) {
 			name: "a username alone is a change", username: newUsername,
 			setup: func(s *MockUserStore) {
 				s.EXPECT().
-					UpdateUser(gomock.Any(), eventUser, int64(4), admin.UserChange{Username: ptr(newUsername)}).
+					UpdateUser(gomock.Any(), eventUser, int64(4), admin.UserChange{Username: ptr(newUsername)}, admin.UsernameRelease{}).
 					Return(adaRenamed, true, nil).Times(1)
 			},
 			assert: func(t *testing.T, u admin.User, err error) {
@@ -86,7 +86,7 @@ func TestUpdate_UsernameValidation(t *testing.T) {
 		{
 			name: "exactly MaxTextBytes is accepted", username: strings.Repeat("a", admin.MaxTextBytes),
 			setup: func(s *MockUserStore) {
-				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).
 					Return(adaRenamed, true, nil).Times(1)
 			},
 			assert: func(t *testing.T, _ admin.User, err error) { require.NoError(t, err) },
@@ -122,7 +122,7 @@ func TestUpdate_RenameRouting(t *testing.T) {
 			setup: func(s *MockUserStore) {
 				s.EXPECT().GetUser(gomock.Any(), eventUser).Return(adaBefore, nil)
 				s.EXPECT().
-					UpdateUser(gomock.Any(), eventUser, int64(4), admin.UserChange{Username: ptr(newUsername), Name: ptr("Ada")}).
+					UpdateUser(gomock.Any(), eventUser, int64(4), admin.UserChange{Username: ptr(newUsername), Name: ptr("Ada")}, admin.UsernameRelease{}).
 					Return(adaRenamed, true, nil).Times(1)
 			},
 			assert: func(t *testing.T, u admin.User, err error, audits []admin.Change) {
@@ -137,7 +137,7 @@ func TestUpdate_RenameRouting(t *testing.T) {
 			name: "an invalid username is invalid input before any store call", change: admin.UserChange{Username: ptr(" ada")},
 			setup: func(s *MockUserStore) {
 				s.EXPECT().GetUser(gomock.Any(), gomock.Any()).Times(0)
-				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Times(0)
 			},
 			assert: func(t *testing.T, _ admin.User, err error, audits []admin.Change) {
 				require.ErrorIs(t, err, admin.ErrInvalidInput)
@@ -176,7 +176,7 @@ func TestUpdate_RenameReported(t *testing.T) {
 	renames := func(updated admin.User, err error) func(s *MockUserStore) {
 		return func(s *MockUserStore) {
 			s.EXPECT().GetUser(gomock.Any(), eventUser).Return(adaBefore, nil)
-			s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).
+			s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any(), admin.UsernameRelease{}).
 				Return(updated, err == nil, err)
 		}
 	}
@@ -266,7 +266,7 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 		{
 			name: "default revokes nothing", change: rename,
 			setup: func(s *MockUserStore, _ *MockSessionRevoker, _ context.CancelFunc) {
-				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).
 					Return(adaRenamed, true, nil)
 			},
 			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
@@ -279,7 +279,7 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 			name: "renamed revokes the user's sessions once", revoke: true, change: rename,
 			setup: func(s *MockUserStore, r *MockSessionRevoker, _ context.CancelFunc) {
 				gomock.InOrder(
-					s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+					s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).
 						Return(adaRenamed, true, nil),
 					r.EXPECT().DeleteByUser(gomock.Any(), eventUser).Return(nil).Times(1),
 				)
@@ -294,7 +294,7 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 			name: "current username re-sent revokes nothing", revoke: true,
 			change: admin.UserChange{Username: ptr(oldUsername), Name: ptr("Ada L.")},
 			setup: func(s *MockUserStore, r *MockSessionRevoker, _ context.CancelFunc) {
-				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).
 					Return(adaBefore, false, nil)
 				r.EXPECT().DeleteByUser(gomock.Any(), gomock.Any()).Times(0)
 			},
@@ -307,7 +307,7 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 		{
 			name: "no username in the update revokes nothing", revoke: true, change: admin.UserChange{Name: ptr("Ada L.")},
 			setup: func(s *MockUserStore, r *MockSessionRevoker, _ context.CancelFunc) {
-				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), admin.UserChange{Name: ptr("Ada L.")}).
+				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), admin.UserChange{Name: ptr("Ada L.")}, admin.UsernameRelease{}).
 					Return(adaBefore, false, nil)
 				r.EXPECT().DeleteByUser(gomock.Any(), gomock.Any()).Times(0)
 			},
@@ -317,7 +317,7 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 			name: "store reports a rename for an update naming no username revokes nothing", revoke: true,
 			change: admin.UserChange{Name: ptr("Ada L.")},
 			setup: func(s *MockUserStore, r *MockSessionRevoker, _ context.CancelFunc) {
-				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), admin.UserChange{Name: ptr("Ada L.")}).
+				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), admin.UserChange{Name: ptr("Ada L.")}, admin.UsernameRelease{}).
 					Return(adaBefore, true, nil)
 				r.EXPECT().DeleteByUser(gomock.Any(), gomock.Any()).Times(0)
 			},
@@ -326,7 +326,7 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 		{
 			name: "refused rename revokes nothing", revoke: true, change: rename,
 			setup: func(s *MockUserStore, r *MockSessionRevoker, _ context.CancelFunc) {
-				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).
 					Return(admin.User{}, false, admin.AlreadyExistsError{Field: admin.FieldUsername})
 				r.EXPECT().DeleteByUser(gomock.Any(), gomock.Any()).Times(0)
 			},
@@ -339,7 +339,7 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 		{
 			name: "stale rename revokes nothing", revoke: true, change: rename,
 			setup: func(s *MockUserStore, r *MockSessionRevoker, _ context.CancelFunc) {
-				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).
 					Return(admin.User{}, false, admin.ErrStaleUpdate)
 				r.EXPECT().DeleteByUser(gomock.Any(), gomock.Any()).Times(0)
 			},
@@ -351,7 +351,7 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 		{
 			name: "revocation fails: user returned, event emitted", revoke: true, change: rename,
 			setup: func(s *MockUserStore, r *MockSessionRevoker, _ context.CancelFunc) {
-				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).
 					Return(adaRenamed, true, nil)
 				r.EXPECT().DeleteByUser(gomock.Any(), eventUser).Return(errBoom).Times(1)
 			},
@@ -436,8 +436,8 @@ func TestUpdate_SessionRevocationDetached(t *testing.T) {
 	}
 
 	commit := func(s *MockUserStore, cancel context.CancelFunc) {
-		s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-			DoAndReturn(func(context.Context, identity.UserID, int64, admin.UserChange) (admin.User, bool, error) {
+		s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).
+			DoAndReturn(func(context.Context, identity.UserID, int64, admin.UserChange, admin.UsernameRelease) (admin.User, bool, error) {
 				cancel()
 				return adaRenamed, true, nil
 			})
@@ -445,7 +445,7 @@ func TestUpdate_SessionRevocationDetached(t *testing.T) {
 
 	// commitIgnoringCtx is a store that commits whatever its context says.
 	commitIgnoringCtx := func(s *MockUserStore) {
-		s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).
 			Return(adaRenamed, true, nil)
 	}
 

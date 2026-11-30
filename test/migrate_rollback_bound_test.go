@@ -46,6 +46,16 @@ func TestMigrationRollback_LockBound(t *testing.T) {
 			locked:  "scrty_users", column: "deleted_at",
 		},
 		{
+			name: "identity username reservations",
+			open: func(t *testing.T) (*sql.DB, *goose.Provider, string) {
+				db, p := identityAt(t)
+
+				return db, p, migrate.IdentityVersionTable
+			},
+			version: versionUsernameReservations,
+			locked:  "scrty_username_reservations", column: "reserved_until",
+		},
+		{
 			name: "security-state baseline",
 			open: func(t *testing.T) (*sql.DB, *goose.Provider, string) {
 				set := migrate.SecurityState()

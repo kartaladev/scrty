@@ -2,6 +2,7 @@ package pgxstore_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/kartaladev/scrty/store/pgxstore"
 	admintest "github.com/kartaladev/scrty/test/admin"
@@ -28,7 +29,12 @@ func TestAdminConformance(t *testing.T) {
 
 	db := migratedIdentity(t)
 	store := newIdentityStore(t, db.Pool)
-	factory := func(t *testing.T) admintest.Fixture { return adminfix.Fixture{Store: store, DB: db.DB, T: t} }
+	at := func(now time.Time) (adminfix.Store, error) {
+		return pgxstore.NewIdentityStore(db.Pool, pgxstore.WithClock(adminfix.FixedClock(now)))
+	}
+	factory := func(t *testing.T) admintest.Fixture {
+		return adminfix.Fixture{Store: store, DB: db.DB, T: t, StoreAt: at}
+	}
 
 	admintest.RunConformanceSuite(t, factory)
 }

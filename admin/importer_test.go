@@ -98,7 +98,7 @@ func TestImporter(t *testing.T) {
 	returns := func(out admin.ImportOutcome, err error) func(*MockImportStore, *MockRecognizer) {
 		return func(store *MockImportStore, rec *MockRecognizer) {
 			recognised(rec)
-			store.EXPECT().ImportUser(gomock.Any(), gomock.Any()).Return(out, err)
+			store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Return(out, err)
 		}
 	}
 	refusedNoCall := func(t *testing.T, out admin.ImportOutcome, err error, events []event.Event) {
@@ -279,7 +279,7 @@ func TestImporter(t *testing.T) {
 			name:  "an empty hash is a user with no password",
 			input: with(func(u *admin.ImportedUser) { u.PasswordHash = nil }),
 			setup: func(store *MockImportStore, _ *MockRecognizer) {
-				store.EXPECT().ImportUser(gomock.Any(), gomock.Any()).Return(admin.ImportCreated, nil)
+				store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Return(admin.ImportCreated, nil)
 			},
 			assert: func(t *testing.T, out admin.ImportOutcome, err error, _ []event.Event) {
 				require.NoError(t, err)
@@ -324,8 +324,8 @@ func TestImporter_WritesGivenValues(t *testing.T) {
 	in := importedAda()
 
 	var got admin.ImportedUser
-	store.EXPECT().ImportUser(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, u admin.ImportedUser) (admin.ImportOutcome, error) {
+	store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).DoAndReturn(
+		func(_ context.Context, u admin.ImportedUser, _ admin.UsernameRelease) (admin.ImportOutcome, error) {
 			got = u
 			in.Attributes["job_title"] = "changed"
 			in.PasswordHash[0] = 'X'
@@ -409,8 +409,8 @@ func TestImporter_Times(t *testing.T) {
 			rec.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 
 			var got []admin.ImportedUser
-			store.EXPECT().ImportUser(gomock.Any(), gomock.Any()).DoAndReturn(
-				func(_ context.Context, u admin.ImportedUser) (admin.ImportOutcome, error) {
+			store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).DoAndReturn(
+				func(_ context.Context, u admin.ImportedUser, _ admin.UsernameRelease) (admin.ImportOutcome, error) {
 					got = append(got, u)
 
 					return admin.ImportUnchanged, nil

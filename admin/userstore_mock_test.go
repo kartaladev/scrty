@@ -276,6 +276,45 @@ func (c *MockUserStoreListUsersCall) DoAndReturn(f func(context.Context, admin.U
 	return c
 }
 
+// PurgeUsernameReservations mocks base method.
+func (m *MockUserStore) PurgeUsernameReservations(ctx context.Context, before time.Time) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PurgeUsernameReservations", ctx, before)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PurgeUsernameReservations indicates an expected call of PurgeUsernameReservations.
+func (mr *MockUserStoreMockRecorder) PurgeUsernameReservations(ctx, before any) *MockUserStorePurgeUsernameReservationsCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PurgeUsernameReservations", reflect.TypeOf((*MockUserStore)(nil).PurgeUsernameReservations), ctx, before)
+	return &MockUserStorePurgeUsernameReservationsCall{Call: call}
+}
+
+// MockUserStorePurgeUsernameReservationsCall wrap *gomock.Call
+type MockUserStorePurgeUsernameReservationsCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockUserStorePurgeUsernameReservationsCall) Return(arg0 int, arg1 error) *MockUserStorePurgeUsernameReservationsCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockUserStorePurgeUsernameReservationsCall) Do(f func(context.Context, time.Time) (int, error)) *MockUserStorePurgeUsernameReservationsCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockUserStorePurgeUsernameReservationsCall) DoAndReturn(f func(context.Context, time.Time) (int, error)) *MockUserStorePurgeUsernameReservationsCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // SetActive mocks base method.
 func (m *MockUserStore) SetActive(ctx context.Context, id identity.UserID, version int64, active bool) (admin.User, bool, error) {
 	m.ctrl.T.Helper()
@@ -356,9 +395,9 @@ func (c *MockUserStoreSetPasswordCall) DoAndReturn(f func(context.Context, ident
 }
 
 // UpdateUser mocks base method.
-func (m *MockUserStore) UpdateUser(ctx context.Context, id identity.UserID, version int64, change admin.UserChange) (admin.User, bool, error) {
+func (m *MockUserStore) UpdateUser(ctx context.Context, id identity.UserID, version int64, change admin.UserChange, release admin.UsernameRelease) (admin.User, bool, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdateUser", ctx, id, version, change)
+	ret := m.ctrl.Call(m, "UpdateUser", ctx, id, version, change, release)
 	ret0, _ := ret[0].(admin.User)
 	ret1, _ := ret[1].(bool)
 	ret2, _ := ret[2].(error)
@@ -366,9 +405,9 @@ func (m *MockUserStore) UpdateUser(ctx context.Context, id identity.UserID, vers
 }
 
 // UpdateUser indicates an expected call of UpdateUser.
-func (mr *MockUserStoreMockRecorder) UpdateUser(ctx, id, version, change any) *MockUserStoreUpdateUserCall {
+func (mr *MockUserStoreMockRecorder) UpdateUser(ctx, id, version, change, release any) *MockUserStoreUpdateUserCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateUser", reflect.TypeOf((*MockUserStore)(nil).UpdateUser), ctx, id, version, change)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateUser", reflect.TypeOf((*MockUserStore)(nil).UpdateUser), ctx, id, version, change, release)
 	return &MockUserStoreUpdateUserCall{Call: call}
 }
 
@@ -384,13 +423,13 @@ func (c *MockUserStoreUpdateUserCall) Return(updated admin.User, renamed bool, e
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockUserStoreUpdateUserCall) Do(f func(context.Context, identity.UserID, int64, admin.UserChange) (admin.User, bool, error)) *MockUserStoreUpdateUserCall {
+func (c *MockUserStoreUpdateUserCall) Do(f func(context.Context, identity.UserID, int64, admin.UserChange, admin.UsernameRelease) (admin.User, bool, error)) *MockUserStoreUpdateUserCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockUserStoreUpdateUserCall) DoAndReturn(f func(context.Context, identity.UserID, int64, admin.UserChange) (admin.User, bool, error)) *MockUserStoreUpdateUserCall {
+func (c *MockUserStoreUpdateUserCall) DoAndReturn(f func(context.Context, identity.UserID, int64, admin.UserChange, admin.UsernameRelease) (admin.User, bool, error)) *MockUserStoreUpdateUserCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

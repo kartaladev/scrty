@@ -112,7 +112,7 @@ func runImportCollisionField(t *testing.T, h Harness, newImported func(t *testin
 
 	ctx := t.Context()
 	in := newImported(t)
-	out, err := h.Imports.ImportUser(ctx, in)
+	out, err := h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 	require.NoError(t, err)
 	require.Equal(t, admin.ImportCreated, out)
 
@@ -135,7 +135,7 @@ func runImportCollisionField(t *testing.T, h Harness, newImported func(t *testin
 	ctxA, cancelA := context.WithTimeout(ctx, importQueueBound)
 	defer cancelA()
 	go func() {
-		o, err := h.Imports.ImportUser(ctxA, changed)
+		o, err := h.Imports.ImportUser(ctxA, changed, admin.UsernameRelease{})
 		done <- importResult{o, err}
 	}()
 
@@ -243,10 +243,10 @@ func runRacingRename(t *testing.T, h Harness) {
 
 		errs := race(2, func(i int) error {
 			if i == 0 {
-				_, _, err := h.Users.UpdateUser(ctx, ada.ID, ada.Version, admin.UserChange{Username: &value})
+				_, _, err := h.Users.UpdateUser(ctx, ada.ID, ada.Version, admin.UserChange{Username: &value}, admin.UsernameRelease{})
 				return err
 			}
-			_, _, err := h.Users.UpdateUser(ctx, bob.ID, bob.Version, admin.UserChange{Email: &value})
+			_, _, err := h.Users.UpdateUser(ctx, bob.ID, bob.Version, admin.UserChange{Email: &value}, admin.UsernameRelease{})
 			return err
 		})
 

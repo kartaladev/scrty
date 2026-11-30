@@ -164,9 +164,9 @@ var securityStateInventory = relationInventory{
 	},
 }
 
-// identityInventory is what the identity set creates, before the scrty_
-// prefix is added to each name, with the sequence behind password_history's
-// identity column.
+// identityInventory is what the identity set creates once fully applied,
+// before the scrty_ prefix is added to each name, with the sequence behind
+// password_history's identity column.
 var identityInventory = relationInventory{
 	Tables: []string{
 		"assigned_roles",
@@ -176,6 +176,7 @@ var identityInventory = relationInventory{
 		"resource_privileges",
 		"roles",
 		"user_attributes",
+		"username_reservations",
 		"users",
 	},
 	Indexes: []string{
@@ -192,6 +193,8 @@ var identityInventory = relationInventory{
 		"roles_pkey",
 		"user_attributes_name_value",
 		"user_attributes_pkey",
+		"username_reservations_pkey",
+		"username_reservations_reserved_until",
 		"users_email_live",
 		"users_pkey",
 		"users_username_key",
@@ -269,11 +272,11 @@ func TestRelationInventory(t *testing.T) {
 				},
 			},
 			testCase{
-				name: "identity on " + image, set: identity, upTo: versionIdentityBaseline, image: image,
+				name: "identity on " + image, set: identity, upTo: versionUsernameReservations, image: image,
 				versionTable: migrate.IdentityVersionTable,
 				assert: func(t *testing.T, got relationInventory) {
 					assert.Equal(t, prefixed(identityInventory), got, "the catalog is exactly the prefixed inventory")
-					assert.Len(t, got.Tables, 8)
+					assert.Len(t, got.Tables, 9)
 					for _, n := range slices.Concat(got.Tables, got.Indexes, got.Sequences) {
 						assert.LessOrEqual(t, len(n), postgresNameLimit, "%s must fit PostgreSQL's identifier limit", n)
 					}
@@ -295,16 +298,16 @@ func TestRelationInventory(t *testing.T) {
 		})
 	}
 
-	t.Run("inventories together hold 109 indexes", func(t *testing.T) {
+	t.Run("inventories together hold 111 indexes", func(t *testing.T) {
 		t.Parallel()
 
 		// The counts below are a deliberate tripwire: they are hard-coded so that a
 		// migration adding a table, index or sequence fails here until the inventory
 		// and these numbers are updated together.
 		assert.Len(t, securityStateInventory.Indexes, 92)
-		assert.Len(t, identityInventory.Indexes, 17)
+		assert.Len(t, identityInventory.Indexes, 19)
 		assert.Len(t, securityStateInventory.Tables, 25)
-		assert.Len(t, identityInventory.Tables, 8)
+		assert.Len(t, identityInventory.Tables, 9)
 		for _, inv := range []relationInventory{securityStateInventory, identityInventory} {
 			for _, n := range append(append(append([]string{}, inv.Tables...), inv.Indexes...), inv.Sequences...) {
 				assert.LessOrEqual(t, len(scrtyPrefix+n), postgresNameLimit, n)

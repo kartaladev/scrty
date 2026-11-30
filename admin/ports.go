@@ -69,10 +69,11 @@ type UserStore interface {
 	//
 	// It refuses, as an AlreadyExistsError naming the field: a username any
 	// user has, deleted or not, compared exactly, byte for byte
-	// (FieldUsername); an email a live user has, ignoring case (FieldEmail);
-	// a username equal to a live user's email, ignoring case (FieldUsername);
-	// and an email equal to a live user's username, ignoring case
-	// (FieldEmail). A deleted user's username stays taken, but no longer
+	// (FieldUsername); a username a live reservation holds (see
+	// UsernameRelease), compared exactly (FieldUsername); an email a live
+	// user has, ignoring case (FieldEmail); a username equal to a live user's
+	// email, ignoring case (FieldUsername); and an email equal to a live
+	// user's username, ignoring case (FieldEmail). A deleted user's username stays taken, but no longer
 	// blocks an email. The refusal is decided by the write, so concurrent
 	// creations produce one user. An Organization.ID the store cannot
 	// represent is ErrInvalidInput.
@@ -84,9 +85,23 @@ type UserStore interface {
 	//
 	// A change naming a username (change.Username) also writes it, under the
 	// rules of CreateUser: a username another user holds, deleted or not,
-	// compared exactly, or equal to another live user's email ignoring case, is
-	// an AlreadyExistsError with FieldUsername. The user's own username and
-	// email never clash. renamed reports whether the stored username differed
+	// compared exactly, a username a live reservation holds for a user other
+	// than this one, or one equal to another live user's email ignoring case,
+	// is an AlreadyExistsError with FieldUsername. The user's own username and
+	// email never clash. A user renamed back onto a username it released while
+	// that reservation is live takes it back, and the reservation is removed.
+	//
+	// When renamed is true and release is not zero, the store records the
+	// username the user had, reserved for this user until
+	// release.ReservedUntil, in the same transaction as the rename: both are
+	// written or neither is. It reads that username under the row lock, and
+	// takes the identifier lock of it together with those of the new username
+	// and email, in key order, before any check, so a creation of the old
+	// username racing the rename is refused whichever commits first. A
+	// reservation of that username that has ended is replaced; a live one
+	// held for another user cannot exist, since this user held the name. A
+	// zero release, a refused write and a write with renamed false record
+	// nothing. renamed reports whether the stored username differed
 	// from the named one, byte for byte, decided under the row lock; a change of
 	// case only is a rename. Re-sending the current username is still a write
 	// (the version increases) with renamed false, and a change naming no
@@ -111,7 +126,16 @@ type UserStore interface {
 	// that another live user has, or that equals another live user's
 	// username, ignoring case, is an AlreadyExistsError with FieldEmail,
 	// decided by the write. An Organization.ID the store cannot represent is ErrInvalidInput.
-	UpdateUser(ctx context.Context, id identity.UserID, version int64, change UserChange) (updated User, renamed bool, err error)
+	UpdateUser(
+		ctx context.Context, id identity.UserID, version int64, change UserChange, release UsernameRelease,
+	) (updated User, renamed bool, err error)
+
+	// PurgeUsernameReservations deletes every reservation whose ReservedUntil
+	// is at or before before, and reports how many it deleted. A reservation
+	// that has ended refuses nothing whether or not it has been purged: the
+	// purge only reclaims space. A zero before is ErrInvalidInput and deletes
+	// nothing.
+	PurgeUsernameReservations(ctx context.Context, before time.Time) (int, error)
 
 	// SetActive sets the active flag and increases the version. The bool
 	// reports whether anything changed; a flag already at the requested value
@@ -189,7 +213,15 @@ type ImportStore interface {
 	// deleted user is never undeleted. Two concurrent imports of one new
 	// identifier create one user. A role the store does not hold is
 	// ErrNotFound.
-	ImportUser(ctx context.Context, user ImportedUser) (ImportOutcome, error)
+	//
+	// A username a live reservation holds for a user other than user.ID is
+	// refused the same way, compared exactly (see UserStore.CreateUser). An
+	// import that changes an existing user's username is a rename: with a
+	// release that is not zero it records the username the user had as
+	// UserStore.UpdateUser does, in the same transaction and under the same
+	// locks. A creation, an unchanged import and a zero release record
+	// nothing.
+	ImportUser(ctx context.Context, user ImportedUser, release UsernameRelease) (ImportOutcome, error)
 }
 
 // RoleStore is the storage the role administration service writes through.

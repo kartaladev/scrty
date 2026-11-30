@@ -135,6 +135,24 @@ type UserChange struct {
 	Organization **identity.Organization
 }
 
+// UsernameRelease is what a store records of the username a rename releases.
+// The service decides it, never the caller: it is a parameter of
+// UserStore.UpdateUser and ImportStore.ImportUser, not a field of UserChange or
+// ImportedUser.
+//
+// The zero value records nothing: the released username is free at once.
+type UsernameRelease struct {
+	// ReservedUntil is when the reservation of the released username ends.
+	// Until then the store refuses that username to every user but the one
+	// who released it. A reservation is live while ReservedUntil is strictly
+	// after the store's own clock, so a time already past records a
+	// reservation that refuses nothing. The zero time records none.
+	ReservedUntil time.Time
+}
+
+// IsZero reports whether r records no reservation.
+func (r UsernameRelease) IsZero() bool { return r.ReservedUntil.IsZero() }
+
 // UserQuery is a UserFilter the service has validated: the page size is the
 // bounded Limit and the cursor is decoded into the last pair of the previous
 // page. A store lists users ordered by (lower(username), id), strictly after

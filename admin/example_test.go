@@ -67,8 +67,11 @@ func (s *exampleUserStore) CreateUser(_ context.Context, nu admin.NewUser) (admi
 }
 
 // UpdateUser applies the name and the username. A real store also refuses a
-// username another user holds, under the row lock.
-func (s *exampleUserStore) UpdateUser(_ context.Context, id identity.UserID, version int64, c admin.UserChange) (admin.User, bool, error) {
+// username another user holds or a live reservation keeps, under the row lock,
+// and records the reservation a release asks for.
+func (s *exampleUserStore) UpdateUser(
+	_ context.Context, id identity.UserID, version int64, c admin.UserChange, _ admin.UsernameRelease,
+) (admin.User, bool, error) {
 	u, ok := s.users[id]
 	if !ok {
 		return admin.User{}, false, admin.ErrNotFound
@@ -128,6 +131,16 @@ func (s *exampleUserStore) SetPassword(_ context.Context, id identity.UserID, _ 
 	return s.users[id], nil
 }
 
+// PurgeUsernameReservations has nothing to purge: this store records no
+// reservations. It still refuses a zero cutoff, as the port requires.
+func (s *exampleUserStore) PurgeUsernameReservations(_ context.Context, before time.Time) (int, error) {
+	if before.IsZero() {
+		return 0, admin.ErrInvalidInput
+	}
+
+	return 0, nil
+}
+
 // printEvent is an event sink that prints what an administration event
 // carries.
 func printEvent(_ context.Context, e event.Event) {
@@ -182,7 +195,9 @@ type exampleImportStore struct {
 	users map[identity.UserID]admin.ImportedUser
 }
 
-func (s *exampleImportStore) ImportUser(_ context.Context, u admin.ImportedUser) (admin.ImportOutcome, error) {
+func (s *exampleImportStore) ImportUser(
+	_ context.Context, u admin.ImportedUser, _ admin.UsernameRelease,
+) (admin.ImportOutcome, error) {
 	old, ok := s.users[u.ID]
 	s.users[u.ID] = u
 

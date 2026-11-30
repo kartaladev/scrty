@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/identity"
@@ -104,6 +105,24 @@ type Fixture interface {
 	// fixture can install a trigger that sleeps on that insert, and close the
 	// channel once the session shows it waiting. The role part requires it.
 	StallGrantWrite(ctx context.Context, role, group, resource string) (<-chan struct{}, error)
+
+	// PortsAt returns the user and import ports over the same records as
+	// Users and Importer, whose own clock reads now and stands still: the
+	// clock a store judges a username reservation live by (a reservation is
+	// live while its end is strictly after that clock). The suite runs every
+	// reservation case through it, so it can place the store's clock exactly
+	// at, before and after a reservation's end. Ports.Importer may be nil
+	// when Importer is. A SQL fixture builds a second store over the same
+	// database with a fixed clock (the stores' WithClock option). The user
+	// and import parts require it.
+	PortsAt(now time.Time) (Ports, error)
+}
+
+// Ports is the user and import ports Fixture.PortsAt returns, over the same
+// records as the fixture's own, at the clock PortsAt was given.
+type Ports struct {
+	Users    admin.UserStore
+	Importer admin.ImportStore
 }
 
 // HistorySeeder is the hook the user part seeds password history with, to

@@ -1,0 +1,440 @@
+package admintest
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/kartaladev/scrty/admin"
+	"github.com/kartaladev/scrty/identity"
+)
+
+// reservationEpoch is the store time the reservation cases start from. The
+// cases run the store at fixed clocks (Fixture.PortsAt), so the wall clock
+// never decides whether a reservation is live.
+var reservationEpoch = time.Date(2031, 2, 3, 4, 5, 6, 0, time.UTC)
+
+// purgeEpoch is the store time of the purge case. It is decades before
+// reservationEpoch, and no other case records a reservation ending at or
+// before it, so the purge, which deletes every ended reservation in the store,
+// removes no other case's reservation.
+var purgeEpoch = time.Date(1990, 6, 7, 8, 9, 10, 0, time.UTC)
+
+// reservationPeriod is how long the cases reserve a released username.
+const reservationPeriod = time.Hour
+
+// portsAt returns the fixture's ports with the store clock at now.
+func portsAt(t *testing.T, f Fixture, now time.Time) Ports {
+	t.Helper()
+
+	p, err := f.PortsAt(now)
+	require.NoError(t, err, "the fixture could not give ports at a fixed clock")
+	require.NotNil(t, p.Users, "the fixture gave no user port at a fixed clock")
+
+	return p
+}
+
+// release is a UsernameRelease ending at end.
+func release(end time.Time) admin.UsernameRelease { return admin.UsernameRelease{ReservedUntil: end} }
+
+// createAt creates a user with username at store time now and a fresh
+// identifier, returning the identifier it tried and the error.
+func createAt(ctx context.Context, t *testing.T, f Fixture, now time.Time, name string) (identity.UserID, error) {
+	t.Helper()
+
+	id := newUserID(t)
+	_, err := portsAt(t, f, now).Users.CreateUser(ctx, admin.NewUser{ID: id, Username: name, Name: "Taker"})
+
+	return id, err
+}
+
+// renameAt renames the user at store time now, under rel, requiring success.
+func renameAt(ctx context.Context, t *testing.T, f Fixture, now time.Time, u admin.User, name string,
+	rel admin.UsernameRelease,
+) admin.User {
+	t.Helper()
+
+	got, renamed, err := portsAt(t, f, now).Users.UpdateUser(ctx, u.ID, u.Version,
+		admin.UserChange{Username: &name}, rel)
+	require.NoError(t, err, "the case could not rename the user it needs (reason matched: %s)", reasonOf(err))
+	require.True(t, renamed, "a rename to a different username must report renamed")
+
+	return got
+}
+
+// reservedEnv is what a reservation case starts from: ada, created at
+// reservationEpoch with username 0, then renamed to username 5 at that time
+// under a release ending at end, so old is reserved for her until end.
+type reservedEnv struct {
+	f   Fixture
+	ada admin.User
+	old string
+	end time.Time
+}
+
+// arrangeReserved creates and renames ada, recording the reservation of her
+// old username.
+func arrangeReserved(ctx context.Context, t *testing.T, f Fixture) reservedEnv {
+	t.Helper()
+
+	p := portsAt(t, f, reservationEpoch)
+	old := username(t, 0)
+
+	ada, err := p.Users.CreateUser(ctx, admin.NewUser{ID: newUserID(t), Username: old, Name: "Ada", Email: email(t, 0)})
+	require.NoError(t, err, "the case could not create the user it needs (reason matched: %s)", reasonOf(err))
+
+	end := reservationEpoch.Add(reservationPeriod)
+	ada = renameAt(ctx, t, f, reservationEpoch, ada, username(t, 5), release(end))
+
+	return reservedEnv{f: f, ada: ada, old: old, end: end}
+}
+
+// requireRefusedUnwritten requires err to be the username's AlreadyExistsError
+// with no username in its text, and the user with the identifier to have no
+// record at all.
+func requireRefusedUnwritten(ctx context.Context, t *testing.T, f Fixture, err error, id identity.UserID, old string) {
+	t.Helper()
+
+	requireAlreadyExists(t, err, admin.FieldUsername, "a reserved username")
+	assert.NotContains(t, err.Error(), old, "error text never contains a username")
+
+	r, rerr := f.UserResidue(ctx, id)
+	require.NoError(t, rerr)
+	assert.False(t, r.Exists, "a refused write must write nothing")
+}
+
+// runReservationCases checks that a store records the reservation a rename's
+// release asks for, in the rename's write, and that every username write
+// honours a live one: a creation and a rename onto a reserved username are
+// refused naming the username, with no value in the text, and write nothing,
+// until the store's clock reaches the reservation's end. Usernames compare
+// exactly. A purge removes ended reservations only and refuses a zero cutoff.
+// Every store runs them (D10, D11).
+func runReservationCases(t *testing.T, newFixture Factory) {
+	t.Helper()
+
+	runReservedCases(t, newFixture)
+	runReservesNothingCases(t, newFixture)
+	t.Run("Purge", func(t *testing.T) { runPurgeCase(t, newFixture) })
+}
+
+// runReservedCases runs the cases that start from a recorded reservation.
+func runReservedCases(t *testing.T, newFixture Factory) {
+	t.Helper()
+
+	type testCase struct {
+		name string
+		// act makes the write under test and returns the record of the user
+		// it wrote before the write (zero for a creation), the identifier it
+		// wrote, and the error.
+		act    func(ctx context.Context, t *testing.T, e reservedEnv) (admin.User, identity.UserID, error)
+		assert func(ctx context.Context, t *testing.T, e reservedEnv, before admin.User, id identity.UserID, err error)
+	}
+
+	create := func(offset time.Duration, name func(e reservedEnv) string,
+	) func(context.Context, *testing.T, reservedEnv) (admin.User, identity.UserID, error) {
+		return func(ctx context.Context, t *testing.T, e reservedEnv) (admin.User, identity.UserID, error) {
+			id, err := createAt(ctx, t, e.f, e.end.Add(offset), name(e))
+
+			return admin.User{}, id, err
+		}
+	}
+	oldName := func(e reservedEnv) string { return e.old }
+
+	refused := func(ctx context.Context, t *testing.T, e reservedEnv, _ admin.User, id identity.UserID, err error) {
+		t.Helper()
+		requireRefusedUnwritten(ctx, t, e.f, err, id, e.old)
+	}
+	created := func(ctx context.Context, t *testing.T, e reservedEnv, _ admin.User, id identity.UserID, err error) {
+		t.Helper()
+		require.NoError(t, err, "the username must be free (reason matched: %s)", reasonOf(err))
+		assert.Equal(t, id, mustGetUser(ctx, t, e.f, id).ID)
+	}
+
+	cases := []testCase{
+		{
+			// Consumer opts in (store side): a creation ten minutes after the
+			// rename is refused.
+			name:   "RecordedOnRename",
+			act:    create(10*time.Minute-reservationPeriod, oldName),
+			assert: refused,
+		},
+		{
+			// One second before the end the reservation is still live.
+			name:   "CreateRefused",
+			act:    create(-time.Second, oldName),
+			assert: refused,
+		},
+		{
+			name: "RenameOntoRefused",
+			act: func(ctx context.Context, t *testing.T, e reservedEnv) (admin.User, identity.UserID, error) {
+				p := portsAt(t, e.f, reservationEpoch)
+				bob, err := p.Users.CreateUser(ctx, admin.NewUser{ID: newUserID(t), Username: username(t, 1), Name: "Bob"})
+				require.NoError(t, err, "the case could not create the user it needs")
+
+				_, renamed, err := portsAt(t, e.f, reservationEpoch.Add(10*time.Minute)).Users.UpdateUser(ctx,
+					bob.ID, bob.Version, admin.UserChange{Username: &e.old}, admin.UsernameRelease{})
+				assert.False(t, renamed, "a refused rename reports no rename")
+
+				return bob, bob.ID, err
+			},
+			assert: func(ctx context.Context, t *testing.T, e reservedEnv, before admin.User, id identity.UserID, err error) {
+				t.Helper()
+				requireAlreadyExists(t, err, admin.FieldUsername, "a rename onto a reserved username")
+				assert.NotContains(t, err.Error(), e.old, "error text never contains a username")
+				assert.Equal(t, before, mustGetUser(ctx, t, e.f, id), "the refused rename must change nothing")
+			},
+		},
+		{
+			name:   "Expired/one second past the end",
+			act:    create(time.Second, oldName),
+			assert: created,
+		},
+		{
+			// Live means strictly after the store's clock.
+			name:   "Expired/exactly at the end",
+			act:    create(0, oldName),
+			assert: created,
+		},
+		{
+			name:   "CaseDiffers",
+			act:    create(10*time.Minute-reservationPeriod, func(e reservedEnv) string { return strings.ToUpper(e.old) }),
+			assert: created,
+		},
+		{
+			// A rename that releases a username whose earlier reservation has
+			// ended replaces it: the new reservation refuses as the first did.
+			name: "ReplacesEnded",
+			act: func(ctx context.Context, t *testing.T, e reservedEnv) (admin.User, identity.UserID, error) {
+				later := e.end.Add(time.Second)
+				p := portsAt(t, e.f, later)
+				carol, err := p.Users.CreateUser(ctx, admin.NewUser{ID: newUserID(t), Username: e.old, Name: "Carol"})
+				require.NoError(t, err, "an ended reservation must not refuse (reason matched: %s)", reasonOf(err))
+				renameAt(ctx, t, e.f, later, carol, username(t, 7), release(later.Add(reservationPeriod)))
+
+				id, err := createAt(ctx, t, e.f, later.Add(10*time.Minute), e.old)
+
+				return admin.User{}, id, err
+			},
+			assert: refused,
+		},
+		{
+			// Zero cutoff: refused, and the live reservation still refuses.
+			name: "PurgeZeroCutoff",
+			act: func(ctx context.Context, t *testing.T, e reservedEnv) (admin.User, identity.UserID, error) {
+				_, err := portsAt(t, e.f, reservationEpoch).Users.PurgeUsernameReservations(ctx, time.Time{})
+				require.ErrorIs(t, err, admin.ErrInvalidInput, "a zero cutoff must be refused")
+
+				id, err := createAt(ctx, t, e.f, reservationEpoch.Add(10*time.Minute), e.old)
+
+				return admin.User{}, id, err
+			},
+			assert: refused,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			e := arrangeReserved(ctx, t, newFixture(t))
+
+			before, id, err := tc.act(ctx, t, e)
+			tc.assert(ctx, t, e, before, id, err)
+		})
+	}
+}
+
+// runReservesNothingCases checks that a write that renames nothing records no
+// reservation, whatever release it carries: a re-sent username, and a rename
+// refused for a stale version. Each case then renames ada away with no release
+// and requires her old username to be free.
+func runReservesNothingCases(t *testing.T, newFixture Factory) {
+	t.Helper()
+
+	type testCase struct {
+		name string
+		// act makes the write under test on ada, under a release.
+		act    func(ctx context.Context, t *testing.T, p Ports, ada admin.User, rel admin.UsernameRelease) (admin.User, bool, error)
+		assert func(t *testing.T, ada, got admin.User, renamed bool, err error)
+	}
+
+	cases := []testCase{
+		{
+			name: "ResentReservesNothing",
+			act: func(ctx context.Context, _ *testing.T, p Ports, ada admin.User, rel admin.UsernameRelease) (admin.User, bool, error) {
+				name := "Ada Lovelace"
+
+				return p.Users.UpdateUser(ctx, ada.ID, ada.Version, admin.UserChange{Username: &ada.Username, Name: &name}, rel)
+			},
+			assert: func(t *testing.T, ada, got admin.User, renamed bool, err error) {
+				t.Helper()
+				require.NoError(t, err, "re-sending the username is a write (reason matched: %s)", reasonOf(err))
+				assert.False(t, renamed, "re-sending the username renames nothing")
+				assert.Equal(t, ada.Username, got.Username)
+			},
+		},
+		{
+			name: "RefusedRenameReservesNothing",
+			act: func(ctx context.Context, t *testing.T, p Ports, ada admin.User, rel admin.UsernameRelease) (admin.User, bool, error) {
+				t.Helper()
+				name := username(t, 8)
+
+				return p.Users.UpdateUser(ctx, ada.ID, ada.Version-1, admin.UserChange{Username: &name}, rel)
+			},
+			assert: func(t *testing.T, _, _ admin.User, renamed bool, err error) {
+				t.Helper()
+				require.ErrorIs(t, err, admin.ErrStaleUpdate, "a rename at a stale version is refused")
+				assert.False(t, renamed, "a refused rename reports no rename")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			f := newFixture(t)
+			p := portsAt(t, f, reservationEpoch)
+			old := username(t, 0)
+
+			ada, err := p.Users.CreateUser(ctx, admin.NewUser{ID: newUserID(t), Username: old, Name: "Ada"})
+			require.NoError(t, err, "the case could not create the user it needs")
+			// A second write, so a stale version exists to name.
+			name := "Ada"
+			ada, _, err = p.Users.UpdateUser(ctx, ada.ID, ada.Version, admin.UserChange{Name: &name}, admin.UsernameRelease{})
+			require.NoError(t, err, "the case could not update the user it needs")
+
+			got, renamed, err := tc.act(ctx, t, p, ada, release(reservationEpoch.Add(reservationPeriod)))
+			tc.assert(t, ada, got, renamed, err)
+
+			current := mustGetUser(ctx, t, f, ada.ID)
+			require.Equal(t, old, current.Username, "the write must leave the username as it was")
+
+			// Released with no reservation, the old username is free at once.
+			renameAt(ctx, t, f, reservationEpoch, current, username(t, 5), admin.UsernameRelease{})
+
+			_, err = createAt(ctx, t, f, reservationEpoch.Add(10*time.Minute), old)
+			require.NoError(t, err, "a write that renamed nothing must reserve nothing (reason matched: %s)",
+				reasonOf(err))
+		})
+	}
+}
+
+// runPurgeCase checks that a purge removes the reservations that ended at or
+// before its cutoff and keeps the live ones: one reservation ended an hour
+// before the cutoff and another ends an hour after it. The removed one no
+// longer refuses even at a store time when it would still have been live; the
+// kept one still refuses.
+func runPurgeCase(t *testing.T, newFixture Factory) {
+	t.Helper()
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newFixture(t)
+
+	ended, live := username(t, 0), username(t, 1)
+	endedAt := purgeEpoch.Add(-reservationPeriod)
+
+	p := portsAt(t, f, endedAt.Add(-reservationPeriod))
+	ada, err := p.Users.CreateUser(ctx, admin.NewUser{ID: newUserID(t), Username: ended, Name: "Ada"})
+	require.NoError(t, err, "the case could not create the user it needs")
+	renameAt(ctx, t, f, endedAt.Add(-reservationPeriod), ada, username(t, 5), release(endedAt))
+
+	bob, err := portsAt(t, f, purgeEpoch).Users.CreateUser(ctx,
+		admin.NewUser{ID: newUserID(t), Username: live, Name: "Bob"})
+	require.NoError(t, err, "the case could not create the user it needs")
+	renameAt(ctx, t, f, purgeEpoch, bob, username(t, 6), release(purgeEpoch.Add(reservationPeriod)))
+
+	n, err := portsAt(t, f, purgeEpoch).Users.PurgeUsernameReservations(ctx, purgeEpoch)
+	require.NoError(t, err, "the purge must succeed (reason matched: %s)", reasonOf(err))
+	assert.GreaterOrEqual(t, n, 1, "the purge must report the reservation it removed")
+
+	// Half an hour before its end the purged reservation would still refuse.
+	_, err = createAt(ctx, t, f, endedAt.Add(-reservationPeriod/2), ended)
+	assert.NoError(t, err, "the ended reservation must be purged (reason matched: %s)", reasonOf(err))
+
+	id, err := createAt(ctx, t, f, purgeEpoch.Add(10*time.Minute), live)
+	requireRefusedUnwritten(ctx, t, f, err, id, live)
+}
+
+// runImportReservationCases checks that an import honours a live reservation
+// for another identifier, and that an import that renames records the
+// reservation its release asks for (D11).
+func runImportReservationCases(t *testing.T, newFixture Factory) {
+	t.Helper()
+
+	type testCase struct {
+		name string
+		// act runs the import under test and returns the identifier a later
+		// creation of the reserved username used, and that creation's error,
+		// or the import's own identifier and error.
+		act    func(ctx context.Context, t *testing.T, f Fixture) (string, identity.UserID, error)
+		assert func(ctx context.Context, t *testing.T, f Fixture, old string, id identity.UserID, err error)
+	}
+
+	refused := func(ctx context.Context, t *testing.T, f Fixture, old string, id identity.UserID, err error) {
+		t.Helper()
+		requireRefusedUnwritten(ctx, t, f, err, id, old)
+	}
+
+	cases := []testCase{
+		{
+			// Import of another identifier.
+			name: "ImportRefused",
+			act: func(ctx context.Context, t *testing.T, f Fixture) (string, identity.UserID, error) {
+				e := arrangeReserved(ctx, t, f)
+
+				in := importedUser(t, 2)
+				in.Username = e.old
+				p := portsAt(t, f, reservationEpoch.Add(10*time.Minute))
+				require.NotNil(t, p.Importer, "the fixture gave no import port at a fixed clock")
+				_, err := p.Importer.ImportUser(ctx, in, admin.UsernameRelease{})
+
+				return e.old, in.ID, err
+			},
+			assert: refused,
+		},
+		{
+			name: "ImportRenameRecords",
+			act: func(ctx context.Context, t *testing.T, f Fixture) (string, identity.UserID, error) {
+				p := portsAt(t, f, reservationEpoch)
+				require.NotNil(t, p.Importer, "the fixture gave no import port at a fixed clock")
+
+				in := importedUser(t, 0)
+				out, err := p.Importer.ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
+				require.NoError(t, err, "the case could not import the user it needs")
+				require.Equal(t, admin.ImportCreated, out)
+
+				renamed := cloneImport(in)
+				renamed.Username = username(t, 5)
+				out, err = p.Importer.ImportUser(ctx, renamed, release(reservationEpoch.Add(reservationPeriod)))
+				require.NoError(t, err, "an import that renames must succeed (reason matched: %s)", reasonOf(err))
+				require.Equal(t, admin.ImportUpdated, out)
+
+				id, err := createAt(ctx, t, f, reservationEpoch.Add(10*time.Minute), in.Username)
+
+				return in.Username, id, err
+			},
+			assert: refused,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			f := newFixture(t)
+
+			old, id, err := tc.act(ctx, t, f)
+			tc.assert(ctx, t, f, old, id, err)
+		})
+	}
+}
