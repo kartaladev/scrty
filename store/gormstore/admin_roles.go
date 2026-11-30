@@ -336,8 +336,12 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, name string, version int
 
 		if !force {
 			var held bool
-			if _, err := queryRow(q, op, pgschema.RoleHeldByLiveUser, []any{name}, &held); err != nil {
+			found, err := queryRow(q, op, pgschema.RoleHeldByLiveUser, []any{name}, &held)
+			if err != nil {
 				return err
+			}
+			if !found {
+				return failed(op, errIdentifierCheckNoRow)
 			}
 			if held {
 				return failed(op, admin.ErrStillAssigned)

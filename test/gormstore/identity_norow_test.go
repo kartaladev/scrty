@@ -134,3 +134,42 @@ func loaded(ctx context.Context, t *testing.T, s *gormstore.IdentityStore, uid i
 
 	return u
 }
+
+// TestIdentityStore_DeleteRoleHeldCheckWithoutRow pins that the check for a
+// live holder of a role, when it returns no row, refuses an unforced delete
+// rather than reading the silence as "held by nobody": the role stays, with
+// its assignment, and the error names no role.
+// It has one case of its own shape, so it is not folded into the table above.
+func TestIdentityStore_DeleteRoleHeldCheckWithoutRow(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	d := migratedIdentityDB(t)
+	plain := newIdentityStore(t, d.db)
+
+	const secret = "norow-held-role"
+
+	role, err := plain.CreateRole(ctx, admin.Role{Name: secret})
+	require.NoError(t, err)
+
+	user := newAdminUser(ctx, t, plain, "holder@example.com")
+	_, err = plain.AddAssignment(ctx, user.ID, user.Version, admin.Assignment{Role: role.Name, Primary: true})
+	require.NoError(t, err)
+
+	tx := beginGorm(ctx, t, d.db)
+	pool := &emptyRowsPool{ConnPool: tx.Statement.ConnPool, query: pgschema.RoleHeldByLiveUser}
+	s := newIdentityStore(t, d.db, gormstore.WithTxResolver(
+		func(context.Context) (*gormdb.DB, bool) { return overPool(ctx, tx, pool), true }))
+
+	err = s.DeleteRole(ctx, role.Name, role.Version, false)
+
+	require.Positive(t, pool.hits.Load(), "the delete never ran the check the case silences")
+	require.Error(t, err, "a check that returned no row must refuse the delete")
+	assert.NotContains(t, err.Error(), secret, "error text never contains an identifier")
+
+	require.NoError(t, tx.Commit().Error)
+
+	got, err := plain.GetRole(ctx, role.Name)
+	require.NoError(t, err, "a refused delete must leave the role")
+	assert.Equal(t, role.Name, got.Name)
+}
