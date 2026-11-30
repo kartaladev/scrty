@@ -226,8 +226,8 @@ const (
   external_issuer, external_session_id, idle_expires_at, absolute_expires_at, ` + signInProofColumns
 
 	// signInProofColumns are how a sign-in was proved, last on each table that keeps a
-	// sign-in in columns. They are nullable: a row from before they were added holds NULL
-	// in each, which reads as no second-factor marker and no federated evidence.
+	// sign-in in columns. They are nullable: a NULL in any of them (for example a row written
+	// by SQL outside the library) reads as no second-factor marker and no federated evidence.
 	signInProofColumns = `second_factor_verified, external_provider, external_amr, external_acr`
 
 	clientColumns = `client_id, name, client_type, application_type, auth_method, pkce, jwks, jwks_uri, redirect_uris,

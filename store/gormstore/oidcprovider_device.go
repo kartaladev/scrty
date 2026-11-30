@@ -67,7 +67,7 @@ type DeviceAuthorizationStore struct {
 // lost with the process; pass this one to oidcprovider.WithDeviceAuthorizationStore to replace
 // it. The provider then also needs oidcprovider.WithUserCodeKey, the same on every replica,
 // or New fails. The table comes from the security-state baseline,
-// 20261126000000_security_state.
+// 20261201000000_security_state.sql.
 func NewDeviceAuthorizationStore(db *gorm.DB, opts ...Option) (*DeviceAuthorizationStore, error) {
 	c, err := newConfig(db, opts)
 	if err != nil {

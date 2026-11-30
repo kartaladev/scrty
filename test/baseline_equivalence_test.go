@@ -2,8 +2,10 @@ package test
 
 import (
 	"database/sql"
+	"errors"
 	"io/fs"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -17,10 +19,18 @@ import (
 )
 
 // frozenChainDir is the test-data directory holding a byte-identical copy of
-// the migration chains v0.5.0 shipped, one sub-directory per set. The copy is
-// never embedded in the library: it exists only so the baselines can be
-// proven to build the same schema.
-const frozenChainDir = "testdata/migrate/v0.5.0"
+// the migration chains the sets held before v0.7.0 folded each into one
+// baseline, one sub-directory per set. The copy is never embedded in the
+// library: it exists only so the baselines can be proven to build the same
+// schema, and to refuse a database that already ran the chains.
+const frozenChainDir = "testdata/migrate/pre-v0.7.0"
+
+// foldedVersion is the version of the single baseline each set holds from
+// v0.7.0 on.
+const foldedVersion = "20261201000000"
+
+// frozenChainLastVersion is the version the frozen chains end at, in both sets.
+const frozenChainLastVersion int64 = 20261130000000
 
 // frozenChainVersionTable records the frozen chain's versions. It is named
 // apart from every set's default so a mix-up between the two databases shows.
@@ -161,9 +171,10 @@ func assertCatalogsEqual(t *testing.T, want, got schemaCatalog) {
 	assert.Equal(t, want.Comments, got.Comments, "comments on relations, columns and constraints")
 }
 
-// TestBaselineMatchesV050Chain proves each embedded set builds exactly the
-// schema the v0.5.0 chain built, on both PostgreSQL majors CI runs.
-func TestBaselineMatchesV050Chain(t *testing.T) {
+// TestBaselineMatchesPreFoldChain proves each embedded set is one baseline,
+// at the folded version, that builds exactly the schema the frozen pre-fold
+// chain builds, on both PostgreSQL majors CI runs.
+func TestBaselineMatchesPreFoldChain(t *testing.T) {
 	t.Parallel()
 
 	type testCase struct {
@@ -204,6 +215,12 @@ func TestBaselineMatchesV050Chain(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			names, err := fs.Glob(tc.set.FS(), tc.set.Dir+"/*.sql")
+			require.NoError(t, err)
+			require.Len(t, names, 1, "the set holds one baseline migration: %v", names)
+			assert.True(t, strings.HasPrefix(path.Base(names[0]), foldedVersion+"_"),
+				"the baseline is at version %s: %s", foldedVersion, names[0])
+
 			chain := RunTestPostgres(t,
 				WithTestPostgresImage(tc.image),
 				WithTestPostgresMigrations(os.DirFS(frozenChainDir), tc.set.Dir, frozenChainVersionTable),
@@ -220,7 +237,7 @@ func TestBaselineMatchesV050Chain(t *testing.T) {
 
 // baselineOnly is set's files with only its first migration, the baseline, under
 // set.Dir. A migration added after the baseline changes the schema on purpose, and is
-// no part of what the v0.5.0 chain is compared with.
+// no part of what the frozen chain is compared with.
 func baselineOnly(t *testing.T, set migrate.Set) fs.FS {
 	t.Helper()
 
@@ -234,42 +251,55 @@ func baselineOnly(t *testing.T, set migrate.Set) fs.FS {
 	return fstest.MapFS{names[0]: &fstest.MapFile{Data: data}}
 }
 
-// TestBaselineRefusesV050Chain pins that a database already at the end of the
-// v0.5.0 chain cannot take the baseline: applying it fails, changes nothing in
-// the schema, and records no version. The baseline never detects an earlier
-// history; it fails because the relations it creates already exist, and the
-// transaction it runs in undoes whatever it did before that statement.
-func TestBaselineRefusesV050Chain(t *testing.T) {
+// TestBaselineRefusesPreFoldDatabase pins that a database already at the end
+// of the pre-fold chain, holding rows, cannot take the folded baseline: the
+// apply fails, records no version, and costs the database no row. The
+// baseline never detects an earlier history; it fails because the relations
+// it creates already exist, and the transaction it runs in undoes whatever it
+// did before that statement.
+func TestBaselineRefusesPreFoldDatabase(t *testing.T) {
 	t.Parallel()
 
 	type testCase struct {
-		name string
-		set  migrate.Set
-		// seed inserts one row into a table of the frozen chain.
-		seed string
-		// table is the table seed fills.
+		name  string
+		set   migrate.Set
+		image string
+		// seed inserts one row into table, a table of the frozen chain.
+		seed  string
 		table string
 	}
 
-	cases := []testCase{
+	base := []testCase{
 		{
-			name: "security-state", set: migrate.SecurityState(), table: "scrty_login_attempts",
-			seed: `INSERT INTO scrty_login_attempts (id, username, attempted_at)
-				VALUES ('00000000-0000-0000-0000-000000000001', 'seeded', now())`,
+			name: "security-state", set: migrate.SecurityState(), table: "scrty_login_failure_streaks",
+			// A streak keyed as the chain's last migration keys an unknown identifier.
+			seed: `INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_at)
+				VALUES ('00000000-0000-0000-0000-000000000001', 'name:nobody', 3, now())`,
 		},
 		{
-			name: "identity", set: migrate.Identity(), table: "scrty_groups",
-			seed: `INSERT INTO scrty_groups (id, name, created_at, updated_at)
-				VALUES ('00000000-0000-0000-0000-000000000001', 'seeded', now(), now())`,
+			name: "identity", set: migrate.Identity(), table: "scrty_users",
+			seed: `INSERT INTO scrty_users (id, username, password, created_at, updated_at)
+				VALUES ('00000000-0000-0000-0000-000000000001', 'seeded', '\x', now(), now())`,
 		},
+	}
+	var cases []testCase
+	for _, image := range []string{postgres15Image, postgres18Image} {
+		for _, tc := range base {
+			tc.name += " on " + image
+			tc.image = image
+			cases = append(cases, tc)
+		}
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			// The chain is recorded under the set's default version table, as a
+			// database that ran the previous release has it.
 			db := RunTestPostgres(t,
-				WithTestPostgresMigrations(os.DirFS(frozenChainDir), tc.set.Dir, frozenChainVersionTable),
+				WithTestPostgresImage(tc.image),
+				WithTestPostgresMigrations(os.DirFS(frozenChainDir), tc.set.Dir, tc.set.VersionTable),
 			).DB
 			before := catalogOf(t, db)
 			require.NotEmpty(t, before.Columns, "the chain was applied")
@@ -277,27 +307,42 @@ func TestBaselineRefusesV050Chain(t *testing.T) {
 			_, err := db.ExecContext(t.Context(), tc.seed)
 			require.NoError(t, err, "seed a row into the frozen chain's data")
 			versionsBefore := queryStrings(t, db,
-				`SELECT version_id || ' | ' || is_applied FROM `+frozenChainVersionTable+` ORDER BY id`)
+				`SELECT version_id || ' | ' || is_applied FROM `+tc.set.VersionTable+` ORDER BY id`)
 			require.NotEmpty(t, versionsBefore, "the frozen chain recorded its versions")
 
 			p := provider(t, db, tc.set.FS(), tc.set.Dir, tc.set.VersionTable)
 			_, err = p.Up(t.Context())
-
+			require.Error(t, err, "the folded baseline is refused on a pre-fold database")
+			// The first CREATE TABLE meets the chain's relation: duplicate_table.
 			var pgErr *pgconn.PgError
-			require.ErrorAs(t, err, &pgErr, "the baseline fails with the server's error: %v", err)
-			assert.Equal(t, "42P07", pgErr.Code, "duplicate_table")
+			require.True(t, errors.As(err, &pgErr), "the refusal is the server's own error: %v", err)
+			assert.Equal(t, "42P07", pgErr.Code, "the refusal is duplicate_table: %v", err)
 
+			assert.Equal(t, frozenChainLastVersion, highestAppliedVersion(t, db, tc.set.VersionTable),
+				"no version above the chain's last is recorded")
+			assert.Zero(t, queryStrings(t, db,
+				`SELECT version_id::text FROM `+tc.set.VersionTable+` WHERE version_id = `+foldedVersion),
+				"the folded version is not recorded")
 			assertCatalogsEqual(t, before, catalogOf(t, db))
-			assert.Equal(t, 0, appliedVersionCount(t, db, tc.set.VersionTable),
-				"no version is recorded in the baseline's version table")
 
 			// The refused apply must not cost the consumer data or history.
 			assert.Equal(t, 1, rowCount(t, db, tc.table), "the seeded row survives the refused apply")
 			assert.Equal(t, versionsBefore, queryStrings(t, db,
-				`SELECT version_id || ' | ' || is_applied FROM `+frozenChainVersionTable+` ORDER BY id`),
+				`SELECT version_id || ' | ' || is_applied FROM `+tc.set.VersionTable+` ORDER BY id`),
 				"the frozen chain's version rows are unchanged")
 		})
 	}
+}
+
+// highestAppliedVersion is the greatest version table records as applied. table
+// is a literal from the calling test, never input.
+func highestAppliedVersion(t *testing.T, db *sql.DB, table string) int64 {
+	t.Helper()
+
+	var v int64
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT coalesce(max(version_id), 0) FROM `+table+` WHERE is_applied`).Scan(&v))
+	return v
 }
 
 // rowCount reports how many rows table holds. table is a literal from the

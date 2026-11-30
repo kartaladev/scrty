@@ -50,10 +50,14 @@ type Set struct {
 // one of its top-level entries.
 func (s Set) FS() fs.FS { return s.fsys }
 
-// SecurityState returns the security-state migration set: sessions, signing
-// keys, login attempts, MFA enrolments, API keys, one-time tokens, and the
-// OIDC links, flows and handoffs tables. It creates no identity tables and no
-// foreign key to one (see the schema-migrations spec).
+// SecurityState returns the security-state migration set, as one baseline
+// migration: sessions, signing keys, login attempts and failure streaks, MFA
+// enrolments, API keys, one-time tokens, recovery codes and account recoveries,
+// passkey credentials and user handles, rate-limit buckets, the OIDC links, flows
+// and handoffs tables, and the OIDC provider's tables (clients, pending requests,
+// browser sessions, authorization codes, consents, grants, refresh and access
+// tokens, client assertions and device authorizations). It creates no identity
+// tables and no foreign key to one (see the schema-migrations spec).
 //
 // Its relations are named with the fixed scrty_ prefix (scrty_sessions,
 // scrty_signing_keys and so on); a PostgreSQL schema plus a search_path is how
@@ -71,8 +75,8 @@ func SecurityState() Set {
 const IdentityVersionTable = "scrty_identity_migrate"
 
 // Identity returns the identity migration set: groups, organizations, roles,
-// users, assigned roles, resource privileges, user attributes and password
-// history, as one baseline migration. It creates no security-state table and no
+// users, assigned roles, resource privileges, user attributes, password
+// history and username reservations, as one baseline migration. It creates no security-state table and no
 // foreign key to or from one (see the schema-migrations spec): the identity set
 // can be applied, or rolled back, without touching security state.
 //

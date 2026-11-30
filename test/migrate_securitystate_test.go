@@ -18,7 +18,9 @@ import (
 
 	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/oidcprovider"
+	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/store/migrate"
+	"github.com/kartaladev/scrty/store/sqlstore"
 )
 
 // provider builds a goose provider over db for the migration files in dir of
@@ -951,8 +953,8 @@ func TestSecurityStateMigrations_Schema(t *testing.T) {
 }
 
 // securityStateMigrationCount is how many migration files the security-state
-// set holds: the baseline, and the sign-in proof and persistent-cookie migrations after it.
-const securityStateMigrationCount = 4
+// set holds: the one baseline.
+const securityStateMigrationCount = 1
 
 // rollBackAtCleanup registers a cleanup that rolls p back to version zero,
 // failing the test if that errors, and then fails naming every table left in
@@ -1916,16 +1918,15 @@ func TestMigrations(t *testing.T) {
 }
 
 // versionSecurityStateBaseline is the version of the security-state set's
-// baseline migration.
-const versionSecurityStateBaseline int64 = 20261126000000
+// baseline migration, the only one the set holds.
+const versionSecurityStateBaseline int64 = 20261201000000
 
-// versionSignInProof is the version of the migration after the baseline that adds
-// how a sign-in was proved to grants, codes and browser sessions.
-const versionSignInProof int64 = 20261127000000
-
-// versionPersistentCookie is the version of the migration that adds the persistent-cookie
-// mark to the sessions and refresh-token lineage tables.
-const versionPersistentCookie int64 = 20261128000000
+// proofTables are the tables whose rows keep a sign-in in columns, and proofColumns
+// are the columns that record how the sign-in was proved.
+var (
+	proofTables  = []string{"scrty_op_grants", "scrty_op_authorization_codes", "scrty_op_browser_sessions"}
+	proofColumns = []string{"second_factor_verified", "external_provider", "external_amr", "external_acr"}
+)
 
 // securityStateBaselineVersionTable is the version table the baseline records
 // into by default; it is spelled out so a changed default is caught here.
@@ -1947,11 +1948,11 @@ func TestSecurityStateBaseline(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name:         "the baseline and the migration after it recorded",
+			name:         "one migration recorded",
 			versionTable: securityStateBaselineVersionTable,
 			assert: func(t *testing.T, db *sql.DB, err error) {
 				require.NoError(t, err)
-				assert.Equal(t, []string{"20261126000000", "20261127000000", "20261128000000", "20261130000000"}, queryStrings(t, db,
+				assert.Equal(t, []string{"20261201000000"}, queryStrings(t, db,
 					`SELECT version_id::text FROM scrty_state_migrate WHERE version_id > 0 ORDER BY version_id`))
 			},
 		},
@@ -1986,11 +1987,105 @@ func TestSecurityStateBaseline(t *testing.T) {
 			},
 		},
 		{
+			name:         "Records without a proof",
+			versionTable: securityStateBaselineVersionTable,
+			assert: func(t *testing.T, db *sql.DB, err error) {
+				require.NoError(t, err)
+				ctx := t.Context()
+				at := time.Date(2030, 3, 1, 9, 0, 0, 0, time.UTC)
+				family := id.MustParse("0192f000-0000-7000-8000-0000000003a1")
+				signIn := oidcprovider.SignIn{
+					User: "u-1", Family: family, AuthenticatedAt: at, AMR: []string{"pwd"}, ACR: "loa1",
+					AbsoluteExpiresAt: at.Add(12 * time.Hour),
+					ExternalIssuer:    "https://idp.example.com", ExternalSessionID: "x-9",
+				}
+				assertUnproved := func(t *testing.T, got oidcprovider.SignIn, what string) {
+					t.Helper()
+					assert.False(t, got.SecondFactorVerified, "%s: no second-factor marker", what)
+					assert.Empty(t, got.ExternalProvider, "%s: no identity provider", what)
+					assert.Empty(t, got.ExternalAMR, "%s: no upstream amr", what)
+					assert.Empty(t, got.ExternalACR, "%s: no upstream acr", what)
+					assert.Equal(t, []string{"pwd"}, got.AMR, "%s: the amr is kept", what)
+					assert.Equal(t, "https://idp.example.com", got.ExternalIssuer, "%s: the upstream issuer is kept", what)
+				}
+
+				grants, gerr := sqlstore.NewGrantStore(db)
+				require.NoError(t, gerr)
+				require.NoError(t, grants.Create(ctx, &oidcprovider.Grant{
+					Family: family, User: "u-1", ClientID: "billing-web", AuthTime: at, AMR: []string{"pwd"}, ACR: "loa1",
+					SignInFamily: family, ExternalIssuer: "https://idp.example.com", ExternalSessionID: "x-9",
+					HoldsLineage: true, CreatedAt: at, ExpiresAt: at.Add(24 * time.Hour),
+				}))
+				grant, gerr := grants.Load(ctx, family)
+				require.NoError(t, gerr)
+				assert.False(t, grant.SecondFactorVerified, "grant: no second-factor marker")
+				assert.Empty(t, grant.ExternalProvider, "grant: no identity provider")
+				assert.Empty(t, grant.ExternalAMR, "grant: no upstream amr")
+				assert.Empty(t, grant.ExternalACR, "grant: no upstream acr")
+				assert.Equal(t, "https://idp.example.com", grant.ExternalIssuer, "grant: the upstream issuer is kept")
+
+				codes, cerr := sqlstore.NewCodeStore(db)
+				require.NoError(t, cerr)
+				require.NoError(t, codes.Create(ctx, &oidcprovider.CodeRecord{
+					TokenID: id.MustParse("0192f000-0000-7000-8000-0000000003a3"), ClientID: "billing-web",
+					SignIn: signIn, GrantFamily: family, ExpiresAt: at.Add(time.Minute),
+				}))
+				code, cerr := codes.Load(ctx, id.MustParse("0192f000-0000-7000-8000-0000000003a3"))
+				require.NoError(t, cerr)
+				assertUnproved(t, code.SignIn, "code")
+
+				browsers, berr := sqlstore.NewBrowserSessionStore(db)
+				require.NoError(t, berr)
+				digest := []byte{0xb1}
+				require.NoError(t, browsers.Put(ctx, &oidcprovider.BrowserSession{
+					Digest: digest, SignIn: signIn, IdleExpiresAt: at.Add(time.Hour), AbsoluteExpiresAt: at.Add(12 * time.Hour),
+				}))
+				browser, berr := browsers.Load(ctx, digest, at)
+				require.NoError(t, berr)
+				assertUnproved(t, browser.SignIn, "browser session")
+			},
+		},
+		{
+			name:         "Sign-in documents need no column",
+			versionTable: securityStateBaselineVersionTable,
+			assert: func(t *testing.T, db *sql.DB, err error) {
+				require.NoError(t, err)
+				for _, table := range []string{"scrty_op_pending_requests", "scrty_op_device_authorizations"} {
+					assert.Empty(t, tableColumns(t, db, table, proofColumns),
+						"%s keeps its sign-in as a document, with no proof column", table)
+				}
+			},
+		},
+		{
+			name:         "Proof columns are nullable with no default",
+			versionTable: securityStateBaselineVersionTable,
+			assert: func(t *testing.T, db *sql.DB, err error) {
+				require.NoError(t, err)
+				for _, table := range proofTables {
+					assert.Equal(t, []string{
+						"second_factor_verified boolean NULL DEFAULT ", "external_provider text NULL DEFAULT ",
+						"external_amr jsonb NULL DEFAULT ", "external_acr text NULL DEFAULT ",
+					}, tableColumns(t, db, table, proofColumns), "%s: nullable, with no default", table)
+				}
+			},
+		},
+		{
+			name:         "Persistent cookie columns",
+			versionTable: securityStateBaselineVersionTable,
+			assert: func(t *testing.T, db *sql.DB, err error) {
+				require.NoError(t, err)
+				for _, table := range []string{"scrty_sessions", "scrty_op_refresh_tokens"} {
+					assert.Equal(t, []string{"persistent_cookie boolean NULL DEFAULT "},
+						tableColumns(t, db, table, []string{"persistent_cookie"}), "%s: nullable, with no default", table)
+				}
+			},
+		},
+		{
 			name:         "consumer version table",
 			versionTable: "auth_schema_versions",
 			assert: func(t *testing.T, db *sql.DB, err error) {
 				require.NoError(t, err)
-				assert.Equal(t, []string{"20261126000000", "20261127000000", "20261128000000", "20261130000000"}, queryStrings(t, db,
+				assert.Equal(t, []string{"20261201000000"}, queryStrings(t, db,
 					`SELECT version_id::text FROM auth_schema_versions WHERE version_id > 0 ORDER BY version_id`))
 				assert.False(t, regclassExists(t, db, securityStateBaselineVersionTable),
 					"the default version table is not created")

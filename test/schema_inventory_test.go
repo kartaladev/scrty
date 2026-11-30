@@ -272,7 +272,7 @@ func TestRelationInventory(t *testing.T) {
 				},
 			},
 			testCase{
-				name: "identity on " + image, set: identity, upTo: versionUsernameReservations, image: image,
+				name: "identity on " + image, set: identity, upTo: versionIdentityBaseline, image: image,
 				versionTable: migrate.IdentityVersionTable,
 				assert: func(t *testing.T, got relationInventory) {
 					assert.Equal(t, prefixed(identityInventory), got, "the catalog is exactly the prefixed inventory")
