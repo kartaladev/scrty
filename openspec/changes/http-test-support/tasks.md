@@ -270,10 +270,10 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   route asserts the mark header is absent on all three adapters. (scenario "Route sees no
   selection")
 
-- [ ] 7.3 Add `Example_realm` in `httpsec/ginsec` (test file). It wires `ginsec.Middleware`, the
+- [x] 7.3 Add `Example_realm` in `httpsec/ginsec` (test file). It wires `ginsec.Middleware`, the
   realm and `ginsec.NewGuards`, and runs a three-user per-request table on one engine. Verify with
   `cd httpsec/ginsec && go test -run Example_realm -count=1 .`.
-- [ ] 7.4 Add `Example_realm` in `httpsec/fibersec` (test file). It wires `fibersec.Middleware`,
+- [x] 7.4 Add `Example_realm` in `httpsec/fibersec` (test file). It wires `fibersec.Middleware`,
   `fibersec.ErrorHandler`, the realm and `fibersec.NewGuards`, and runs the same table through
   `App.Test`. Verify with `cd httpsec/fibersec && go test -run Example_realm -count=1 .`.
 ## 8. Final gate
