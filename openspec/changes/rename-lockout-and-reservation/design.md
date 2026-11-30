@@ -274,6 +274,11 @@ What the code does today, as far as reservation goes:
   unreported would lift a hold with no `ReportReleased`, so an observer would keep showing the
   account as held. Decided by the main session on 2026-11-30, from the code review of the branch
   (task 9.2).
+- **A store shared by a resolving and a non-resolving login** (form login with an
+  `IdentifierResolver`, Basic without one, one attempt store) is judged under both keys, so the gate
+  clears both reported and the observer gets a report for each. Decided by the main session on
+  2026-11-30, from the implementer's report on task 9.2
+  (`TestChangePasswordEndpointReportsEachJudgedKeyOfASharedStore`).
 - **Why:** these clear an account's state; keyed by a username they would miss it after a rename.
 - **Default / override:** unchanged; clearing is the chain's behaviour.
 
@@ -403,7 +408,8 @@ What the code does today, as far as reservation goes:
   count from growing by typing a new case variant of its email on every guess: each variant
   resolved to the account, the account's existing entry kept pre-authentication readable, and each
   refused password's pair was refused whole, so the account never locked (code review of the
-  branch, 2026-11-30, UNREPRODUCED until task 9.1's red step). Before this change the account's
+  branch, 2026-11-30; REPRODUCED by `TestLogin_FullStoreStillLocksTheAccount`, which counted 0 of
+  five failures before the fix). Before this change the account's
   own `RecordFailure` succeeded on its existing entry. Counting the judged key matters more than
   keeping the two records atomic.
 - **Equal calls are kept:** the login still makes one `RecordFailures` call whether or not an
