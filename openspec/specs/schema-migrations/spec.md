@@ -181,43 +181,25 @@ The schema the security-state baseline creates SHALL equal the schema the set's 
 - **THEN** its tables, columns, indexes, sequences and constraint definitions match the recorded inventory of the earlier chain's final schema
 
 ### Requirement: The baseline does not adopt existing relations
-The security-state baseline SHALL fail when the schema already holds any relation it creates, and SHALL then leave no relation of its own behind and record no applied version. It SHALL NOT detect or upgrade a database migrated by an earlier release; such a database is recreated.
+The security-state baseline SHALL fail when the schema already holds any relation it creates, and SHALL then leave no relation of its own behind and record no applied version. It SHALL NOT detect or upgrade a database migrated by an earlier release; such a database is recreated. A database migrated by the previous release's baseline SHALL be refused in the same way, never read as already migrated.
 
 #### Scenario: Relation already present
 - **WHEN** the set is applied to a database that already holds a relation the baseline creates late in its order, such as `scrty_rate_limit_buckets`
 - **THEN** applying fails
 - **AND** none of the set's other relations exists and no version is recorded
 
-### Requirement: The security-state set records how each sign-in was proved
-The security-state migration set SHALL gain one new migration, after the folded baseline, that adds nullable columns for a sign-in's second-factor marker and federated evidence (provider, issuer, `amr`, `acr`) to grants, authorization codes and browser sessions. The migration SHALL apply to a populated database without rewriting existing rows and roll back completely. Released migrations SHALL NOT be edited.
+#### Scenario: Database migrated by the previous release
+- **WHEN** the set is applied to a database that the previous release's security-state migrations were applied to, holding rows
+- **THEN** applying fails, and no new version is recorded
+- **AND** the existing relations and their rows are unchanged
 
-#### Scenario: Populated database
-- **WHEN** the new migration is applied to a database holding grants, codes and browser sessions
-- **THEN** every existing record still loads, with no second-factor marker and no federated evidence
+### Requirement: The security-state baseline records how each sign-in was proved
+The security-state baseline SHALL create nullable columns for a sign-in's second-factor marker and federated evidence (provider, issuer, `amr`, `acr`) on grants, authorization codes and browser sessions. Pending requests and device authorizations SHALL gain no such column, and SHALL carry the values in their stored sign-in documents.
+
+#### Scenario: Records without a proof
+- **WHEN** a grant, an authorization code and a browser session are stored without a second-factor marker or federated evidence
+- **THEN** each reads back with no marker and no federated evidence
 
 #### Scenario: Sign-in documents need no column
-- **WHEN** the migration is applied
-- **THEN** pending requests and device authorizations gain no column, and carry the values in their stored sign-in documents
-
-#### Scenario: Rollback
-- **WHEN** the new migration is rolled back
-- **THEN** the added columns are gone and the baseline's schema is unchanged
-
-### Requirement: Lockout records written before account keying are kept as identifier records
-A security-state migration SHALL rewrite every stored login failure and consecutive-failure count into the identifier form of the lockout key, keeping its time, count and hold. Rolling it back SHALL restore the earlier form of identifier records and remove account records, which hold no username to restore. The documentation SHALL state that state recorded under an existing account's username no longer applies to that account after the upgrade.
-
-#### Scenario: Unknown identifier's hold survives the upgrade
-- **WHEN** `nobody` is held and the migration is applied to the populated database
-- **THEN** pre-authentication for `nobody`, which names no user, is denied as held
-
-#### Scenario: Account state recorded under a username
-- **WHEN** `ada`, which names a user, is held and the migration is applied
-- **THEN** pre-authentication for `ada` is allowed, and the record of the hold is kept under the identifier `ada`
-
-#### Scenario: Rollback
-- **WHEN** the migration is applied, failures are recorded for `ada`'s account and for the unknown `nobody`, and the migration is rolled back
-- **THEN** the failures of `nobody` read back under `nobody`, and no account record remains
-
-#### Scenario: Rollback after a mixed-version rollout
-- **WHEN** the migration is applied, `nobody` is held under its migrated key, an earlier version then records a consecutive failure for `nobody` under the bare key, and the migration is rolled back
-- **THEN** the rollback succeeds, and `nobody` reads back held, with the larger of the two failure counts
+- **WHEN** the baseline is applied
+- **THEN** pending requests and device authorizations have no proof column, and carry the values in their stored sign-in documents
