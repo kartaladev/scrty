@@ -379,7 +379,7 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 		return User{}, fmt.Errorf("admin: update user: %w", err)
 	}
 
-	updated, renamed, err := u.store.UpdateUser(ctx, userID, version, change, UsernameRelease{})
+	updated, renamed, err := u.store.UpdateUser(ctx, userID, version, change, u.releaseFor(change))
 	if err != nil {
 		return User{}, fmt.Errorf("admin: update user: %w", err)
 	}
