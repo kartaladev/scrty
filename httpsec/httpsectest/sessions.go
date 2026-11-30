@@ -34,7 +34,7 @@ type sessionState struct {
 // (an MFA verification, a re-authentication, a logout) acts on the wrong store.
 //
 // A nil manager fails construction, and WithSessions may be given once.
-func WithSessions(s *session.Sessions) Entry {
+func WithSessions(manager *session.Sessions) Entry {
 	return entryFunc(func(cfg *realmConfig) error {
 		if cfg.sessionsSet {
 			return errors.New("session manager given twice")
@@ -42,11 +42,11 @@ func WithSessions(s *session.Sessions) Entry {
 
 		cfg.sessionsSet = true
 
-		if s == nil {
+		if manager == nil {
 			return errors.New("nil session manager")
 		}
 
-		cfg.sessions = s
+		cfg.sessions = manager
 
 		return nil
 	})
@@ -69,21 +69,21 @@ func WithSessions(s *session.Sessions) Entry {
 // user's sessions sees one per request.
 //
 // It combines with PendingSecondFactor or PendingPasswordChange, which then
-// carry that authentication time. d must be zero or more, the option may be
+// carry that authentication time. ago must be zero or more, the option may be
 // given once, and the realm needs WithSessions; any mistake fails
 // construction.
-func SignedInAgo(d time.Duration) UserOption {
+func SignedInAgo(ago time.Duration) UserOption {
 	return userOptionFunc(func(c *userConfig) error {
 		if err := c.once("SignedInAgo"); err != nil {
 			return err
 		}
 
-		if d < 0 {
-			return fmt.Errorf("SignedInAgo is negative (%s)", d)
+		if ago < 0 {
+			return fmt.Errorf("SignedInAgo is negative (%s)", ago)
 		}
 
 		c.session.declared = true
-		c.session.ago = d
+		c.session.ago = ago
 
 		return nil
 	})

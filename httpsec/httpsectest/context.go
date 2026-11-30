@@ -22,23 +22,23 @@ import (
 // number the authentication fails the calling test through t.Fatalf, naming the cause, and Context then
 // returns ctx unchanged, with no caller published, even when the Fatalf did not
 // stop the goroutine.
-func (r *Realm) Context(t testing.TB, ctx context.Context, key string) context.Context { //nolint:revive // testing.TB comes first, as in every helper of this package
-	t.Helper()
+func (r *Realm) Context(tb testing.TB, ctx context.Context, key string) context.Context { //nolint:revive // testing.TB comes first, as in every helper of this package
+	tb.Helper()
 
-	d := r.lookup(t, key)
+	d := r.lookup(tb, key)
 	if d == nil {
 		return ctx
 	}
 
 	if r.closed.Load() {
-		t.Fatalf("httpsectest: realm used after its test ended")
+		tb.Fatalf("httpsectest: realm used after its test ended")
 
 		return ctx
 	}
 
 	auth, err := r.authentication(d)
 	if err != nil {
-		t.Fatalf("httpsectest: %v", err)
+		tb.Fatalf("httpsectest: %v", err)
 
 		return ctx
 	}

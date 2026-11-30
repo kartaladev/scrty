@@ -96,12 +96,12 @@ type realmConfig struct {
 // The realm closes when the test that built it ends, through t.Cleanup. From
 // then on every request that reaches it is refused with ErrRealmClosed, so a
 // chain that outlives its test, or leaks into another, signs nobody in.
-func NewRealm(t testing.TB, entries ...Entry) *Realm {
-	if t == nil || !inTestBinary() {
+func NewRealm(tb testing.TB, entries ...Entry) *Realm {
+	if tb == nil || !inTestBinary() {
 		panic("httpsectest: NewRealm is test-only: it needs the calling test's testing.TB and a binary built by go test")
 	}
 
-	t.Helper()
+	tb.Helper()
 
 	cfg := &realmConfig{clock: clock.System(), header: DefaultHeader}
 
@@ -123,14 +123,14 @@ func NewRealm(t testing.TB, entries ...Entry) *Realm {
 	errs = append(errs, buildErrs...)
 
 	if len(errs) > 0 {
-		t.Fatalf("httpsectest: the realm is not valid:\n%v", errors.Join(errs...))
+		tb.Fatalf("httpsectest: the realm is not valid:\n%v", errors.Join(errs...))
 
 		return nil
 	}
 
 	// The realm closes when its test ends: a chain that outlives the test, or
 	// leaks into another, refuses every request rather than sign anyone in.
-	t.Cleanup(func() { realm.closed.Store(true) })
+	tb.Cleanup(func() { realm.closed.Store(true) })
 
 	return realm
 }

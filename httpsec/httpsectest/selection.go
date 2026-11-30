@@ -209,16 +209,16 @@ func (r *Realm) resolve(value string) (selection, bool) {
 // An undeclared key, a nil realm, a realm whose test has ended or a nil req
 // fails the calling test through t.Fatalf, naming the key, and As then returns
 // req unchanged, even when the Fatalf did not stop the goroutine.
-func (r *Realm) As(t testing.TB, key string, req *http.Request) *http.Request {
-	t.Helper()
+func (r *Realm) As(tb testing.TB, key string, req *http.Request) *http.Request {
+	tb.Helper()
 
 	if req == nil {
-		t.Fatalf("httpsectest: As was given a nil request for user %q", key)
+		tb.Fatalf("httpsectest: As was given a nil request for user %q", key)
 
 		return nil
 	}
 
-	token, ok := r.userToken(t, key)
+	token, ok := r.userToken(tb, key)
 	if !ok {
 		return req
 	}
@@ -233,16 +233,16 @@ func (r *Realm) As(t testing.TB, key string, req *http.Request) *http.Request {
 // A nil realm, a realm whose test has ended or a nil req fails the calling test
 // through t.Fatalf, and Anonymous then returns req unchanged, even when the
 // Fatalf did not stop the goroutine.
-func (r *Realm) Anonymous(t testing.TB, req *http.Request) *http.Request {
-	t.Helper()
+func (r *Realm) Anonymous(tb testing.TB, req *http.Request) *http.Request {
+	tb.Helper()
 
 	if req == nil {
-		t.Fatalf("httpsectest: Anonymous was given a nil request")
+		tb.Fatalf("httpsectest: Anonymous was given a nil request")
 
 		return nil
 	}
 
-	if !r.anonymousUsable(t) {
+	if !r.anonymousUsable(tb) {
 		return req
 	}
 
@@ -257,10 +257,10 @@ func (r *Realm) Anonymous(t testing.TB, req *http.Request) *http.Request {
 // An undeclared key, a nil realm or a realm whose test has ended fails the
 // calling test through t.Fatalf, naming the key, and SelectionHeader then
 // returns "", "", even when the Fatalf did not stop the goroutine.
-func (r *Realm) SelectionHeader(t testing.TB, key string) (name, value string) {
-	t.Helper()
+func (r *Realm) SelectionHeader(tb testing.TB, key string) (name, value string) {
+	tb.Helper()
 
-	token, ok := r.userToken(t, key)
+	token, ok := r.userToken(tb, key)
 	if !ok {
 		return "", ""
 	}
@@ -274,10 +274,10 @@ func (r *Realm) SelectionHeader(t testing.TB, key string) (name, value string) {
 // A nil realm or a realm whose test has ended fails the calling test through
 // t.Fatalf, and AnonymousHeader then returns "", "", even when the Fatalf did
 // not stop the goroutine.
-func (r *Realm) AnonymousHeader(t testing.TB) (name, value string) {
-	t.Helper()
+func (r *Realm) AnonymousHeader(tb testing.TB) (name, value string) {
+	tb.Helper()
 
-	if !r.anonymousUsable(t) {
+	if !r.anonymousUsable(tb) {
 		return "", ""
 	}
 

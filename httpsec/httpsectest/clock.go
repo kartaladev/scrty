@@ -18,9 +18,9 @@ import (
 //
 // A nil clock fails construction ("nil clock"), and WithClock may be given
 // once, whatever clock each call names.
-func WithClock(c clock.Clock) Entry {
+func WithClock(clk clock.Clock) Entry {
 	return entryFunc(func(cfg *realmConfig) error {
-		if c == nil {
+		if clk == nil {
 			return errors.New("nil clock")
 		}
 
@@ -29,7 +29,7 @@ func WithClock(c clock.Clock) Entry {
 		}
 
 		cfg.clockSet = true
-		cfg.clock = c
+		cfg.clock = clk
 
 		return nil
 	})
