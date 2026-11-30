@@ -1,0 +1,33 @@
+package httpsectest
+
+import (
+	"errors"
+
+	"github.com/kartaladev/scrty/pkg/clock"
+)
+
+// WithClock sets the time source a realm reads. The default is clock.System().
+//
+// It governs only the Authentication.Time the realm publishes, through Context
+// and through the interceptor. The session manager, the chain and the guards
+// each read a clock of their own, set on them and not here, so a test that
+// controls time gives all four the same fake clock.
+//
+// A nil clock fails construction ("nil clock"), and WithClock may be given
+// once, whatever clock each call names.
+func WithClock(c clock.Clock) Entry {
+	return entryFunc(func(cfg *realmConfig) error {
+		if c == nil {
+			return errors.New("nil clock")
+		}
+
+		if cfg.clockSet {
+			return errors.New("clock given twice")
+		}
+
+		cfg.clockSet = true
+		cfg.clock = c
+
+		return nil
+	})
+}

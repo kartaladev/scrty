@@ -60,13 +60,13 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   a consumer's test sees. A fake `testing.TB` (a struct embedding one) could be written, but its
   `Fatalf` does not stop the goroutine. (spec: "Realm configuration mistakes fail at
   construction")
-- [ ] 1.6 A realm whose building failed signs nobody in, even when the failure report did not stop
+- [x] 1.6 A realm whose building failed signs nobody in, even when the failure report did not stop
   the test (D9). `NewRealm` returns nil after every `Fatalf`, and a nil realm's `Option()` is
   refused by `httpsec.New` with an error wrapping `httpsec.ErrConfig`. Verify with a fake
   `testing.TB` that embeds the test's own and records `Fatalf` without stopping: `NewRealm` with a
   duplicate key returns nil, and `httpsec.New(nilRealm.Option())` fails with `ErrConfig`. (spec:
   "A realm whose building failed signs nobody in")
-- [ ] 1.7 `WithClock(clock.Clock)` sets the realm clock, `clock.System()` by default. It governs
+- [x] 1.7 `WithClock(clock.Clock)` sets the realm clock, `clock.System()` by default. It governs
   only the `Authentication.Time` the realm publishes (D8). Verify with a table test: a fixed test
   clock's time is the published time, and with no `WithClock` the time falls between readings of
   the system clock taken before and after. (spec: "A realm user can be published on a plain
@@ -86,7 +86,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   `go test -run Example ./httpsec/httpsectest`.
 ## 2. Chain option and the one-user mode
 
-- [ ] 2.1 `realm.Option()` registers the realm interceptor at `After(OrderBearerToken)` and
+- [x] 2.1 `realm.Option()` registers the realm interceptor at `After(OrderBearerToken)` and
   publishes the default user with `Exchange.PublishSession(auth, nil)`, so `Exchange.Authentication`
   is set as the built-in first factors set it (D3, D7). Verify with net/http tests against a chain
   using `authorize.NewPrivilegeAuthorizer(realm)` and a privilege guard:
@@ -95,28 +95,29 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   - with logout enabled, a sessionless realm user's logout is not refused with
     `ErrAuthenticationRequired`, which shows `Exchange.Authentication` was set.
   (spec: "A realm user is signed in to the consumer's own chain", both scenarios)
-- [ ] 2.2 Selection rule without a mark:
+- [x] 2.2 Selection rule without a mark:
   - a one-user realm signs its user in;
   - several users with no default leave the request anonymous (401 on a route requiring a
     caller);
   - `DefaultUser` picks one.
   Verify with a table test of the three scenarios of "A realm with one user signs that user in by
   default".
-- [ ] 2.3 A caller already published by a real first factor is left unchanged when no mark is
+- [x] 2.3 A caller already published by a real first factor is left unchanged when no mark is
   present. Verify with a chain enabling bearer tokens and a one-user realm: a valid token for
   another user reaches the route as the token's user. (spec: "A real credential takes precedence
   over the default user")
-- [ ] 2.4 The realm closes on `t.Cleanup`. After that, every request reaching it is refused with an
+- [x] 2.4 The realm closes on `t.Cleanup`. After that, every request reaching it is refused with an
   exported closed-realm sentinel wrapping `httpsec.ErrConfig`, answered 500. Verify with a test
   whose subtest builds the realm and a parent that sends a request after the subtest ends,
   asserting 500, `errors.Is` on the sentinel, and that the route did not run. (spec: "A realm closes
   when its test ends")
 - [ ] 2.5 Add an `Example` of the one-user mode (the migration shape from a per-chain mock user).
-  Verify with `go test -run Example ./httpsec/httpsectest`.
+  It asserts 200 for a plain request and 401 for the same request through `realm.Anonymous`; the
+  `Anonymous` half lands with 3.1. Verify with `go test -run Example ./httpsec/httpsectest`.
 
-- [ ] 2.6 Add `Example_roles`. It declares shared roles; a user holding two roles with the
+- [x] 2.6 Add `Example_roles`. It declares shared roles; a user holding two roles with the
   non-granting one active, who gets 403; a super-role user; and a service caller with scopes. It
-  prints each status. Verify with `go test -run Example_roles ./httpsec/httpsectest`.
+  asserts each status (D12: no `// Output:` block). Verify with `go test -run Example_roles ./httpsec/httpsectest`.
 ## 3. Per-request selection
 
 - [ ] 3.1 `realm.As(t, key, req)`, `realm.Anonymous(t, req)`,
@@ -137,13 +138,15 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   request already carried a caller, without naming a first factor (D5). Verify with a table test:
   - a bearer-token chain, and a request carrying a valid token plus a user mark;
   - the same, plus an anonymous mark;
-  - a request built on a context from `realm.Context` that also carries a user mark.
+  - a request built on a context from `realm.Context` that also carries a user mark;
+  - a request behind a consumer interceptor that set only `Exchange.Authentication`, plus a user
+    mark (the shared caller-present rule of D6).
   (spec: "A selection on a request a real credential authenticated is refused")
 - [ ] 3.4 A mark sent to a chain endpoint before the realm's slot is ignored, not refused (D5
   scope). Verify with a chain enabling form login and a closed realm. A sign-in request carrying a
   forged mark is answered by the sign-in endpoint by its own credentials, not with a realm
   sentinel. (spec: "A selection the realm did not issue is refused", the scope sentence)
-- [ ] 3.5 Forward the optional `DelHeaders` method through the trusted-proxy request wrapper
+- [x] 3.5 Forward the optional `DelHeaders` method through the trusted-proxy request wrapper
   (`resolvedRequest` in `httpsec/client.go`). With `EnableTrustedProxies`, an interceptor can
   then still remove a header from the request the framework hands on, and the wrapper's own
   `Header`/`HeaderValues` stop returning a header that was removed. Verify with a net/http test
@@ -228,19 +231,22 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   with `go test -run Example_sessionGates ./httpsec/httpsectest`.
 ## 5. Context helper
 
-- [ ] 5.1 `realm.Context(t, ctx, key)` publishes the user and an `authenticate.Authentication`
+- [x] 5.1 `realm.Context(t, ctx, key)` publishes the user and an `authenticate.Authentication`
   through `httpsec.WithCaller`. It derives from `ctx`, keeping its values and cancellation, and
   takes the authentication time from the realm clock. Verify with a table test asserting
   `identity.PrincipalFromContext` and `authenticate.AuthenticationFromContext` agree, a parent
   value survives, and parent cancellation propagates. (spec: "A realm user can be published on a
   plain context")
-- [ ] 5.2 Add an `Example` of a repository-style test reading the acting user from the context.
+- [x] 5.2 Add an `Example` of a repository-style test reading the acting user from the context.
   Verify with `go test -run Example ./httpsec/httpsectest`.
 
 ## 6. Production-import guard
 
-- [ ] 6.1 Extend `layout_guard_test.go` so that no non-test file in any scrty module imports
-  `httpsec/httpsectest`, naming the file on failure. Verify the red step with a temporary non-test
+- [x] 6.1 Extend `layout_guard_test.go` so that no non-test file in any scrty module other than
+  the `test` module imports `httpsec/httpsectest`, naming the file on failure. The `test` module is
+  exempt: no other module requires it, and its conformance suite imports the package (7.1). Pin
+  both with a table test over a temporary tree: a violating file is named, and a non-test file
+  under `test/` passes. Verify the red step with a temporary non-test
   file importing the package, observing the failure naming it, then remove the file and observe
   green. Run `go test -run 'Layout' -count=1 .`. (spec: "No scrty production code imports the test
   support")

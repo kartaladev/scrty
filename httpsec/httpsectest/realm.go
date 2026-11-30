@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kartaladev/scrty/identity"
@@ -22,6 +23,11 @@ type Realm struct {
 	roles      map[string]*declaredRole // shared roles and every user's implicit role
 	defaultKey string                   // empty when the realm has no default user
 	clock      clock.Clock              // the realm's time source; clock.System() unless a realm entry sets it
+
+	// closed is set when the test that built the realm ends. It is the only
+	// field written after NewRealm returns, and it is atomic so a request in
+	// flight may read it while the test's cleanup writes it.
+	closed atomic.Bool
 }
 
 // declaredRole is a role and what it grants. Immutable once the realm is built.
@@ -50,6 +56,7 @@ type realmConfig struct {
 	defaultKey string
 	defaultSet bool
 	clock      clock.Clock
+	clockSet   bool
 }
 
 // NewRealm builds a realm from the declared entries.
@@ -70,6 +77,10 @@ type realmConfig struct {
 //
 // A realm of roles only, with no user, is valid: it has no default user, so it
 // serves as a role source.
+//
+// The realm closes when the test that built it ends, through t.Cleanup. From
+// then on every request that reaches it is refused with ErrRealmClosed, so a
+// chain that outlives its test, or leaks into another, signs nobody in.
 func NewRealm(t testing.TB, entries ...Entry) *Realm {
 	if t == nil || !inTestBinary() {
 		panic("httpsectest: NewRealm is test-only: it needs the calling test's testing.TB and a binary built by go test")
@@ -101,6 +112,10 @@ func NewRealm(t testing.TB, entries ...Entry) *Realm {
 
 		return nil
 	}
+
+	// The realm closes when its test ends: a chain that outlives the test, or
+	// leaks into another, refuses every request rather than sign anyone in.
+	t.Cleanup(func() { realm.closed.Store(true) })
 
 	return realm
 }

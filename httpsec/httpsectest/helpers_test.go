@@ -3,11 +3,20 @@ package httpsectest
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/kartaladev/scrty/authenticate"
+	"github.com/kartaladev/scrty/authorize"
+	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/identity"
 )
 
 // childEnv marks a process runChild started. A child test calls childOnly
@@ -70,4 +79,109 @@ func (r *recordingTB) Fatalf(format string, args ...any) {
 
 func (r *recordingTB) Errorf(format string, args ...any) {
 	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+}
+
+// The guarded test router's routes.
+const (
+	// vesselsPath requires READ on master/vessels.
+	vesselsPath = "/vessels"
+	// mePath requires any authenticated caller.
+	mePath = "/me"
+)
+
+// routeProbe records what the guarded router's routes saw and the last error
+// the chain surfaced. It is safe for concurrent use, so one router may serve
+// requests from many goroutines.
+type routeProbe struct {
+	mu        sync.Mutex
+	runs      int
+	principal *identity.Principal
+	auth      *authenticate.Authentication
+	err       error
+}
+
+// route records one invocation of a route, with the caller it saw.
+func (p *routeProbe) route(w http.ResponseWriter, r *http.Request) {
+	principal, _ := identity.PrincipalFromContext(r.Context())
+	auth, _ := authenticate.AuthenticationFromContext(r.Context())
+
+	p.mu.Lock()
+	p.runs++
+	p.principal = principal
+	p.auth = auth
+	p.mu.Unlock()
+
+	w.WriteHeader(http.StatusOK)
+}
+
+// refuse is the chain's and the guards' error handler: it records the refusal and answers the
+// status the library maps it to, as the default handler does.
+func (p *routeProbe) refuse(w http.ResponseWriter, _ *http.Request, err error) {
+	p.mu.Lock()
+	p.err = err
+	p.mu.Unlock()
+
+	w.WriteHeader(httpsec.StatusForError(err))
+}
+
+// ran reports how many times a route ran.
+func (p *routeProbe) ran() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.runs
+}
+
+// caller returns the principal and authentication the last route run saw.
+func (p *routeProbe) caller() (*identity.Principal, *authenticate.Authentication) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.principal, p.auth
+}
+
+// surfaced returns the last error the chain surfaced, nil when none.
+func (p *routeProbe) surfaced() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.err
+}
+
+// newGuardedRouter wires a consumer-shaped net/http router: a chain carrying
+// realm.Option(), an authorizer judging privileges through the realm, and two
+// routes behind the real guards (see vesselsPath and mePath). opts are added
+// to the chain after the realm's option.
+func newGuardedRouter(t *testing.T, realm *Realm, opts ...httpsec.Option) (http.Handler, *routeProbe) {
+	t.Helper()
+
+	return newGuardedRouterOver(t, realm, realm, opts...)
+}
+
+// newGuardedRouterOver is newGuardedRouter with the authorizer loading roles
+// from roles instead of the realm, as a consumer keeping its own role source
+// does.
+func newGuardedRouterOver(t *testing.T, realm *Realm, roles identity.RoleLoader, opts ...httpsec.Option) (http.Handler, *routeProbe) {
+	t.Helper()
+
+	probe := &routeProbe{}
+
+	az, err := authorize.NewPrivilegeAuthorizer(roles)
+	require.NoError(t, err)
+
+	chain, err := httpsec.New(append([]httpsec.Option{
+		realm.Option(),
+		httpsec.EnableAuthorization(az),
+		httpsec.WithErrorHandler(probe.refuse),
+	}, opts...)...)
+	require.NoError(t, err)
+
+	guards, err := httpsec.NewGuards(az, httpsec.WithGuardErrorHandler(probe.refuse))
+	require.NoError(t, err)
+
+	mux := http.NewServeMux()
+	mux.Handle(vesselsPath, guards.ResourcePrivileges("master", "vessels").RequireOne("read")(http.HandlerFunc(probe.route)))
+	mux.Handle(mePath, guards.RequireAuthenticated()(http.HandlerFunc(probe.route)))
+
+	return chain.Middleware()(mux), probe
 }

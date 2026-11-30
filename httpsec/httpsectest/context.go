@@ -1,0 +1,43 @@
+package httpsectest
+
+import (
+	"context"
+	"testing"
+
+	"github.com/kartaladev/scrty/httpsec"
+)
+
+// Context returns ctx with the declared user key published as the caller, for a
+// test that calls a repository or a use case directly, with no HTTP request.
+//
+// The result is derived from ctx, so its values and its cancellation are kept.
+// The Authentication it carries has an ID from the default id generator, the
+// user's principal, and the realm's clock time (see WithClock).
+//
+// An undeclared key, a nil realm, a realm whose test has ended or a failure to
+// number the authentication fails the calling test through t.Fatalf, naming the cause, and Context then
+// returns ctx unchanged, with no caller published, even when the Fatalf did not
+// stop the goroutine.
+func (r *Realm) Context(t testing.TB, ctx context.Context, key string) context.Context { //nolint:revive // testing.TB comes first, as in every helper of this package
+	t.Helper()
+
+	d := r.lookup(t, key)
+	if d == nil {
+		return ctx
+	}
+
+	if r.closed.Load() {
+		t.Fatalf("httpsectest: realm used after its test ended")
+
+		return ctx
+	}
+
+	auth, err := r.authentication(d)
+	if err != nil {
+		t.Fatalf("httpsectest: %v", err)
+
+		return ctx
+	}
+
+	return httpsec.WithCaller(ctx, auth)
+}

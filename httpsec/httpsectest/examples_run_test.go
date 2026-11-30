@@ -7,3 +7,10 @@ import "testing"
 // run and not merely compiled.
 
 func TestExample_declare(t *testing.T) { declare(t) }
+
+func TestExample_oneUserPerChain(t *testing.T) { oneUserPerChain(t) }
+
+func TestExample_roles(t *testing.T) { roles(t) }
+
+// TestExample_repositoryContext runs the helper of ExampleRealm_Context.
+func TestExample_repositoryContext(t *testing.T) { repositoryContext(t) }

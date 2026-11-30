@@ -256,8 +256,9 @@ fiber preserves.
 - **A mark the realm did not issue** is refused, whether it comes from another realm or is
   malformed.
 - **A mark on a request that already carries a caller** when the realm runs is refused. Two
-  identities on one request is a test bug, and choosing one would hide it. The realm reads the
-  caller from the request's context, so the caller may come from a real first factor on the
+  identities on one request is a test bug, and choosing one would hide it. A caller is present
+  when the request's context carries a principal or the exchange already holds an authentication
+  result, the same rule D6 applies. So the caller may come from a real first factor on the
   chain, or from outside it: the consumer's own middleware, or a request built on a context from
   `realm.Context`. Every such source is refused alike, and the error says the request already
   carried a caller rather than naming a first factor.
@@ -283,6 +284,12 @@ mark nor a user.
 the real credential wins over the default user. The realm acts only when nobody has been
 authenticated yet. A single test can therefore send a real bearer token on one request and rely
 on the realm on the next.
+
+"Authenticated" means that the request's context carries a principal, or that the exchange already
+holds an authentication result. Every built-in first factor sets both. An interceptor that sets
+only the result is still treated as having authenticated the request. The realm leaves it in
+place, and the guards refuse it as they refuse any half-published caller. It is never silently
+replaced by the default user. The same rule decides an identity conflict (D5).
 
 **Default.** That precedence.
 
@@ -370,7 +377,9 @@ package states this, and that `SignedInAgo` is measured on the session manager's
   it sees is refused with the closed-realm error, so a realm that leaks into another test or
   outlives its test fails loudly.
 - **No scrty production file imports `httpsectest`.** The layout guard enforces this in every
-  module. Consumers' own code is outside scrty's reach; the package godoc states the rule.
+  module except the shared `test` module. That module is exempt because no other module requires
+  it, so its files never reach a consumer's build, and its conformance suite imports the package
+  (D10). Consumers' own code is outside scrty's reach; the package godoc states the rule.
 
 **Departure from the established design.** The established design guarded only by requiring
 `*testing.T`. scrty adds the `testing.Testing()` refusal, the closing on cleanup, and the
@@ -446,7 +455,8 @@ because the conformance suite sends one request per scenario.
 | Failure | State | What the caller sees |
 |---|---|---|
 | `NewRealm` called outside a test binary | Handled, tested | Panic at construction naming the reason |
-| Realm used after its test ended | Handled, tested | 500, closed-realm sentinel wrapping `ErrConfig` |
+| Realm used after its test ended | Handled, tested | Over HTTP: 500, closed-realm sentinel wrapping `ErrConfig`. Through `Context`: the calling test fails, and the context is returned without a caller |
+| The realm's authentication-ID generator fails | Accepted: unreachable | The generator reads `crypto/rand`, which since Go 1.24 crashes the process rather than return an error. The error checks stay, and a failure would surface as a wrapped error (500) |
 | Mark not issued by this realm (another realm's, forged, malformed) | Handled, tested | 500, unknown-mark sentinel |
 | Mark on a request that already carries a caller when the realm runs (a real first factor, the consumer's middleware, or a `realm.Context` context) | Handled, tested | 500, identity-conflict sentinel |
 | Mark on a request answered by an endpoint below slot 500 | Accepted: the realm never runs | The endpoint answers by its own credentials. The mark is not checked or removed, and a closed realm does not refuse. The godoc states the scope |
@@ -464,6 +474,8 @@ because the conformance suite sends one request per scenario.
 | Two user keys declared with the same `ID` | Accepted: one identity under two declarations is a legitimate test of role switching (same user, different active role) | Both keys sign in as that identifier, and anything keyed by the identifier (sessions, audit, recovery records) sees one user. Keys stay unique, and duplicate keys fail at construction |
 | `NewRealm` given a typed-nil `testing.TB` | Accepted: the call still panics at construction, through the nil dereference rather than the test-only message | A panic before any realm exists |
 | Mark header left on the request for the handler | Handled, tested | Removed before the handler, on all three adapters, with or without trusted proxies |
+| An interceptor removes headers with a case-sensitive predicate behind trusted proxies | Accepted: the predicate is the caller's; the contract on `DelHeaders` says names are compared case-insensitively | The adapter may keep a header the wrapper hides from interceptors. The realm's own predicate compares case-insensitively |
+| Interceptors read and remove headers on the trusted-proxy wrapper concurrently | Accepted: the wrapper is per request, and the chain calls interceptors one after another | Not supported, as for the adapters' own requests. The godoc says so |
 | Request cannot remove headers (a consumer adapter without the optional `DelHeaders`) | Handled, tested | 500, selection-not-removable sentinel wrapping `ErrConfig`; the realm refuses rather than let the route read the mark |
 | Parallel subtests share one realm | Handled, tested under `-race` | The declarations and marks are read-only after construction, and the closed flag is atomic. Per-request state lives on the request |
 | Realm reaches a consumer's production code through their own import | Accepted, outside scrty's reach beyond D9 | Construction panics, because `testing.Testing()` is false |

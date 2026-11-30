@@ -408,8 +408,10 @@ Closing is an `atomic.Bool` set in `t.Cleanup`.
 
 - [ ] **Step 1:** Add `httpsectestPath = "github.com/kartaladev/scrty/httpsec/httpsectest"`. Add a
   test, `TestLayout_NoProductionImportOfTestSupport`, that walks every module in the workspace's
-  `release-modules.txt` plus the root. It parses non-`_test.go` Go files outside `testdata`
-  (imports only) and fails, naming each file that imports the path.
+  `release-modules.txt` plus the root, except the `test` module (exempt: nothing requires it, and
+  Task D's conformance scenarios import the package). It parses non-`_test.go` Go files outside
+  `testdata` (imports only) and fails, naming each file that imports the path. A table test over a
+  `t.TempDir()` tree pins a violating file being named and a non-test file under `test/` passing.
 - [ ] **Step 2 (red):** Create a temporary `httpsec/zz_guard_probe.go` that imports the package
   with a blank import, run `go test -run 'TestLayout_NoProductionImportOfTestSupport' -count=1 .`,
   and expect FAIL naming `httpsec/zz_guard_probe.go`. Delete the probe file by editing it away;
@@ -453,6 +455,8 @@ read-only after construction.
   - `Anonymous` on a one-user realm: 401;
   - `req.Header.Set(realm.SelectionHeader(t,"reader"))`: 200;
   - the Review Focus case: the request given to `As` has no header afterwards.
+  Also complete `Example_oneUserPerChain` (task 2.5): add the 401 assertion for the same request
+  through `realm.Anonymous`.
 - [ ] **Step 2 (3.2):** Write `TestRealm_UnknownSelection`, a table test. Its cases:
   - another realm's token for the same key;
   - the header set to `"reader"`;
@@ -465,7 +469,9 @@ read-only after construction.
   - a valid token plus `As`;
   - a valid token plus `Anonymous`;
   - no token, a request built with `http.NewRequestWithContext(realm.Context(t, ctx, "reader"),
-    ...)`, plus `As(t, "nobody", req)`.
+    ...)`, plus `As(t, "nobody", req)`;
+  - a consumer interceptor that sets only `Exchange.Authentication`, plus `As(t, "reader", req)`.
+  The check uses A2's `callerPresent(ex)`, the one caller-present rule (D6).
   Each gives 500 and `ErrIdentityConflict`, the route does not run, and the error text contains
   neither a key nor `"bearer"`.
 - [ ] **Step 4 (3.4):** Write `TestRealm_IgnoredBeforeItsSlot`. The chain enables form login,
