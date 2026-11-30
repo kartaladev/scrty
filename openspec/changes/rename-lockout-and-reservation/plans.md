@@ -138,6 +138,11 @@ func (p *Policy) RecordFailure(ctx context.Context, key policy.AttemptKey) error
 func (p *Policy) Reset(ctx context.Context, key policy.AttemptKey) error
 // Report.Key policy.AttemptKey replaces Report.Identifier
 // Store gains: RecordFailures(ctx context.Context, key, typed string, at time.Time) error
+
+package policy
+type AttemptPairRecorder interface { // optional, on an AttemptStore
+	RecordFailures(ctx context.Context, key, typed string, at time.Time) error
+}
 ```
 
 - [ ] **Step 1 (1.1–1.2):** Table tests `TestAttemptKey` and `TestInput_AttemptKey` with the cases
@@ -154,7 +159,12 @@ func (p *Policy) Reset(ctx context.Context, key policy.AttemptKey) error
 - [ ] **Step 4 (1.10):** `TestStreakSuite` cases `RecordFailuresBothKeys`,
   `RecordFailuresEqualKeysOnce`, `RecordFailuresTypedNoStreak` in `test/storetest`, seen red against
   a stub recording only `key`; implement in the memory store and as one statement in each SQL store
-  (`pgschema.AttemptRecordPair`).
+  (`pgschema.AttemptRecordPair`). Then `policy.AttemptPairRecorder` (in `policy/attempt_views.go`,
+  `RecordFailures(ctx context.Context, key, typed string, at time.Time) error`) on the lockout view:
+  `TestPolicy_ViewRefusesTextThatIsNoKey` gains `RecordFailures` (either argument bad, mock store
+  expects no call); `TestLockoutObserver` case "pair reports the key only" (five pairs for
+  `AccountKey(id)`/`IdentifierKey("ada")`: one locked report naming the account, none naming
+  `ada`).
 - [ ] **Step 5 (1.9):** Package docs and godoc: keys, the view's refusal, the unlock by account.
 - [ ] **Step 6 (1.11):** Scoped verification (`PKGS` = `policy`, `policy/lockout`, the three stores,
   `internal/pgschema`); commit `feat(lockout): attempt keys name an account or an identifier`.

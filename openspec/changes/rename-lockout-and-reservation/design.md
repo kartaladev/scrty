@@ -189,6 +189,15 @@ What the code does today, as far as reservation goes:
   under `key` (advancing its streak when a cap is set) and a window-only failure under `typed`, and
   records once when the two are equal. The login path always makes exactly this one call for a
   refused password. Decided by the main session on 2026-11-30, from the draft's open question.
+- **How the chain reaches it:** the chain holds a `policy.AttemptStore` (usually the lockout's view),
+  not a `lockout.Store`, and already finds the unreported path through an optional interface. The
+  pair write follows the same pattern: an optional `policy.AttemptPairRecorder` with
+  `RecordFailures(ctx, key, typed string, at time.Time) error`. The lockout's view implements it:
+  it parses both keys (refusing text that is no key, as D4), makes the one store call, and reports
+  the key's transitions as `RecordFailure` does, never the typed record's. Every scrty attempt store
+  implements it through `lockout.Store`. The chain uses it when its store offers it, and otherwise
+  writes the two records as today. Decided by the main session on 2026-11-30, filling a gap the plan
+  left between the store method and the login path.
 - **BREAKING for consumer lockout stores:** the method joins `lockout.Store`, as D15 of
   `admin-user-rename-and-paging` folds every capability all scrty stores have.
 - **Default / override:** none; the login path's recording is not configurable.
@@ -369,7 +378,8 @@ What the code does today, as far as reservation goes:
 | Consumer code reads a raw attempt store (not the policy's view) by bare username | Accepted (D2, D4) | It finds nothing, without an error: every row the chain and the lockout write is `name:` or `user:` prefixed, and raw stores accept any string. The `AttemptStore` godoc and the CHANGELOG say the string is an attempt key |
 | An administrator resets with a bare username, as the old godoc said | Handled (compile time) | The method takes an `AttemptKey`; the code does not compile until it passes one |
 | The typed-identifier record fails while the account's succeeds | Handled, tested (existing) | Each write is attempted and logged on its own |
-| A known account's failure makes two writes, an unknown's one | Accepted (D5) | One extra store round trip after equal password work |
+| A known account's failure makes two writes, an unknown's one | Handled, tested (D5) | One `RecordFailures` call for both, through `policy.AttemptPairRecorder` |
+| The chain's attempt store is a consumer's that does not implement `policy.AttemptPairRecorder` | Accepted (D5) | Two writes for a known account against one for an unknown: one extra round trip after equal password work. The godoc tells consumer stores to implement it |
 | An observer exposes reports outside the server | Accepted (D6) | The key tells an account from an unknown identifier; the godoc warns |
 | A user is soft-deleted with a hold | Accepted | The hold stays under the user identifier, which is never reused; `Reset(AccountKey(id))` removes it. The deleted user's username stays taken, so no one inherits anything |
 | Account holds and counts recorded before the upgrade | Accepted (D7) | No longer applied to the account; the CHANGELOG gives the query to list held keys first |

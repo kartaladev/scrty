@@ -88,7 +88,10 @@ green step runs
   streak advanced when a cap is set) and a window-only failure under `typed`, once when they are
   equal. Add streak-suite cases in `test/storetest` that run on every store: both keys counted,
   equal keys counted once, `typed`'s streak not advanced. Red first against a stub that records only
-  `key`. Callers of the store's two separate writes move to it with 2.4.
+  `key`. Then the optional `policy.AttemptPairRecorder` (D5): the lockout's view implements it,
+  refusing text that is no key before the store (red: a mock store expecting no call), making one
+  store call, and reporting the key's transitions but never the typed record's (red: an observer
+  told of the key's lock only). Callers of the store's two separate writes move to it with 2.4.
 - [ ] 1.11 Scoped verification: `policy`, `policy/lockout` and every package that imports them, in
   this module and in `test/` (`httpsec` and its adapters included); read the output. Then an Opus reviewer checks the diff against D2, D4,
   D6 and the `security-policy` requirements, enumerating failure modes first.
