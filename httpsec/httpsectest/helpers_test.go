@@ -12,11 +12,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/session"
+	"github.com/kartaladev/scrty/token"
+	"github.com/kartaladev/scrty/token/signingkey"
 )
 
 // childEnv marks a process runChild started. A child test calls childOnly
@@ -97,10 +101,17 @@ type routeProbe struct {
 	runs      int
 	principal *identity.Principal
 	auth      *authenticate.Authentication
+	headers   http.Header
 	err       error
 }
 
-// route records one invocation of a route, with the caller it saw.
+// callerHeader is the response header a route answers with the identifier of
+// the caller it saw, empty when it saw none. Parallel requests on one router
+// read their own caller from it, where the probe keeps only the last one.
+const callerHeader = "X-Route-Caller"
+
+// route records one invocation of a route, with the caller and the request
+// headers it saw, and answers the caller's identifier in callerHeader.
 func (p *routeProbe) route(w http.ResponseWriter, r *http.Request) {
 	principal, _ := identity.PrincipalFromContext(r.Context())
 	auth, _ := authenticate.AuthenticationFromContext(r.Context())
@@ -109,7 +120,12 @@ func (p *routeProbe) route(w http.ResponseWriter, r *http.Request) {
 	p.runs++
 	p.principal = principal
 	p.auth = auth
+	p.headers = r.Header.Clone()
 	p.mu.Unlock()
+
+	if principal != nil {
+		w.Header().Set(callerHeader, string(principal.ID))
+	}
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -138,6 +154,15 @@ func (p *routeProbe) caller() (*identity.Principal, *authenticate.Authentication
 	defer p.mu.Unlock()
 
 	return p.principal, p.auth
+}
+
+// seenHeaders returns the request headers the last route run saw, nil when no
+// route ran.
+func (p *routeProbe) seenHeaders() http.Header {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.headers
 }
 
 // surfaced returns the last error the chain surfaced, nil when none.
@@ -185,3 +210,38 @@ func newGuardedRouterOver(t *testing.T, realm *Realm, roles identity.RoleLoader,
 
 	return chain.Middleware()(mux), probe
 }
+
+// bearerFor wires bearer-token authentication with a real token generator and
+// verifier, and returns the option with a valid token for caller. Only the
+// exported API of the packages involved is used, as a consumer's test would.
+func bearerFor(t *testing.T, caller *identity.Principal) (httpsec.Option, string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	sessions, err := session.New()
+	require.NoError(t, err)
+
+	keys, err := signingkey.New(ctx, signingkey.WithKeyStore(signingkey.NewMemoryKeyStore()))
+	require.NoError(t, err)
+
+	gen, err := token.NewGenerator(keys, token.WithoutIssuer(), token.WithoutAudience())
+	require.NoError(t, err)
+
+	sess, err := sessions.Create(ctx, caller.ID)
+	require.NoError(t, err)
+
+	tok, err := gen.Generate(ctx, sess.ID, caller)
+	require.NoError(t, err)
+
+	users := NewMockUserLoader(gomock.NewController(t))
+	users.EXPECT().LoadByUserID(gomock.Any(), caller.ID).
+		Return(&identity.Details{ID: caller.ID, Username: caller.Username, Active: true}, nil).AnyTimes()
+
+	return httpsec.EnableBearerToken(httpsec.BearerTokenDeps{Verifier: gen, Sessions: sessions, Users: users}), tok
+}
+
+// interceptorFunc adapts a function to httpsec.Interceptor.
+type interceptorFunc func(ex *httpsec.Exchange, next httpsec.Next) error
+
+func (f interceptorFunc) Intercept(ex *httpsec.Exchange, next httpsec.Next) error { return f(ex, next) }

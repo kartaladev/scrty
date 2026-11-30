@@ -47,6 +47,17 @@ func TestNewRealm_ReturnsNilAfterFailure(t *testing.T) {
 			},
 		},
 		{
+			name: "an invalid header name returns no realm",
+			act: func(tb testing.TB) any {
+				return NewRealm(tb, User("u"), WithHeader("X:Who"))
+			},
+			assert: func(t *testing.T, tb *recordingTB, got any) {
+				assert.Nil(t, got)
+				require.Len(t, tb.failures, 1)
+				assert.Contains(t, tb.failures[0], "header name")
+			},
+		},
+		{
 			name: "lookup of an undeclared user returns nil and names the key",
 			act: func(tb testing.TB) any {
 				realm := NewRealm(t, User("u"))
@@ -188,6 +199,56 @@ var constructionCases = []struct {
 		name:    "nil_entry",
 		build:   func(t *testing.T) { NewRealm(t, nil) },
 		message: []string{"entry 0 is nil"},
+	},
+	{
+		name:    "empty_header_name",
+		build:   func(t *testing.T) { NewRealm(t, User("u"), WithHeader("")) },
+		message: []string{"header name is empty"},
+	},
+	{
+		name:    "invalid_header_name",
+		build:   func(t *testing.T) { NewRealm(t, User("u"), WithHeader("X Who")) },
+		message: []string{"header name", "not valid"},
+	},
+	{
+		name:    "header_given_twice",
+		build:   func(t *testing.T) { NewRealm(t, User("u"), WithHeader("X-A"), WithHeader("X-B")) },
+		message: []string{"header given twice"},
+	},
+	{
+		name:    "reserved_header_authorization",
+		build:   func(t *testing.T) { NewRealm(t, User("u"), WithHeader("Authorization")) },
+		message: []string{"header", "Authorization", "reserved"},
+	},
+	{
+		name:    "reserved_header_proxy_authorization",
+		build:   func(t *testing.T) { NewRealm(t, User("u"), WithHeader("Proxy-Authorization")) },
+		message: []string{"header", "Proxy-Authorization", "reserved"},
+	},
+	{
+		name:    "reserved_header_cookie_lower_case",
+		build:   func(t *testing.T) { NewRealm(t, User("u"), WithHeader("cookie")) },
+		message: []string{"header", "Cookie", "reserved"},
+	},
+	{
+		name:    "reserved_header_host",
+		build:   func(t *testing.T) { NewRealm(t, User("u"), WithHeader("Host")) },
+		message: []string{"header", "Host", "reserved"},
+	},
+	{
+		name:    "reserved_header_hop_by_hop_connection",
+		build:   func(t *testing.T) { NewRealm(t, User("u"), WithHeader("Connection")) },
+		message: []string{"header", "Connection", "reserved"},
+	},
+	{
+		name:    "reserved_header_hop_by_hop_te_upper_case",
+		build:   func(t *testing.T) { NewRealm(t, User("u"), WithHeader("TE")) },
+		message: []string{"header", "Te", "reserved"},
+	},
+	{
+		name:    "reserved_header_hop_by_hop_keep_alive",
+		build:   func(t *testing.T) { NewRealm(t, User("u"), WithHeader("keep-alive")) },
+		message: []string{"header", "Keep-Alive", "reserved"},
 	},
 	{
 		name:    "nil_user_option",

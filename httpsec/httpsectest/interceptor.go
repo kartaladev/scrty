@@ -4,6 +4,7 @@ package httpsectest
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/httpsec"
@@ -20,17 +21,26 @@ import (
 // just inside the bearer slot and before the first session gate. The slot is
 // fixed and has no override: an earlier one would run before the real first
 // factors, and a later one would be past the gates. For each request that
-// reaches it, the interceptor:
+// reaches it, the interceptor, in this order:
 //
 //   - refuses with ErrRealmClosed (500) once the realm's test has ended;
-//   - leaves a request that already carries a caller as it is, whether a real
-//     first factor on the chain published it or the consumer's own code put it
-//     on the request's context before the chain, so a real credential wins over
-//     the default user;
-//   - otherwise signs the default user in, publishing it with no session
-//     through httpsec.Exchange.PublishSession, as the built-in first factors
-//     publish theirs, so the guards, logout and the audit events see the caller;
-//   - and leaves the request anonymous when the realm has no default user.
+//   - for a request carrying no selection header (DefaultHeader, or the name
+//     WithHeader gives), leaves a caller already present as it is, whether a
+//     real first factor on the chain published it or the consumer's own code
+//     put it on the request's context before the chain, so a real credential
+//     wins over the default user; otherwise signs the default user in, or
+//     leaves the request anonymous when the realm has no default user;
+//   - for a selected request (Realm.As, Realm.Anonymous, Realm.SelectionHeader,
+//     Realm.AnonymousHeader), refuses a header sent more than once or carrying
+//     a value this realm did not issue with ErrUnknownSelection, a request that
+//     already carries a caller with ErrIdentityConflict, and a request that
+//     cannot remove headers with ErrSelectionNotRemovable, all 500; otherwise
+//     removes the header, so the route never reads it, and signs the selected
+//     user in, or leaves the request anonymous.
+//
+// A user is signed in with no session through httpsec.Exchange.PublishSession,
+// as the built-in first factors publish theirs, so the guards, logout and the
+// audit events see the caller.
 //
 // The published authentication carries the user's principal, a fresh
 // identifier and the realm clock's time (WithClock).
@@ -43,8 +53,9 @@ import (
 // cannot detect the mistake. The order of every other option is irrelevant.
 //
 // The realm judges only the requests that reach its slot. An endpoint the chain
-// answers at an earlier slot authenticates by its own credentials, and a closed
-// realm does not refuse it.
+// answers at an earlier slot, such as form sign-in, authenticates by its own
+// credentials: a selection sent to it is neither checked nor removed, and a
+// closed realm does not refuse it.
 //
 // A nil realm, the result of a NewRealm that reported a failure, returns an
 // option httpsec.New refuses with an error wrapping httpsec.ErrConfig, so a
@@ -67,12 +78,70 @@ type interceptor struct {
 	realm *Realm
 }
 
+// headerRemover is the optional method of a request that can remove headers
+// from the request its framework hands on to the route.
+type headerRemover interface {
+	DelHeaders(match func(name string) bool)
+}
+
 // Intercept implements httpsec.Interceptor.
 func (i interceptor) Intercept(ex *httpsec.Exchange, next httpsec.Next) error {
 	r := i.realm
 
 	if r.closed.Load() {
 		return ErrRealmClosed
+	}
+
+	vals := ex.Request.HeaderValues(r.header)
+	if len(vals) == 0 {
+		return r.unmarked(ex, next)
+	}
+
+	// Exactly one line, carrying a token this realm issued. A header sent
+	// twice is refused rather than resolved to either line.
+	if len(vals) != 1 {
+		return ErrUnknownSelection
+	}
+
+	sel, ok := r.resolve(vals[0])
+	if !ok {
+		return ErrUnknownSelection
+	}
+
+	// Two identities on one request is a test bug: refuse, never choose.
+	if callerPresent(ex) {
+		return ErrIdentityConflict
+	}
+
+	// The route, its middleware and its logs must never read the selection.
+	// A request that cannot drop it is refused rather than served with it.
+	remover, ok := ex.Request.(headerRemover)
+	if !ok {
+		return ErrSelectionNotRemovable
+	}
+
+	remover.DelHeaders(func(name string) bool { return strings.EqualFold(name, r.header) })
+
+	if sel.user != nil {
+		if err := r.publish(ex, sel.user); err != nil {
+			return err
+		}
+	}
+
+	return next(ex)
+}
+
+// unmarked applies the rules for a request carrying no selection: a selection
+// header under a non-canonical key is removed, a caller already present is
+// left as it is, and otherwise the default user, if any, is signed in.
+func (r *Realm) unmarked(ex *httpsec.Exchange, next httpsec.Next) error {
+	// No mark was found, but a hand-built request can carry the header under a
+	// non-canonical key the lookup misses. Drop it either way, so the route can
+	// never read a selection header. The request still runs as default or
+	// anonymous: an unreadable mark selects nothing. An adapter that cannot
+	// remove headers is served as it is, as before.
+	if remover, ok := ex.Request.(headerRemover); ok {
+		remover.DelHeaders(func(name string) bool { return strings.EqualFold(name, r.header) })
 	}
 
 	// A caller is already present: never replace it. The exchange's result is
@@ -109,9 +178,9 @@ func (r *Realm) publish(ex *httpsec.Exchange, u *declaredUser) error {
 
 // callerPresent reports whether the exchange already carries a caller: a
 // principal on its context, or an authentication already set on it. It is the
-// one rule for "a real credential wins", so the interceptor's pass-through and
-// lane A3a's identity-conflict check must both use it, and never a test of
-// their own.
+// one rule for "a real credential wins": the pass-through of an unmarked
+// request and the identity-conflict refusal of a marked one both use it, and
+// never a test of their own.
 func callerPresent(ex *httpsec.Exchange) bool {
 	if _, ok := identity.PrincipalFromContext(ex.Context()); ok {
 		return true

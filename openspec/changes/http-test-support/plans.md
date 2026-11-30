@@ -436,8 +436,9 @@ var ErrUnknownSelection, ErrIdentityConflict, ErrSelectionNotRemovable // each "
 ```
 
 **Tokens:** `NewRealm` issues them, one per user and one for anonymous: 16 bytes from
-`crypto/rand`, base64url without padding. They are held in a `map[string]selection` that is
-read-only after construction.
+`crypto/rand`, base64url without padding. They are held read-only after construction and found by
+a scan of every issued token that never stops early (design D5, "Token lookup"). A collision fails
+construction.
 
 **Interceptor order (final, replacing A2's):**
 1. Closed: `ErrRealmClosed`.
@@ -485,7 +486,8 @@ read-only after construction.
   - `EnableTrustedProxies` chain: the route reads `""`;
   - `WithHeader("X-Who")`: selection works through `X-Who`, and a request carrying only
     `DefaultHeader` is treated as unmarked;
-  - a consumer `httpsec.Request` wrapper without `DelHeaders`, installed by an outer interceptor:
+  - a consumer adapter whose `httpsec.Request` lacks `DelHeaders`, run through `Chain.Assemble` and
+    `NewExchange` (an interceptor may not replace `Exchange.Request` once the exchange has started):
     500 and `ErrSelectionNotRemovable`.
 - [ ] **Step 6:** Run red for steps 1–5. Expected: FAIL on the assertions. Step 4 may pass on A2's
   code. If it does, invert it in a scratch edit (make the interceptor run at `OrderFormLogin`),

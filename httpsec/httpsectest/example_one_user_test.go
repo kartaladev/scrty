@@ -60,6 +60,12 @@ func oneUserPerChain(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "reader", rec.Body.String())
 
+	// The same request selected as anonymous is refused: the realm's one
+	// user is only the default.
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, realm.Anonymous(t, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/vessels", nil)))
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+
 	// It does not hold DELETE, so the real guard refuses it.
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/vessels", nil))

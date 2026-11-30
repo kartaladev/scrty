@@ -273,6 +273,22 @@ fiber preserves.
 **Override.** `WithHeader(name)`, for an application whose own routing or proxy layer reserves
 the default name.
 
+**Limit on the override.** `WithHeader` refuses some names at construction:
+- **Credentials the chain reads:** `Authorization`, `Proxy-Authorization` and `Cookie`. Under such
+  a name, a real credential would be read as a selection and refused, which breaks D6. A marked
+  request would also lose its real cookies when the header is removed.
+- **Names the transport owns:** `Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Te`,
+  `Trailer`, `Upgrade` and `Keep-Alive`. A real client rewrites or drops them, so the mark would
+  never arrive.
+
+A header the consumer configured for credentials, such as an API-key header, is the consumer's to
+avoid. Real requests carrying one fail with 500 and `ErrUnknownSelection`, so the mistake is loud.
+
+**Token lookup.** The interceptor finds a token by scanning every token the realm issued, without
+stopping early, rather than through a map. At a handful of users the scan costs nothing, and it
+keeps the lookup's timing independent of the value. A drawn token that equals one already issued
+fails construction.
+
 **Refusal outcome.** An error that wraps `httpsec.ErrConfig`, answered 500 like every wiring
 error. It is a distinct, exported sentinel for each cause (unknown mark, identity conflict,
 closed realm) so a test can assert which one happened. The chain's sampled log names neither the
@@ -460,7 +476,11 @@ because the conformance suite sends one request per scenario.
 | Mark not issued by this realm (another realm's, forged, malformed) | Handled, tested | 500, unknown-mark sentinel |
 | Mark on a request that already carries a caller when the realm runs (a real first factor, the consumer's middleware, or a `realm.Context` context) | Handled, tested | 500, identity-conflict sentinel |
 | Mark on a request answered by an endpoint below slot 500 | Accepted: the realm never runs | The endpoint answers by its own credentials. The mark is not checked or removed, and a closed realm does not refuse. The godoc states the scope |
-| `As`/`Context` names an undeclared user | Handled, tested | The calling test fails immediately with the name |
+| `As`/`Context` names an undeclared user, or `As`/`Anonymous` is given a nil request | Handled, tested | The calling test fails immediately with the name (or "nil request"); the request or context is returned unchanged |
+| `WithHeader` names a credential header or a transport-owned header | Handled, tested | `NewRealm` fails the test naming the header as reserved |
+| Two issued selection tokens are equal | Handled, tested | `NewRealm` fails the test (a token collision); reachable only through the test seam on the random source |
+| Reading selection tokens from `crypto/rand` fails | Accepted: unreachable | Since Go 1.24 the read crashes the process rather than return an error. The error check stays and would fail construction |
+| A selection header stored under a non-canonical key on a hand-built request | Accepted: a server always canonicalises names | The request is not read as marked and runs as default or anonymous. When the request can remove headers, the header is still removed, so the route never reads it |
 | A `testing.TB` whose `Fatalf` does not stop the goroutine | Handled, tested | `NewRealm` returns nil after the failure, and a nil realm's option is refused by `httpsec.New` with `ErrConfig`; a selection returns the request unchanged |
 | Two users or two roles with one key; a user's active role not among its roles | Handled, tested | `NewRealm` fails the test naming the duplicate |
 | Session option declared without `WithSessions`; a session option twice; both pending states; a negative `SignedInAgo` | Handled, tested | `NewRealm` fails the test naming the cause |

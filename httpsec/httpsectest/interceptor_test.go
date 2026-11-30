@@ -18,8 +18,6 @@ import (
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/session"
-	"github.com/kartaladev/scrty/token"
-	"github.com/kartaladev/scrty/token/signingkey"
 )
 
 // TestRealm_ClosedAfterTest and TestRealm_ClosingRacesRequests share a SUT but
@@ -284,31 +282,11 @@ func TestRealm_RealCredentialWins(t *testing.T) {
 		{
 			name: "a valid bearer token for another user",
 			build: func(t *testing.T) (http.Handler, *http.Request, *routeProbe) {
-				ctx := t.Context()
+				bearer, tok := bearerFor(t, alice)
 
-				sessions, err := session.New()
-				require.NoError(t, err)
+				handler, probe := newGuardedRouter(t, NewRealm(t, User("u")), bearer)
 
-				keys, err := signingkey.New(ctx, signingkey.WithKeyStore(signingkey.NewMemoryKeyStore()))
-				require.NoError(t, err)
-
-				gen, err := token.NewGenerator(keys, token.WithoutIssuer(), token.WithoutAudience())
-				require.NoError(t, err)
-
-				sess, err := sessions.Create(ctx, alice.ID)
-				require.NoError(t, err)
-
-				tok, err := gen.Generate(ctx, sess.ID, alice)
-				require.NoError(t, err)
-
-				users := NewMockUserLoader(gomock.NewController(t))
-				users.EXPECT().LoadByUserID(gomock.Any(), alice.ID).
-					Return(&identity.Details{ID: alice.ID, Username: alice.Username, Active: true}, nil).AnyTimes()
-
-				handler, probe := newGuardedRouter(t, NewRealm(t, User("u")),
-					httpsec.EnableBearerToken(httpsec.BearerTokenDeps{Verifier: gen, Sessions: sessions, Users: users}))
-
-				req := httptest.NewRequestWithContext(ctx, http.MethodGet, mePath, nil)
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, mePath, nil)
 				req.Header.Set("Authorization", "Bearer "+tok)
 
 				return handler, req, probe
@@ -362,11 +340,6 @@ func TestRealm_RealCredentialWins(t *testing.T) {
 		})
 	}
 }
-
-// interceptorFunc adapts a function to httpsec.Interceptor.
-type interceptorFunc func(ex *httpsec.Exchange, next httpsec.Next) error
-
-func (f interceptorFunc) Intercept(ex *httpsec.Exchange, next httpsec.Next) error { return f(ex, next) }
 
 // TestRealm_ClosedAfterTest pins spec "A realm closes when its test ends": a
 // subtest builds the realm and its router, and the parent sends the request

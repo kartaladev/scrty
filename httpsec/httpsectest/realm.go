@@ -23,6 +23,13 @@ type Realm struct {
 	roles      map[string]*declaredRole // shared roles and every user's implicit role
 	defaultKey string                   // empty when the realm has no default user
 	clock      clock.Clock              // the realm's time source; clock.System() unless a realm entry sets it
+	header     string                   // the canonical selection header name; DefaultHeader unless WithHeader sets it
+
+	// The selection tokens, issued once by NewRealm and read-only afterwards.
+	// They are never logged and never part of an error.
+	selections []selection       // every issued token, the anonymous one included, scanned in constant time
+	userTokens map[string]string // user key to its token, for As and SelectionHeader
+	anonToken  string            // the anonymous token, for Anonymous and AnonymousHeader
 
 	// closed is set when the test that built the realm ends. It is the only
 	// field written after NewRealm returns, and it is atomic so a request in
@@ -57,6 +64,8 @@ type realmConfig struct {
 	defaultSet bool
 	clock      clock.Clock
 	clockSet   bool
+	header     string
+	headerSet  bool
 }
 
 // NewRealm builds a realm from the declared entries.
@@ -88,7 +97,7 @@ func NewRealm(t testing.TB, entries ...Entry) *Realm {
 
 	t.Helper()
 
-	cfg := &realmConfig{clock: clock.System()}
+	cfg := &realmConfig{clock: clock.System(), header: DefaultHeader}
 
 	var errs []error
 
@@ -143,9 +152,10 @@ func DefaultUser(key string) Entry {
 // realm is meaningless when errors come back.
 func (cfg *realmConfig) build() (*Realm, []error) {
 	r := &Realm{
-		users: make(map[string]*declaredUser, len(cfg.users)),
-		roles: make(map[string]*declaredRole, len(cfg.roles)+len(cfg.users)),
-		clock: cfg.clock,
+		users:  make(map[string]*declaredUser, len(cfg.users)),
+		roles:  make(map[string]*declaredRole, len(cfg.roles)+len(cfg.users)),
+		clock:  cfg.clock,
+		header: cfg.header,
 	}
 
 	var errs []error
@@ -194,6 +204,10 @@ func (cfg *realmConfig) build() (*Realm, []error) {
 		}
 	case len(r.userOrder) == 1:
 		r.defaultKey = r.userOrder[0]
+	}
+
+	if err := r.issueSelections(); err != nil {
+		errs = append(errs, err)
 	}
 
 	return r, errs

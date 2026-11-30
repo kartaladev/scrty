@@ -111,7 +111,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   whose subtest builds the realm and a parent that sends a request after the subtest ends,
   asserting 500, `errors.Is` on the sentinel, and that the route did not run. (spec: "A realm closes
   when its test ends")
-- [ ] 2.5 Add an `Example` of the one-user mode (the migration shape from a per-chain mock user).
+- [x] 2.5 Add an `Example` of the one-user mode (the migration shape from a per-chain mock user).
   It asserts 200 for a plain request and 401 for the same request through `realm.Anonymous`; the
   `Anonymous` half lands with 3.1. Verify with `go test -run Example ./httpsec/httpsectest`.
 
@@ -120,12 +120,12 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   asserts each status (D12: no `// Output:` block). Verify with `go test -run Example_roles ./httpsec/httpsectest`.
 ## 3. Per-request selection
 
-- [ ] 3.1 `realm.As(t, key, req)`, `realm.Anonymous(t, req)`,
+- [x] 3.1 `realm.As(t, key, req)`, `realm.Anonymous(t, req)`,
   `realm.SelectionHeader(t, key)` and `realm.AnonymousHeader(t)`. Each mark is a per-realm
   `crypto/rand` value issued per user and one for anonymous, never the key. Verify with tests for
   "Two requests, two users, one chain" and "Anonymous overrides the default user", and a test that
   `req.Header.Set(realm.SelectionHeader(t, k))` selects the same user as `As`.
-- [ ] 3.2 A mark the realm did not issue is refused with an exported unknown-selection sentinel
+- [x] 3.2 A mark the realm did not issue is refused with an exported unknown-selection sentinel
   wrapping `httpsec.ErrConfig` (500). Verify with a table test:
   - another realm's mark for the same key;
   - the header set to a declared key;
@@ -133,7 +133,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   - a malformed value.
   Each asserts 500, the sentinel, and that the route did not run. (spec: "A selection the realm did
   not issue is refused")
-- [ ] 3.3 A mark on a request that already carries a caller when the realm runs is refused with an
+- [x] 3.3 A mark on a request that already carries a caller when the realm runs is refused with an
   exported identity-conflict sentinel wrapping `httpsec.ErrConfig` (500). The error text says the
   request already carried a caller, without naming a first factor (D5). Verify with a table test:
   - a bearer-token chain, and a request carrying a valid token plus a user mark;
@@ -142,7 +142,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   - a request behind a consumer interceptor that set only `Exchange.Authentication`, plus a user
     mark (the shared caller-present rule of D6).
   (spec: "A selection on a request a real credential authenticated is refused")
-- [ ] 3.4 A mark sent to a chain endpoint before the realm's slot is ignored, not refused (D5
+- [x] 3.4 A mark sent to a chain endpoint before the realm's slot is ignored, not refused (D5
   scope). Verify with a chain enabling form login and a closed realm. A sign-in request carrying a
   forged mark is answered by the sign-in endpoint by its own credentials, not with a realm
   sentinel. (spec: "A selection the realm did not issue is refused", the scope sentence)
@@ -153,7 +153,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   on a chain enabling trusted proxies, where a consumer interceptor removes a header and the route
   cannot read it. It fails before the change, because the wrapper hides `DelHeaders`. Also run the
   existing `httpsec`, `ginsec` and `fibersec` proxy tests.
-- [ ] 3.6 Remove the mark header before the route runs. `WithHeader(name)` replaces the default
+- [x] 3.6 Remove the mark header before the route runs. `WithHeader(name)` replaces the default
   header name, which is an exported constant. When the request cannot remove headers (a consumer
   adapter without `DelHeaders`), the realm refuses a marked request with the unknown-selection
   sentinel's sibling, `ErrSelectionNotRemovable` (wrapping `httpsec.ErrConfig`, 500), rather than
