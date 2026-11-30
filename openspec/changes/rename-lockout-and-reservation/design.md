@@ -296,9 +296,13 @@ What the code does today, as far as reservation goes:
 - **The check runs whether or not the option is on**, so reservations recorded while it was on stay in
   force after a consumer turns it off, until they expire. With no reservations, the check is one
   indexed lookup that finds nothing.
-- **Import records no reservation** when it renames: the importer has no reservation option, and a
-  sync from a system of record decides its own names. It honours reservations so that it cannot take
-  a reserved name from under a token. Listed as an open question.
+- **Import honours reservations** whether or not it records them, so that it cannot take a reserved
+  name from under a token. Whether an import that renames records one is its own option (below).
+- **A live reservation held by another user is kept.** When a rename releases a name that is still
+  reserved, live by the store's clock, for a different user (reachable only through a store
+  written to around the honour check, or clocks that disagree), the rename commits and the existing
+  reservation stands; a reservation the renaming user released earlier, or an expired one, is
+  replaced.
 - **Override:** none for the check; uniqueness is a guarantee the stores make. A consumer
   `Provisioner` outside scrty's stores enforces reservations only if it implements the check; the
   godoc states this line.
@@ -329,6 +333,11 @@ What the code does today, as far as reservation goes:
 - `test/admin`: reservation cases in the user store conformance suite, each load-bearing against the
   toy store with a named defect; `test/internal/adminfix`: a barrier race between a rename and a
   creation of the old username.
+- The test kit's `admintest.Fixture` gains a **required** `PortsAt(now time.Time) (Ports, error)`
+  hook, returning ports whose store clock is fixed at `now`, so the reservation cases hit the expiry
+  boundary exactly and parallel cases do not share a clock. Required, not optional: an optional hook
+  would let a store skip the reservation cases and still pass. **BREAKING** for consumer fixtures
+  that run the kit; the CHANGELOG names it.
 - `test`: migration tests for the key rewrite (populated database, up and down) and for the
   reservations table.
 

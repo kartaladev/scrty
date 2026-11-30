@@ -148,24 +148,24 @@ green step runs
 
 ## 4. Reservations in the stores (`admin/ports.go`, `internal/pgschema`, the three stores, the identity migration) — lane R, first dispatch
 
-- [ ] 4.1 Identity migration creating `scrty_username_reservations` (`username text PRIMARY KEY`,
+- [x] 4.1 Identity migration creating `scrty_username_reservations` (`username text PRIMARY KEY`,
   `released_by uuid NOT NULL`, `reserved_until timestamptz NOT NULL`, an index on
   `reserved_until`), with Down. Red first: spec scenarios "Applied to a populated database" and
   "Rollback" of `default-identity-store`. Update the identity schema inventory tests. If they share
   a file with the security-state inventory that 3.3 updates (check `test/schema_inventory_test.go`
   before dispatch), that file belongs to whichever of the two dispatches runs second.
-- [ ] 4.2 `admin.UsernameRelease`; `UserStore.UpdateUser` takes it; `UserStore` gains
+- [x] 4.2 `admin.UsernameRelease`; `UserStore.UpdateUser` takes it; `UserStore` gains
   `PurgeUsernameReservations`; `Users.Update` passes a zero release for now; regenerate the `admin`
   mocks (`use-mockgen`); the toy store in `test/admin` and every SQL store implement the new shape.
   Verify the tree compiles and the existing admin suites pass unchanged.
-- [ ] 4.3 `ImportStore.ImportUser` takes a `UsernameRelease` too, for 5.4. The stores record the
+- [x] 4.3 `ImportStore.ImportUser` takes a `UsernameRelease` too, for 5.4. The stores record the
   reservation only when they report `renamed` (an update, or an import that renames), inside the
   rename's transaction, after reading the old username under the row lock and locking the old username's
   identifier key with the new username and email (D10). Red first, as conformance cases on the toy
   store and every SQL store: "Consumer opts in" (store side: a rename with a release, then a creation
   of the old name, is refused), "Re-sent username reserves nothing", "Refused rename reserves
   nothing".
-- [ ] 4.4 Every username write honours a live reservation (D11): `CreateUser`, `UpdateUser`,
+- [x] 4.4 Every username write honours a live reservation (D11): `CreateUser`, `UpdateUser`,
   `ImportUser`. Red first: "Another user renamed onto it", "Import of another identifier",
   "Expired reservation" (store clock one second past the end), "Case differs".
 - [ ] 4.5 The releaser takes it back, and the reservation is removed. Red first: "The releaser takes
