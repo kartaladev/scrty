@@ -1086,8 +1086,7 @@ func recordAttemptFailure(
 	now time.Time,
 ) {
 	if p, ok := store.(policy.AttemptPairRecorder); ok {
-		logAttemptStoreErr(logCtx, log, msgAttemptNotRecorded,
-			p.RecordFailures(recordCtx, at.key.String(), at.typed.String(), now))
+		logPairWriteErr(logCtx, log, p.RecordFailures(recordCtx, at.key.String(), at.typed.String(), now))
 
 		return
 	}
@@ -1140,6 +1139,94 @@ func resetKeys(ctx context.Context, log *slog.Logger, store policy.AttemptStore,
 	}
 }
 
+// logPairWriteErr logs err, the error of a pair write, if any.
+//
+// A drop of the identifier as typed (lockout.ErrTypedRecordNotStored) means
+// the failure was counted under the key the lockout judges, so it is logged at
+// WARN as that drop (msgTypedRecordNotStored), not as a failure nobody counted.
+// A lockout's view joins the drop with a failed streak write, and that other
+// failure is a real one: whatever is in err besides the drop is logged at
+// ERROR with msgAttemptNotRecorded, so a counter that has stopped moving is
+// never hidden behind the warning. Any other error is that ERROR alone.
+//
+// The drop is the error that wraps lockout.ErrTypedRecordNotStored itself, with
+// its reason; the remainder is whatever else err joins to it (splitTypedDrop).
+// The error is sanitized first, so a chain that cannot be walked is recorded
+// as an abort and judged as the failure it stands for. The records carry the
+// error's type, never its text, and so never the identifier.
+func logPairWriteErr(ctx context.Context, log *slog.Logger, err error) {
+	if err = porterr.SanitizeTo(ctx, log, err, porterr.ErrUnwalkable); err == nil {
+		return
+	}
+
+	drop, rest := splitTypedDrop(err)
+	if drop == nil {
+		logAttemptStoreErr(ctx, log, msgAttemptNotRecorded, err)
+
+		return
+	}
+
+	log.LogAttrs(ctx, slog.LevelWarn, msgTypedRecordNotStored, diag.Failure("attempt-store", drop)...)
+
+	if len(rest) > 0 {
+		logAttemptStoreErr(ctx, log, msgAttemptNotRecorded, errors.Join(rest...))
+	}
+}
+
+// splitTypedDrop finds the dropped typed record in err, a walkable error, and
+// returns it with the errors that sit beside it. drop is the error that holds
+// lockout.ErrTypedRecordNotStored as one of its own causes, and is nil when err
+// holds none. rest is every sibling of the drop, up the chain: what a store's
+// pair write joined to it, such as a failed streak write. A wrapper around the
+// drop adds only context, so it goes with it.
+func splitTypedDrop(err error) (drop error, rest []error) {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		children := e.Unwrap()
+		if slices.ContainsFunc(children, isTypedSentinel) {
+			return err, nil
+		}
+
+		for _, child := range children {
+			if d, r := splitTypedDrop(child); d != nil {
+				drop, rest = d, append(rest, r...)
+			} else {
+				rest = append(rest, child)
+			}
+		}
+
+		if drop == nil {
+			return nil, nil
+		}
+
+		return drop, rest
+	case interface{ Unwrap() error }:
+		child := e.Unwrap()
+		if isTypedSentinel(child) {
+			return err, nil
+		}
+
+		return splitTypedDrop(child)
+	}
+
+	if isTypedSentinel(err) {
+		return err, nil
+	}
+
+	return nil, nil
+}
+
+// isTypedSentinel reports whether err is lockout.ErrTypedRecordNotStored
+// itself, not an error wrapping it.
+func isTypedSentinel(err error) bool {
+	switch err.(type) {
+	case interface{ Unwrap() []error }, interface{ Unwrap() error }:
+		return false
+	}
+
+	return errors.Is(err, lockout.ErrTypedRecordNotStored)
+}
+
 // logAttemptStoreErr logs err, a write the attempt store refused, if any,
 // with msg, the fixed record of that write (msgAttemptNotRecorded,
 // msgAttemptsNotReset). Only logged, but sanitized so an error that cannot be
@@ -1156,6 +1243,13 @@ func logAttemptStoreErr(ctx context.Context, log *slog.Logger, msg string, err e
 const (
 	msgAttemptNotRecorded = "httpsec: a failed login attempt could not be recorded"
 	msgAttemptsNotReset   = "httpsec: failed login attempts could not be cleared"
+
+	// msgTypedRecordNotStored is the record of a failed login the lockout
+	// counted under the key it judges, whose record under the identifier as
+	// typed the store dropped (lockout.ErrTypedRecordNotStored). The login
+	// still counts, so it is a warning, not the error of a failure nobody
+	// counted.
+	msgTypedRecordNotStored = "httpsec: a failed login was counted; its record under the identifier as typed was dropped"
 )
 
 // refusePreAuthentication is what the pre-authentication decision refuses

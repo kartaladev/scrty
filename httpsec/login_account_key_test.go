@@ -3,6 +3,9 @@ package httpsec_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -488,6 +491,148 @@ func TestLogin_FullStoreStillLocksTheAccount(t *testing.T) {
 			out := tc.endpoint.present(t, c, emailLoginUsername, emailLoginWrong)
 			require.ErrorIs(t, out.err, lockout.ErrAccountLocked, "a full store kept her account from locking")
 		})
+	}
+}
+
+// joinedPairStore is a store whose pair write records both keys and then
+// reports the typed record as dropped alongside a failed streak write, as a
+// lockout's view joins them.
+type joinedPairStore struct {
+	*lockout.MemoryAttemptStore
+}
+
+// refusingPairStore is a store whose pair write refuses the judged key, as a
+// store does for text it cannot hold: nothing is recorded, and the error is
+// not a dropped typed record.
+type refusingPairStore struct {
+	*lockout.MemoryAttemptStore
+}
+
+func (refusingPairStore) RecordFailures(context.Context, string, string, time.Time) error {
+	return lockout.ErrAttemptStoreFull
+}
+
+var (
+	errJoinedStreakDown = errors.New("test: streak store down")
+	errJoinedAlsoFailed = errors.New("test: the typed write failed")
+)
+
+func (s joinedPairStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	if err := s.MemoryAttemptStore.RecordFailures(ctx, key, typed, at); err != nil {
+		return err
+	}
+
+	return errors.Join(errJoinedStreakDown, fmt.Errorf("%w: %w", lockout.ErrTypedRecordNotStored, errJoinedAlsoFailed))
+}
+
+// TestLogin_LogsADroppedTypedRecordAsWhatItIs pins how a store's refusal to
+// record a failed login is logged at both endpoints: a failure counted under
+// the judged key whose record under the identifier as typed was dropped is a
+// warning of its own, in place of the error that a failure was not recorded;
+// a failure the store could not count at all is still that error; and a drop
+// joined with another failure still reaches an error record for the other.
+// No record carries the identifier.
+func TestLogin_LogsADroppedTypedRecordAsWhatItIs(t *testing.T) {
+	t.Parallel()
+
+	const (
+		notRecorded = "httpsec: a failed login attempt could not be recorded"
+		dropped     = "httpsec: a failed login was counted; its record under the identifier as typed was dropped"
+	)
+
+	type testCase struct {
+		name   string
+		store  func(t *testing.T) lockout.Store
+		assert func(t *testing.T, recs map[string][]slog.Level)
+	}
+
+	tests := []testCase{
+		{
+			name: "typed record dropped by a full store",
+			store: func(t *testing.T) lockout.Store {
+				t.Helper()
+
+				// Holds ada's account, so her failure is counted, and has no room
+				// for the identifier as typed.
+				s := must.Must(lockout.NewMemoryAttemptStore(lockout.WithAttemptStoreMaxIdentifiers(2)))
+				require.NoError(t, s.RecordFailure(t.Context(), acctKey(emailLoginAdaID), time.Now().Add(-2*time.Hour)))
+				require.NoError(t, s.RecordFailure(t.Context(), identKey("filler"), time.Now()))
+
+				return s
+			},
+			assert: func(t *testing.T, recs map[string][]slog.Level) {
+				t.Helper()
+
+				assert.Equal(t, []slog.Level{slog.LevelWarn}, recs[dropped], "the drop is a warning")
+				assert.Empty(t, recs[notRecorded], "the failure was counted, so it is not reported as unrecorded")
+			},
+		},
+		{
+			name: "judged key refused by a full store",
+			store: func(t *testing.T) lockout.Store {
+				t.Helper()
+
+				return refusingPairStore{MemoryAttemptStore: must.Must(lockout.NewMemoryAttemptStore())}
+			},
+			assert: func(t *testing.T, recs map[string][]slog.Level) {
+				t.Helper()
+
+				assert.Equal(t, []slog.Level{slog.LevelError}, recs[notRecorded], "an uncounted failure is an error")
+				assert.Empty(t, recs[dropped], "nothing was counted, so no drop is reported")
+			},
+		},
+		{
+			name: "typed record dropped alongside another failure",
+			store: func(t *testing.T) lockout.Store {
+				t.Helper()
+
+				return joinedPairStore{MemoryAttemptStore: must.Must(lockout.NewMemoryAttemptStore())}
+			},
+			assert: func(t *testing.T, recs map[string][]slog.Level) {
+				t.Helper()
+
+				assert.Equal(t, []slog.Level{slog.LevelWarn}, recs[dropped], "the drop is a warning")
+				assert.Equal(t, []slog.Level{slog.LevelError}, recs[notRecorded],
+					"the other failure still reaches an error record")
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		for _, ep := range emailLoginEndpoints {
+			t.Run(tc.name+": "+ep.name, func(t *testing.T) {
+				t.Parallel()
+
+				store := tc.store(t)
+				logs := &capturingHandler{}
+
+				f := newEmailLoginFixture(t)
+				f.knowsAda()
+				f.logger = slog.New(logs)
+				f.lockout = must.Must(lockout.New(lockout.WithAttemptStore(store),
+					lockout.WithSliding(5, time.Hour), lockout.WithFailureStreakLimit(100)))
+
+				c := f.chain(t, true)
+
+				out := ep.present(t, c, emailLoginAddress, emailLoginWrong)
+				require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed, "the refusal is unchanged")
+
+				recs := map[string][]slog.Level{}
+				for _, r := range logs.records() {
+					recs[r.Message] = append(recs[r.Message], r.Level)
+
+					assert.NotContains(t, strings.ToLower(r.Message), emailLoginAddress)
+					r.Attrs(func(a slog.Attr) bool {
+						assert.NotContains(t, strings.ToLower(a.Value.String()), emailLoginAddress,
+							"no record carries the identifier: %s", a.Key)
+
+						return true
+					})
+				}
+
+				tc.assert(t, recs)
+			})
+		}
 	}
 }
 

@@ -77,6 +77,9 @@ type emailLoginFixture struct {
 	// a token generator that issues. Without it, both are strict mocks that
 	// fail any login a row did not expect to complete.
 	allowLogin bool
+
+	// logger, when set, is the chain's logger in place of one that discards.
+	logger *slog.Logger
 }
 
 // ada is the stored user, whose verified email is emailLoginAddress.
@@ -164,8 +167,13 @@ func (f *emailLoginFixture) chain(t *testing.T, emailLogin bool, opts ...httpsec
 	sessions, err := session.New(session.WithStore(store))
 	require.NoError(t, err)
 
+	logger := f.logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
 	base := []httpsec.Option{
-		httpsec.WithLogger(slog.New(slog.DiscardHandler)),
+		httpsec.WithLogger(logger),
 		httpsec.WithPolicyEngine(engineOf(t, f.lockout)),
 		httpsec.EnableFormLogin(httpsec.FormLoginDeps{
 			Authenticator: provider, Sessions: sessions, Tokens: tokens, Attempts: f.lockout.Attempts(),

@@ -218,6 +218,7 @@ func EnableReauthentication(opts ...ReauthenticationOption) Option {
 
 		c.wire(func(ch *Chain) {
 			i.sessions = c.sessions
+			i.attempts = c.passwordAttemptStores()
 			i.issue = c.credentialIssuer(i.tokens)
 			i.deliver = c.delivery()
 			i.respond = signInResponder(i.deliver, i.respondSet, i.respond,

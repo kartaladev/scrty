@@ -513,15 +513,7 @@ func (g *passwordChangeGate) clearFailures(reqCtx context.Context, who clearable
 	}
 
 	for _, target := range g.attempts {
-		var failed []error
-
-		if !account.IsZero() {
-			failed = appendErr(failed, resetBounded(reqCtx, target.store, account, !target.byAccount))
-		}
-
-		if !identifier.IsZero() {
-			failed = appendErr(failed, resetBounded(reqCtx, target.store, identifier, !target.byIdentifier))
-		}
+		failed := target.clear(reqCtx, account, identifier)
 
 		// One record per store. A single failure is logged as it is, so the
 		// record names the store's own error type; two are joined.
@@ -533,6 +525,25 @@ func (g *passwordChangeGate) clearFailures(reqCtx context.Context, who clearable
 			g.logClearing(reqCtx, errors.Join(failed...))
 		}
 	}
+}
+
+// clear clears account and identifier in the store, skipping a zero key, which
+// names nothing. The key the store's logins judge is cleared through the
+// reporting Reset and the other unreported, each under its own bounded context
+// (resetBounded). It returns the failures, in key order, and is the one place
+// the password change and the password re-proof decide which key is reported.
+func (p passwordAttemptStore) clear(ctx context.Context, account, identifier policy.AttemptKey) []error {
+	var failed []error
+
+	if !account.IsZero() {
+		failed = appendErr(failed, resetBounded(ctx, p.store, account, !p.byAccount))
+	}
+
+	if !identifier.IsZero() {
+		failed = appendErr(failed, resetBounded(ctx, p.store, identifier, !p.byIdentifier))
+	}
+
+	return failed
 }
 
 // appendErr appends err to errs unless it is nil.
