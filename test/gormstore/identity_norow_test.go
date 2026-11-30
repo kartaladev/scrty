@@ -147,9 +147,9 @@ func TestIdentityStore_DeleteRoleHeldCheckWithoutRow(t *testing.T) {
 	d := migratedIdentityDB(t)
 	plain := newIdentityStore(t, d.db)
 
-	const secret = "norow-held-role"
+	const roleName = "norow-held-role"
 
-	role, err := plain.CreateRole(ctx, admin.Role{Name: secret})
+	role, err := plain.CreateRole(ctx, admin.Role{Name: roleName})
 	require.NoError(t, err)
 
 	user := newAdminUser(ctx, t, plain, "holder@example.com")
@@ -165,7 +165,7 @@ func TestIdentityStore_DeleteRoleHeldCheckWithoutRow(t *testing.T) {
 
 	require.Positive(t, pool.hits.Load(), "the delete never ran the check the case silences")
 	require.Error(t, err, "a check that returned no row must refuse the delete")
-	assert.NotContains(t, err.Error(), secret, "error text never contains an identifier")
+	assert.NotContains(t, err.Error(), roleName, "error text never contains an identifier")
 
 	require.NoError(t, tx.Commit().Error)
 
