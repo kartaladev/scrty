@@ -293,8 +293,10 @@ func runRacingCreation(t *testing.T, h Harness) {
 
 	type testCase struct {
 		name string
-		// create creates a user named name.
-		create func(ctx context.Context, t *testing.T, name string) error
+		// create creates a user named name. The identifier is minted by the
+		// caller, so create makes no assertion on a goroutine other than the
+		// test's own.
+		create func(ctx context.Context, name string, id identity.UserID) error
 		// refused asserts err is the creation's refusal of a taken username.
 		refused func(t *testing.T, err error)
 	}
@@ -302,8 +304,8 @@ func runRacingCreation(t *testing.T, h Harness) {
 	cases := []testCase{
 		{
 			name: "CreateUser",
-			create: func(ctx context.Context, t *testing.T, name string) error {
-				_, err := h.Users.CreateUser(ctx, admin.NewUser{ID: newID(t), Username: name})
+			create: func(ctx context.Context, name string, id identity.UserID) error {
+				_, err := h.Users.CreateUser(ctx, admin.NewUser{ID: id, Username: name})
 				return err
 			},
 			refused: func(t *testing.T, err error) {
@@ -313,7 +315,7 @@ func runRacingCreation(t *testing.T, h Harness) {
 		},
 		{
 			name: "Provision",
-			create: func(ctx context.Context, _ *testing.T, name string) error {
+			create: func(ctx context.Context, name string, _ identity.UserID) error {
 				_, err := prov.Provision(ctx, name)
 				return err
 			},
@@ -338,7 +340,8 @@ func runRacingCreation(t *testing.T, h Harness) {
 			done := make(chan callResult, 1)
 			ctxA, cancelA := context.WithTimeout(ctx, importQueueBound)
 			defer cancelA()
-			go func() { done <- callResult{tc.create(ctxA, t, ada.Username)} }()
+			id := newID(t)
+			go func() { done <- callResult{tc.create(ctxA, ada.Username, id)} }()
 
 			waitBlockedBy(t, h.DB, pidB, done)
 			require.NoError(t, commitB())
@@ -360,6 +363,7 @@ func runRacingCreation(t *testing.T, h Harness) {
 			for round := range reservationRaceRounds {
 				ada := create(t, h, admin.NewUser{Username: uniq("race")})
 				to := uniq("renamed")
+				id := newID(t)
 
 				ctx, cancel := context.WithTimeout(t.Context(), importQueueBound)
 				errs := race(2, func(i int) error {
@@ -369,7 +373,7 @@ func runRacingCreation(t *testing.T, h Harness) {
 						return err
 					}
 
-					return tc.create(ctx, t, ada.Username)
+					return tc.create(ctx, ada.Username, id)
 				})
 				cancel()
 

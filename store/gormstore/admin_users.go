@@ -1164,8 +1164,12 @@ func checkIdentifiers(q *gorm.DB, op string, self id.ID, now time.Time, username
 
 	if username != "" {
 		var reserved bool
-		if _, err := queryRow(q, op, pgschema.UsernameReserved, []any{username, now, self}, &reserved); err != nil {
+		found, err := queryRow(q, op, pgschema.UsernameReserved, []any{username, now, self}, &reserved)
+		if err != nil {
 			return err
+		}
+		if !found {
+			return failed(op, errReservationCheckNoRow)
 		}
 		if reserved {
 			return alreadyExists(op, admin.FieldUsername)
@@ -1185,15 +1189,21 @@ func checkIdentifiers(q *gorm.DB, op string, self id.ID, now time.Time, username
 }
 
 // refuseHeld runs each check, a boolean query over (value, self), and
-// refuses with the AlreadyExistsError of the first whose answer is true.
+// refuses with the AlreadyExistsError of the first whose answer is true. A
+// check that returns no row, which its EXISTS query never does, refuses with
+// errIdentifierCheckNoRow instead of reading as "not held".
 func refuseHeld(q *gorm.DB, op string, self id.ID, checks []struct{ value, query, field string }) error {
 	for _, c := range checks {
 		if c.value == "" {
 			continue
 		}
 		var held bool
-		if _, err := queryRow(q, op, c.query, []any{c.value, self}, &held); err != nil {
+		found, err := queryRow(q, op, c.query, []any{c.value, self}, &held)
+		if err != nil {
 			return err
+		}
+		if !found {
+			return failed(op, errIdentifierCheckNoRow)
 		}
 		if held {
 			return alreadyExists(op, c.field)

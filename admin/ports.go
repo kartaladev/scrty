@@ -105,11 +105,12 @@ type UserStore interface {
 	// is: it can exist only when stores judging liveness by different clocks,
 	// or a writer that skips the check, let this user take the name, and it
 	// still keeps the name from everyone but its own releaser. A zero
-	// release, a refused write and a write with renamed false record nothing. renamed reports whether the stored username differed
-	// from the named one, byte for byte, decided under the row lock; a change of
-	// case only is a rename. Re-sending the current username is still a write
-	// (the version increases) with renamed false, and a change naming no
-	// username reports renamed false. Users.Update revokes sessions
+	// release, a refused write and a write with renamed false record
+	// nothing. renamed reports whether the stored username differed from the
+	// named one, byte for byte, decided under the row lock; a change of case
+	// only is a rename. Re-sending the current username is still a write (the
+	// version increases) with renamed false, and a change naming no username
+	// reports renamed false. Users.Update revokes sessions
 	// (WithSessionRevocation) only when renamed is true.
 	//
 	// The verification time follows these rules, each decided under the row
