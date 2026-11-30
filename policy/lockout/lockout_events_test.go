@@ -704,6 +704,41 @@ func TestSecurityEvents_LockReportedOnce(t *testing.T) {
 	assert.Equal(t, concurrent, reports, "the observer is told of every failure that leaves the identifier locked")
 }
 
+// TestSecurityEvents_LockReportedOnceThroughThePairWrite pins that the pair
+// write, which records a refused password under the account's key and the
+// identifier as typed, reports one lock once as the single write does, when
+// concurrent pair writes take the key past its threshold together: the typed
+// record is never reported.
+func TestSecurityEvents_LockReportedOnceThroughThePairWrite(t *testing.T) {
+	t.Parallel()
+
+	const concurrent = 4
+
+	store := newBarrierStore(t, concurrent)
+	for i := range 4 {
+		require.NoError(t, store.Store.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-time.Duration(i+1)*time.Second)))
+	}
+
+	var own eventLog
+
+	p := lockoutWith(t, lockout.WithAttemptStore(store), lockout.WithSecurityEvents(own.sink))
+
+	pair, ok := p.Attempts().(policy.AttemptPairRecorder)
+	require.True(t, ok, "the view records a pair in one write")
+
+	typed := policy.IdentifierKey("ada@example.com").String()
+
+	var wg sync.WaitGroup
+	for range concurrent {
+		wg.Go(func() {
+			assert.NoError(t, pair.RecordFailures(t.Context(), adaStored, typed, lockoutNow))
+		})
+	}
+	wg.Wait()
+
+	assert.Equal(t, lockEvents(lockoutNow, ""), own.all(), "one lock, reported once, never for the typed record")
+}
+
 // TestSecurityEvents_LockoutStoreReads pins what deciding a lock costs the
 // store: nothing beyond the count the observer already reads when no sink
 // watches, the count before the write as well while one does, and the

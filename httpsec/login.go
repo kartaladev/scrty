@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/kartaladev/scrty/authenticate"
@@ -1088,24 +1089,40 @@ func recordAttemptFailure(
 // store that could not: an account whose failures outlive the login that
 // cleared them locks a user who has just proved they are not guessing.
 //
-// It clears at's key and, when it differs, the identifier as typed, without
-// reporting that clearing (resetUnreported): the account's own clearing is
-// reported under its key. As with recordAttemptFailure, the record names the
+// It clears at's key and, when they differ, the identifier as typed and, for
+// a resolved account, the identifier key of the account's username, which
+// failures typed as the username carried before a login by email: all without
+// reporting that clearing (resetUnreported), since the account's own clearing
+// is reported under its key. As with recordAttemptFailure, the record names the
 // fixed reason and the store's error type, never its text.
 func resetAttempt(ctx context.Context, log *slog.Logger, store policy.AttemptStore, at passwordAttempt) {
-	resetKeys(ctx, log, store, at.key, at.typed)
+	if at.in.Account == "" {
+		resetKeys(ctx, log, store, at.key, at.typed)
+
+		return
+	}
+
+	resetKeys(ctx, log, store, at.key, at.typed, policy.IdentifierKey(at.in.Username))
 }
 
-// resetKeys clears key and, when it differs, typed, unreported. A zero key is
-// never passed to the store: it names nothing, and a raw store would clear
-// whatever the empty text keys.
-func resetKeys(ctx context.Context, log *slog.Logger, store policy.AttemptStore, key, typed policy.AttemptKey) {
+// resetKeys clears key and then each of others that differs from key and from
+// the ones cleared before it, unreported. A zero key is never passed to the
+// store: it names nothing, and a raw store would clear whatever the empty text
+// keys.
+func resetKeys(ctx context.Context, log *slog.Logger, store policy.AttemptStore, key policy.AttemptKey, others ...policy.AttemptKey) {
 	if !key.IsZero() {
 		logAttemptStoreErr(ctx, log, msgAttemptsNotReset, store.Reset(ctx, key.String()))
 	}
 
-	if !typed.IsZero() && typed != key {
-		logAttemptStoreErr(ctx, log, msgAttemptsNotReset, resetUnreported(ctx, store, typed))
+	cleared := []policy.AttemptKey{key}
+
+	for _, other := range others {
+		if other.IsZero() || slices.Contains(cleared, other) {
+			continue
+		}
+
+		cleared = append(cleared, other)
+		logAttemptStoreErr(ctx, log, msgAttemptsNotReset, resetUnreported(ctx, store, other))
 	}
 }
 

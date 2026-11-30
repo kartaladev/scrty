@@ -30,10 +30,14 @@ import (
 // read. An error it returns is the request's refusal, unchanged.
 //
 // When it succeeds, the chain clears the caller's lockout failures in the
-// attempt stores of its form login and Basic authentication, under the
-// principal's username exactly as stored: guesses at the old password protect
-// nothing once it has changed. Failures recorded under another spelling of
-// the username stay until they leave the lockout window. A consumer who
+// attempt stores of its form login and Basic authentication: under the
+// principal's account, which is where logins by an authenticator that exposes
+// an authenticate.IdentifierResolver are judged whatever the username has
+// become, and under the principal's username exactly as stored, where one that
+// exposes none is. Guesses at the old password protect nothing once it has
+// changed. Failures recorded under another spelling of the username stay until
+// they leave the lockout window. A refused change clears nothing, and a store
+// that cannot clear is logged without changing the response. A consumer who
 // changes passwords outside the chain clears them with
 // lockout.Policy.Reset.
 //
@@ -339,7 +343,7 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 	// Who to clear is read before the consumer's function runs: it may replace
 	// the exchange's context, and what it leaves there is not this caller's
 	// say in whose failures are cleared.
-	ctx, username := ex.Context(), g.clearableUsername(ex.Context())
+	ctx, who := ex.Context(), g.clearable(ex.Context())
 
 	// Before the change, as the option promises: a revocation that fails leaves
 	// the password as it was, and the caller can try again.
@@ -364,7 +368,7 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 	emitEvent(ctx, sessionEvent(event.AuthnPasswordChange, event.OutcomeSuccess, s))
 	ex.credentialChanged(s.UserID, CredentialPassword)
 
-	g.clearFailures(ctx, username)
+	g.clearFailures(ctx, who)
 
 	// A function that switched the active role rotated the session again, so
 	// the resolution is saved on the latest successor, as the role source holds
@@ -453,10 +457,16 @@ const msgFailuresNotCleared = "httpsec: lockout failures could not be cleared af
 // password that no longer exists, and keeping them only locks out the user
 // who has just proved they hold the account.
 //
-// The username is the principal's, which the bearer step loaded the user by,
-// so it is the identifier this user signs in with. Only that exact string is
-// cleared; failures recorded under another spelling stay until they leave the
-// window, as they do after a successful login.
+// Two keys are cleared. The account's (policy.AccountKey of the principal's
+// user identifier) is where the password logins judge, count and hold a user
+// whose authenticator resolves identifiers, so it survives a rename of the
+// username. The principal's username, exactly as stored, is cleared too, and
+// without being reported: it carries what a chain whose authenticator exposes
+// no resolver recorded, and what the automation challenge counted. Only that
+// exact string is cleared; failures recorded under another spelling stay until
+// they leave the window, as they do after a successful login. A key with
+// nothing to name it, an empty user identifier or username, is never cleared:
+// the zero key names nothing.
 //
 // The client's cancellation is not passed on: a client that hangs up after
 // changing its password must still be cleared, and a store that honours
@@ -465,32 +475,51 @@ const msgFailuresNotCleared = "httpsec: lockout failures could not be cleared af
 // A store that cannot clear is bookkeeping that failed, not a refusal: the
 // password has changed and the consumer's response stands. The record carries
 // a fixed reason and the store's error type, never its text and never the
-// username.
-func (g *passwordChangeGate) clearFailures(reqCtx context.Context, username string) {
-	if username == "" {
-		return
+// username or identifier.
+func (g *passwordChangeGate) clearFailures(reqCtx context.Context, who clearable) {
+	account := policy.AccountKey(who.id)
+
+	var identifier policy.AttemptKey
+	if who.username != "" {
+		identifier = policy.IdentifierKey(who.username)
 	}
 
 	for _, store := range g.attempts {
-		err := resetBounded(reqCtx, store, policy.IdentifierKey(username))
-		// Only logged, but sanitized so an error that cannot be walked is
-		// recorded as an abort too.
-		if err = porterr.SanitizeTo(reqCtx, g.log, err, porterr.ErrUnwalkable); err != nil {
-			g.log.LogAttrs(reqCtx, slog.LevelError, msgFailuresNotCleared,
-				diag.Failure("attempt-store", err)...)
+		if !account.IsZero() {
+			g.logClearing(reqCtx, resetBounded(reqCtx, store, account, false))
+		}
+
+		if !identifier.IsZero() {
+			g.logClearing(reqCtx, resetBounded(reqCtx, store, identifier, true))
 		}
 	}
 }
 
-// clearableUsername is the username of the principal ctx carries, or "" when
-// there is none.
-func (g *passwordChangeGate) clearableUsername(ctx context.Context) string {
+// logClearing logs err, a clearing a store refused, if any, with the fixed
+// record of a failed clearing. Only logged, but sanitized so an error that
+// cannot be walked is recorded as an abort too.
+func (g *passwordChangeGate) logClearing(ctx context.Context, err error) {
+	if err = porterr.SanitizeTo(ctx, g.log, err, porterr.ErrUnwalkable); err != nil {
+		g.log.LogAttrs(ctx, slog.LevelError, msgFailuresNotCleared, diag.Failure("attempt-store", err)...)
+	}
+}
+
+// clearable is whose failures a password change clears: the principal's user
+// identifier and username, either of which may be empty.
+type clearable struct {
+	id       identity.UserID
+	username string
+}
+
+// clearable is the principal ctx carries, as what a password change clears, and
+// the zero value when there is none.
+func (g *passwordChangeGate) clearable(ctx context.Context) clearable {
 	p, ok := identity.PrincipalFromContext(ctx)
-	if !ok {
-		return ""
+	if !ok || p == nil {
+		return clearable{}
 	}
 
-	return p.Username
+	return clearable{id: p.ID, username: p.Username}
 }
 
 // adoptResolution copies onto dst the fields resolve changes, from src: the
@@ -674,12 +703,17 @@ func (g *passwordChangeGate) endpoints() []Endpoint {
 	}
 }
 
-// resetBounded clears key in store under a context the caller cannot
+// resetBounded clears key in store, without reporting the clearing when
+// unreported is true (see resetUnreported), under a context the caller cannot
 // cancel and that ends after detach.WriteTimeout, so one store's clearing
 // neither holds the request for ever nor spends the next store's budget.
-func resetBounded(ctx context.Context, store policy.AttemptStore, key policy.AttemptKey) error {
+func resetBounded(ctx context.Context, store policy.AttemptStore, key policy.AttemptKey, unreported bool) error {
 	bounded, cancel := detach.Bounded(ctx, detach.WriteTimeout)
 	defer cancel()
+
+	if unreported {
+		return resetUnreported(bounded, store, key)
+	}
 
 	return store.Reset(bounded, key.String())
 }

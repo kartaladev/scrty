@@ -1,6 +1,7 @@
 package test
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 	"time"
@@ -8,6 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/policy"
+	"github.com/kartaladev/scrty/policy/lockout"
 	"github.com/kartaladev/scrty/store/migrate"
 	"github.com/kartaladev/scrty/store/sqlstore"
 )
@@ -41,13 +45,13 @@ INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_
 
 // attemptKeyRows lists every key in both tables with the values the migration
 // must keep, as text so a comparison is byte for byte.
-func attemptKeyRows(t *testing.T, db *sql.DB) []string {
+func attemptKeyRows(ctx context.Context, t *testing.T, db *sql.DB) []string {
 	t.Helper()
 
 	return append(
-		queryStrings(t, db, `SELECT id::text || '|' || username || '|' || attempted_at::text
+		queryKeyStrings(ctx, t, db, `SELECT id::text || '|' || username || '|' || attempted_at::text
 			FROM scrty_login_attempts ORDER BY id`),
-		queryStrings(t, db, `SELECT id::text || '|' || username || '|' || failures::text || '|' ||
+		queryKeyStrings(ctx, t, db, `SELECT id::text || '|' || username || '|' || failures::text || '|' ||
 			newest_failure_at::text || '|' || coalesce(held_at::text, 'none')
 			FROM scrty_login_failure_streaks ORDER BY id`)...)
 }
@@ -68,7 +72,7 @@ func TestAttemptKeysMigration_PopulatedUpgrade(t *testing.T) {
 	_, err := p.UpTo(ctx, versionPersistentCookie)
 	require.NoError(t, err)
 	seedAttemptKeys(t, db)
-	before := attemptKeyRows(t, db)
+	before := attemptKeyRows(ctx, t, db)
 	require.Len(t, before, 6)
 
 	results, err := p.Up(ctx)
@@ -96,8 +100,8 @@ func TestAttemptKeysMigration_PopulatedUpgrade(t *testing.T) {
 				bare, err := store.FailureStreak(ctx, "nobody", since)
 				require.NoError(t, err)
 				assert.True(t, bare.HeldAt.IsZero(), "no streak is left under the bare identifier")
-				assert.Equal(t, 0, queryCount(t, db, `SELECT count(*) FROM scrty_login_failure_streaks WHERE username = 'nobody'`))
-				assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM scrty_login_attempts WHERE username = 'name:nobody'`))
+				assert.Equal(t, 0, countRows(ctx, t, db, `SELECT count(*) FROM scrty_login_failure_streaks WHERE username = 'nobody'`))
+				assert.Equal(t, 1, countRows(ctx, t, db, `SELECT count(*) FROM scrty_login_attempts WHERE username = 'name:nobody'`))
 			},
 		},
 		{
@@ -130,12 +134,12 @@ func TestAttemptKeysMigration_PopulatedUpgrade(t *testing.T) {
 		{
 			name: "every key carries the prefix and nothing else changes",
 			assert: func(t *testing.T) {
-				assert.Equal(t, 0, queryCount(t, db, `SELECT count(*) FROM scrty_login_attempts WHERE username NOT LIKE 'name:%'`))
-				assert.Equal(t, 0, queryCount(t, db, `SELECT count(*) FROM scrty_login_failure_streaks WHERE username NOT LIKE 'name:%'`))
-				assert.Equal(t, 3, rowCount(t, db, "scrty_login_attempts"))
-				assert.Equal(t, 3, rowCount(t, db, "scrty_login_failure_streaks"))
+				assert.Equal(t, 0, countRows(ctx, t, db, `SELECT count(*) FROM scrty_login_attempts WHERE username NOT LIKE 'name:%'`))
+				assert.Equal(t, 0, countRows(ctx, t, db, `SELECT count(*) FROM scrty_login_failure_streaks WHERE username NOT LIKE 'name:%'`))
+				assert.Equal(t, 3, countRows(ctx, t, db, "SELECT count(*) FROM scrty_login_attempts"))
+				assert.Equal(t, 3, countRows(ctx, t, db, "SELECT count(*) FROM scrty_login_failure_streaks"))
 
-				after := attemptKeyRows(t, db)
+				after := attemptKeyRows(ctx, t, db)
 				require.Len(t, after, len(before))
 				for i := range before {
 					assert.Equal(t, before[i], stripAttemptKeyPrefix(t, after[i]),
@@ -204,8 +208,8 @@ INSERT INTO scrty_login_attempts (id, username, attempted_at) VALUES
 	assert.Equal(t, []string{"nobody|5|" + "2030-01-02 03:04:05.123456+00" + "|" + "2030-01-02 04:00:00.654321+00"},
 		queryStrings(t, db, `SELECT username || '|' || failures::text || '|' || newest_failure_at::text || '|' || held_at::text
 			FROM scrty_login_failure_streaks`), "the account's row is gone, the identifier's keeps its count and hold")
-	assert.Equal(t, 0, queryCount(t, db, `SELECT count(*) FROM scrty_login_attempts WHERE username LIKE 'user:%'`))
-	assert.Equal(t, 0, queryCount(t, db, `SELECT count(*) FROM scrty_login_failure_streaks WHERE username LIKE 'user:%'`))
+	assert.Equal(t, 0, countRows(ctx, t, db, `SELECT count(*) FROM scrty_login_attempts WHERE username LIKE 'user:%'`))
+	assert.Equal(t, 0, countRows(ctx, t, db, `SELECT count(*) FROM scrty_login_failure_streaks WHERE username LIKE 'user:%'`))
 }
 
 // TestAttemptKeysMigration_RollbackSkipsTableDroppedOutOfBand pins that the rollback
@@ -270,4 +274,104 @@ INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_
 			tc.assert(t, db, err)
 		})
 	}
+}
+
+// countRows is the single count query returns, run on ctx.
+func countRows(ctx context.Context, t *testing.T, db *sql.DB, query string) int {
+	t.Helper()
+
+	var n int
+	require.NoError(t, db.QueryRowContext(ctx, query).Scan(&n))
+
+	return n
+}
+
+// fixedClock is a clock that always reads at.
+type fixedClock struct{ at time.Time }
+
+func (c fixedClock) Now() time.Time { return c.at }
+
+// TestAttemptKeysMigration_PolicyAfterUpgrade pins, at the policy level, what the
+// upgrade does to holds recorded under bare keys: an unknown identifier's hold
+// survives it, refusing the identifier as held, and a user's hold, recorded under
+// her username, no longer follows an attempt that resolved her account, which is
+// judged under her account key and allowed.
+func TestAttemptKeysMigration_PolicyAfterUpgrade(t *testing.T) {
+	t.Parallel()
+
+	const adaID identity.UserID = "u-ada"
+
+	set := migrate.SecurityState()
+	db := RunTestPostgres(t).DB
+	p := provider(t, db, set.FS(), set.Dir, set.VersionTable)
+	rollBackAtCleanup(t, db, p, set.VersionTable)
+	ctx := t.Context()
+
+	_, err := p.UpTo(ctx, versionPersistentCookie)
+	require.NoError(t, err)
+	seedAttemptKeys(t, db) // holds "nobody" and "ada" under their bare keys
+
+	_, err = p.Up(ctx)
+	require.NoError(t, err)
+
+	store, err := sqlstore.NewAttemptStore(db)
+	require.NoError(t, err)
+
+	// The seeded holds were set at 2030-01-02 04:00 UTC; judge within their window.
+	lp, err := lockout.New(
+		lockout.WithAttemptStore(store),
+		lockout.WithFailureStreakLimit(5), lockout.WithSliding(3, 24*time.Hour),
+		lockout.WithClock(fixedClock{at: time.Date(2030, 1, 2, 5, 0, 0, 0, time.UTC)}),
+	)
+	require.NoError(t, err)
+
+	type testCase struct {
+		name   string
+		input  policy.Input
+		assert func(t *testing.T, d policy.Decision)
+	}
+	cases := []testCase{
+		{
+			name:  "an unknown identifier's hold survives the upgrade",
+			input: policy.Input{Username: "nobody"},
+			assert: func(t *testing.T, d policy.Decision) {
+				assert.Equal(t, policy.Deny, d.Outcome)
+				require.ErrorIs(t, d.Reason, lockout.ErrAccountHeld)
+			},
+		},
+		{
+			name:  "a user judged under her account is not held by her username's old record",
+			input: policy.Input{Username: "ada", Account: adaID},
+			assert: func(t *testing.T, d policy.Decision) {
+				assert.Equal(t, policy.Allow, d.Outcome, "reason: %v", d.Reason)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := tc.input
+			tc.assert(t, lp.Evaluate(ctx, &in))
+		})
+	}
+}
+
+// queryKeyStrings is the single text column query returns, one string per row,
+// run on ctx.
+func queryKeyStrings(ctx context.Context, t *testing.T, db *sql.DB, query string) []string {
+	t.Helper()
+
+	rows, err := db.QueryContext(ctx, query)
+	require.NoError(t, err)
+
+	defer func() { _ = rows.Close() }()
+
+	var out []string
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		out = append(out, s)
+	}
+	require.NoError(t, rows.Err())
+
+	return out
 }
