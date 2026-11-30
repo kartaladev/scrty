@@ -246,7 +246,7 @@ green step runs
 
 ## 8. Final gate and review
 
-- [ ] 8.1 `make check` and `make spec-check`, run by the main session after the last code edit; read
+- [x] 8.1 `make check` and `make spec-check`, run by the main session after the last code edit; read
   the output.
 - [ ] 8.2 A whole-branch Opus review against every requirement of the six delta specs and every row
   of the design's failure modes, enumerating failure modes first. A finding fixed after the gate
