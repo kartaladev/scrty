@@ -340,6 +340,16 @@ func TestAttemptKeysMigration_PolicyAfterUpgrade(t *testing.T) {
 			},
 		},
 		{
+			// The record of her hold survived under the identifier, so a login
+			// that resolved no account is refused as held.
+			name:  "a username judged with no account is held by the record under her identifier",
+			input: policy.Input{Username: "ada"},
+			assert: func(t *testing.T, d policy.Decision) {
+				assert.Equal(t, policy.Deny, d.Outcome)
+				require.ErrorIs(t, d.Reason, lockout.ErrAccountHeld)
+			},
+		},
+		{
 			name:  "a user judged under her account is not held by her username's old record",
 			input: policy.Input{Username: "ada", Account: adaID},
 			assert: func(t *testing.T, d policy.Decision) {
