@@ -1254,7 +1254,7 @@ func TestHTTPSecFailureRecords(t *testing.T) {
 
 				h := newAuthHarness(t)
 				h.expectAuthenticationFailed()
-				h.attempts.EXPECT().RecordFailure(gomock.Any(), "carol", gomock.Any()).
+				h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("carol"), gomock.Any()).
 					Return(errFixtureFailure)
 
 				chain, err := httpsec.New(
@@ -1277,7 +1277,7 @@ func TestHTTPSecFailureRecords(t *testing.T) {
 
 				h := newAuthHarness(t)
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "carol").Return(errFixtureFailure)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("carol")).Return(errFixtureFailure)
 				h.expectSessionOpened("issued-token")
 
 				chain, err := httpsec.New(
@@ -1300,7 +1300,7 @@ func TestHTTPSecFailureRecords(t *testing.T) {
 
 				h := newAuthHarness(t)
 				h.expectAuthenticationFailed()
-				h.attempts.EXPECT().RecordFailure(gomock.Any(), "carol", gomock.Any()).
+				h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("carol"), gomock.Any()).
 					Return(errFixtureFailure)
 
 				chain, err := httpsec.New(
@@ -2926,7 +2926,7 @@ func TestReturnedErrorsCarryFixedText(t *testing.T) {
 	// formLogin wires h for a login that authenticates and reaches the tail.
 	formLogin := func(h *authHarness) {
 		h.expectAuthenticated(testPrincipal())
-		h.attempts.EXPECT().Reset(gomock.Any(), "carol").Return(nil)
+		h.attempts.EXPECT().Reset(gomock.Any(), identKey("carol")).Return(nil)
 	}
 
 	// mfaVerify runs a code submission for a pending session held by sessions,
@@ -3060,7 +3060,7 @@ func TestReturnedErrorsCarryFixedText(t *testing.T) {
 			act: func(t *testing.T) *errorSink {
 				h := newAuthHarness(t)
 				attempts := NewMockLockoutStore(gomock.NewController(t))
-				attempts.EXPECT().FailureCount(gomock.Any(), "carol", gomock.Any()).
+				attempts.EXPECT().FailureCount(gomock.Any(), identKey("carol"), gomock.Any()).
 					Return(0, errFixtureFailure)
 
 				lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(attempts))

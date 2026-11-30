@@ -36,7 +36,7 @@ func ExampleWithWait_fixedDuration() {
 
 	ctx := context.Background()
 	for range 5 {
-		if err := store.RecordFailure(ctx, "ada", clock.Now()); err != nil {
+		if err := store.RecordFailure(ctx, policy.IdentifierKey("ada").String(), clock.Now()); err != nil {
 			fmt.Println(err)
 
 			return
@@ -63,7 +63,7 @@ func ExampleWithWait_fixedDuration() {
 func ExampleWithObserver() {
 	lockPolicy, err := lockout.New(
 		lockout.WithObserver(func(_ context.Context, r lockout.Report) {
-			fmt.Println(r.Identifier, r.Kind, r.Failures)
+			fmt.Println(r.Key, r.Kind, r.Failures)
 		}),
 	)
 	if err != nil {
@@ -74,13 +74,13 @@ func ExampleWithObserver() {
 
 	ctx := context.Background()
 	for range 5 {
-		_ = lockPolicy.RecordFailure(ctx, "ada")
+		_ = lockPolicy.RecordFailure(ctx, policy.IdentifierKey("ada"))
 	}
-	_ = lockPolicy.Reset(ctx, "ada")
+	_ = lockPolicy.Reset(ctx, policy.IdentifierKey("ada"))
 
 	// Output:
-	// ada locked 5
-	// ada cleared 5
+	// name:ada locked 5
+	// name:ada cleared 5
 }
 
 // A cap at NIST's limit: one hundred consecutive failures hold the identifier,
@@ -101,7 +101,7 @@ func ExampleWithFailureStreakLimit() {
 
 	ctx := context.Background()
 	for range lockout.NISTFailureStreakLimit {
-		if err := lockPolicy.Attempts().RecordFailure(ctx, "ada", clock.Now()); err != nil {
+		if err := lockPolicy.Attempts().RecordFailure(ctx, policy.IdentifierKey("ada").String(), clock.Now()); err != nil {
 			fmt.Println(err)
 
 			return
@@ -112,7 +112,7 @@ func ExampleWithFailureStreakLimit() {
 	decision := lockPolicy.Evaluate(ctx, &policy.Input{Username: "ada"})
 	fmt.Println(decision.Outcome, errors.Is(decision.Reason, lockout.ErrAccountHeld))
 
-	if err := lockPolicy.Reset(ctx, "ada"); err != nil {
+	if err := lockPolicy.Reset(ctx, policy.IdentifierKey("ada")); err != nil {
 		fmt.Println(err)
 
 		return
@@ -121,4 +121,40 @@ func ExampleWithFailureStreakLimit() {
 	// Output:
 	// Deny true
 	// Allow
+}
+
+// An administrator's unlock: the account's key clears its failures, whichever
+// identifier its logins presented, since they were all recorded under the
+// account.
+func ExamplePolicy_Reset() {
+	lockPolicy, err := lockout.New()
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	ctx := context.Background()
+	account := policy.AccountKey("u-ada")
+	for range 5 {
+		if err := lockPolicy.RecordFailure(ctx, account); err != nil {
+			fmt.Println(err)
+
+			return
+		}
+	}
+
+	byUsername := &policy.Input{Account: "u-ada", Username: "ada"}
+	byEmail := &policy.Input{Account: "u-ada", Username: "ada@example.com"}
+	fmt.Println(lockPolicy.Evaluate(ctx, byUsername).Outcome, lockPolicy.Evaluate(ctx, byEmail).Outcome)
+
+	if err := lockPolicy.Reset(ctx, account); err != nil {
+		fmt.Println(err)
+
+		return
+	}
+	fmt.Println(lockPolicy.Evaluate(ctx, byUsername).Outcome, lockPolicy.Evaluate(ctx, byEmail).Outcome)
+	// Output:
+	// Deny Deny
+	// Allow Allow
 }

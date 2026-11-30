@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/must"
 	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
@@ -204,14 +206,26 @@ func newPwFixtureOn(t *testing.T, h *reauthHarness) *pwFixture {
 	return f
 }
 
-// resets pins that a success clears ada's recorded failures, once.
+// resets pins that a success clears ada's recorded failures once: under her
+// account, whatever username she had when they were recorded, and under the
+// identifier as typed. The store offers no unreported path, so the second is
+// a plain Reset.
 func (f *pwFixture) resets() {
-	f.attempts.EXPECT().Reset(gomock.Any(), mfaUsername).Return(nil)
+	f.resetsTimes(1)
 }
 
-// recordsAttempt pins that exactly one failed attempt is recorded, against ada.
+// resetsTimes is resets for n successes.
+func (f *pwFixture) resetsTimes(n int) {
+	f.attempts.EXPECT().Reset(gomock.Any(), acctKey(testMFAUser)).Return(nil).Times(n)
+	f.attempts.EXPECT().Reset(gomock.Any(), identKey(mfaUsername)).Return(nil).Times(n)
+}
+
+// recordsAttempt pins that exactly one failed attempt is recorded, against
+// ada's account, and once under the identifier as typed. The store offers no
+// pair write, so they are two plain writes.
 func (f *pwFixture) recordsAttempt() {
-	f.attempts.EXPECT().RecordFailure(gomock.Any(), mfaUsername, gomock.Any()).Return(nil)
+	f.attempts.EXPECT().RecordFailure(gomock.Any(), acctKey(testMFAUser), gomock.Any()).Return(nil)
+	f.attempts.EXPECT().RecordFailure(gomock.Any(), identKey(mfaUsername), gomock.Any()).Return(nil)
 }
 
 // passwordPost is a form re-proof with values, carrying tok.
@@ -479,15 +493,41 @@ func TestReauthPassword(t *testing.T) {
 
 	errLookup := errors.New("reauthpassword_test: enrolment store unavailable for ada@example.com")
 
+	// renamedFrom holds the failures the re-proof of the renamed account row
+	// clears; no other row touches it.
+	var renamedFrom *lockout.MemoryAttemptStore
+
 	cases := []testCase{
 		{
-			// "Correct password", "A user without a second factor".
-			name:    "the correct password re-proves and clears the user's failures",
+			// "Correct password", "A user without a second factor", "Re-proof
+			// clears the account".
+			name:    "the correct password re-proves and clears the user's failures under her account",
 			wire:    func(_ *testing.T, f *pwFixture) { f.resets() },
 			request: passwordOf(reauthAdaPassword),
 			assert: func(t *testing.T, f *pwFixture, s *session.Session, out served) {
 				passwordReproved(t, f.reauthHarness, s, out)
 				assert.Equal(t, int32(1), f.adaMatches.Load())
+			},
+		},
+		{
+			// "Re-proof clears the account", with real state: failures recorded
+			// under the account while she had another username, behind a
+			// store that forwards its clearings to a memory store.
+			name: "the correct password leaves no failures under her account, whatever her username was",
+			wire: func(t *testing.T, f *pwFixture) {
+				renamedFrom = must.Must(lockout.NewMemoryAttemptStore())
+				for range 4 {
+					require.NoError(t, renamedFrom.RecordFailure(t.Context(), acctKey(testMFAUser), time.Now()))
+				}
+				require.Equal(t, 4, failuresUnder(t, renamedFrom, acctKey(testMFAUser)))
+
+				f.attempts.EXPECT().Reset(gomock.Any(), gomock.Any()).AnyTimes().
+					DoAndReturn(func(ctx context.Context, key string) error { return renamedFrom.Reset(ctx, key) })
+			},
+			request: passwordOf(reauthAdaPassword),
+			assert: func(t *testing.T, f *pwFixture, s *session.Session, out served) {
+				passwordReproved(t, f.reauthHarness, s, out)
+				assert.Zero(t, failuresUnder(t, renamedFrom, acctKey(testMFAUser)), "failures remain under her account")
 			},
 		},
 		{
@@ -928,7 +968,7 @@ func TestReauthPassword(t *testing.T) {
 			wire: func(t *testing.T, f *pwFixture) {
 				f.capture = new([]policy.Input)
 				f.chainOpts = append(f.chainOpts, httpsec.WithPolicyEngine(capturingInputs(t, f.capture)))
-				f.attempts.EXPECT().Reset(gomock.Any(), mfaUsername).Return(nil).Times(2)
+				f.resetsTimes(2)
 			},
 			before: func(t *testing.T, f *pwFixture, c *httpsec.Chain, _ string) {
 				out := adaLogin(t, c)
@@ -1118,4 +1158,193 @@ func TestReauthPassword(t *testing.T) {
 			tc.assert(t, f, s, serve(t, c, tc.request(t.Context(), t, tok)))
 		})
 	}
+}
+
+// resolverlessAuthenticator is a consumer's authenticator wrapping scrty's
+// password provider without forwarding its identifier resolver, so the chain
+// keys the lockout on the identifier as typed.
+type resolverlessAuthenticator struct {
+	authenticate.Authenticator
+}
+
+// TestReauthPasswordReportsReleaseWithoutResolver pins the spec scenario
+// "Without an account resolver" for a password re-proof: on a chain whose
+// authenticator exposes no identifier resolver, the lockout judges ada under
+// her username, so the hold a successful re-proof lifts there reaches the
+// observer, as one ReportReleased keyed by the identifier, and nothing else is
+// reported.
+func TestReauthPasswordReportsReleaseWithoutResolver(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu      sync.Mutex
+		reports []lockout.Report
+	)
+
+	lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(must.Must(lockout.NewMemoryAttemptStore())),
+		lockout.WithFailureStreakLimit(6),
+		lockout.WithObserver(func(_ context.Context, r lockout.Report) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			reports = append(reports, r)
+		}))
+	require.NoError(t, err)
+
+	identifier := policy.IdentifierKey(mfaUsername)
+	for range 6 {
+		require.NoError(t, lockoutPolicy.RecordFailure(t.Context(), identifier))
+	}
+
+	mu.Lock()
+	require.NotEmpty(t, reports)
+	require.Equal(t, lockout.ReportHeld, reports[len(reports)-1].Kind, "ada is held before the re-proof")
+	reports = nil
+	mu.Unlock()
+
+	f := newPwFixture(t)
+	f.password = resolverlessAuthenticator{Authenticator: f.password}
+	f.attemptStore = lockoutPolicy.Attempts()
+
+	s := f.newSession(t, factor.Password, session.MFANone)
+	f.clock.Advance(10 * time.Minute)
+
+	c, err := f.build(nil)
+	require.NoError(t, err)
+
+	passwordReproved(t, f.reauthHarness, s,
+		serve(t, c, passwordOf(reauthAdaPassword)(t.Context(), t, mfaTokenFor(s.ID))))
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	require.Len(t, reports, 1, "exactly one clearing is reported: %v", reports)
+	assert.Equal(t, lockout.ReportReleased, reports[0].Kind, "the lifted hold is reported as a release")
+	assert.Equal(t, identifier, reports[0].Key, "it is reported under the key the chain judges")
+}
+
+// TestReauthPasswordReportsEachJudgedKeyOfASharedStore pins that a password
+// re-proof reports every key the chain's logins judge in a store they share,
+// as the password change does: form login's authenticator resolves identifiers,
+// so it judges ada under her account, and Basic's exposes no resolver, so it
+// judges her under her username. ada is held under the username by Basic's
+// failures, and the re-proof reports the hold it lifts as a release.
+func TestReauthPasswordReportsEachJudgedKeyOfASharedStore(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu      sync.Mutex
+		reports []lockout.Report
+	)
+
+	lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(must.Must(lockout.NewMemoryAttemptStore())),
+		lockout.WithFailureStreakLimit(6),
+		lockout.WithObserver(func(_ context.Context, r lockout.Report) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			reports = append(reports, r)
+		}))
+	require.NoError(t, err)
+
+	identifier := policy.IdentifierKey(mfaUsername)
+	for range 6 {
+		require.NoError(t, lockoutPolicy.RecordFailure(t.Context(), identifier))
+	}
+
+	mu.Lock()
+	require.NotEmpty(t, reports)
+	require.Equal(t, lockout.ReportHeld, reports[len(reports)-1].Kind, "ada is held before the re-proof")
+	reports = nil
+	mu.Unlock()
+
+	f := newPwFixture(t)
+	// Form login keeps the resolving provider: it judges ada by account. Basic
+	// shares its store and judges her by the username as typed.
+	f.attemptStore = lockoutPolicy.Attempts()
+	f.chainOpts = append(f.chainOpts, httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{
+		Authenticator: resolverlessAuthenticator{Authenticator: f.password},
+		Attempts:      lockoutPolicy.Attempts(),
+	}))
+
+	s := f.newSession(t, factor.Password, session.MFANone)
+	f.clock.Advance(10 * time.Minute)
+
+	c, err := f.build(nil)
+	require.NoError(t, err)
+
+	passwordReproved(t, f.reauthHarness, s,
+		serve(t, c, passwordOf(reauthAdaPassword)(t.Context(), t, mfaTokenFor(s.ID))))
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	// The account holds nothing, so its clearing reports nothing: the one
+	// report is the release of the hold Basic's failures put on the username.
+	require.Len(t, reports, 1, "the lifted hold is reported once: %v", reports)
+	assert.Equal(t, lockout.ReportReleased, reports[0].Kind, "the lifted hold is reported as a release")
+	assert.Equal(t, identifier, reports[0].Key, "it is reported under the key Basic judges")
+}
+
+// TestReauthPasswordReportsReleaseOfASeparateBasicStore pins what a password
+// re-proof does with a store only Basic uses: form login keeps its resolving
+// provider on one store, Basic judges ada by the username as typed on a
+// separate store that carries the observer, and Basic's failures hold her
+// there. The re-proof clears every store of the chain, so the hold on the
+// separate store is lifted and reported as a release.
+func TestReauthPasswordReportsReleaseOfASeparateBasicStore(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu      sync.Mutex
+		reports []lockout.Report
+	)
+
+	basicPolicy, err := lockout.New(lockout.WithAttemptStore(must.Must(lockout.NewMemoryAttemptStore())),
+		lockout.WithFailureStreakLimit(6),
+		lockout.WithObserver(func(_ context.Context, r lockout.Report) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			reports = append(reports, r)
+		}))
+	require.NoError(t, err)
+
+	formPolicy, err := lockout.New(lockout.WithAttemptStore(must.Must(lockout.NewMemoryAttemptStore())),
+		lockout.WithFailureStreakLimit(6))
+	require.NoError(t, err)
+
+	identifier := policy.IdentifierKey(mfaUsername)
+	for range 6 {
+		require.NoError(t, basicPolicy.RecordFailure(t.Context(), identifier))
+	}
+
+	mu.Lock()
+	require.NotEmpty(t, reports)
+	require.Equal(t, lockout.ReportHeld, reports[len(reports)-1].Kind, "ada is held on Basic's store before the re-proof")
+	reports = nil
+	mu.Unlock()
+
+	f := newPwFixture(t)
+	f.attemptStore = formPolicy.Attempts()
+	f.chainOpts = append(f.chainOpts, httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{
+		Authenticator: resolverlessAuthenticator{Authenticator: f.password},
+		Attempts:      basicPolicy.Attempts(),
+	}))
+
+	s := f.newSession(t, factor.Password, session.MFANone)
+	f.clock.Advance(10 * time.Minute)
+
+	c, err := f.build(nil)
+	require.NoError(t, err)
+
+	passwordReproved(t, f.reauthHarness, s,
+		serve(t, c, passwordOf(reauthAdaPassword)(t.Context(), t, mfaTokenFor(s.ID))))
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	require.Len(t, reports, 1, "the lifted hold is reported once: %v", reports)
+	assert.Equal(t, lockout.ReportReleased, reports[0].Kind, "the lifted hold is reported as a release")
+	assert.Equal(t, identifier, reports[0].Key, "it is reported under the key Basic judges")
 }

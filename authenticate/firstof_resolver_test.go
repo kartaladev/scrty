@@ -1,6 +1,7 @@
 package authenticate_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -365,4 +366,121 @@ func TestFirstOf_ResolveIdentifierWithoutResolver(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ada@example.com", r.Key)
 	assert.Nil(t, r.Details)
+}
+
+// TestFirstOf_ResolveIdentifierWithoutEmailLogin pins the resolution of a
+// FirstOf with no email-login member: it forwards to its first username-only
+// password provider in the order Authenticate offers credentials, so a login
+// endpoint keys the lockout on the account that provider authenticates, and
+// that provider then authenticates through the resolution without loading
+// again. ResolverOf still reports no resolver a caller must run.
+func TestFirstOf_ResolveIdentifierWithoutEmailLogin(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name string
+		// manager builds the FirstOf from the fixture's username-only
+		// provider and a second one with a store of its own, which must never
+		// be asked.
+		manager func(t *testing.T, first, second authenticate.Authenticator) *authenticate.FirstOf
+		expect  func(f *emailFixture)
+		assert  func(t *testing.T, r authenticate.ResolvedIdentifier, resolveErr error, result *authenticate.Authentication, err error)
+	}
+
+	resolvesAda := func(t *testing.T, r authenticate.ResolvedIdentifier, resolveErr error, result *authenticate.Authentication, err error) {
+		t.Helper()
+		require.NoError(t, resolveErr)
+		assert.Equal(t, "ada", r.Key)
+		require.NotNil(t, r.Details)
+		assert.Equal(t, identity.UserID("u1"), r.Details.ID)
+		require.NoError(t, err)
+		assert.Equal(t, identity.UserID("u1"), result.Principal.ID)
+	}
+
+	cases := []testCase{
+		{
+			name: "one username-only provider resolves the account and authenticates it on one load",
+			manager: func(t *testing.T, first, _ authenticate.Authenticator) *authenticate.FirstOf {
+				t.Helper()
+				m, err := authenticate.NewFirstOf(first)
+				require.NoError(t, err)
+
+				return m
+			},
+			expect: func(f *emailFixture) {
+				f.users.EXPECT().LoadByUsername(gomock.Any(), "ada").Return(f.ada, nil).Times(1)
+			},
+			assert: resolvesAda,
+		},
+		{
+			name: "the first password provider in offer order resolves, through a consumer's member and nesting",
+			manager: func(t *testing.T, first, second authenticate.Authenticator) *authenticate.FirstOf {
+				t.Helper()
+				inner, err := authenticate.NewFirstOf(skippingDelegate{}, first)
+				require.NoError(t, err)
+				m, err := authenticate.NewFirstOf(skippingDelegate{}, inner, second)
+				require.NoError(t, err)
+
+				return m
+			},
+			expect: func(f *emailFixture) {
+				f.users.EXPECT().LoadByUsername(gomock.Any(), "ada").Return(f.ada, nil).Times(1)
+			},
+			assert: resolvesAda,
+		},
+		{
+			name: "an unknown identifier resolves to itself with no account",
+			manager: func(t *testing.T, first, _ authenticate.Authenticator) *authenticate.FirstOf {
+				t.Helper()
+				m, err := authenticate.NewFirstOf(first)
+				require.NoError(t, err)
+
+				return m
+			},
+			expect: func(f *emailFixture) {
+				f.users.EXPECT().LoadByUsername(gomock.Any(), "ada").Return(nil, identity.ErrUserNotFound).Times(1)
+			},
+			assert: func(t *testing.T, r authenticate.ResolvedIdentifier, resolveErr error, _ *authenticate.Authentication, err error) {
+				require.NoError(t, resolveErr)
+				assert.Equal(t, "ada", r.Key)
+				assert.Nil(t, r.Details)
+				require.ErrorIs(t, err, authenticate.ErrAuthenticationFailed)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newEmailFixture(t)
+			g := newEmailFixture(t)
+			tc.expect(f)
+
+			first, err := f.build(f.users)
+			require.NoError(t, err)
+			second, err := g.build(g.users)
+			require.NoError(t, err)
+
+			m := tc.manager(t, first, second)
+
+			_, ok := authenticate.ResolverOf(m)
+			assert.False(t, ok, "ResolverOf keeps meaning login by email")
+			assert.False(t, m.EmailLogin())
+
+			ctx := t.Context()
+			resolved, resolveErr := m.ResolveIdentifier(ctx, "ada")
+			result, err := m.Authenticate(authenticate.WithResolved(ctx, resolved),
+				identity.NewUsernamePassword("ada", []byte(storedPassword)))
+			tc.assert(t, resolved, resolveErr, result, err)
+		})
+	}
+}
+
+// skippingDelegate is a consumer's own authenticator that handles no
+// credentials, so FirstOf offers them to the next member.
+type skippingDelegate struct{}
+
+func (skippingDelegate) Authenticate(context.Context, identity.Credentials) (*authenticate.Authentication, error) {
+	return nil, authenticate.ErrUnsupportedCredentials
 }

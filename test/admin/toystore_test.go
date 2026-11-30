@@ -134,6 +134,37 @@ const (
 	// a store that merged the two listing modes badly would: a cursor given
 	// with offset zero is ignored and the first page comes back.
 	defectCursorNeedsOffset defect = "cursor-needs-offset"
+
+	// A rename records no reservation, whatever its release.
+	defectRecordsNoReservation defect = "records-no-reservation"
+	// A reservation refuses its username to its own releaser too.
+	defectNeverLetsReleaserBack defect = "never-lets-releaser-back"
+	// A reservation refuses its username after its end, as before it.
+	defectIgnoresExpiry defect = "ignores-expiry"
+	// An import never checks a reservation.
+	defectHonoursNoReservationOnImport defect = "honours-no-reservation-on-import"
+	// A reservation refuses every spelling of its username, ignoring case.
+	defectFoldsReservations defect = "folds-reservations"
+	// A write re-sending the current username records a reservation of it.
+	defectReservesOnResentUsername defect = "reserves-on-resent-username"
+	// A rename refused for a stale version still records the reservation.
+	defectReservesOnRefusedRename defect = "reserves-on-refused-rename"
+	// The releaser's take-back leaves the reservation in place.
+	defectKeepsReservationOnTakeBack defect = "keeps-reservation-on-take-back"
+	// A rename replaces a live reservation another user released.
+	defectReplacesLiveReservation defect = "replaces-live-reservation"
+	// A purge keeps a reservation ending exactly at its cutoff.
+	defectPurgesBeforeCutoffOnly defect = "purges-before-cutoff-only"
+	// A username rename skips the reservation check, though a creation and an
+	// import keep it.
+	defectRenameIgnoresReservation defect = "rename-ignores-reservation"
+	// A rename keeps an ended reservation another user released, instead of
+	// replacing it with its own.
+	defectKeepsEndedReservation defect = "keeps-ended-reservation"
+	// A purge deletes every reservation, live ones too, whatever its cutoff.
+	defectPurgeIgnoresCutoff defect = "purge-ignores-cutoff"
+	// A purge accepts a zero cutoff instead of refusing it.
+	defectPurgeAcceptsZeroCutoff defect = "purge-accepts-zero-cutoff"
 )
 
 // defectDeletedWritable is the defect under which one operation, named after
@@ -152,7 +183,9 @@ type toyFixture struct{ s *toyStore }
 func newToyFixture(d defect) toyFixture {
 	return toyFixture{s: &toyStore{
 		d:     d,
+		mu:    &sync.Mutex{},
 		users: map[identity.UserID]*toyUser{},
+		held:  map[string]toyReservation{},
 		roles: map[string]*toyRole{},
 		orgs:  map[string]identity.Organization{},
 		fails: map[string]string{},
@@ -258,6 +291,20 @@ func (f toyFixture) StallGrantWrite(_ context.Context, role, group, resource str
 	return ch, nil
 }
 
+// PortsAt returns a view of the store sharing its records and lock, whose
+// clock reads now.
+func (f toyFixture) PortsAt(now time.Time) (admintest.Ports, error) {
+	view := *f.s
+	view.at = now
+
+	p := admintest.Ports{Users: &view}
+	if f.Importer() != nil {
+		p.Importer = &view
+	}
+
+	return p, nil
+}
+
 type toyStall struct {
 	at      string
 	reached chan struct{}
@@ -282,16 +329,28 @@ type toyUser struct {
 	grants     []*identity.AssignedRole // in position order
 }
 
+// toyReservation is a released username kept for the user who released it
+// until the end.
+type toyReservation struct {
+	by    identity.UserID
+	until time.Time
+}
+
 type toyRole struct {
 	role   admin.Role
 	grants []admin.Grant
 }
 
 type toyStore struct {
-	d  defect
-	mu sync.Mutex
+	d defect
+	// mu is shared by every view of the store (see toyFixture.PortsAt).
+	mu *sync.Mutex
+	// at, when not zero, is the time this view's clock reads, standing
+	// still; zero reads the wall clock.
+	at time.Time
 
 	users map[identity.UserID]*toyUser
+	held  map[string]toyReservation // username reservations, by username
 	roles map[string]*toyRole
 	orgs  map[string]identity.Organization
 	fails map[string]string
@@ -315,6 +374,64 @@ var errInjected = errors.New("toy store: injected storage failure")
 func now() time.Time { return time.Now().UTC() }
 
 func fold(s string) string { return strings.ToLower(s) }
+
+// clock is the time this view of the store reads: its fixed time when it has
+// one, the wall clock otherwise.
+func (s *toyStore) clock() time.Time {
+	if !s.at.IsZero() {
+		return s.at
+	}
+
+	return now()
+}
+
+// reservedFor reports whether a live reservation keeps name, compared
+// exactly, from self: one that self did not release, ending after the clock.
+func (s *toyStore) reservedFor(name string, self identity.UserID) bool {
+	r, ok := s.held[name]
+	if s.d == defectFoldsReservations {
+		for n, h := range s.held {
+			if fold(n) == fold(name) {
+				r, ok = h, true
+				break
+			}
+		}
+	}
+
+	if !ok || (r.by == self && s.d != defectNeverLetsReleaserBack) {
+		return false
+	}
+
+	return s.d == defectIgnoresExpiry || r.until.After(s.clock())
+}
+
+// reserve records name as released by self until rel's end, replacing a
+// reservation that has ended or that self released. A zero release records
+// nothing.
+func (s *toyStore) reserve(name string, self identity.UserID, rel admin.UsernameRelease) {
+	if rel.IsZero() || s.d == defectRecordsNoReservation {
+		return
+	}
+
+	if r, ok := s.held[name]; ok && r.by != self && s.d != defectReplacesLiveReservation &&
+		(r.until.After(s.clock()) || s.d == defectKeepsEndedReservation) {
+		return
+	}
+
+	s.held[name] = toyReservation{by: self, until: rel.ReservedUntil}
+}
+
+// takeBack removes the reservation of name that self released, live or
+// ended: self holds the name again.
+func (s *toyStore) takeBack(name string, self identity.UserID) {
+	if s.d == defectKeepsReservationOnTakeBack {
+		return
+	}
+
+	if r, ok := s.held[name]; ok && r.by == self {
+		delete(s.held, name)
+	}
+}
 
 // isCanonicalUUID reports whether s is a UUID in canonical lower-case text.
 func isCanonicalUUID(s string) bool {
@@ -616,7 +733,7 @@ func (s *toyStore) CreateUser(_ context.Context, in admin.NewUser) (admin.User, 
 		return admin.User{}, admin.AlreadyExistsError{Field: "id"}
 	}
 
-	if s.usernameTaken(in.Username, in.ID) {
+	if s.usernameTaken(in.Username, in.ID) || s.reservedFor(in.Username, in.ID) {
 		return admin.User{}, admin.AlreadyExistsError{Field: admin.FieldUsername}
 	}
 
@@ -706,7 +823,7 @@ func (s *toyStore) applyChange(u *toyUser, c admin.UserChange) error {
 // naming no username reports no rename. A username re-sent unchanged, byte
 // for byte, is not checked again.
 func (s *toyStore) UpdateUser(
-	_ context.Context, id identity.UserID, version int64, c admin.UserChange,
+	_ context.Context, id identity.UserID, version int64, c admin.UserChange, release admin.UsernameRelease,
 ) (admin.User, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -716,10 +833,17 @@ func (s *toyStore) UpdateUser(
 		u, err = s.live("UpdateUser", id)
 	}
 	if err != nil {
+		if s.d == defectReservesOnRefusedRename && c.Username != nil {
+			if cur, ok := s.users[id]; ok && cur.username != *c.Username {
+				s.reserve(cur.username, id, release)
+			}
+		}
+
 		return admin.User{}, false, err
 	}
 
-	if c.Username != nil && *c.Username != u.username && s.d != defectRenameUnchecked && s.renameTaken(*c.Username, id) {
+	if c.Username != nil && *c.Username != u.username && s.d != defectRenameUnchecked &&
+		(s.renameTaken(*c.Username, id) || (s.d != defectRenameIgnoresReservation && s.reservedFor(*c.Username, id))) {
 		return admin.User{}, false, admin.AlreadyExistsError{Field: admin.FieldUsername}
 	}
 
@@ -738,6 +862,14 @@ func (s *toyStore) UpdateUser(
 		if s.d != defectRenameIgnored {
 			u.username = *c.Username
 		}
+	}
+
+	switch {
+	case renamed:
+		s.takeBack(u.username, id)
+		s.reserve(was, id, release)
+	case s.d == defectReservesOnResentUsername && c.Username != nil:
+		s.reserve(was, id, release)
 	}
 
 	if s.d == defectRenamedFalse {
@@ -766,6 +898,27 @@ func (s *toyStore) renameTaken(name string, self identity.UserID) bool {
 	}
 
 	return false
+}
+
+// PurgeUsernameReservations implements admin.UserStore.
+func (s *toyStore) PurgeUsernameReservations(_ context.Context, before time.Time) (int, error) {
+	if before.IsZero() && s.d != defectPurgeAcceptsZeroCutoff {
+		return 0, admin.ErrInvalidInput
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	n := 0
+	for name, r := range s.held {
+		if s.d == defectPurgeIgnoresCutoff ||
+			(!r.until.After(before) && !(s.d == defectPurgesBeforeCutoffOnly && r.until.Equal(before))) {
+			delete(s.held, name)
+			n++
+		}
+	}
+
+	return n, nil
 }
 
 func (s *toyStore) SetActive(_ context.Context, id identity.UserID, version int64, active bool) (admin.User, bool, error) {
@@ -939,7 +1092,9 @@ func (s *toyStore) importDiffers(u *toyUser, in admin.ImportedUser) bool {
 		rolesDiffer || !maps.Equal(u.attrs, in.Attributes)
 }
 
-func (s *toyStore) ImportUser(_ context.Context, in admin.ImportedUser) (admin.ImportOutcome, error) {
+func (s *toyStore) ImportUser(
+	_ context.Context, in admin.ImportedUser, release admin.UsernameRelease,
+) (admin.ImportOutcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -964,6 +1119,13 @@ func (s *toyStore) ImportUser(_ context.Context, in admin.ImportedUser) (admin.I
 	u, exists := s.users[in.ID]
 	if exists && u.deleted && s.d != defectImportRestoresDeleted {
 		return 0, admin.AlreadyExistsError{Field: "id"}
+	}
+
+	// A username the user already holds is not checked against
+	// reservations, as a re-sent username on an update is not.
+	if s.d != defectHonoursNoReservationOnImport && (!exists || u.username != in.Username) &&
+		s.reservedFor(in.Username, in.ID) {
+		return 0, admin.AlreadyExistsError{Field: admin.FieldUsername}
 	}
 
 	if !exists {
@@ -991,6 +1153,11 @@ func (s *toyStore) ImportUser(_ context.Context, in admin.ImportedUser) (admin.I
 		}
 
 		grants = append(grants, g)
+	}
+
+	if exists && u.username != in.Username {
+		s.takeBack(in.Username, u.id)
+		s.reserve(u.username, u.id, release)
 	}
 
 	u.username, u.name, u.email, u.verifiedAt = in.Username, in.Name, in.Email, in.EmailVerifiedAt
@@ -1510,7 +1677,7 @@ func TestToyStore_ResentUsernameIsNotChecked(t *testing.T) {
 			s.users["bob"] = &toyUser{id: "bob", username: "bob", email: "ADA@example.com", active: true, version: 1}
 			s.users["cy"] = &toyUser{id: "cy", username: "cy", email: "bob@example.com", active: true, version: 1}
 
-			_, renamed, err := s.UpdateUser(t.Context(), "ada", tt.version, tt.change)
+			_, renamed, err := s.UpdateUser(t.Context(), "ada", tt.version, tt.change, admin.UsernameRelease{})
 			tt.assert(t, renamed, err)
 		})
 	}

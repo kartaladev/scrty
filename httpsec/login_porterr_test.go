@@ -224,7 +224,7 @@ func formLoginThrough(ctx context.Context, t *testing.T, ports loginPorts, logge
 
 	attempts := NewMockAttemptStore(ctrl)
 	attempts.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).Return(0, nil).AnyTimes()
-	attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
+	attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
 		DoAndReturn(func(context.Context, string, time.Time) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -233,7 +233,7 @@ func formLoginThrough(ctx context.Context, t *testing.T, ports loginPorts, logge
 
 			return ports.recordErr
 		}).AnyTimes()
-	attempts.EXPECT().Reset(gomock.Any(), "ada").
+	attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).
 		DoAndReturn(func(context.Context, string) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -304,15 +304,20 @@ func passwordChangeThrough(ctx context.Context, t *testing.T, resetErr error, lo
 	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
 	h.expectSaved(&savedSessions{}, nil)
 	h.acceptsActivityWriteBack()
-	h.attempts.EXPECT().Reset(gomock.Any(), testUsername).
-		DoAndReturn(func(context.Context, string) error {
+	// The gate clears the account's key and the username's, in every store.
+	// The hostile error is the username's clearing, so one record names it.
+	reset := func(err error) func(context.Context, string) error {
+		return func(context.Context, string) error {
 			mu.Lock()
 			defer mu.Unlock()
 
 			out.resets++
 
-			return resetErr
-		}).AnyTimes()
+			return err
+		}
+	}
+	h.attempts.EXPECT().Reset(gomock.Any(), acctKey(testUserID)).DoAndReturn(reset(nil)).AnyTimes()
+	h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).DoAndReturn(reset(resetErr)).AnyTimes()
 
 	events := &eventRecorder{}
 

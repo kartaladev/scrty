@@ -48,6 +48,10 @@ func (stubFixture) UserResidue(context.Context, identity.UserID) (admintest.Resi
 	return admintest.Residue{}, nil
 }
 
+func (stubFixture) PortsAt(time.Time) (admintest.Ports, error) {
+	return admintest.Ports{Users: stubStore{}, Importer: stubStore{}}, nil
+}
+
 func (stubFixture) SeedOrganization(context.Context, *identity.Organization) error { return nil }
 
 func (stubFixture) SeedPasswordHistory(context.Context, identity.UserID, []byte) error { return nil }
@@ -80,8 +84,14 @@ func (stubStore) CreateUser(context.Context, admin.NewUser) (admin.User, error) 
 	return admin.User{}, admin.ErrNotFound
 }
 
-func (stubStore) UpdateUser(context.Context, identity.UserID, int64, admin.UserChange) (admin.User, bool, error) {
+func (stubStore) UpdateUser(
+	context.Context, identity.UserID, int64, admin.UserChange, admin.UsernameRelease,
+) (admin.User, bool, error) {
 	return admin.User{}, false, admin.ErrNotFound
+}
+
+func (stubStore) PurgeUsernameReservations(context.Context, time.Time) (int, error) {
+	return 0, admin.ErrNotFound
 }
 
 func (stubStore) SetActive(context.Context, identity.UserID, int64, bool) (admin.User, bool, error) {
@@ -98,7 +108,7 @@ func (stubStore) SetPassword(context.Context, identity.UserID, int64, []byte, ti
 	return admin.User{}, admin.ErrNotFound
 }
 
-func (stubStore) ImportUser(context.Context, admin.ImportedUser) (admin.ImportOutcome, error) {
+func (stubStore) ImportUser(context.Context, admin.ImportedUser, admin.UsernameRelease) (admin.ImportOutcome, error) {
 	return 0, admin.ErrNotFound
 }
 

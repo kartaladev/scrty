@@ -85,6 +85,20 @@ const (
 	// AttemptInsert records one failure: $1 id, $2 username, $3 attempted_at.
 	AttemptInsert = `INSERT INTO scrty_login_attempts (id, username, attempted_at) VALUES ($1, $2, $3)`
 
+	// AttemptRecordPair records one failure under each of two attempt keys in
+	// one statement, so both rows commit or neither does: $1 id of the key's
+	// row, $2 id of the typed identifier's row, $3 key, $4 typed, $5
+	// attempted_at. When $4 equals $3 byte for byte (compared under the "C"
+	// collation, whatever the database's) only the key's row is written. It
+	// touches no streak. A store runs it only when PostgreSQL can hold both
+	// texts; when it cannot hold $4, the store writes the key alone with
+	// AttemptInsert, since the key the lockout judges is never dropped for the
+	// typed identifier's sake.
+	AttemptRecordPair = `INSERT INTO scrty_login_attempts (id, username, attempted_at)
+SELECT $1::uuid, $3::text, $5::timestamptz
+UNION ALL
+SELECT $2::uuid, $4::text, $5::timestamptz WHERE $4::text COLLATE "C" <> $3::text COLLATE "C"`
+
 	// AttemptCountSince counts username $1's failures strictly after $2.
 	AttemptCountSince = `SELECT count(*) FROM scrty_login_attempts WHERE username = $1 AND attempted_at > $2`
 

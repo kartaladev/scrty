@@ -185,7 +185,7 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 	// without asking the authenticator, as at the login form: the lock of an
 	// account nobody could name cannot be judged. It is charged to the source
 	// as an outage is, and answered 401 like one, so Intercept challenges it.
-	ctx, key, err := resolveIdentifier(ctx, b.authn, username)
+	ctx, at, err := resolveIdentifier(ctx, b.authn, username, now)
 	if err != nil {
 		recordSourceFailure(ctx, b.guard, src)
 
@@ -196,10 +196,7 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 
 	// Before the credential is checked, for the same reason as at the login
 	// form: a locked account must not answer differently for a right guess.
-	pre := evaluatePhase(ctx, b.engine, policy.PreAuthentication, &policy.Input{
-		Username: key,
-		Now:      now,
-	})
+	pre := evaluatePreAuthentication(ctx, b.engine, at)
 	if err := refusePreAuthentication(pre, b.enforced); err != nil {
 		if !errors.Is(err, lockout.ErrAccountLocked) {
 			return nil, err
@@ -254,15 +251,11 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 			bounded, cancel := detach.Bounded(ctx, detach.WriteTimeout)
 			defer cancel()
 
-			// Under the account's key, which lockout judges and reports, and
-			// also under the identifier as typed when it differs, which the
-			// automation challenge reads, unreported so one account's lock is
-			// reported once: see the login form's verifyPassword.
-			recordCtx := eventsink.WithFactor(bounded, factor.Basic)
-			logAttemptStoreErr(ctx, b.log, msgAttemptNotRecorded, b.attempts.RecordFailure(recordCtx, key, now))
-			if username != key {
-				logAttemptStoreErr(ctx, b.log, msgAttemptNotRecorded, recordUnreported(recordCtx, b.attempts, username, now))
-			}
+			// Under the key the pre-authentication phase judged, which lockout
+			// reports, and under the identifier as typed, which the automation
+			// challenge reads, unreported so one account's lock is reported
+			// once, in one pair write: see recordAttemptFailure.
+			recordAttemptFailure(eventsink.WithFactor(bounded, factor.Basic), ctx, b.log, b.attempts, at, now)
 		}
 
 		recordSourceFailure(ctx, b.guard, src)
@@ -288,16 +281,13 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 	// hitting with the right password.
 	// The identifier as typed is cleared too, when it carries failures of its
 	// own, unreported: the clearing is reported once, under the account.
-	logAttemptStoreErr(ctx, b.log, msgAttemptsNotReset, b.attempts.Reset(ctx, key))
-	if username != key {
-		logAttemptStoreErr(ctx, b.log, msgAttemptsNotReset, resetUnreported(ctx, b.attempts, username))
-	}
+	resetAttempt(ctx, b.log, b.attempts, at)
 
 	// Stateless: there is no later request in which this caller could answer a
 	// challenge, so the phase decides outright and its challenge carries
 	// nothing to come back to.
 	d := evaluatePhase(ctx, b.engine, policy.StatelessAuthentication, postAuthenticationInput(
-		auth.Principal, factor.Basic, key, auth.PasswordChangedAt, now))
+		auth.Principal, factor.Basic, at.in.Username, auth.PasswordChangedAt, now))
 
 	switch d.Outcome {
 	case policy.Deny:
@@ -347,14 +337,28 @@ func (b *basicAuth) challenge(ex *Exchange) {
 type BasicAuthDeps struct {
 	// Authenticator judges the decoded credentials.
 	//
+	// When it implements authenticate.IdentifierResolver, as scrty's password
+	// provider and a FirstOf do, lockout is judged, counted, held and cleared
+	// under the account the username resolves to, so it follows the account
+	// through a rename. One that exposes no resolver, including a consumer's
+	// wrapper around a scrty authenticator that does not forward
+	// ResolveIdentifier and EmailLogin, keeps the username as typed as its key,
+	// and a rename then leaves its lockout state behind: forward both methods
+	// from a wrapper.
+	//
 	// A provider that returns no authentication, or one with no principal, has
 	// proved no one: the request fails as a wiring fault, a 500 whose cause
 	// matches token.ErrNoSubject and carries no challenge, and nothing is
 	// recorded or cleared for the account. To refuse such a credential as an
 	// ordinary wrong password instead, return authenticate.ErrAuthenticationFailed
 	// from the provider, or wrap it in authenticate.FirstOf for the uniform
-	// refusal. A principal with no user identifier is allowed: Basic establishes
-	// no session and no token, so nothing here needs one.
+	// refusal. scrty's password provider refuses an account record whose user
+	// identifier is empty as an unknown identifier: the request is answered as a
+	// wrong password is, the failure is counted under the username as typed,
+	// never under one account key every such record would share, and the
+	// provider logs the loader's broken contract. A consumer's own provider that
+	// returns a principal with no user identifier is not refused here: Basic
+	// establishes no session and no token, so nothing it writes needs one.
 	Authenticator authenticate.Authenticator
 
 	// Attempts is where a refused credential is recorded. Supply the
@@ -364,7 +368,8 @@ type BasicAuthDeps struct {
 	// authn_login_fail_max and authn_login_lock. A bare store the policy also
 	// reads locks just the same, but nothing recorded through it is reported. A password
 	// guessed at over Basic counts towards the same lockout as one guessed at over
-	// the login form. A successful authentication clears the username's failures
+	// the login form. A successful authentication clears the account's failures
+	// (or the identifier's, for an authenticator that resolves no account)
 	// through it, as form login does.
 	//
 	// When the policy has a consecutive-failure cap (lockout.WithFailureStreakLimit),
@@ -418,9 +423,12 @@ type BasicAuthOption func(*basicAuth) error
 //     or no principal has proved no one: that is a 500 with no challenge,
 //     whose cause matches token.ErrNoSubject, with nothing recorded or cleared
 //     (a provider that wants the uniform refusal returns
-//     authenticate.ErrAuthenticationFailed, or is wrapped in FirstOf). A
-//     principal with no user identifier is allowed. A success clears the
-//     username's failures through BasicAuthDeps.Attempts, as form login does,
+//     authenticate.ErrAuthenticationFailed, or is wrapped in FirstOf).
+//     scrty's password provider refuses an account record with no user
+//     identifier as an unknown identifier (see BasicAuthDeps.Authenticator);
+//     a principal with no user identifier from a consumer's own provider is
+//     allowed. A success clears the account's failures (the identifier's, for an authenticator that resolves
+//     no account) through BasicAuthDeps.Attempts, as form login does,
 //     including its count towards a cap set with
 //     lockout.WithFailureStreakLimit; a store that fails to clear is logged
 //     and the request still succeeds. It costs one reset of

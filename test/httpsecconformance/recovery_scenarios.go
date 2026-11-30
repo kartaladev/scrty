@@ -512,11 +512,14 @@ func recoveryAtTheCeilingSignsInAfterTheResolve() Scenario {
 			require.NoError(t, sessions.Save(ctx, s))
 
 			// One hundred failures in the window: the default ceiling, which
-			// locks until failures leave the window rather than for a wait.
+			// locks until failures leave the window rather than for a wait. They
+			// are under the identifier key: the chain's authenticator below
+			// (fixtureAuthenticator) exposes no identifier resolver, so the
+			// chain judges the identifier as typed.
 			attempts := must.Must(lockout.NewMemoryAttemptStore())
 			now := time.Now()
 			for i := range 100 {
-				require.NoError(t, attempts.RecordFailure(ctx, Username, now.Add(-time.Duration(i)*time.Second)))
+				require.NoError(t, attempts.RecordFailure(ctx, policy.IdentifierKey(Username).String(), now.Add(-time.Duration(i)*time.Second)))
 			}
 
 			lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(attempts))

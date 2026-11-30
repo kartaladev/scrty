@@ -324,7 +324,7 @@ func lockoutPortPolicy(t *testing.T, store lockout.Store, logger *slog.Logger, o
 	return p
 }
 
-// lockoutPortEvaluate evaluates p for "ada" on ctx, bounded.
+// lockoutPortEvaluate evaluates p for adaStored on ctx, bounded.
 func lockoutPortEvaluate(ctx context.Context, t *testing.T, p *lockout.Policy) lockoutPortVerdict {
 	t.Helper()
 
@@ -367,7 +367,7 @@ func lockoutPortSites() []lockoutPortSite {
 			run: func(t *testing.T, ctx context.Context, storeErr error, logger *slog.Logger) lockoutPortVerdict {
 				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().
-					FailureStreak(gomock.Any(), "ada", lockoutNow.Add(-defaultCapRetention)).
+					FailureStreak(gomock.Any(), adaStored, lockoutNow.Add(-defaultCapRetention)).
 					Return(lockout.FailureStreak{Failures: lockout.NISTFailureStreakLimit}, storeErr)
 
 				return lockoutPortEvaluate(ctx, t, lockoutPortPolicy(t, s, logger, streakLimit))
@@ -377,7 +377,7 @@ func lockoutPortSites() []lockoutPortSite {
 			name: "Evaluate, FailureCount in the window",
 			run: func(t *testing.T, ctx context.Context, storeErr error, logger *slog.Logger) lockoutPortVerdict {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(100, storeErr)
+				s.EXPECT().FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).Return(100, storeErr)
 
 				return lockoutPortEvaluate(ctx, t, lockoutPortPolicy(t, s, logger))
 			},
@@ -387,8 +387,8 @@ func lockoutPortSites() []lockoutPortSite {
 			run: func(t *testing.T, ctx context.Context, storeErr error, logger *slog.Logger) lockoutPortVerdict {
 				s := NewMockStore(gomock.NewController(t))
 				gomock.InOrder(
-					s.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(5, nil),
-					s.EXPECT().FailureCount(gomock.Any(), "ada", lockoutNow.Add(-30*time.Second)).Return(1, storeErr),
+					s.EXPECT().FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).Return(5, nil),
+					s.EXPECT().FailureCount(gomock.Any(), adaStored, lockoutNow.Add(-30*time.Second)).Return(1, storeErr),
 				)
 
 				return lockoutPortEvaluate(ctx, t, lockoutPortPolicy(t, s, logger))
@@ -536,7 +536,7 @@ func TestLockoutPortErrorsMatchUnwalkable(t *testing.T) { //nolint:paralleltest 
 			lockoutPortSwapDefault(t)
 
 			s := NewMockStore(gomock.NewController(t))
-			s.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(0, tc.err)
+			s.EXPECT().FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).Return(0, tc.err)
 
 			p := lockoutPortPolicy(t, s, slog.New(&lockoutPortLogs{}))
 			d := lockoutPortWithin(t, func() policy.Decision { return p.Evaluate(t.Context(), lockoutInput("ada")) })
@@ -577,7 +577,7 @@ func TestLockoutPortErrors_DefaultLogger(t *testing.T) { //nolint:paralleltest /
 			defaults := lockoutPortSwapDefault(t)
 
 			s := NewMockStore(gomock.NewController(t))
-			s.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(0, &lockoutPortCycleOne{})
+			s.EXPECT().FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).Return(0, &lockoutPortCycleOne{})
 
 			p, err := lockout.New(append([]lockout.Option{
 				lockout.WithClock(clockwork.NewFakeClockAt(lockoutNow)),

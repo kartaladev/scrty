@@ -43,7 +43,7 @@ func TestBasicAuth(t *testing.T) {
 			engine: noEngine,
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				// No expectation on the session store: Basic mints nothing.
 			},
 			request: func(ctx context.Context) *http.Request { return basicRequest(ctx, "ada", "s3cret") },
@@ -125,7 +125,7 @@ func TestBasicAuth(t *testing.T) {
 			engine: noEngine,
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticationFailed()
-				h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
+				h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
 					Return(nil).Times(1)
 			},
 			request: func(ctx context.Context) *http.Request { return basicRequest(ctx, "ada", "wrong") },
@@ -142,7 +142,7 @@ func TestBasicAuth(t *testing.T) {
 			engine: noEngine,
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticationFailed()
-				h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).Return(nil)
+				h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).Return(nil)
 			},
 			request: func(ctx context.Context) *http.Request { return basicRequest(ctx, "ada", "wrong") },
 			assert: func(t *testing.T, s served) {
@@ -180,7 +180,7 @@ func TestBasicAuth(t *testing.T) {
 			},
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			},
 			request: func(ctx context.Context) *http.Request { return basicRequest(ctx, "ada", "s3cret") },
 			assert: func(t *testing.T, s served) {
@@ -232,7 +232,7 @@ func TestBasicAuth(t *testing.T) {
 			},
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			},
 			request: func(ctx context.Context) *http.Request { return basicRequest(ctx, "ada", "s3cret") },
 			assert: func(t *testing.T, s served) {
@@ -252,7 +252,7 @@ func TestBasicAuth(t *testing.T) {
 			},
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				// No expectation on the session store or the generator.
 			},
 			request: func(ctx context.Context) *http.Request { return basicRequest(ctx, "ada", "s3cret") },
@@ -369,7 +369,7 @@ func TestBasicSuccessClearsFailures(t *testing.T) {
 
 			h := newAuthHarness(t)
 			h.expectAuthenticated(testPrincipal())
-			h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(tc.resets).Times(1)
+			h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(tc.resets).Times(1)
 
 			chain, err := httpsec.New(
 				httpsec.WithLogger(h.logger()),

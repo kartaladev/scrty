@@ -3,6 +3,7 @@ package lockout
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -75,11 +76,16 @@ func (k ReportKind) String() string {
 // transition. A failure recorded straight into the store, rather than through
 // the policy's view, is not reported.
 type Report struct {
-	// Identifier is the identifier exactly as it was submitted, never folded
-	// or normalised. An identifier that names no account is reported in the
-	// same form as one that does: the policy does not know the difference,
-	// and a report must not let anyone learn it.
-	Identifier string
+	// Key is the key the failure was recorded under, or the reset cleared:
+	// the account (Key.Account) when the identifier resolved to one, else the
+	// identifier exactly as it was submitted (Key.Identifier), never folded or
+	// normalised.
+	//
+	// A report therefore tells an account from an identifier that names no
+	// account. The library's own client-facing outcomes never do, and an
+	// observer that exposes its reports outside the server reveals which
+	// identifiers are accounts.
+	Key policy.AttemptKey
 
 	// Kind is the transition.
 	Kind ReportKind
@@ -254,6 +260,21 @@ func WithLogger(logger *slog.Logger) Option {
 // and report no event. The httpsec chain uses them for the identifier as typed
 // when it resolved to another account key, such as a verified email, so that
 // one account's lock or clearing is reported once, under its key.
+//
+// It implements policy.AttemptPairRecorder as well. Its RecordFailures records
+// a login's two keys in one call to the store's RecordFailures: the key as
+// RecordFailure records it, streak, reports and events included, and the
+// identifier as typed as RecordFailureUnreported records it, counted and
+// nothing else. Equal keys are one failure. A login whose identifier resolved
+// to an account and one whose identifier resolved to none so cost the store
+// the same. A store that records the key and drops the identifier as typed
+// (ErrTypedRecordNotStored) has recorded the failure: the key is reported as
+// usual and the error returned.
+//
+// Every method of the view takes an attempt key's text (policy.AttemptKey's
+// String) and refuses text that is neither kind (policy.ParseAttemptKey) with
+// ErrInvalidAttemptKey before the store is called: a flow still recording
+// under bare usernames would otherwise write failures the policy never judges.
 func (p *Policy) Attempts() policy.AttemptStore { return p.attempts }
 
 // observedAttempts is the view Attempts hands out: it forwards every call to
@@ -273,7 +294,69 @@ type observedAttempts struct {
 // be counted afterwards: the lockout is intact, and only its report is gone.
 const msgReportLost = "lockout: a lockout report was lost: the attempt store recorded the failure but could not count it"
 
-func (o *observedAttempts) RecordFailure(ctx context.Context, username string, at time.Time) error {
+// parseKey reads the text the view was given as an attempt key, refusing text
+// that is neither kind with ErrInvalidAttemptKey before anything reaches the
+// store.
+func parseKey(text string) (policy.AttemptKey, error) {
+	key, ok := policy.ParseAttemptKey(text)
+	if !ok {
+		return policy.AttemptKey{}, ErrInvalidAttemptKey
+	}
+
+	return key, nil
+}
+
+func (o *observedAttempts) RecordFailure(ctx context.Context, text string, at time.Time) error {
+	key, err := parseKey(text)
+	if err != nil {
+		return err
+	}
+
+	return o.recordFailure(ctx, text, key, at, func(ctx context.Context, at time.Time) error {
+		return o.p.store.RecordFailure(ctx, text, at)
+	})
+}
+
+// The view records a login's pair of keys in one store call for the HTTP
+// security chain: the key it judges and the identifier as typed.
+var _ policy.AttemptPairRecorder = (*observedAttempts)(nil)
+
+// RecordFailures records one failure under the key text keyText and one under
+// typed, the identifier as typed, in one call to the store's RecordFailures,
+// which records one when the two are equal. keyText's failure is recorded,
+// judged and reported exactly as RecordFailure records it: its streak advanced
+// under a failure-streak limit, its transitions told to the observer, its lock
+// reported as a security event. typed's is counted in its window and nothing
+// else: no streak, no report, no event, as RecordFailureUnreported records it.
+//
+// When the store records keyText's failure but drops typed's
+// (ErrTypedRecordNotStored), the failure is keyText's like any other: judged
+// and reported as above, with the store's error returned, joined to a failed
+// streak write's, for the caller to log.
+//
+// Text that is not an attempt key, in either argument, is refused with
+// ErrInvalidAttemptKey before the store is called, and nothing is recorded.
+func (o *observedAttempts) RecordFailures(ctx context.Context, keyText, typed string, at time.Time) error {
+	key, err := parseKey(keyText)
+	if err != nil {
+		return err
+	}
+	if _, err := parseKey(typed); err != nil {
+		return err
+	}
+
+	return o.recordFailure(ctx, keyText, key, at, func(ctx context.Context, at time.Time) error {
+		return o.p.store.RecordFailures(ctx, keyText, typed, at)
+	})
+}
+
+// recordFailure records one failure under text, the stored form of key,
+// through write, the store call that writes the failure log, and reports what
+// it decides.
+func (o *observedAttempts) recordFailure(
+	ctx context.Context, text string, key policy.AttemptKey, at time.Time,
+	write func(ctx context.Context, at time.Time) error,
+) error {
 	p := o.p
 
 	// A zero instant is recorded at the policy's clock, for the streak and the
@@ -293,7 +376,7 @@ func (o *observedAttempts) RecordFailure(ctx context.Context, username string, a
 	watched := p.eventsWatched(ctx)
 	unlock := func() {}
 	if watched {
-		unlock = o.locks.lock(username)
+		unlock = o.locks.lock(text)
 	}
 
 	// The release is deferred, so a store that panics leaves the identifier
@@ -301,7 +384,7 @@ func (o *observedAttempts) RecordFailure(ctx context.Context, username string, a
 	out := func() recorded {
 		defer unlock()
 
-		return o.record(ctx, username, at, watched)
+		return o.record(ctx, text, key, at, watched, write)
 	}()
 
 	if out.report != nil {
@@ -323,17 +406,21 @@ type recorded struct {
 	locked bool
 }
 
-// record writes one failure and decides what it reports. watched is whether a
-// sink watches, so whether the identifier was locked is read before the write
-// as well as the window counted after.
-func (o *observedAttempts) record(ctx context.Context, username string, at time.Time, watched bool) recorded {
+// record writes one failure under text, the stored form of key, through
+// write, and decides what it reports. watched is whether a sink watches, so
+// whether the identifier was locked is read before the write as well as the
+// window counted after.
+func (o *observedAttempts) record(
+	ctx context.Context, text string, key policy.AttemptKey, at time.Time, watched bool,
+	write func(ctx context.Context, at time.Time) error,
+) recorded {
 	p := o.p
 
 	// Whether the identifier was locked before this failure, by the policy's
 	// own rule, read only while a sink watches.
 	var lockedBefore lockState
 	if watched {
-		lockedBefore = p.lockedAt(ctx, username, at)
+		lockedBefore = p.lockedAt(ctx, text, at)
 	}
 
 	// The streak goes first: it is the record that cannot be rebuilt from the
@@ -347,11 +434,28 @@ func (o *observedAttempts) record(ctx context.Context, username string, at time.
 		streakErr error
 	)
 	if p.capLimit > 0 {
-		streak, setHold, streakErr = p.store.AddStreakFailure(ctx, username, at, at.Add(-p.capRetention), p.capLimit)
+		streak, setHold, streakErr = p.store.AddStreakFailure(ctx, text, at, at.Add(-p.capRetention), p.capLimit)
 		streakErr = porterr.SanitizeTo(ctx, p.logger, streakErr, porterr.ErrUnwalkable)
 	}
-	logErr := p.store.RecordFailure(ctx, username, at)
+	logErr := write(ctx, at)
 	logErr = porterr.SanitizeTo(ctx, p.logger, logErr, porterr.ErrUnwalkable)
+
+	// A pair write that recorded the key and dropped the identifier as typed
+	// recorded this failure: the key is judged and reported as for any other,
+	// and the dropped record's error is returned alongside, for the caller to
+	// log. From here on streakErr carries it too, since every path below
+	// returns streakErr as the error of a failure that was recorded.
+	if errors.Is(logErr, ErrTypedRecordNotStored) {
+		// The drop is always given a node of its own, whatever shape the store
+		// returned it in (the bare sentinel, a wrapper, or a type that matches
+		// by an Is method and has no Unwrap): the sentinel is then a direct
+		// child of that node, never of the join. A drop that is a direct child
+		// of a join is read by a logger as the whole join being the drop, and
+		// the streak error beside it would be logged as no more than a warning.
+		logErr = fmt.Errorf("%w: %w", ErrTypedRecordNotStored, logErr)
+		streakErr = joinWriteErrors(streakErr, logErr)
+		logErr = nil
+	}
 
 	// The hold is reported by the one write the store says set it, whatever
 	// became of the log: no later write sets it again, so a report lost here
@@ -360,7 +464,7 @@ func (o *observedAttempts) record(ctx context.Context, username string, at time.
 	if setHold {
 		out := recorded{err: joinWriteErrors(streakErr, logErr), locked: watched}
 		if p.observer != nil {
-			out.report = &Report{Identifier: username, Kind: ReportHeld, Failures: streak.Failures, At: at}
+			out.report = &Report{Key: key, Kind: ReportHeld, Failures: streak.Failures, At: at}
 		}
 
 		return out
@@ -372,7 +476,7 @@ func (o *observedAttempts) record(ctx context.Context, username string, at time.
 		return recorded{err: streakErr}
 	}
 
-	count, err := p.store.FailureCount(ctx, username, at.Add(-p.window))
+	count, err := p.store.FailureCount(ctx, text, at.Add(-p.window))
 	err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
 		p.logger.LogAttrs(ctx, slog.LevelError, msgReportLost, diag.Failure("attempt-store", err)...)
@@ -385,9 +489,9 @@ func (o *observedAttempts) record(ctx context.Context, username string, at time.
 	if p.observer != nil {
 		switch {
 		case !p.sliding && count >= p.ceiling:
-			out.report = &Report{Identifier: username, Kind: ReportAtWindowFailureLimit, Failures: count, At: at}
+			out.report = &Report{Key: key, Kind: ReportAtWindowFailureLimit, Failures: count, At: at}
 		case count >= p.threshold:
-			out.report = &Report{Identifier: username, Kind: ReportLocked, Failures: count, At: at}
+			out.report = &Report{Key: key, Kind: ReportLocked, Failures: count, At: at}
 		}
 	}
 
@@ -446,19 +550,23 @@ func (p *Policy) report(ctx context.Context, r Report) {
 	p.observer(ctx, r)
 }
 
-func (o *observedAttempts) Reset(ctx context.Context, username string) error {
+func (o *observedAttempts) Reset(ctx context.Context, text string) error {
+	key, err := parseKey(text)
+	if err != nil {
+		return err
+	}
 	p := o.p
 	if p.observer == nil {
 		// Nothing to report, so nothing to count first. The store's Reset
 		// clears the streak, hold included, with the log.
-		return porterr.SanitizeTo(ctx, p.logger, p.store.Reset(ctx, username), porterr.ErrUnwalkable)
+		return porterr.SanitizeTo(ctx, p.logger, p.store.Reset(ctx, text), porterr.ErrUnwalkable)
 	}
 	now := p.clock.Now()
 
 	// Read first, so a report can say what the reset removed. A count that
 	// cannot be read does not stop the reset: clearing is what the caller
 	// asked for, and only the report depends on the count.
-	count, countErr := p.store.FailureCount(ctx, username, now.Add(-p.window))
+	count, countErr := p.store.FailureCount(ctx, text, now.Add(-p.window))
 	countErr = porterr.SanitizeTo(ctx, p.logger, countErr, porterr.ErrUnwalkable)
 
 	// With a failure-streak limit the streak is read too, to tell a release from a clearing.
@@ -469,11 +577,11 @@ func (o *observedAttempts) Reset(ctx context.Context, username string) error {
 		streakErr error
 	)
 	if p.capLimit > 0 {
-		streak, streakErr = p.store.FailureStreak(ctx, username, now.Add(-p.capRetention))
+		streak, streakErr = p.store.FailureStreak(ctx, text, now.Add(-p.capRetention))
 		streakErr = porterr.SanitizeTo(ctx, p.logger, streakErr, porterr.ErrUnwalkable)
 	}
 
-	if err := porterr.SanitizeTo(ctx, p.logger, p.store.Reset(ctx, username), porterr.ErrUnwalkable); err != nil {
+	if err := porterr.SanitizeTo(ctx, p.logger, p.store.Reset(ctx, text), porterr.ErrUnwalkable); err != nil {
 		return err
 	}
 
@@ -483,18 +591,21 @@ func (o *observedAttempts) Reset(ctx context.Context, username string) error {
 	case streak.Held():
 		// A hold outlives the window, so its release is reported whatever
 		// the window held, and in place of the clearing.
-		p.report(ctx, Report{Identifier: username, Kind: ReportReleased, Failures: streak.Failures, At: now})
+		p.report(ctx, Report{Key: key, Kind: ReportReleased, Failures: streak.Failures, At: now})
 	case countErr != nil:
 		p.logger.LogAttrs(ctx, slog.LevelError, msgClearReportLost, diag.Failure("attempt-store", countErr)...)
 	case count > 0:
-		p.report(ctx, Report{Identifier: username, Kind: ReportCleared, Failures: count, At: now})
+		p.report(ctx, Report{Key: key, Kind: ReportCleared, Failures: count, At: now})
 	}
 
 	return nil
 }
 
-func (o *observedAttempts) FailureCount(ctx context.Context, username string, since time.Time) (int, error) {
-	count, err := o.p.store.FailureCount(ctx, username, since)
+func (o *observedAttempts) FailureCount(ctx context.Context, text string, since time.Time) (int, error) {
+	if _, err := parseKey(text); err != nil {
+		return 0, err
+	}
+	count, err := o.p.store.FailureCount(ctx, text, since)
 
 	return count, porterr.SanitizeTo(ctx, o.p.logger, err, porterr.ErrUnwalkable)
 }
@@ -503,12 +614,17 @@ func (o *observedAttempts) FailureCount(ctx context.Context, username string, si
 // the identifier as typed when it resolved to another account key.
 var _ policy.UnreportedAttemptRecorder = (*observedAttempts)(nil)
 
-// RecordFailureUnreported records one failure for username straight into the
+// RecordFailureUnreported records one failure under the key text straight into the
 // policy's store, at the policy's clock when at is zero, as RecordFailure
 // records the window's: it advances no failure streak, tells the observer
 // nothing and reports no lock, and takes no identifier lock, since it decides
-// no transition. The failure counts in username's window like any other.
-func (o *observedAttempts) RecordFailureUnreported(ctx context.Context, username string, at time.Time) error {
+// no transition. The failure counts in the key's window like any other. Text
+// that is not an attempt key is refused with ErrInvalidAttemptKey, as by
+// RecordFailure.
+func (o *observedAttempts) RecordFailureUnreported(ctx context.Context, text string, at time.Time) error {
+	if _, err := parseKey(text); err != nil {
+		return err
+	}
 	p := o.p
 
 	// A zero instant would fall outside every window and never count, as in
@@ -517,14 +633,18 @@ func (o *observedAttempts) RecordFailureUnreported(ctx context.Context, username
 		at = p.clock.Now()
 	}
 
-	return porterr.SanitizeTo(ctx, p.logger, p.store.RecordFailure(ctx, username, at), porterr.ErrUnwalkable)
+	return porterr.SanitizeTo(ctx, p.logger, p.store.RecordFailure(ctx, text, at), porterr.ErrUnwalkable)
 }
 
-// ResetUnreported clears username's failures straight in the policy's store,
+// ResetUnreported clears the key text's failures straight in the policy's store,
 // as Reset does, and reports neither a clearing nor a release. It clears the
 // identifier's window and any hold or streak the store keeps under it without
 // a report, so a hold that identifier earned while it named no account
 // (reported then as ReportHeld) is lifted with no ReportReleased.
-func (o *observedAttempts) ResetUnreported(ctx context.Context, username string) error {
-	return porterr.SanitizeTo(ctx, o.p.logger, o.p.store.Reset(ctx, username), porterr.ErrUnwalkable)
+func (o *observedAttempts) ResetUnreported(ctx context.Context, text string) error {
+	if _, err := parseKey(text); err != nil {
+		return err
+	}
+
+	return porterr.SanitizeTo(ctx, o.p.logger, o.p.store.Reset(ctx, text), porterr.ErrUnwalkable)
 }

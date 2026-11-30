@@ -31,7 +31,7 @@ func TestAudit_BeforeIsTheVersionTheWriteReplaced(t *testing.T) {
 		return func(t *testing.T, ctrl *gomock.Controller, audit *auditRecorder) error {
 			store := NewMockUserStore(ctrl)
 			store.EXPECT().GetUser(gomock.Any(), eventUser).Return(admin.User{ID: eventUser, Version: 4}, nil)
-			store.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(5), gomock.Any()).
+			store.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(5), gomock.Any(), admin.UsernameRelease{}).
 				Return(admin.User{ID: eventUser, Version: 6}, false, nil).AnyTimes()
 			store.EXPECT().SetActive(gomock.Any(), eventUser, int64(5), gomock.Any()).
 				Return(admin.User{ID: eventUser, Version: 6}, true, nil).AnyTimes()

@@ -221,6 +221,133 @@ func TestAttemptStore_StreakNilID(t *testing.T) {
 	}
 }
 
+// TestAttemptStore_PairIDs pins that RecordFailures mints an identifier for
+// each row it writes, and that a generator failing on either of them, or
+// answering the nil identifier, leaves neither row written.
+func TestAttemptStore_PairIDs(t *testing.T) {
+	t.Parallel()
+
+	conn := migrated(t)
+	raw := conn.DB
+	at := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
+	errGenerator := errors.New("generator exhausted")
+
+	type testCase struct {
+		name   string
+		key    string
+		typed  string
+		ids    func() id.Generator
+		assert func(t *testing.T, err error, key, typed string)
+	}
+
+	// failingAfter answers good identifiers n times, then err (the nil
+	// identifier with no error when err is nil).
+	failingAfter := func(n int, err error) func() id.Generator {
+		return func() id.Generator {
+			var calls int
+			v7 := id.NewV7Generator()
+
+			return storefix.GeneratorFunc(func() (id.ID, error) {
+				calls++
+				if calls > n {
+					return id.Nil, err
+				}
+
+				return v7.NewID()
+			})
+		}
+	}
+
+	nothingWritten := func(t *testing.T, key, typed string) {
+		t.Helper()
+
+		assert.Empty(t, storefix.AttemptIDs(t.Context(), t, raw, key), "the key's row was written")
+		assert.Empty(t, storefix.AttemptIDs(t.Context(), t, raw, typed), "the typed identifier's row was written")
+	}
+
+	cases := []testCase{
+		{
+			name:  "each row has an identifier of its own",
+			key:   "user:pair-ids",
+			typed: "name:pair-ids",
+			assert: func(t *testing.T, err error, key, typed string) {
+				require.NoError(t, err)
+				keyIDs := storefix.AttemptIDs(t.Context(), t, raw, key)
+				typedIDs := storefix.AttemptIDs(t.Context(), t, raw, typed)
+				require.Len(t, keyIDs, 1)
+				require.Len(t, typedIDs, 1)
+				assert.NotEqual(t, keyIDs[0], typedIDs[0])
+			},
+		},
+		{
+			name:  "a generator failing on the first identifier writes nothing",
+			key:   "user:pair-fail-first",
+			typed: "name:pair-fail-first",
+			ids:   failingAfter(0, errGenerator),
+			assert: func(t *testing.T, err error, key, typed string) {
+				require.ErrorIs(t, err, errGenerator)
+				nothingWritten(t, key, typed)
+			},
+		},
+		{
+			name:  "a generator failing on the second identifier writes nothing",
+			key:   "user:pair-fail-second",
+			typed: "name:pair-fail-second",
+			ids:   failingAfter(1, errGenerator),
+			assert: func(t *testing.T, err error, key, typed string) {
+				require.ErrorIs(t, err, errGenerator)
+				nothingWritten(t, key, typed)
+			},
+		},
+		{
+			name:  "a generator answering the nil id on the first identifier writes nothing",
+			key:   "user:pair-nil-first",
+			typed: "name:pair-nil-first",
+			ids:   failingAfter(0, nil),
+			assert: func(t *testing.T, err error, key, typed string) {
+				require.ErrorIs(t, err, idgen.ErrNil)
+				nothingWritten(t, key, typed)
+			},
+		},
+		{
+			name:  "a generator answering the nil id on the second identifier writes nothing",
+			key:   "user:pair-nil-second",
+			typed: "name:pair-nil-second",
+			ids:   failingAfter(1, nil),
+			assert: func(t *testing.T, err error, key, typed string) {
+				require.ErrorIs(t, err, idgen.ErrNil)
+				nothingWritten(t, key, typed)
+			},
+		},
+		{
+			// A typed identifier PostgreSQL cannot hold is dropped before its
+			// row's identifier is minted: the key's row alone is written.
+			name:  "a typed identifier the database cannot hold mints one identifier and writes the key alone",
+			key:   "user:pair-typed-unstorable",
+			typed: "name:caf\xe9",
+			ids:   failingAfter(1, errGenerator),
+			assert: func(t *testing.T, err error, key, _ string) {
+				require.ErrorIs(t, err, lockout.ErrTypedRecordNotStored)
+				require.NotErrorIs(t, err, errGenerator)
+				assert.Len(t, storefix.AttemptIDs(t.Context(), t, raw, key), 1)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var opts []pgxstore.Option
+			if tc.ids != nil {
+				opts = append(opts, pgxstore.WithIDGenerator(tc.ids()))
+			}
+			err := newAttemptStore(t, conn.Pool, opts...).RecordFailures(t.Context(), tc.key, tc.typed, at)
+			tc.assert(t, err, tc.key, tc.typed)
+		})
+	}
+}
+
 // TestAttemptStore_Refusals pins what the reaper refuses and how a failure is
 // reported, on a store over one database.
 func TestAttemptStore_Refusals(t *testing.T) {
@@ -260,6 +387,28 @@ func TestAttemptStore_Refusals(t *testing.T) {
 					"the refusal aborted the caller's transaction")
 				require.NoError(t, tx.Commit(ctx))
 				assert.Len(t, storefix.AttemptIDs(ctx, t, db, "after-refusal"), 1)
+			},
+		},
+		{
+			name: "a pair whose key PostgreSQL cannot hold is refused, and one whose typed identifier it cannot hold keeps the key, without aborting the caller's transaction",
+			assert: func(t *testing.T, ctx context.Context) {
+				tx, err := conn.Pool.Begin(ctx)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+				txCtx := pgxstore.WithTx(ctx, tx)
+				at := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
+
+				require.Error(t, s.RecordFailures(txCtx, "caf\xe9pair", "typed-pair", at))
+				require.ErrorIs(t, s.RecordFailures(txCtx, "key-pair", "caf\xe9pair", at), lockout.ErrTypedRecordNotStored)
+				require.ErrorIs(t, s.RecordFailures(txCtx, "key-pair", "nul\x00pair", at), lockout.ErrTypedRecordNotStored)
+				require.Error(t, s.RecordFailures(txCtx, "nul\x00pair", "typed-pair", at))
+				require.NoError(t, s.RecordFailures(txCtx, "after-pair-refusal", "after-pair-typed", at),
+					"the refusal aborted the caller's transaction")
+				require.NoError(t, tx.Commit(ctx))
+				assert.Len(t, storefix.AttemptIDs(ctx, t, db, "after-pair-refusal"), 1)
+				assert.Len(t, storefix.AttemptIDs(ctx, t, db, "after-pair-typed"), 1)
+				assert.Empty(t, storefix.AttemptIDs(ctx, t, db, "typed-pair"), "a refused pair wrote one of its rows")
+				assert.Len(t, storefix.AttemptIDs(ctx, t, db, "key-pair"), 2, "the key of a pair whose typed identifier was dropped")
 			},
 		},
 		{

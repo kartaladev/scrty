@@ -35,6 +35,9 @@ const (
 	// reasonNoUsername names a loader that returned an account with no
 	// username: a store breaking the loader contract.
 	reasonNoUsername = "user-without-username"
+	// reasonNoUserID names a loader that returned an account with no user
+	// identifier: a store breaking the loader contract.
+	reasonNoUserID = "user-without-identifier"
 )
 
 // WithEmailLogin lets a user log in with their verified email in place of their
@@ -87,7 +90,8 @@ const (
 // ResolveIdentifier found it.
 //
 // A login endpoint resolves the identifier before its pre-authentication phase,
-// so the account's lockout and holds key on Key whichever identifier was typed,
+// so the account's lockout and holds key on the account it names (Details.ID),
+// or on Key when it names none, whichever identifier was typed,
 // and hands the result to the provider through WithResolved, so the user is
 // loaded once per attempt.
 //
@@ -105,8 +109,9 @@ type ResolvedIdentifier struct {
 	// Key is the resolved user's username, or the identifier as presented when
 	// it resolved to no single user: unknown, conflicting, without a username
 	// (a loader breaking its contract), or not looked up because the store was
-	// unavailable. A found account is always keyed on its username, never on
-	// the identifier as typed.
+	// unavailable. A found account's Key is its username, never the identifier
+	// as typed. Key is not what the lockout keys a found account on: that is
+	// its user identifier, Details.ID.
 	Key string
 
 	// Details is the resolved user, or nil when the identifier resolved to no
@@ -169,8 +174,11 @@ func (a *UsernamePasswordAuthenticator) resolvedFrom(ctx context.Context) (Resol
 // way: handed to Authenticate through WithResolved, it returns the same error
 // after the same password work, without loading again.
 //
-// Without WithEmailLogin, Authenticate needs no prior resolution: it loads the
-// username itself, as it always has.
+// Without WithEmailLogin, it is a username lookup alone. The login endpoints
+// still run it before their pre-authentication phase, so the lockout counts
+// against the account's user identifier (Details.ID) and a renamed account
+// keeps its state; Authenticate given no resolution loads the username itself,
+// as it always has.
 func (a *UsernamePasswordAuthenticator) ResolveIdentifier(ctx context.Context, identifier string) (ResolvedIdentifier, error) {
 	r := a.resolve(ctx, identifier)
 
@@ -285,15 +293,23 @@ func (a *UsernamePasswordAuthenticator) checkConflict(
 }
 
 // found is the resolution naming details. An account with no username breaks
-// the loader's contract and is refused as an unknown identifier: the account's
-// lockout is keyed on its username, and keying it on the identifier as typed
-// would give every case variant of one email a failure budget of its own.
+// the loader's contract and is refused as an unknown identifier: keying it on
+// the identifier as typed would give every case variant of one email a failure
+// budget of its own. So does an account with no user identifier: the lockout
+// keys an account on its identifier, and an empty one names no account, so
+// every such record would share one key, or none.
 func (a *UsernamePasswordAuthenticator) found(ctx context.Context, none ResolvedIdentifier, details *identity.Details) ResolvedIdentifier {
 	if details.Username == "" {
 		// The identifier stays out of the record's text; refuse adds it only
 		// when the consumer opted into logging usernames.
 		a.refuse(ctx, slog.LevelWarn, reasonNoUsername, none.presented,
 			slog.String("reason", reasonNoUsername))
+
+		return none
+	}
+	if details.ID == "" {
+		a.refuse(ctx, slog.LevelWarn, reasonNoUserID, none.presented,
+			slog.String("reason", reasonNoUserID))
 
 		return none
 	}
@@ -357,17 +373,29 @@ func (r ResolvedIdentifier) names(username string) bool {
 // identifier was typed.
 //
 // UsernamePasswordAuthenticator implements it, with or without WithEmailLogin,
-// and so does FirstOf, by forwarding to its one member that logs in by email.
-// Use ResolverOf to find the resolver an authenticator exposes.
+// and so does FirstOf, by forwarding to its one member that logs in by email,
+// or, with none, to its first UsernamePasswordAuthenticator. The login
+// endpoints run any resolver an authenticator exposes, with or without login by
+// email. They judge, count, hold and clear failures under the account named by
+// Details.ID when Details names one, so they follow the account through a
+// rename of its username, and under Key otherwise: the username an identifier
+// that names no account resolved to, or the identifier as typed. An
+// authenticator exposing no resolver keeps the identifier as typed as its key,
+// and a rename then leaves its lockout state behind. A consumer's own wrapper
+// around a scrty authenticator must forward ResolveIdentifier and EmailLogin to
+// keep the account keying. ResolverOf reports whether an authenticator logs in
+// by email.
 //
-// A consumer's own implementation must return, as Key, the username of the
-// account the authenticator will then authenticate for that identifier, and the
-// identifier as presented only when it names no single account. The login
-// endpoints lock, count, hold and clear failures under Key, so a Key naming any
-// other account would judge one account's lockout while another is
-// authenticated, which is the bypass resolution exists to close. scrty cannot
-// check a consumer's resolver against its authenticator; this is that
-// implementation's contract.
+// A consumer's own implementation must return, as Details.ID and Key, the
+// account the authenticator will then authenticate for that identifier: Key its
+// username, and Details.ID its user identifier, or Details nil when the
+// identifier names no account, and the identifier as presented as Key only when
+// it names no single account. The login endpoints lock, count, hold and clear
+// failures under that account, so one naming any other account would judge one
+// account's lockout while another is authenticated, which is the bypass
+// resolution exists to close. A Details with an empty ID names no account and
+// is treated as an unknown identifier. scrty cannot check a consumer's
+// resolver against its authenticator; this is that implementation's contract.
 //
 // An identifier that names no single account is not an error: it returns a
 // nil error and the identifier as presented as Key. An error means the
@@ -382,31 +410,35 @@ type IdentifierResolver interface {
 	ResolveIdentifier(ctx context.Context, identifier string) (ResolvedIdentifier, error)
 
 	// EmailLogin reports whether resolution can name an account by something
-	// other than its username, so the identifier as typed is not a safe key.
-	// When it reports false, resolving is unnecessary: the identifier is its
-	// own key.
+	// other than its username. It decides FirstOf's construction rule
+	// (ResolverOf); the login endpoints resolve either way, so the lockout
+	// keys on the account.
 	EmailLogin() bool
 }
 
 // EmailLogin reports whether WithEmailLogin is on. When it is off,
-// ResolveIdentifier still works, as a username-only lookup, but a caller has
-// no reason to run it: the identifier as typed is the account's key.
+// ResolveIdentifier still works, as a username-only lookup, which the login
+// endpoints run so the lockout keys on the account.
 func (a *UsernamePasswordAuthenticator) EmailLogin() bool { return a.emailLogin }
 
 var _ IdentifierResolver = (*UsernamePasswordAuthenticator)(nil)
 
-// ResolverOf returns the identifier resolver a exposes, and whether there is
-// one a caller must run before authenticating.
+// ResolverOf returns the identifier resolver a exposes when it logs in by
+// email, and whether it does: the meaning FirstOf's construction rule needs.
+// The login endpoints run any IdentifierResolver an authenticator exposes,
+// whatever ResolverOf reports.
 //
 // It reports true when a implements IdentifierResolver and its EmailLogin
 // reports true: a password provider with WithEmailLogin, or a FirstOf with
-// such a member at any depth. It reports false for an authenticator whose
-// identifiers are their own keys, which needs no resolution, and for one that
+// such a member at any depth. It reports false for an authenticator that logs
+// in by username alone, and for one that
 // exposes no resolver at all.
 //
-// A consumer's own Authenticator that wraps a provider with login by email
-// hides it unless it implements IdentifierResolver too, forwarding both
-// methods; nothing outside the wrapper can see through it.
+// A consumer's own Authenticator that wraps a provider hides its resolver, and
+// with it login by email, unless it implements IdentifierResolver too,
+// forwarding both methods; nothing outside the wrapper can see through it. The
+// login endpoints then key the lockout on the identifier as typed, and a rename
+// of the account's username leaves its lockout state behind.
 func ResolverOf(authenticator Authenticator) (IdentifierResolver, bool) {
 	if nilcheck.IsNil(authenticator) {
 		return nil, false

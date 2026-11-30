@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/event"
@@ -22,6 +23,8 @@ type ImporterOption interface {
 type importerConfig struct {
 	common
 	attributeLimits
+	// reserve is how long a renamed-away username is reserved; zero is off.
+	reserve time.Duration
 }
 
 // maxImportRoles bounds the roles of one imported user, and maxHashBytes the
@@ -122,7 +125,7 @@ func (im *Importer) Import(ctx context.Context, user ImportedUser) (ImportOutcom
 		return 0, err
 	}
 
-	out, err := im.store.ImportUser(ctx, user)
+	out, err := im.store.ImportUser(ctx, user, release(im.cfg.common, im.cfg.reserve))
 	if err != nil {
 		return 0, fmt.Errorf("admin: import user: %w", err)
 	}

@@ -112,7 +112,7 @@ func runImportCollisionField(t *testing.T, h Harness, newImported func(t *testin
 
 	ctx := t.Context()
 	in := newImported(t)
-	out, err := h.Imports.ImportUser(ctx, in)
+	out, err := h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 	require.NoError(t, err)
 	require.Equal(t, admin.ImportCreated, out)
 
@@ -135,7 +135,7 @@ func runImportCollisionField(t *testing.T, h Harness, newImported func(t *testin
 	ctxA, cancelA := context.WithTimeout(ctx, importQueueBound)
 	defer cancelA()
 	go func() {
-		o, err := h.Imports.ImportUser(ctxA, changed)
+		o, err := h.Imports.ImportUser(ctxA, changed, admin.UsernameRelease{})
 		done <- importResult{o, err}
 	}()
 
@@ -243,10 +243,10 @@ func runRacingRename(t *testing.T, h Harness) {
 
 		errs := race(2, func(i int) error {
 			if i == 0 {
-				_, _, err := h.Users.UpdateUser(ctx, ada.ID, ada.Version, admin.UserChange{Username: &value})
+				_, _, err := h.Users.UpdateUser(ctx, ada.ID, ada.Version, admin.UserChange{Username: &value}, admin.UsernameRelease{})
 				return err
 			}
-			_, _, err := h.Users.UpdateUser(ctx, bob.ID, bob.Version, admin.UserChange{Email: &value})
+			_, _, err := h.Users.UpdateUser(ctx, bob.ID, bob.Version, admin.UserChange{Email: &value}, admin.UsernameRelease{})
 			return err
 		})
 
@@ -264,5 +264,212 @@ func runRacingRename(t *testing.T, h Harness) {
 		}
 		require.Equal(t, 1, ok, "round %d: a rename and an email update claiming one value must not both "+
 			"succeed, nor both fail when nobody else holds it", round)
+	}
+}
+
+// reservationRaceRounds is how many times each released-together race of the
+// reservation cases runs.
+const reservationRaceRounds = 20
+
+// runRacingCreation checks that a creation of a username racing the rename
+// that releases it under a reservation is refused whichever commits first
+// (D10, "Racing creation"), through the admin port's CreateUser and the
+// identity port's Provision alike. Two interleavings are forced:
+//
+//   - rename held open: caller B renames ada away under a live release in its
+//     own transaction and leaves it uncommitted; the creation must wait for B
+//     on the identifier lock of ada's username, which the rename takes, and
+//     once B commits it is refused, the name being reserved. A creation that
+//     checked the reservation before taking that lock would find none and
+//     then take the freed name.
+//   - released together: the rename and the creation start at one barrier,
+//     each in its own transaction, round after round; whichever runs first,
+//     the creation is refused (before the rename the name is taken, after it
+//     reserved) and the rename succeeds.
+func runRacingCreation(t *testing.T, h Harness) {
+	t.Helper()
+
+	prov := provisioner(t, h)
+
+	type testCase struct {
+		name string
+		// create creates a user named name. The identifier is minted by the
+		// caller, so create makes no assertion on a goroutine other than the
+		// test's own.
+		create func(ctx context.Context, name string, id identity.UserID) error
+		// refused asserts err is the creation's refusal of a taken username.
+		refused func(t *testing.T, err error)
+	}
+
+	cases := []testCase{
+		{
+			name: "CreateUser",
+			create: func(ctx context.Context, name string, id identity.UserID) error {
+				_, err := h.Users.CreateUser(ctx, admin.NewUser{ID: id, Username: name})
+				return err
+			},
+			refused: func(t *testing.T, err error) {
+				t.Helper()
+				requireExists(t, err, admin.FieldUsername)
+			},
+		},
+		{
+			name: "Provision",
+			create: func(ctx context.Context, name string, _ identity.UserID) error {
+				_, err := prov.Provision(ctx, name)
+				return err
+			},
+			refused: func(t *testing.T, err error) {
+				t.Helper()
+				require.ErrorIs(t, err, identity.ErrUserExists)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"/rename held open", func(t *testing.T) {
+			t.Parallel()
+			require.NotNil(t, h.Ambient, "the case needs the harness to open a caller's transaction")
+
+			ctx := t.Context()
+			ada := create(t, h, admin.NewUser{Username: uniq("held")})
+
+			ctxB, pidB, commitB, _ := h.Ambient(ctx, t)
+			renameReleasing(ctxB, t, h, ada, liveRelease())
+
+			done := make(chan callResult, 1)
+			ctxA, cancelA := context.WithTimeout(ctx, importQueueBound)
+			defer cancelA()
+			id := newID(t)
+			go func() { done <- callResult{tc.create(ctxA, ada.Username, id)} }()
+
+			waitBlockedBy(t, h.DB, pidB, done)
+			require.NoError(t, commitB())
+
+			select {
+			case r := <-done:
+				tc.refused(t, r.err)
+				noValues(t, r.err, ada.Username)
+			case <-time.After(importQueueBound):
+				require.Fail(t, "the waiting creation never finished")
+			}
+
+			assert.Equal(t, 0, usersNamed(t, h.DB, ada.Username), "the reserved username is held by no one")
+		})
+
+		t.Run(tc.name+"/released together", func(t *testing.T) {
+			t.Parallel()
+
+			for round := range reservationRaceRounds {
+				ada := create(t, h, admin.NewUser{Username: uniq("race")})
+				to := uniq("renamed")
+				id := newID(t)
+
+				ctx, cancel := context.WithTimeout(t.Context(), importQueueBound)
+				errs := race(2, func(i int) error {
+					if i == 0 {
+						_, _, err := h.Users.UpdateUser(ctx, ada.ID, ada.Version, admin.UserChange{Username: &to},
+							liveRelease())
+						return err
+					}
+
+					return tc.create(ctx, ada.Username, id)
+				})
+				cancel()
+
+				require.NoError(t, errs[0], "round %d: the rename must succeed", round)
+				require.Error(t, errs[1], "round %d: the creation of the released username must be refused", round)
+				tc.refused(t, errs[1])
+				noValues(t, errs[1], ada.Username)
+				require.Equal(t, 0, usersNamed(t, h.DB, ada.Username),
+					"round %d: the reserved username is held by no one", round)
+			}
+		})
+	}
+}
+
+// runTwoClaims checks that two renames claiming one released username at once
+// serialise on its identifier lock: at most one succeeds, and the other is
+// refused naming the username. While the reservation is live, only its
+// releaser's take-back can succeed; once it has ended, exactly one of two
+// other users takes the name.
+func runTwoClaims(t *testing.T, h Harness) {
+	t.Helper()
+
+	type testCase struct {
+		name string
+		// release is the release ada's rename away from the name records.
+		release func() admin.UsernameRelease
+		// claimants are the users racing to rename onto the name, given ada
+		// after she released it.
+		claimants func(t *testing.T, ada admin.User) []admin.User
+		assert    func(t *testing.T, round int, errs []error)
+	}
+
+	cases := []testCase{
+		{
+			name:    "the releaser's take-back and another user's rename",
+			release: liveRelease,
+			claimants: func(t *testing.T, ada admin.User) []admin.User {
+				return []admin.User{ada, create(t, h, admin.NewUser{Username: uniq("bob")})}
+			},
+			assert: func(t *testing.T, round int, errs []error) {
+				t.Helper()
+				require.NoError(t, errs[0], "round %d: the releaser takes the name back", round)
+				requireExists(t, errs[1], admin.FieldUsername)
+			},
+		},
+		{
+			name:    "two other users after the reservation ended",
+			release: func() admin.UsernameRelease { return releaseUntil(time.Now().Add(-time.Second)) },
+			claimants: func(t *testing.T, _ admin.User) []admin.User {
+				return []admin.User{
+					create(t, h, admin.NewUser{Username: uniq("bob")}),
+					create(t, h, admin.NewUser{Username: uniq("carol")}),
+				}
+			},
+			assert: func(t *testing.T, round int, errs []error) {
+				t.Helper()
+				ok := 0
+				for _, err := range errs {
+					if err == nil {
+						ok++
+						continue
+					}
+					requireExists(t, err, admin.FieldUsername)
+				}
+				require.Equal(t, 1, ok, "round %d: exactly one claim of a free username succeeds", round)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			for round := range reservationRaceRounds {
+				ada := create(t, h, admin.NewUser{Username: uniq("claimed")})
+				name := ada.Username
+				ada = renameReleasing(t.Context(), t, h, ada, tc.release())
+				claimants := tc.claimants(t, ada)
+
+				ctx, cancel := context.WithTimeout(t.Context(), importQueueBound)
+				errs := race(len(claimants), func(i int) error {
+					u := claimants[i]
+					_, _, err := h.Users.UpdateUser(ctx, u.ID, u.Version, admin.UserChange{Username: &name},
+						admin.UsernameRelease{})
+					return err
+				})
+				cancel()
+
+				tc.assert(t, round, errs)
+				for _, err := range errs {
+					if err != nil {
+						noValues(t, err, name)
+					}
+				}
+				require.Equal(t, 1, usersNamed(t, h.DB, name), "round %d: one user holds the name", round)
+			}
+		})
 	}
 }

@@ -25,11 +25,11 @@ var _ policy.AttemptViewRequirer = (*lockout.Policy)(nil)
 
 // recordFailures records n failures for username through the policy, which is
 // how a consumer's login flow reports them.
-func recordFailures(t *testing.T, p *lockout.Policy, username string, n int) {
+func recordFailures(t *testing.T, p *lockout.Policy, key policy.AttemptKey, n int) {
 	t.Helper()
 
 	for range n {
-		require.NoError(t, p.RecordFailure(t.Context(), username))
+		require.NoError(t, p.RecordFailure(t.Context(), key))
 	}
 }
 
@@ -494,16 +494,16 @@ func TestNewAccountLockoutPolicy(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, p)
 
-				require.NoError(t, p.RecordFailure(t.Context(), "consumer-clock-user"))
+				require.NoError(t, p.RecordFailure(t.Context(), policy.IdentifierKey("consumer-clock-user")))
 
 				notAfter, countErr := consumerClockStore.FailureCount(
-					t.Context(), "consumer-clock-user", consumerClockAt)
+					t.Context(), policy.IdentifierKey("consumer-clock-user").String(), consumerClockAt)
 				require.NoError(t, countErr)
 				assert.Zero(t, notAfter,
 					"the failure was recorded at an instant after the consumer clock's own time")
 
 				after, countErr := consumerClockStore.FailureCount(
-					t.Context(), "consumer-clock-user", consumerClockAt.Add(-time.Nanosecond))
+					t.Context(), policy.IdentifierKey("consumer-clock-user").String(), consumerClockAt.Add(-time.Nanosecond))
 				require.NoError(t, countErr)
 				assert.Equal(t, 1, after,
 					"the failure was not stamped with the consumer clock's time")
@@ -545,7 +545,7 @@ func TestAccountLockoutPolicyDefaults(t *testing.T) {
 
 	// No store was configured, so the default in-memory one is what these
 	// failures land in and what the decision is made from.
-	recordFailures(t, p, "ada", 5)
+	recordFailures(t, p, adaKey, 5)
 	d := p.Evaluate(t.Context(), lockoutInput("ada"))
 	assert.Equal(t, policy.Deny, d.Outcome, "the default store did not count the failures recorded through it")
 	assert.ErrorIs(t, d.Reason, lockout.ErrAccountLocked)
@@ -634,47 +634,47 @@ func TestAccountLockoutPolicyLockoutError(t *testing.T) {
 	cases := []testCase{
 		{
 			name:   "at the threshold the refusal carries the first wait",
-			record: failuresEndingAt("ada", 5, 10*time.Second),
+			record: failuresEndingAt(adaKey, 5, 10*time.Second),
 			assert: owing(30*time.Second,
 				"lockout: account locked after repeated failures: 5 failures within 24h0m0s"),
 		},
 		{
 			name:   "seven failures carry the doubled wait of 120 seconds",
-			record: failuresEndingAt("ada", 7, 10*time.Second),
+			record: failuresEndingAt(adaKey, 7, 10*time.Second),
 			assert: owing(120*time.Second,
 				"lockout: account locked after repeated failures: 7 failures within 24h0m0s"),
 		},
 		{
 			name:   "a huge exponent carries the longest wait",
-			record: failuresEndingAt("ada", 70, time.Minute),
+			record: failuresEndingAt(adaKey, 70, time.Minute),
 			assert: owing(time.Hour,
 				"lockout: account locked after repeated failures: 70 failures within 24h0m0s"),
 		},
 		{
 			// No wait lifts a lock at the ceiling, so none is stated.
 			name:   "at the ceiling the refusal carries no wait",
-			record: failuresEndingAt("ada", 100, 2*time.Hour),
+			record: failuresEndingAt(adaKey, 100, 2*time.Hour),
 			assert: owing(0,
 				"lockout: account locked after repeated failures: 100 failures within 24h0m0s"),
 		},
 		{
 			name:   "under a sliding lock the refusal carries no wait",
 			opts:   []lockout.Option{lockout.WithSliding(5, 15*time.Minute)},
-			record: failuresEndingAt("ada", 5, 10*time.Minute),
+			record: failuresEndingAt(adaKey, 5, 10*time.Minute),
 			assert: owing(0,
 				"lockout: account locked after repeated failures: 5 failures within 15m0s"),
 		},
 		{
 			name:   "a flat fifteen-minute wait is owed one second before it ends",
 			opts:   []lockout.Option{lockout.WithWait(15*time.Minute, 15*time.Minute)},
-			record: failuresEndingAt("ada", 5, 15*time.Minute-time.Second),
+			record: failuresEndingAt(adaKey, 5, 15*time.Minute-time.Second),
 			assert: owing(15*time.Minute,
 				"lockout: account locked after repeated failures: 5 failures within 24h0m0s"),
 		},
 		{
 			name:   "a further failure owes the same flat wait, not a doubled one",
 			opts:   []lockout.Option{lockout.WithWait(15*time.Minute, 15*time.Minute)},
-			record: failuresEndingAt("ada", 6, 14*time.Minute),
+			record: failuresEndingAt(adaKey, 6, 14*time.Minute),
 			assert: owing(15*time.Minute,
 				"lockout: account locked after repeated failures: 6 failures within 24h0m0s"),
 		},
@@ -700,7 +700,7 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 		name   string
 		opts   []lockout.Option
 		record func(t *testing.T, store *lockout.MemoryAttemptStore)
-		input  func() *policy.Input // nil means the pre-authentication input for "ada"
+		input  func() *policy.Input // nil means the pre-authentication input for adaStored
 		assert func(t *testing.T, d policy.Decision)
 	}
 
@@ -724,102 +724,102 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 		},
 		{
 			name:   "one failure short of the threshold is allowed",
-			record: failuresEndingAt("ada", 4, time.Second),
+			record: failuresEndingAt(adaKey, 4, time.Second),
 			assert: allows,
 		},
 		{
 			name:   "at the threshold the first wait is owed",
-			record: failuresEndingAt("ada", 5, 10*time.Second),
+			record: failuresEndingAt(adaKey, 5, 10*time.Second),
 			assert: denies,
 		},
 		{
 			name:   "the first wait is still owed one second before it ends",
-			record: failuresEndingAt("ada", 5, 29*time.Second),
+			record: failuresEndingAt(adaKey, 5, 29*time.Second),
 			assert: denies,
 		},
 		{
 			name:   "once the first wait is served the next attempt is allowed",
-			record: failuresEndingAt("ada", 5, 31*time.Second),
+			record: failuresEndingAt(adaKey, 5, 31*time.Second),
 			assert: allows,
 		},
 		{
 			// FailureCount counts strictly after its cutoff, so a newest
 			// failure exactly as old as the wait has served it.
 			name:   "a newest failure exactly as old as the wait is allowed",
-			record: failuresEndingAt("ada", 5, 30*time.Second),
+			record: failuresEndingAt(adaKey, 5, 30*time.Second),
 			assert: allows,
 		},
 		{
 			name:   "a newest failure one nanosecond inside the wait is denied",
-			record: failuresEndingAt("ada", 5, 30*time.Second-time.Nanosecond),
+			record: failuresEndingAt(adaKey, 5, 30*time.Second-time.Nanosecond),
 			assert: denies,
 		},
 		{
 			// Seven failures are two beyond the threshold: 30s doubled twice.
 			name:   "the wait doubles for each failure beyond the threshold",
-			record: failuresEndingAt("ada", 7, 100*time.Second),
+			record: failuresEndingAt(adaKey, 7, 100*time.Second),
 			assert: denies,
 		},
 		{
 			name:   "a doubled wait once served is allowed",
-			record: failuresEndingAt("ada", 7, 121*time.Second),
+			record: failuresEndingAt(adaKey, 7, 121*time.Second),
 			assert: allows,
 		},
 		{
 			name:   "the wait never exceeds the longest wait",
-			record: failuresEndingAt("ada", 20, 61*time.Minute),
+			record: failuresEndingAt(adaKey, 20, 61*time.Minute),
 			assert: allows,
 		},
 		{
 			name:   "the longest wait is owed until it ends",
-			record: failuresEndingAt("ada", 20, 59*time.Minute),
+			record: failuresEndingAt(adaKey, 20, 59*time.Minute),
 			assert: denies,
 		},
 		{
 			// 30s doubled 65 times overflows time.Duration; the wait must cap
 			// at the longest wait rather than wrap to a short or negative one.
 			name:   "a huge exponent caps at the longest wait rather than overflowing",
-			record: failuresEndingAt("ada", 70, 59*time.Minute),
+			record: failuresEndingAt(adaKey, 70, 59*time.Minute),
 			assert: denies,
 		},
 		{
 			name:   "a huge exponent once the longest wait is served is allowed",
-			record: failuresEndingAt("ada", 70, 61*time.Minute),
+			record: failuresEndingAt(adaKey, 70, 61*time.Minute),
 			assert: allows,
 		},
 		{
 			name:   "at the ceiling the account is refused however old its newest failure",
-			record: failuresEndingAt("ada", 100, 2*time.Hour),
+			record: failuresEndingAt(adaKey, 100, 2*time.Hour),
 			assert: denies,
 		},
 		{
 			name:   "one failure short of the ceiling is still only a wait",
-			record: failuresEndingAt("ada", 99, 2*time.Hour),
+			record: failuresEndingAt(adaKey, 99, 2*time.Hour),
 			assert: allows,
 		},
 		{
 			name:   "a consumer ceiling refuses at its own count",
 			opts:   []lockout.Option{lockout.WithWindowFailureLimit(20)},
-			record: failuresEndingAt("ada", 20, 2*time.Hour),
+			record: failuresEndingAt(adaKey, 20, 2*time.Hour),
 			assert: denies,
 		},
 		{
 			name:   "a consumer's own first wait is owed",
 			opts:   []lockout.Option{lockout.WithWait(5*time.Minute, time.Hour)},
-			record: failuresEndingAt("ada", 5, 4*time.Minute),
+			record: failuresEndingAt(adaKey, 5, 4*time.Minute),
 			assert: denies,
 		},
 		{
 			name:   "a consumer's own longest wait caps the escalation",
 			opts:   []lockout.Option{lockout.WithWait(30*time.Second, 2*time.Minute)},
-			record: failuresEndingAt("ada", 10, 3*time.Minute),
+			record: failuresEndingAt(adaKey, 10, 3*time.Minute),
 			assert: allows,
 		},
 		{
 			name: "a failure exactly at the window edge does not count",
 			record: func(t *testing.T, store *lockout.MemoryAttemptStore) {
-				failuresEndingAt("ada", 4, 10*time.Second)(t, store)
-				failuresAt(t, store, "ada", lockoutDefaultCutoff)
+				failuresEndingAt(adaKey, 4, 10*time.Second)(t, store)
+				failuresAt(t, store, adaKey, lockoutDefaultCutoff)
 			},
 			assert: func(t *testing.T, d policy.Decision) {
 				assert.Equal(t, policy.Allow, d.Outcome,
@@ -829,8 +829,8 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 		{
 			name: "a failure one nanosecond inside the window counts",
 			record: func(t *testing.T, store *lockout.MemoryAttemptStore) {
-				failuresEndingAt("ada", 4, 10*time.Second)(t, store)
-				failuresAt(t, store, "ada", lockoutDefaultCutoff.Add(time.Nanosecond))
+				failuresEndingAt(adaKey, 4, 10*time.Second)(t, store)
+				failuresAt(t, store, adaKey, lockoutDefaultCutoff.Add(time.Nanosecond))
 			},
 			assert: denies,
 		},
@@ -838,7 +838,7 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 			name: "failures older than the window have fallen out of it",
 			record: func(t *testing.T, store *lockout.MemoryAttemptStore) {
 				for i := range 10 {
-					failuresAt(t, store, "ada", lockoutNow.Add(-25*time.Hour-time.Duration(i)*time.Minute))
+					failuresAt(t, store, adaKey, lockoutNow.Add(-25*time.Hour-time.Duration(i)*time.Minute))
 				}
 			},
 			assert: allows,
@@ -846,15 +846,15 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 		{
 			name:   "a consumer threshold of three owes a wait at three failures",
 			opts:   []lockout.Option{lockout.WithWaitThreshold(3)},
-			record: failuresEndingAt("ada", 3, 10*time.Second),
+			record: failuresEndingAt(adaKey, 3, 10*time.Second),
 			assert: denies,
 		},
 		{
 			name: "a consumer window of one hour drops a failure the default would still count",
 			opts: []lockout.Option{lockout.WithFailureWindow(time.Hour)},
 			record: func(t *testing.T, store *lockout.MemoryAttemptStore) {
-				failuresEndingAt("ada", 4, 10*time.Second)(t, store)
-				failuresAt(t, store, "ada", lockoutNow.Add(-2*time.Hour))
+				failuresEndingAt(adaKey, 4, 10*time.Second)(t, store)
+				failuresAt(t, store, adaKey, lockoutNow.Add(-2*time.Hour))
 			},
 			assert: allows,
 		},
@@ -863,13 +863,13 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 			// counts the threshold, however old the newest failure.
 			name:   "a sliding lock denies at its threshold however old the newest failure",
 			opts:   []lockout.Option{lockout.WithSliding(5, 15*time.Minute)},
-			record: failuresEndingAt("ada", 5, 10*time.Minute),
+			record: failuresEndingAt(adaKey, 5, 10*time.Minute),
 			assert: denies,
 		},
 		{
 			name:   "a sliding lock lifts once the failures leave its window",
 			opts:   []lockout.Option{lockout.WithSliding(5, 15*time.Minute)},
-			record: failuresEndingAt("ada", 5, 16*time.Minute),
+			record: failuresEndingAt(adaKey, 5, 16*time.Minute),
 			assert: allows,
 		},
 		{
@@ -878,7 +878,7 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 			name: "a sliding lock lifts as soon as its oldest failure leaves the window",
 			opts: []lockout.Option{lockout.WithSliding(5, 15*time.Minute)},
 			record: func(t *testing.T, store *lockout.MemoryAttemptStore) {
-				failuresAt(t, store, "ada",
+				failuresAt(t, store, adaKey,
 					lockoutNow.Add(-15*time.Minute-time.Second),
 					lockoutNow.Add(-14*time.Minute),
 					lockoutNow.Add(-10*time.Minute),
@@ -891,7 +891,7 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 			name: "a sliding lock holds while its oldest failure is still inside the window",
 			opts: []lockout.Option{lockout.WithSliding(5, 15*time.Minute)},
 			record: func(t *testing.T, store *lockout.MemoryAttemptStore) {
-				failuresAt(t, store, "ada",
+				failuresAt(t, store, adaKey,
 					lockoutNow.Add(-15*time.Minute+time.Second),
 					lockoutNow.Add(-14*time.Minute),
 					lockoutNow.Add(-10*time.Minute),
@@ -903,7 +903,7 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 		{
 			name:   "a sliding lock allows below its threshold",
 			opts:   []lockout.Option{lockout.WithSliding(5, 15*time.Minute)},
-			record: failuresEndingAt("ada", 4, 10*time.Second),
+			record: failuresEndingAt(adaKey, 4, 10*time.Second),
 			assert: allows,
 		},
 		{
@@ -911,12 +911,39 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 			// sliding lock, whose own threshold is the only count that locks.
 			name:   "a sliding lock ignores the escalating ceiling",
 			opts:   []lockout.Option{lockout.WithSliding(200, 24*time.Hour)},
-			record: failuresEndingAt("ada", 150, 2*time.Hour),
+			record: failuresEndingAt(adaKey, 150, 2*time.Hour),
+			assert: allows,
+		},
+		{
+			// Username-only login: the failures were recorded under the
+			// account the identifier resolved to, and the attempt carries that
+			// account beside the username.
+			name:   "an account's failures lock an input carrying the account",
+			record: failuresEndingAt(policy.AccountKey("u-ada"), 5, 10*time.Second),
+			input: func() *policy.Input {
+				return &policy.Input{Account: "u-ada", Username: "ada"}
+			},
+			assert: denies,
+		},
+		{
+			name:   "an account's failures do not lock its username when the input carries no account",
+			record: failuresEndingAt(policy.AccountKey("u-ada"), 5, 10*time.Second),
+			input: func() *policy.Input {
+				return &policy.Input{Username: "ada"}
+			},
+			assert: allows,
+		},
+		{
+			name:   "an identifier shaped like an account key is not locked by that account",
+			record: failuresEndingAt(policy.AccountKey("u-ada"), 5, 10*time.Second),
+			input: func() *policy.Input {
+				return &policy.Input{Username: policy.AccountKey("u-ada").String()}
+			},
 			assert: allows,
 		},
 		{
 			name:   "another identifier's failures do not lock this one",
-			record: failuresEndingAt("grace", 5, 10*time.Second),
+			record: failuresEndingAt(policy.IdentifierKey("grace"), 5, 10*time.Second),
 			assert: allows,
 		},
 		{
@@ -924,7 +951,7 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 			// and the wait is owed; by the phase's instant it is 70 seconds
 			// old and served.
 			name:   "the instant the phase is being evaluated at wins over the policy's own clock",
-			record: failuresEndingAt("ada", 5, 10*time.Second),
+			record: failuresEndingAt(adaKey, 5, 10*time.Second),
 			input: func() *policy.Input {
 				return &policy.Input{Username: "ada", Now: lockoutNow.Add(time.Minute)}
 			},
@@ -946,13 +973,13 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 			// at the instant the fifteen minutes have passed.
 			name:   "a flat fifteen-minute wait is served exactly at its end",
 			opts:   []lockout.Option{lockout.WithWait(15*time.Minute, 15*time.Minute)},
-			record: failuresEndingAt("ada", 5, 15*time.Minute),
+			record: failuresEndingAt(adaKey, 5, 15*time.Minute),
 			assert: allows,
 		},
 		{
 			name:   "six failures under a flat wait are allowed once it ends",
 			opts:   []lockout.Option{lockout.WithWait(15*time.Minute, 15*time.Minute)},
-			record: failuresEndingAt("ada", 6, 15*time.Minute),
+			record: failuresEndingAt(adaKey, 6, 15*time.Minute),
 			assert: allows,
 		},
 		{
@@ -963,7 +990,7 @@ func TestAccountLockoutPolicyEvaluates(t *testing.T) {
 			record: func(t *testing.T, store *lockout.MemoryAttemptStore) {
 				for day := range 5 {
 					for i := range 24 {
-						failuresAt(t, store, "ada", lockoutNow.Add(
+						failuresAt(t, store, adaKey, lockoutNow.Add(
 							-2*time.Hour-time.Duration(day)*24*time.Hour-time.Duration(i)*time.Minute))
 					}
 				}
@@ -999,9 +1026,9 @@ func TestAccountLockoutPolicyResetsOnSuccess(t *testing.T) {
 
 	p := lockoutWith(t)
 
-	recordFailures(t, p, "ada", 4)
-	require.NoError(t, p.Reset(t.Context(), "ada"), "a successful authentication could not clear the failures before it")
-	recordFailures(t, p, "ada", 1)
+	recordFailures(t, p, adaKey, 4)
+	require.NoError(t, p.Reset(t.Context(), adaKey), "a successful authentication could not clear the failures before it")
+	recordFailures(t, p, adaKey, 1)
 
 	d := p.Evaluate(t.Context(), lockoutInput("ada"))
 	assert.Equal(t, policy.Allow, d.Outcome,
@@ -1016,20 +1043,20 @@ func TestAccountLockoutPolicyRecordsAndResetsThroughTheStore(t *testing.T) {
 		t.Parallel()
 
 		store := NewMockStore(gomock.NewController(t))
-		store.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
+		store.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
-		require.NoError(t, p.RecordFailure(t.Context(), "ada"))
+		require.NoError(t, p.RecordFailure(t.Context(), adaKey))
 	})
 
 	t.Run("a store that cannot record says so", func(t *testing.T) {
 		t.Parallel()
 
 		store := NewMockStore(gomock.NewController(t))
-		store.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).Return(errAttemptStoreDown)
+		store.EXPECT().RecordFailure(gomock.Any(), adaStored, gomock.Any()).Return(errAttemptStoreDown)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
-		require.ErrorIs(t, p.RecordFailure(t.Context(), "ada"), errAttemptStoreDown,
+		require.ErrorIs(t, p.RecordFailure(t.Context(), adaKey), errAttemptStoreDown,
 			"a failure that was never recorded was reported as recorded, so the count never reaches the threshold")
 	})
 
@@ -1037,10 +1064,10 @@ func TestAccountLockoutPolicyRecordsAndResetsThroughTheStore(t *testing.T) {
 		t.Parallel()
 
 		store := NewMockStore(gomock.NewController(t))
-		store.EXPECT().Reset(gomock.Any(), "ada").Return(errAttemptStoreDown)
+		store.EXPECT().Reset(gomock.Any(), adaStored).Return(errAttemptStoreDown)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
-		require.ErrorIs(t, p.Reset(t.Context(), "ada"), errAttemptStoreDown)
+		require.ErrorIs(t, p.Reset(t.Context(), adaKey), errAttemptStoreDown)
 	})
 }
 
@@ -1049,7 +1076,7 @@ func TestAccountLockoutPolicyRunsInPreAuthenticationOnly(t *testing.T) {
 	t.Parallel()
 
 	p := lockoutWith(t)
-	recordFailures(t, p, "ada", 5)
+	recordFailures(t, p, adaKey, 5)
 
 	engine, err := policy.NewEngine(p)
 	require.NoError(t, err)
@@ -1089,7 +1116,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 			name: "a store that cannot count refuses the request rather than letting it through",
 			expect: func(store *MockStore) {
 				store.EXPECT().
-					FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).
+					FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).
 					Return(0, errAttemptStoreDown)
 			},
 			assert: func(t *testing.T, d policy.Decision) {
@@ -1106,7 +1133,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 			name: "a count the store could not stand behind is not counted as below the threshold",
 			expect: func(store *MockStore) {
 				store.EXPECT().
-					FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).
+					FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).
 					Return(0, errAttemptStoreDown)
 			},
 			assert: func(t *testing.T, d policy.Decision) {
@@ -1128,7 +1155,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 			},
 			expect: func(store *MockStore) {
 				store.EXPECT().
-					FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).
+					FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).
 					DoAndReturn(func(ctx context.Context, _ string, _ time.Time) (int, error) {
 						return 0, ctx.Err()
 					})
@@ -1147,7 +1174,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 			name: "below the threshold the window is the only query",
 			expect: func(store *MockStore) {
 				store.EXPECT().
-					FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).
+					FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).
 					Return(4, nil)
 			},
 			assert: func(t *testing.T, d policy.Decision) {
@@ -1158,8 +1185,8 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 			name: "at the threshold the second query asks about the first wait exactly",
 			expect: func(store *MockStore) {
 				gomock.InOrder(
-					store.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(5, nil),
-					store.EXPECT().FailureCount(gomock.Any(), "ada", lockoutNow.Add(-30*time.Second)).Return(0, nil),
+					store.EXPECT().FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).Return(5, nil),
+					store.EXPECT().FailureCount(gomock.Any(), adaStored, lockoutNow.Add(-30*time.Second)).Return(0, nil),
 				)
 			},
 			assert: func(t *testing.T, d policy.Decision) {
@@ -1172,7 +1199,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 			name: "at the ceiling the window is the only query",
 			expect: func(store *MockStore) {
 				store.EXPECT().
-					FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).
+					FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).
 					Return(100, nil)
 			},
 			assert: func(t *testing.T, d policy.Decision) {
@@ -1186,9 +1213,9 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 			name: "a store that cannot count the wait refuses rather than letting it through",
 			expect: func(store *MockStore) {
 				gomock.InOrder(
-					store.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(7, nil),
+					store.EXPECT().FailureCount(gomock.Any(), adaStored, lockoutDefaultCutoff).Return(7, nil),
 					store.EXPECT().
-						FailureCount(gomock.Any(), "ada", lockoutNow.Add(-120*time.Second)).
+						FailureCount(gomock.Any(), adaStored, lockoutNow.Add(-120*time.Second)).
 						Return(0, errAttemptStoreDown),
 				)
 			},
@@ -1261,6 +1288,18 @@ func (s *sweepingAttemptStore) RecordFailure(_ context.Context, username string,
 	defer s.mu.Unlock()
 
 	s.failures[username] = append(s.failures[username], at)
+
+	return nil
+}
+
+func (s *sweepingAttemptStore) RecordFailures(_ context.Context, key, typed string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.failures[key] = append(s.failures[key], at)
+	if typed != key {
+		s.failures[typed] = append(s.failures[typed], at)
+	}
 
 	return nil
 }
@@ -1394,7 +1433,7 @@ func TestAccountLockoutPolicyPurgeExpired(t *testing.T) {
 		// A sliding lock of one failure per 15 minutes: the failure locks for as
 		// long as the window counts it, so a purge that took it would unlock.
 		store := newSweepingAttemptStore()
-		require.NoError(t, store.RecordFailure(t.Context(), "ada", lockoutNow.Add(-5*time.Minute)))
+		require.NoError(t, store.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-5*time.Minute)))
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store), lockout.WithSliding(1, 15*time.Minute))
 
@@ -1410,15 +1449,15 @@ func TestAccountLockoutPolicyPurgeExpired(t *testing.T) {
 		t.Parallel()
 
 		store := newSweepingAttemptStore()
-		require.NoError(t, store.RecordFailure(t.Context(), "ada", lockoutNow.Add(-5*time.Minute)))
-		require.NoError(t, store.RecordFailure(t.Context(), "ada", lockoutNow.Add(-25*time.Hour)))
+		require.NoError(t, store.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-5*time.Minute)))
+		require.NoError(t, store.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-25*time.Hour)))
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
 
 		removed, err := p.PurgeExpired(t.Context())
 		require.NoError(t, err)
 		assert.Equal(t, 1, removed, "the sweep did not remove exactly the failure that had aged out")
-		assert.Equal(t, 1, store.held("ada"), "the sweep took a failure the 24-hour window still counts")
+		assert.Equal(t, 1, store.held(adaStored), "the sweep took a failure the 24-hour window still counts")
 	})
 
 	t.Run("a consumer store that cannot purge reports unsupported rather than a silent zero", func(t *testing.T) {
@@ -1437,12 +1476,12 @@ func TestAccountLockoutPolicyPurgeExpired(t *testing.T) {
 		t.Parallel()
 
 		store := newSweepingAttemptStore()
-		require.NoError(t, store.RecordFailure(t.Context(), "ada", lockoutNow.Add(-time.Hour)))
+		require.NoError(t, store.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-time.Hour)))
 
 		removed, err := store.DeleteAttemptsBefore(t.Context(), time.Time{})
 		require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)
 		assert.Zero(t, removed)
-		assert.Equal(t, 1, store.held("ada"), "a sweep with no cutoff deleted what it was asked to retain")
+		assert.Equal(t, 1, store.held(adaStored), "a sweep with no cutoff deleted what it was asked to retain")
 	})
 
 	t.Run("a reaper that cannot answer is reported", func(t *testing.T) {
@@ -1520,7 +1559,7 @@ func TestLockoutReturnedErrors(t *testing.T) {
 
 				p := lockoutWith(t, lockout.WithAttemptStore(failingAttemptStore(t)))
 
-				return p.RecordFailure(t.Context(), "alice@example.com")
+				return p.RecordFailure(t.Context(), policy.IdentifierKey("alice@example.com"))
 			},
 			assert: assertFixedText,
 		},
@@ -1531,7 +1570,7 @@ func TestLockoutReturnedErrors(t *testing.T) {
 
 				p := lockoutWith(t, lockout.WithAttemptStore(failingAttemptStore(t)))
 
-				return p.Reset(t.Context(), "alice@example.com")
+				return p.Reset(t.Context(), policy.IdentifierKey("alice@example.com"))
 			},
 			assert: assertFixedText,
 		},
@@ -1606,14 +1645,14 @@ func TestLockoutCapView(t *testing.T) {
 	recordAda := func(t *testing.T, p *lockout.Policy) error {
 		t.Helper()
 
-		return p.RecordFailure(t.Context(), "ada")
+		return p.RecordFailure(t.Context(), adaKey)
 	}
 
 	cases := []testCase{
 		{
 			name: "without a cap the view only records, and never touches the streak",
 			expect: func(s *MockStore) {
-				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
+				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
 			},
 			act: recordAda,
 			assert: func(t *testing.T, p *lockout.Policy, _ *MockStore, err error) {
@@ -1627,9 +1666,9 @@ func TestLockoutCapView(t *testing.T) {
 			expect: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().
-						AddStreakFailure(gomock.Any(), "ada", lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
+						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
 						Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
-					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil),
+					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil),
 				)
 			},
 			act: recordAda,
@@ -1650,15 +1689,15 @@ func TestLockoutCapView(t *testing.T) {
 				at := lockoutNow.Add(-time.Hour)
 				gomock.InOrder(
 					s.EXPECT().
-						AddStreakFailure(gomock.Any(), "ada", at, at.Add(-7*24*time.Hour), 20).
+						AddStreakFailure(gomock.Any(), adaStored, at, at.Add(-7*24*time.Hour), 20).
 						Return(lockout.FailureStreak{Failures: 1, Newest: at}, false, nil),
-					s.EXPECT().RecordFailure(gomock.Any(), "ada", at).Return(nil),
+					s.EXPECT().RecordFailure(gomock.Any(), adaStored, at).Return(nil),
 				)
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
 				t.Helper()
 
-				return p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow.Add(-time.Hour))
+				return p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow.Add(-time.Hour))
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, _ *MockStore, err error) {
 				require.NoError(t, err)
@@ -1673,9 +1712,9 @@ func TestLockoutCapView(t *testing.T) {
 			expect: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().
-						AddStreakFailure(gomock.Any(), "ada", lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
+						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
 						Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil),
+					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil),
 				)
 			},
 			act: recordAda,
@@ -1691,9 +1730,9 @@ func TestLockoutCapView(t *testing.T) {
 			expect: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().
-						AddStreakFailure(gomock.Any(), "ada", lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
+						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
 						Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errLogDown),
+					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errLogDown),
 				)
 			},
 			act: recordAda,
@@ -1708,9 +1747,9 @@ func TestLockoutCapView(t *testing.T) {
 			expect: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().
-						AddStreakFailure(gomock.Any(), "ada", lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
+						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
 						Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
-					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errAttemptStoreDown),
+					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errAttemptStoreDown),
 				)
 			},
 			act: recordAda,
@@ -1724,12 +1763,12 @@ func TestLockoutCapView(t *testing.T) {
 			name: "with a cap and no observer a reset only clears through the store",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
 			expect: func(s *MockStore) {
-				s.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				s.EXPECT().Reset(gomock.Any(), adaStored).Return(nil)
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
 				t.Helper()
 
-				return p.Reset(t.Context(), "ada")
+				return p.Reset(t.Context(), adaKey)
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, _ *MockStore, err error) {
 				require.NoError(t, err)
@@ -1781,7 +1820,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", twentyADayForFiveDays...)
+				failDaily(t, p, clk, adaKey, twentyADayForFiveDays...)
 				clk.Advance(2 * time.Hour)
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, d policy.Decision) {
@@ -1795,7 +1834,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", twentyADayForFiveDays...)
+				failDaily(t, p, clk, adaKey, twentyADayForFiveDays...)
 				clk.Advance(3 * 24 * time.Hour)
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, d policy.Decision) {
@@ -1809,7 +1848,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", 10, 10)
+				failDaily(t, p, clk, adaKey, 10, 10)
 				clk.Advance(2 * time.Hour)
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, d policy.Decision) {
@@ -1826,7 +1865,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 				t.Helper()
 
 				for range 25 {
-					require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", time.Time{}))
+					require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, time.Time{}))
 				}
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, d policy.Decision) {
@@ -1841,7 +1880,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", 20, 20, 20, 20, 19)
+				failDaily(t, p, clk, adaKey, 20, 20, 20, 20, 19)
 				clk.Advance(2 * 24 * time.Hour)
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, d policy.Decision) {
@@ -1856,8 +1895,8 @@ func TestLockoutCapEvaluate(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", 10, 10)
-				failDaily(t, p, clk, "nobody", 10, 10)
+				failDaily(t, p, clk, adaKey, 10, 10)
+				failDaily(t, p, clk, policy.IdentifierKey("nobody"), 10, 10)
 				clk.Advance(2 * time.Hour)
 			},
 			assert: func(t *testing.T, p *lockout.Policy, d policy.Decision) {
@@ -1878,7 +1917,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 
 				for range 7 {
 					clk.Advance(time.Second)
-					require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", clk.Now()))
+					require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, clk.Now()))
 				}
 				clk.Advance(10 * time.Second)
 			},
@@ -1905,7 +1944,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 
 				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().
-					FailureStreak(gomock.Any(), "ada", lockoutNow.Add(-defaultCapRetention)).
+					FailureStreak(gomock.Any(), adaStored, lockoutNow.Add(-defaultCapRetention)).
 					Return(lockout.FailureStreak{}, errAttemptStoreDown)
 
 				return s
@@ -1927,7 +1966,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", 100)
+				failDaily(t, p, clk, adaKey, 100)
 				clk.Advance(90 * 24 * time.Hour)
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, d policy.Decision) {
@@ -1948,7 +1987,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 				heldAt := lockoutNow.Add(-time.Hour)
 				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().
-					FailureStreak(gomock.Any(), "ada", lockoutNow.Add(-defaultCapRetention)).
+					FailureStreak(gomock.Any(), adaStored, lockoutNow.Add(-defaultCapRetention)).
 					Return(lockout.FailureStreak{Failures: 100, Newest: heldAt, HeldAt: heldAt}, nil).
 					Times(2)
 
@@ -2008,7 +2047,7 @@ func TestLockoutCapRetention(t *testing.T) {
 	) lockout.FailureStreak {
 		t.Helper()
 
-		s, err := store.FailureStreak(t.Context(), "ada", now.Add(-retention))
+		s, err := store.FailureStreak(t.Context(), adaStored, now.Add(-retention))
 		require.NoError(t, err)
 
 		return s
@@ -2022,9 +2061,9 @@ func TestLockoutCapRetention(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", 99)
+				failDaily(t, p, clk, adaKey, 99)
 				clk.Advance(31 * 24 * time.Hour)
-				require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", clk.Now()))
+				require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, clk.Now()))
 			},
 			assert: func(t *testing.T, store lockout.Store, now time.Time, d policy.Decision) {
 				assert.Equal(t, policy.Allow, d.Outcome, "a restarted count refused: %v", d.Reason)
@@ -2044,9 +2083,9 @@ func TestLockoutCapRetention(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", 99)
+				failDaily(t, p, clk, adaKey, 99)
 				clk.Advance(8 * 24 * time.Hour)
-				require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", clk.Now()))
+				require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, clk.Now()))
 			},
 			assert: func(t *testing.T, store lockout.Store, now time.Time, d policy.Decision) {
 				assert.Equal(t, policy.Allow, d.Outcome, "a restarted count refused: %v", d.Reason)
@@ -2065,9 +2104,9 @@ func TestLockoutCapRetention(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", 99)
+				failDaily(t, p, clk, adaKey, 99)
 				clk.Advance(6 * 24 * time.Hour)
-				require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", clk.Now()))
+				require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, clk.Now()))
 				clk.Advance(2 * time.Hour)
 			},
 			assert: func(t *testing.T, _ lockout.Store, _ time.Time, d policy.Decision) {
@@ -2081,7 +2120,7 @@ func TestLockoutCapRetention(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", 100)
+				failDaily(t, p, clk, adaKey, 100)
 				clk.Advance(31 * 24 * time.Hour)
 			},
 			assert: func(t *testing.T, _ lockout.Store, _ time.Time, d policy.Decision) {
@@ -2097,11 +2136,11 @@ func TestLockoutCapRetention(t *testing.T) {
 			seed: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				t.Helper()
 
-				failDaily(t, p, clk, "ada", 100)
+				failDaily(t, p, clk, adaKey, 100)
 				clk.Advance(time.Minute)
 				deniedAsHeld(t, p.Evaluate(t.Context(), lockoutInput("ada")), 100)
 
-				require.NoError(t, p.Reset(t.Context(), "ada"))
+				require.NoError(t, p.Reset(t.Context(), adaKey))
 			},
 			assert: func(t *testing.T, store lockout.Store, now time.Time, d policy.Decision) {
 				assert.Equal(t, policy.Allow, d.Outcome, "a reset left ada refused: %v", d.Reason)
@@ -2298,14 +2337,14 @@ func TestLockoutCapPurgeKeepsHolds(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	failDaily(t, p, clk, "ada", 10)
-	failDaily(t, p, clk, "bob", 100)
+	failDaily(t, p, clk, adaKey, 10)
+	failDaily(t, p, clk, policy.IdentifierKey("bob"), 100)
 	clk.Advance(31 * 24 * time.Hour)
 
 	// Read with a cutoff old enough to see the inactive count, so its removal
 	// is shown by the store and not by the read's own cutoff.
 	longAgo := lockoutNow.Add(-time.Hour)
-	before, err := store.FailureStreak(t.Context(), "ada", longAgo)
+	before, err := store.FailureStreak(t.Context(), adaStored, longAgo)
 	require.NoError(t, err)
 	require.Equal(t, 10, before.Failures, "the seed is not what the scenario needs")
 
@@ -2313,7 +2352,7 @@ func TestLockoutCapPurgeKeepsHolds(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 111, removed, "the purge did not count the 110 aged-out failures and one inactive streak")
 
-	after, err := store.FailureStreak(t.Context(), "ada", longAgo)
+	after, err := store.FailureStreak(t.Context(), adaStored, longAgo)
 	require.NoError(t, err)
 	assert.Zero(t, after, "the inactive count for ada was kept")
 
@@ -2384,14 +2423,14 @@ func TestLockoutExpiryTask(t *testing.T) {
 		require.NoError(t, err)
 
 		for _, d := range ago {
-			require.NoError(t, store.RecordFailure(t.Context(), "ada", lockoutNow.Add(-d)))
+			require.NoError(t, store.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-d)))
 		}
 
 		return p, func(*testing.T) int {
 			store.mu.Lock()
 			defer store.mu.Unlock()
 
-			return len(store.failures["ada"])
+			return len(store.failures[adaStored])
 		}
 	}
 
@@ -2452,11 +2491,11 @@ func TestLockoutExpiryTask(t *testing.T) {
 				)
 				require.NoError(t, err)
 				for _, d := range []time.Duration{5 * time.Minute, 20 * time.Minute} {
-					require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow.Add(-d)))
+					require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow.Add(-d)))
 				}
 
 				return lockout.ExpiryTask(p), func(t *testing.T) {
-					count, err := p.Attempts().FailureCount(t.Context(), "ada", lockoutCutoff)
+					count, err := p.Attempts().FailureCount(t.Context(), adaStored, lockoutCutoff)
 					require.NoError(t, err)
 					assert.Equal(t, 1, count, "the purge took a failure the window still counts")
 				}
@@ -2508,23 +2547,23 @@ func TestLockout_NoCapCallsNoStreakMethod(t *testing.T) {
 	t.Parallel()
 
 	store := NewMockStore(gomock.NewController(t))
-	store.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).Return(nil).Times(3)
-	store.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(3, nil).AnyTimes()
-	store.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+	store.EXPECT().RecordFailure(gomock.Any(), adaStored, gomock.Any()).Return(nil).Times(3)
+	store.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(3, nil).AnyTimes()
+	store.EXPECT().Reset(gomock.Any(), adaStored).Return(nil)
 
 	var own eventLog
 	got := &reportLog{}
 	p := lockoutWith(t, lockout.WithAttemptStore(store),
 		lockout.WithSecurityEvents(own.sink), lockout.WithObserver(got.observe))
 
-	require.NoError(t, p.RecordFailure(t.Context(), "ada"))
-	require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow))
-	require.NoError(t, p.RecordFailure(t.Context(), "ada"))
+	require.NoError(t, p.RecordFailure(t.Context(), adaKey))
+	require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow))
+	require.NoError(t, p.RecordFailure(t.Context(), adaKey))
 
 	d := p.Evaluate(t.Context(), lockoutInput("ada"))
 	assert.Equal(t, policy.Allow, d.Outcome, "three failures under the threshold were refused: %v", d.Reason)
 
-	require.NoError(t, p.Reset(t.Context(), "ada"))
+	require.NoError(t, p.Reset(t.Context(), adaKey))
 }
 
 // TestLockout_CapOverConsumerStore pins the spec scenario "Store without
@@ -2539,7 +2578,7 @@ func TestLockout_CapOverConsumerStore(t *testing.T) {
 	const capLimit = 10
 
 	store := NewMockStore(gomock.NewController(t))
-	store.EXPECT().FailureStreak(gomock.Any(), "ada", gomock.Any()).
+	store.EXPECT().FailureStreak(gomock.Any(), adaStored, gomock.Any()).
 		Return(lockout.FailureStreak{Failures: capLimit, Newest: lockoutNow.Add(-time.Hour), HeldAt: lockoutNow.Add(-time.Hour)}, nil)
 
 	p, err := lockout.New(lockout.WithClock(clockwork.NewFakeClockAt(lockoutNow)),

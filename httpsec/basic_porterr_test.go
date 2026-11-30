@@ -115,7 +115,7 @@ func basicAuthSequence(
 
 	attempts := NewMockAttemptStore(ctrl)
 	attempts.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).Return(0, nil).AnyTimes()
-	attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
+	attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
 		DoAndReturn(func(context.Context, string, time.Time) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -124,7 +124,7 @@ func basicAuthSequence(
 
 			return cur.recordErr
 		}).AnyTimes()
-	attempts.EXPECT().Reset(gomock.Any(), "ada").
+	attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).
 		DoAndReturn(func(context.Context, string) error {
 			mu.Lock()
 			defer mu.Unlock()

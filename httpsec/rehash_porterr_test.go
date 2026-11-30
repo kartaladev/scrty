@@ -53,7 +53,8 @@ func rehashWriteThrough(t *testing.T, surface string, portErr error, cancelDurin
 	ctx, onCall := requestContext(t, cancelDuring)
 
 	r := newRehashRig(t, rehashOldMemory)
-	r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+	r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
+	r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 
 	write := func(context.Context, *identity.Details, []byte, []byte) error {
 		onCall()

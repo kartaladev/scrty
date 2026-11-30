@@ -261,7 +261,7 @@ func TestConsumerAdapter(t *testing.T) {
 				t.Helper()
 
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.expectSessionOpened("tok-1")
 
 				chain, err := httpsec.New(

@@ -15,6 +15,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/kartaladev/scrty/internal/must"
+	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 )
 
@@ -25,11 +26,11 @@ func TestLockoutObserverDefaults(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	store := NewMockStore(ctrl)
-	store.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil).Times(1)
+	store.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil).Times(1)
 
 	p := lockoutWith(t, lockout.WithAttemptStore(store))
 
-	require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow))
+	require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow))
 	assert.Equal(t, p.Attempts(), p.Attempts(),
 		"two calls must hand out the same view, so the chain can deduplicate it")
 }
@@ -117,8 +118,8 @@ func TestLockoutObserver(t *testing.T) {
 	cases := []testCase{
 		{
 			name:   "four failures report nothing",
-			before: prior("ada", 3),
-			act:    record("ada"),
+			before: prior(adaStored, 3),
+			act:    record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Empty(t, r)
@@ -126,30 +127,30 @@ func TestLockoutObserver(t *testing.T) {
 		},
 		{
 			name:   "the fifth failure reports the identifier locked",
-			before: prior("ada", 4),
-			act:    record("ada"),
+			before: prior(adaStored, 4),
+			act:    record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
 				}, r)
 			},
 		},
 		{
 			name:   "each further locking failure is reported",
-			before: prior("ada", 5),
-			act:    record("ada"),
+			before: prior(adaStored, 5),
+			act:    record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportLocked, Failures: 6, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportLocked, Failures: 6, At: lockoutNow},
 				}, r)
 			},
 		},
 		{
 			name:   "the hundredth failure reports the ceiling",
-			before: prior("ada", 99),
-			act:    record("ada"),
+			before: prior(adaStored, 99),
+			act:    record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				require.Len(t, r, 1)
@@ -160,12 +161,12 @@ func TestLockoutObserver(t *testing.T) {
 		{
 			name:   "under a sliding lock a locking failure is locked, never at the ceiling",
 			opts:   []lockout.Option{lockout.WithSliding(3, 15*time.Minute)},
-			before: prior("ada", 2),
-			act:    record("ada"),
+			before: prior(adaStored, 2),
+			act:    record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportLocked, Failures: 3, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportLocked, Failures: 3, At: lockoutNow},
 				}, r)
 			},
 		},
@@ -174,37 +175,83 @@ func TestLockoutObserver(t *testing.T) {
 			opts: []lockout.Option{lockout.WithSliding(3, 15*time.Minute)},
 			before: func(t *testing.T, s lockout.Store) {
 				for i := range 3 {
-					require.NoError(t, s.RecordFailure(t.Context(), "ada", lockoutNow.Add(-20*time.Minute-time.Duration(i)*time.Second)))
+					require.NoError(t, s.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-20*time.Minute-time.Duration(i)*time.Second)))
 				}
 			},
-			act: record("ada"),
+			act: record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Empty(t, r, "failures outside the sliding window were counted")
 			},
 		},
 		{
-			name:   "an unknown identifier is reported exactly like a known one",
-			before: func(t *testing.T, s lockout.Store) { prior("ada", 4)(t, s); prior("nobody", 4)(t, s) },
+			// Ada's identifier resolved to her account, so her failures are
+			// recorded under the account; nobody's resolved to none.
+			name: "unknown and known identifiers are reported alike",
+			before: func(t *testing.T, s lockout.Store) {
+				prior(policy.AccountKey("u-ada").String(), 4)(t, s)
+				prior(policy.IdentifierKey("nobody").String(), 4)(t, s)
+			},
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return errors.Join(record("ada")(t, p), record("nobody")(t, p))
+				return errors.Join(
+					record(policy.AccountKey("u-ada").String())(t, p),
+					record(policy.IdentifierKey("nobody").String())(t, p))
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				require.Len(t, r, 2)
-				r[1].Identifier = r[0].Identifier
-				assert.Equal(t, r[0], r[1], "the reports differ in something other than the identifier")
+				assert.Equal(t, policy.AccountKey("u-ada"), r[0].Key, "the account's report names the account")
+				assert.Equal(t, policy.IdentifierKey("nobody"), r[1].Key, "the unknown one names the identifier")
+				r[1].Key = r[0].Key
+				assert.Equal(t, r[0], r[1], "the reports differ in something other than the key")
+			},
+		},
+		{
+			// A login whose identifier resolved to an account records the pair:
+			// the account, judged and reported, and the identifier as typed,
+			// counted but never reported.
+			name: "pair reports the key only",
+			act: func(t *testing.T, p *lockout.Policy) error {
+				view := p.Attempts().(policy.AttemptPairRecorder)
+				var errs []error
+				for range 5 {
+					errs = append(errs, view.RecordFailures(t.Context(),
+						policy.AccountKey("u-ada").String(), adaStored, lockoutNow))
+				}
+
+				return errors.Join(errs...)
+			},
+			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
+				require.NoError(t, err)
+				assert.Equal(t, []lockout.Report{
+					{Key: policy.AccountKey("u-ada"), Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
+				}, r, "the typed identifier was reported, or the account's lock was not")
+			},
+		},
+		{
+			// A login whose identifier resolved to no account has one key, passed
+			// as both: it is one failure, reported as RecordFailure reports it.
+			name:   "a pair of equal keys behaves as one RecordFailure",
+			before: prior(adaStored, 4),
+			act: func(t *testing.T, p *lockout.Policy) error {
+				return p.Attempts().(policy.AttemptPairRecorder).RecordFailures(t.Context(), adaStored, adaStored, lockoutNow)
+			},
+			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
+				require.NoError(t, err)
+				assert.Equal(t, []lockout.Report{
+					{Key: adaKey, Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
+				}, r)
 			},
 		},
 		{
 			name: "a failure the store could not record is not reported",
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errAttemptStoreDown)
+				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errAttemptStoreDown)
 
 				return s
 			},
-			act: record("ada"),
+			act: record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.ErrorIs(t, err, errAttemptStoreDown)
 				// Without a cap there is no streak write to join: the store's own
@@ -215,21 +262,21 @@ func TestLockoutObserver(t *testing.T) {
 		},
 		{
 			name:   "clearing an identifier with failures reports it cleared",
-			before: prior("ada", 3),
+			before: prior(adaStored, 3),
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportCleared, Failures: 3, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportCleared, Failures: 3, At: lockoutNow},
 				}, r)
 			},
 		},
 		{
 			name:   "an administrator's reset through the policy is reported too",
-			before: prior("ada", 3),
-			act:    func(t *testing.T, p *lockout.Policy) error { return p.Reset(t.Context(), "ada") },
+			before: prior(adaStored, 3),
+			act:    func(t *testing.T, p *lockout.Policy) error { return p.Reset(t.Context(), adaKey) },
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				require.Len(t, r, 1)
@@ -239,7 +286,7 @@ func TestLockoutObserver(t *testing.T) {
 		{
 			name: "clearing nothing is not reported",
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
@@ -251,10 +298,10 @@ func TestLockoutObserver(t *testing.T) {
 			// than the window is not what a lock was holding.
 			name: "clearing only failures outside the window is not reported",
 			before: func(t *testing.T, s lockout.Store) {
-				require.NoError(t, s.RecordFailure(t.Context(), "ada", lockoutNow.Add(-25*time.Hour)))
+				require.NoError(t, s.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-25*time.Hour)))
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
@@ -265,13 +312,13 @@ func TestLockoutObserver(t *testing.T) {
 			name: "a reset the store refused is not reported",
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(2, nil)
-				s.EXPECT().Reset(gomock.Any(), "ada").Return(errAttemptStoreDown)
+				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(2, nil)
+				s.EXPECT().Reset(gomock.Any(), adaStored).Return(errAttemptStoreDown)
 
 				return s
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.ErrorIs(t, err, errAttemptStoreDown)
@@ -282,32 +329,32 @@ func TestLockoutObserver(t *testing.T) {
 			name: "a reset whose failures could not be counted loses only its report",
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, errAttemptStoreDown)
-				s.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, errAttemptStoreDown)
+				s.EXPECT().Reset(gomock.Any(), adaStored).Return(nil)
 
 				return s
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, logs string) {
 				require.NoError(t, err, "the reset succeeded, so clearing succeeded")
 				assert.Empty(t, r)
 				assert.Equal(t, 1, strings.Count(logs, "lockout: a lockout report was lost"))
-				assert.NotContains(t, logs, "ada")
+				assert.NotContains(t, logs, adaStored)
 			},
 		},
 		{
 			name: "a reset the store refused after an uncountable read logs nothing",
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, errAttemptStoreDown)
-				s.EXPECT().Reset(gomock.Any(), "ada").Return(errAttemptStoreDown)
+				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, errAttemptStoreDown)
+				s.EXPECT().Reset(gomock.Any(), adaStored).Return(errAttemptStoreDown)
 
 				return s
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, logs string) {
 				require.ErrorIs(t, err, errAttemptStoreDown)
@@ -321,17 +368,17 @@ func TestLockoutObserver(t *testing.T) {
 			name: "a failure recorded but not countable loses only its report",
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
-				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, errAttemptStoreDown)
+				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
+				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, errAttemptStoreDown)
 
 				return s
 			},
-			act: record("ada"),
+			act: record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, logs string) {
 				require.NoError(t, err, "the failure is recorded, so recording succeeded")
 				assert.Empty(t, r)
 				assert.Equal(t, 1, strings.Count(logs, "lockout: a lockout report was lost"))
-				assert.NotContains(t, logs, "ada")
+				assert.NotContains(t, logs, adaStored)
 			},
 		},
 		{
@@ -341,7 +388,7 @@ func TestLockoutObserver(t *testing.T) {
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(20)},
 			act: func(t *testing.T, p *lockout.Policy) error {
 				for range 20 {
-					require.NoError(t, record("ada")(t, p))
+					require.NoError(t, record(adaStored)(t, p))
 				}
 
 				return nil
@@ -350,7 +397,7 @@ func TestLockoutObserver(t *testing.T) {
 				require.NoError(t, err)
 				require.NotEmpty(t, r)
 				assert.Equal(t, lockout.Report{
-					Identifier: "ada", Kind: lockout.ReportHeld, Failures: 20, At: lockoutNow,
+					Key: adaKey, Kind: lockout.ReportHeld, Failures: 20, At: lockoutNow,
 				}, r[len(r)-1])
 				assert.Equal(t, 1, countKind(r, lockout.ReportHeld), "the hold was not reported exactly once")
 				for _, rep := range r[:len(r)-1] {
@@ -363,12 +410,12 @@ func TestLockoutObserver(t *testing.T) {
 			// the hold is set by the next write, at 71, not at the cap.
 			name:   "a cap lowered below an existing count reports the hold on the next failure",
 			opts:   []lockout.Option{lockout.WithFailureStreakLimit(50)},
-			before: cappedFailures("ada", 100, 70),
-			act:    record("ada"),
+			before: cappedFailures(adaStored, 100, 70),
+			act:    record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportHeld, Failures: 71, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportHeld, Failures: 71, At: lockoutNow},
 				}, r)
 			},
 		},
@@ -377,12 +424,12 @@ func TestLockoutObserver(t *testing.T) {
 			// reported by the window, as before.
 			name:   "a failure after the hold is reported by the window",
 			opts:   []lockout.Option{lockout.WithFailureStreakLimit(20)},
-			before: cappedFailures("ada", 20, 20),
-			act:    record("ada"),
+			before: cappedFailures(adaStored, 20, 20),
+			act:    record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportLocked, Failures: 21, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportLocked, Failures: 21, At: lockoutNow},
 				}, r)
 			},
 		},
@@ -395,17 +442,17 @@ func TestLockoutObserver(t *testing.T) {
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().
-					AddStreakFailure(gomock.Any(), "ada", lockoutNow, gomock.Any(), 20).
+					AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 20).
 					Return(lockout.FailureStreak{Failures: 20, Newest: lockoutNow, HeldAt: lockoutNow}, true, nil)
-				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errAttemptStoreDown)
+				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errAttemptStoreDown)
 
 				return s
 			},
-			act: record("ada"),
+			act: record(adaStored),
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.ErrorIs(t, err, errAttemptStoreDown)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportHeld, Failures: 20, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportHeld, Failures: 20, At: lockoutNow},
 				}, r)
 			},
 		},
@@ -413,12 +460,12 @@ func TestLockoutObserver(t *testing.T) {
 			// Spec: "Hold lifted", through the administrator's unlock.
 			name:   "a reset of a held identifier reports the hold lifted in place of cleared",
 			opts:   []lockout.Option{lockout.WithFailureStreakLimit(20)},
-			before: cappedFailures("ada", 20, 20),
-			act:    func(t *testing.T, p *lockout.Policy) error { return p.Reset(t.Context(), "ada") },
+			before: cappedFailures(adaStored, 20, 20),
+			act:    func(t *testing.T, p *lockout.Policy) error { return p.Reset(t.Context(), adaKey) },
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportReleased, Failures: 20, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportReleased, Failures: 20, At: lockoutNow},
 				}, r)
 			},
 		},
@@ -427,28 +474,28 @@ func TestLockoutObserver(t *testing.T) {
 			// the window holds nothing to clear.
 			name:   "a hold with nothing in the window is still reported lifted",
 			opts:   []lockout.Option{lockout.WithFailureStreakLimit(20)},
-			before: heldStreak("ada", 20),
+			before: heldStreak(adaStored, 20),
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportReleased, Failures: 20, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportReleased, Failures: 20, At: lockoutNow},
 				}, r)
 			},
 		},
 		{
 			name:   "with a cap a reset of failures that are not held reports them cleared",
 			opts:   []lockout.Option{lockout.WithFailureStreakLimit(20)},
-			before: cappedFailures("ada", 20, 3),
+			before: cappedFailures(adaStored, 20, 3),
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportCleared, Failures: 3, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportCleared, Failures: 3, At: lockoutNow},
 				}, r)
 			},
 		},
@@ -456,7 +503,7 @@ func TestLockoutObserver(t *testing.T) {
 			name: "with a cap clearing nothing is not reported",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(20)},
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.NoError(t, err)
@@ -470,22 +517,22 @@ func TestLockoutObserver(t *testing.T) {
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(20)},
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(3, nil)
+				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(3, nil)
 				s.EXPECT().
-					FailureStreak(gomock.Any(), "ada", lockoutNow.Add(-defaultCapRetention)).
+					FailureStreak(gomock.Any(), adaStored, lockoutNow.Add(-defaultCapRetention)).
 					Return(lockout.FailureStreak{}, errAttemptStoreDown)
-				s.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				s.EXPECT().Reset(gomock.Any(), adaStored).Return(nil)
 
 				return s
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, logs string) {
 				require.NoError(t, err, "the reset succeeded, so clearing succeeded")
 				assert.Empty(t, r)
 				assert.Equal(t, 1, strings.Count(logs, "lockout: a lockout report was lost"))
-				assert.NotContains(t, logs, "ada")
+				assert.NotContains(t, logs, adaStored)
 			},
 		},
 		{
@@ -493,16 +540,16 @@ func TestLockoutObserver(t *testing.T) {
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(20)},
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(20, nil)
+				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(20, nil)
 				s.EXPECT().
-					FailureStreak(gomock.Any(), "ada", gomock.Any()).
+					FailureStreak(gomock.Any(), adaStored, gomock.Any()).
 					Return(lockout.FailureStreak{Failures: 20, Newest: lockoutNow, HeldAt: lockoutNow}, nil)
-				s.EXPECT().Reset(gomock.Any(), "ada").Return(errAttemptStoreDown)
+				s.EXPECT().Reset(gomock.Any(), adaStored).Return(errAttemptStoreDown)
 
 				return s
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
-				return p.Attempts().Reset(t.Context(), "ada")
+				return p.Attempts().Reset(t.Context(), adaStored)
 			},
 			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
 				require.ErrorIs(t, err, errAttemptStoreDown)
@@ -544,7 +591,7 @@ func TestLockoutObserverReportsEveryConcurrentLockingFailure(t *testing.T) {
 	t.Parallel()
 
 	store := must.Must(lockout.NewMemoryAttemptStore())
-	failuresEndingAt("ada", 5, time.Minute)(t, store)
+	failuresEndingAt(adaKey, 5, time.Minute)(t, store)
 
 	got := &reportLog{}
 	p := lockoutWith(t, lockout.WithAttemptStore(store), lockout.WithObserver(got.observe))
@@ -553,7 +600,7 @@ func TestLockoutObserverReportsEveryConcurrentLockingFailure(t *testing.T) {
 	var wg sync.WaitGroup
 	for range burst {
 		wg.Go(func() {
-			assert.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow))
+			assert.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow))
 		})
 	}
 	wg.Wait()
@@ -575,15 +622,15 @@ func TestLockoutObserverDefaultLoggerIsSlogDefault(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	s := NewMockStore(gomock.NewController(t))
-	s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
-	s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, errAttemptStoreDown)
+	s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
+	s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, errAttemptStoreDown)
 
 	p := lockoutWith(t,
 		lockout.WithAttemptStore(s),
 		lockout.WithObserver(func(context.Context, lockout.Report) {}),
 	)
 
-	require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow))
+	require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow))
 	assert.Equal(t, 1, strings.Count(logs.String(), "lockout: a lockout report was lost"))
 }
 
@@ -591,7 +638,7 @@ func TestLockoutObserverPanicChangesNothing(t *testing.T) {
 	t.Parallel()
 
 	store := must.Must(lockout.NewMemoryAttemptStore())
-	failuresEndingAt("ada", 4, time.Second)(t, store)
+	failuresEndingAt(adaKey, 4, time.Second)(t, store)
 
 	var logs bytes.Buffer
 	p := lockoutWith(t,
@@ -601,10 +648,10 @@ func TestLockoutObserverPanicChangesNothing(t *testing.T) {
 	)
 
 	require.NotPanics(t, func() {
-		assert.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow))
+		assert.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow))
 	})
 	assert.Equal(t, 1, strings.Count(logs.String(), "lockout: the lockout observer panicked"))
-	assert.NotContains(t, logs.String(), "ada", "the record must not carry the submitted identifier")
+	assert.NotContains(t, logs.String(), adaStored, "the record must not carry the submitted identifier")
 }
 
 func TestLockoutObserverReportKindString(t *testing.T) {

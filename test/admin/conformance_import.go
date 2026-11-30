@@ -29,6 +29,7 @@ func runImportSuite(t *testing.T, newFixture Factory) {
 	t.Run("ImportDeletedUserRefused", func(t *testing.T) { runImportDeletedUserRefusedCase(t, newFixture) })
 	t.Run("ImportIdentifierAsGiven", func(t *testing.T) { runImportIdentifierAsGivenCases(t, newFixture) })
 	t.Run("ImportAfterRename", func(t *testing.T) { runImportAfterRenameCase(t, newFixture) })
+	t.Run("Reservation", func(t *testing.T) { runImportReservationCases(t, newFixture) })
 }
 
 // importHashes are two password hashes an import stores as given.
@@ -239,13 +240,13 @@ func runImportChangeCases(t *testing.T, newFixture Factory, rows []importChange,
 
 			in := importedUser(t, 0, held...)
 
-			out, err := f.Importer().ImportUser(ctx, cloneImport(in))
+			out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 			require.NoError(t, err)
 			require.Equal(t, admin.ImportCreated, out, "the first import of an identifier creates the user")
 
 			created := requireImported(ctx, t, f, in)
 
-			out, err = f.Importer().ImportUser(ctx, cloneImport(in))
+			out, err = f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 			require.NoError(t, err)
 			assert.Equal(t, admin.ImportUnchanged, out, "re-importing equal values changes nothing")
 
@@ -258,7 +259,7 @@ func runImportChangeCases(t *testing.T, newFixture Factory, rows []importChange,
 
 			// Every row must end updated to exactly the changed payload, with a
 			// higher version, and unchanged when imported again.
-			out, err = f.Importer().ImportUser(ctx, cloneImport(changed))
+			out, err = f.Importer().ImportUser(ctx, cloneImport(changed), admin.UsernameRelease{})
 			require.NoError(t, err)
 			assert.Equal(t, admin.ImportUpdated, out,
 				"an import whose %s differs from the stored one must update the user", row.name)
@@ -266,7 +267,7 @@ func runImportChangeCases(t *testing.T, newFixture Factory, rows []importChange,
 			updated := requireImported(ctx, t, f, changed)
 			assert.Greater(t, updated.Version, created.Version, "an updating import increases the version")
 
-			out, err = f.Importer().ImportUser(ctx, cloneImport(changed))
+			out, err = f.Importer().ImportUser(ctx, cloneImport(changed), admin.UsernameRelease{})
 			require.NoError(t, err)
 			assert.Equal(t, admin.ImportUnchanged, out, "re-importing the updated values changes nothing")
 			assert.Equal(t, updated.Version, mustGetUser(ctx, t, f, in.ID).Version,
@@ -289,13 +290,13 @@ func runImportUnknownRoleCase(t *testing.T, newFixture Factory) {
 	// The store imports a user naming a role it holds, so the refusal below
 	// is about the role and not about a store that imports nothing.
 	known := importedUser(t, 0, role)
-	out, err := f.Importer().ImportUser(ctx, known)
+	out, err := f.Importer().ImportUser(ctx, known, admin.UsernameRelease{})
 	require.NoError(t, err)
 	require.Equal(t, admin.ImportCreated, out)
 
 	in := importedUser(t, 1, role, roleName(t, "ghost"))
 
-	_, err = f.Importer().ImportUser(ctx, in)
+	_, err = f.Importer().ImportUser(ctx, in, admin.UsernameRelease{})
 	require.ErrorIs(t, err, admin.ErrNotFound, "an unknown role is not found (reason matched: %s)", reasonOf(err))
 
 	_, err = f.Users().GetUser(ctx, in.ID)
@@ -321,7 +322,7 @@ func runImportRaceCase(t *testing.T, newFixture Factory) {
 		outcomes := make([]admin.ImportOutcome, importers)
 
 		errs := together(t, importers, func(i int) error {
-			out, err := f.Importer().ImportUser(ctx, cloneImport(in))
+			out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 			outcomes[i] = out
 
 			return err
@@ -413,14 +414,14 @@ func runImportTakeoverRefusedCases(t *testing.T, newFixture Factory) {
 			var importedBefore *admin.User
 
 			if tc.existing {
-				_, err := f.Importer().ImportUser(ctx, cloneImport(in))
+				_, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 				require.NoError(t, err)
 
 				u := mustGetUser(ctx, t, f, in.ID)
 				importedBefore = &u
 			}
 
-			_, err := f.Importer().ImportUser(ctx, tc.payload(victim, cloneImport(in)))
+			_, err := f.Importer().ImportUser(ctx, tc.payload(victim, cloneImport(in)), admin.UsernameRelease{})
 			requireAlreadyExists(t, err, tc.field, "an import naming another identifier's "+tc.field)
 
 			assert.Equal(t, victimBefore, mustGetUser(ctx, t, f, victim.ID), "the other user must be unchanged")
@@ -457,7 +458,7 @@ func runImportDeletedUserRefusedCase(t *testing.T, newFixture Factory) {
 
 	in := importedUser(t, 0)
 
-	out, err := f.Importer().ImportUser(ctx, cloneImport(in))
+	out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 	require.NoError(t, err)
 	require.Equal(t, admin.ImportCreated, out)
 
@@ -467,7 +468,7 @@ func runImportDeletedUserRefusedCase(t *testing.T, newFixture Factory) {
 	again := importedUser(t, 1)
 	again.ID = in.ID
 
-	_, err = f.Importer().ImportUser(ctx, again)
+	_, err = f.Importer().ImportUser(ctx, again, admin.UsernameRelease{})
 	requireAlreadyExists(t, err, admin.FieldID,
 		fmt.Sprintf("an import naming a deleted user's identifier (reason matched: %s)", reasonOf(err)))
 
@@ -525,7 +526,7 @@ func runImportIdentifierAsGivenCases(t *testing.T, newFixture Factory) {
 			canonical := in.ID
 			in.ID = tc.id(canonical)
 
-			out, err := f.Importer().ImportUser(ctx, cloneImport(in))
+			out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 			if err != nil {
 				require.ErrorIs(t, err, admin.ErrInvalidInput,
 					"an identifier the store cannot hold is refused as invalid input (reason matched: %s)",
@@ -595,7 +596,7 @@ func runImportAfterRenameCase(t *testing.T, newFixture Factory) {
 	f := newFixture(t)
 
 	in := importedUser(t, 0)
-	out, err := f.Importer().ImportUser(ctx, cloneImport(in))
+	out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 	require.NoError(t, err)
 	require.Equal(t, admin.ImportCreated, out)
 

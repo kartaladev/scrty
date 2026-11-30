@@ -808,7 +808,7 @@ func TestDPoP_ProofBeforeSpend(t *testing.T) {
 			assert: func(t *testing.T, f *issuingFixture, out served, _ func(*testing.T, prover) served, before int, _ int64) {
 				refused(t, f, out, before)
 
-				n, err := f.attempts.FailureCount(t.Context(), e2eAddress, time.Time{})
+				n, err := f.attempts.FailureCount(t.Context(), identKey(e2eAddress), time.Time{})
 				require.NoError(t, err)
 				assert.Zero(t, n, "charged as a malformed request, never as a failed password")
 			},

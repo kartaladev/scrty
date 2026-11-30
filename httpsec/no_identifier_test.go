@@ -890,11 +890,11 @@ func failuresOf(t *testing.T) (policy.AttemptStore, func() int) {
 
 	store := must.Must(lockout.NewMemoryAttemptStore())
 	for range 4 {
-		require.NoError(t, store.RecordFailure(t.Context(), "ada", time.Now()))
+		require.NoError(t, store.RecordFailure(t.Context(), identKey("ada"), time.Now()))
 	}
 
 	return store, func() int {
-		n, err := store.FailureCount(t.Context(), "ada", time.Now().Add(-time.Hour))
+		n, err := store.FailureCount(t.Context(), identKey("ada"), time.Now().Add(-time.Hour))
 		require.NoError(t, err)
 
 		return n

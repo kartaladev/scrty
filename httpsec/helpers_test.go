@@ -3811,3 +3811,7 @@ func (h *recoveryHarness) through(req *http.Request) *httptest.ResponseRecorder 
 
 	return rec
 }
+
+// identKey is the stored text of the attempt key for identifier, the key the
+// chain records, clears and reads an identifier's failures under.
+func identKey(identifier string) string { return policy.IdentifierKey(identifier).String() }

@@ -402,7 +402,7 @@ func TestChain_DetachedCallsCarryDeadline(t *testing.T) {
 		{
 			name:   "password change: every store's clearing carries the write deadline",
 			run:    runPasswordChange,
-			assert: assertBounded(detach.WriteTimeout, 2),
+			assert: assertBounded(detach.WriteTimeout, 4),
 		},
 		{
 			name: "password change: a clearing that hits its deadline is logged and the next store is still cleared",
@@ -412,7 +412,7 @@ func TestChain_DetachedCallsCarryDeadline(t *testing.T) {
 				t.Helper()
 
 				require.NoError(t, o.s.err)
-				assert.Len(t, p.seen(), 2, "the second store was not cleared")
+				assert.Len(t, p.seen(), 4, "the second store was not cleared, nor the account key of the first")
 
 				_, ok := recordAt(o.records, slog.LevelError,
 					"httpsec: lockout failures could not be cleared after a password change")
@@ -654,7 +654,7 @@ func runBasicRecord(ctx context.Context, t *testing.T, p *deadlineProbe, fail er
 
 	h := newAuthHarness(t)
 	h.expectAuthenticationFailed()
-	h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
+	h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, _ string, _ time.Time) error {
 			p.see(ctx)
 
@@ -676,7 +676,7 @@ func runLoginRecord(ctx context.Context, t *testing.T, p *deadlineProbe, fail er
 
 	h := newAuthHarness(t)
 	h.expectAuthenticationFailed()
-	h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
+	h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, _ string, _ time.Time) error {
 			p.see(ctx)
 
@@ -851,19 +851,20 @@ func runPasswordChange(ctx context.Context, t *testing.T, p *deadlineProbe, fail
 
 	// The first store's clearing is the one that fails, so the second one shows
 	// the failure of one store leaves the next still cleared.
+	// Each store is cleared under the account's key and under the username's,
+	// all of them under the write deadline.
 	other := NewMockAttemptStore(gomock.NewController(t))
-	h.attempts.EXPECT().Reset(gomock.Any(), testUsername).
-		DoAndReturn(func(ctx context.Context, _ string) error {
+	sees := func(err error) func(context.Context, string) error {
+		return func(ctx context.Context, _ string) error {
 			p.see(ctx)
 
-			return fail
-		})
-	other.EXPECT().Reset(gomock.Any(), testUsername).
-		DoAndReturn(func(ctx context.Context, _ string) error {
-			p.see(ctx)
-
-			return nil
-		})
+			return err
+		}
+	}
+	h.attempts.EXPECT().Reset(gomock.Any(), acctKey(testUserID)).DoAndReturn(sees(nil))
+	h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).DoAndReturn(sees(fail))
+	other.EXPECT().Reset(gomock.Any(), acctKey(testUserID)).DoAndReturn(sees(nil))
+	other.EXPECT().Reset(gomock.Any(), identKey(testUsername)).DoAndReturn(sees(nil))
 
 	chain, err := httpsec.New(
 		httpsec.WithLogger(h.logger()),
@@ -887,7 +888,8 @@ func runRehash(ctx context.Context, t *testing.T, p *deadlineProbe, fail error) 
 	t.Helper()
 
 	r := newRehashRig(t, rehashOldMemory) //nolint:contextcheck // the case's ctx is the caller's; fixtures are built on t.Context()
-	r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+	r.h.attempts.EXPECT().Reset(gomock.Any(), acctKey("u-1")).Return(nil)
+	r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 	r.h.expectSessionOpened("issued-token")
 
 	write := func(ctx context.Context, _ *identity.Details, _, _ []byte) error {

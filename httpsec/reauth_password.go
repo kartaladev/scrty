@@ -140,7 +140,24 @@ func (i *reauthInterceptor) reprove(ex *Exchange) error {
 		return err
 	}
 
-	l.resetFailures(ctx, username)
+	// The session's account is cleared, by its user identifier, so failures
+	// recorded under it while it had another username are cleared too, and so
+	// is the username as typed. Each attempt store the chain's password logins
+	// record into is cleared as the password change clears it: the key its
+	// logins judge through the reporting Reset (the account for a login whose
+	// authenticator resolves identifiers, the username as typed for one that
+	// exposes no resolver, both when a shared store has one of each), and the
+	// other unreported, so the clearing is reported where the lockout's
+	// observer looks for it. The session's user identifier was checked to be
+	// the principal's above, and an empty one names no key, so nothing is
+	// cleared under the zero key; an empty username was refused.
+	account, identifier := policy.AccountKey(s.UserID), policy.IdentifierKey(username)
+
+	for _, target := range i.attempts {
+		for _, err := range target.clear(ctx, account, identifier) {
+			logAttemptStoreErr(ctx, i.log, msgAttemptsNotReset, err)
+		}
+	}
 
 	return i.resolve(ex, s, nil, binding)
 }

@@ -2,6 +2,7 @@ package sqlstore_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -31,54 +32,58 @@ func TestAdminStatementsMatchSchema(t *testing.T) {
 
 	conn := migratedIdentityDB(t)
 	stmts := map[string]string{
-		"AdminUserByID":            pgschema.AdminUserByID,
-		"LockAdminUser":            pgschema.LockAdminUser,
-		"ListAdminUsers":           pgschema.ListAdminUsers,
-		"CountAdminUsers":          pgschema.CountAdminUsers,
-		"GrantsByUsers":            pgschema.GrantsByUsers,
-		"AttributesByUsers":        pgschema.AttributesByUsers,
-		"InsertAdminUser":          pgschema.InsertAdminUser,
-		"UsernameTaken":            pgschema.UsernameTaken,
-		"UserIDTaken":              pgschema.UserIDTaken,
-		"SetUserActive":            pgschema.SetUserActive,
-		"SoftDeleteUser":           pgschema.SoftDeleteUser,
-		"SetUserPassword":          pgschema.SetUserPassword,
-		"CurrentPassword":          pgschema.CurrentPassword,
-		"DeleteAttributesByUser":   pgschema.DeleteAttributesByUser,
-		"InsertAttribute":          pgschema.InsertAttribute,
-		"LockImportUser":           pgschema.LockImportUser,
-		"LockImportIdentifier":     pgschema.LockImportIdentifier,
-		"LockAdminRoleFlag":        pgschema.LockAdminRoleFlag,
-		"SetHolderSuperRole":       pgschema.SetHolderSuperRole,
-		"UpdateImportedUser":       pgschema.UpdateImportedUser,
-		"SetImportedUsername":      pgschema.SetImportedUsername,
-		"RenameAdminUser":          pgschema.RenameAdminUser,
-		"LockHistoryOwner":         pgschema.LockHistoryOwner,
-		"ShareOrganization":        pgschema.ShareOrganization,
-		"KnownRoles":               pgschema.KnownRoles,
-		"ListAdminRoles":           pgschema.ListAdminRoles,
-		"AdminRoleByName":          pgschema.AdminRoleByName,
-		"InsertAdminRole":          pgschema.InsertAdminRole,
-		"LockAdminRole":            pgschema.LockAdminRole,
-		"ShareAdminRole":           pgschema.ShareAdminRole,
-		"UpdateAdminRole":          pgschema.UpdateAdminRole,
-		"BumpRoleVersion":          pgschema.BumpRoleVersion,
-		"RoleHeldByLiveUser":       pgschema.RoleHeldByLiveUser,
-		"LockRoleHolders":          pgschema.LockRoleHolders,
-		"DeleteAssignmentsOfRole":  pgschema.DeleteAssignmentsOfRole,
-		"DeletePrivilegesOfRole":   pgschema.DeletePrivilegesOfRole,
-		"DeleteAdminRole":          pgschema.DeleteAdminRole,
-		"GrantsOfRole":             pgschema.GrantsOfRole,
-		"DeleteResourcePrivileges": pgschema.DeleteResourcePrivileges,
-		"InsertResourcePrivilege":  pgschema.InsertResourcePrivilege,
-		"AssignmentsOfUser":        pgschema.AssignmentsOfUser,
-		"NextGrantPosition":        pgschema.NextGrantPosition,
-		"ClearPrimaryGrant":        pgschema.ClearPrimaryGrant,
-		"GrantOfUser":              pgschema.GrantOfUser,
-		"MarkPrimaryGrant":         pgschema.MarkPrimaryGrant,
-		"DeleteGrantOfUser":        pgschema.DeleteGrantOfUser,
-		"PromoteLowestGrant":       pgschema.PromoteLowestGrant,
-		"SyncUserPrimaryRole":      pgschema.SyncUserPrimaryRole,
+		"AdminUserByID":             pgschema.AdminUserByID,
+		"LockAdminUser":             pgschema.LockAdminUser,
+		"ListAdminUsers":            pgschema.ListAdminUsers,
+		"CountAdminUsers":           pgschema.CountAdminUsers,
+		"GrantsByUsers":             pgschema.GrantsByUsers,
+		"AttributesByUsers":         pgschema.AttributesByUsers,
+		"InsertAdminUser":           pgschema.InsertAdminUser,
+		"UsernameTaken":             pgschema.UsernameTaken,
+		"UserIDTaken":               pgschema.UserIDTaken,
+		"SetUserActive":             pgschema.SetUserActive,
+		"SoftDeleteUser":            pgschema.SoftDeleteUser,
+		"SetUserPassword":           pgschema.SetUserPassword,
+		"CurrentPassword":           pgschema.CurrentPassword,
+		"DeleteAttributesByUser":    pgschema.DeleteAttributesByUser,
+		"InsertAttribute":           pgschema.InsertAttribute,
+		"LockImportUser":            pgschema.LockImportUser,
+		"LockImportIdentifier":      pgschema.LockImportIdentifier,
+		"LockAdminRoleFlag":         pgschema.LockAdminRoleFlag,
+		"SetHolderSuperRole":        pgschema.SetHolderSuperRole,
+		"UpdateImportedUser":        pgschema.UpdateImportedUser,
+		"SetImportedUsername":       pgschema.SetImportedUsername,
+		"RenameAdminUser":           pgschema.RenameAdminUser,
+		"LockHistoryOwner":          pgschema.LockHistoryOwner,
+		"ShareOrganization":         pgschema.ShareOrganization,
+		"KnownRoles":                pgschema.KnownRoles,
+		"ListAdminRoles":            pgschema.ListAdminRoles,
+		"AdminRoleByName":           pgschema.AdminRoleByName,
+		"InsertAdminRole":           pgschema.InsertAdminRole,
+		"LockAdminRole":             pgschema.LockAdminRole,
+		"ShareAdminRole":            pgschema.ShareAdminRole,
+		"UpdateAdminRole":           pgschema.UpdateAdminRole,
+		"BumpRoleVersion":           pgschema.BumpRoleVersion,
+		"RoleHeldByLiveUser":        pgschema.RoleHeldByLiveUser,
+		"LockRoleHolders":           pgschema.LockRoleHolders,
+		"DeleteAssignmentsOfRole":   pgschema.DeleteAssignmentsOfRole,
+		"DeletePrivilegesOfRole":    pgschema.DeletePrivilegesOfRole,
+		"DeleteAdminRole":           pgschema.DeleteAdminRole,
+		"GrantsOfRole":              pgschema.GrantsOfRole,
+		"DeleteResourcePrivileges":  pgschema.DeleteResourcePrivileges,
+		"InsertResourcePrivilege":   pgschema.InsertResourcePrivilege,
+		"AssignmentsOfUser":         pgschema.AssignmentsOfUser,
+		"NextGrantPosition":         pgschema.NextGrantPosition,
+		"ClearPrimaryGrant":         pgschema.ClearPrimaryGrant,
+		"GrantOfUser":               pgschema.GrantOfUser,
+		"MarkPrimaryGrant":          pgschema.MarkPrimaryGrant,
+		"DeleteGrantOfUser":         pgschema.DeleteGrantOfUser,
+		"PromoteLowestGrant":        pgschema.PromoteLowestGrant,
+		"SyncUserPrimaryRole":       pgschema.SyncUserPrimaryRole,
+		"UsernameReserved":          pgschema.UsernameReserved,
+		"ReserveUsername":           pgschema.ReserveUsername,
+		"TakeBackUsername":          pgschema.TakeBackUsername,
+		"PurgeUsernameReservations": pgschema.PurgeUsernameReservations,
 	}
 	q, _ := pgschema.UpdateAdminUserQuery([]string{pgschema.ColumnName, pgschema.ColumnEmail,
 		pgschema.ColumnEmailVerifiedAt, pgschema.ColumnOrganization}, []any{1, 2, 3, 4}, 5, 6)
@@ -102,7 +107,12 @@ func TestAdminConformance(t *testing.T) {
 
 	conn := migratedIdentityDB(t)
 	store := newIdentityStore(t, conn.DB)
-	factory := func(t *testing.T) admintest.Fixture { return adminfix.Fixture{Store: store, DB: conn.DB, T: t} }
+	at := func(now time.Time) (adminfix.Store, error) {
+		return sqlstore.NewIdentityStore(conn.DB, sqlstore.WithClock(adminfix.FixedClock(now)))
+	}
+	factory := func(t *testing.T) admintest.Fixture {
+		return adminfix.Fixture{Store: store, DB: conn.DB, T: t, StoreAt: at}
+	}
 
 	admintest.RunConformanceSuite(t, factory)
 }

@@ -66,7 +66,7 @@ func TestFormLogin_KeySourceFailureAnswerCarriesNoKeySourceText(t *testing.T) {
 	deps.Tokens = gen
 
 	h.expectAuthenticated(testPrincipal())
-	h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil).AnyTimes()
+	h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil).AnyTimes()
 
 	chain, err := httpsec.New(
 		httpsec.WithLogger(h.logger()),
@@ -162,7 +162,7 @@ func TestIssuingFailureIsNeverARefusal(t *testing.T) {
 
 			h := newAuthHarness(t)
 			h.expectAuthenticated(testPrincipal())
-			h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil).AnyTimes()
+			h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil).AnyTimes()
 
 			deps := h.formLoginDeps()
 			deps.Tokens = failingGenerator(t, cause)

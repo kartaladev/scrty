@@ -22,6 +22,7 @@ import (
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/must"
+	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 	"github.com/kartaladev/scrty/session"
 )
@@ -76,6 +77,9 @@ type emailLoginFixture struct {
 	// a token generator that issues. Without it, both are strict mocks that
 	// fail any login a row did not expect to complete.
 	allowLogin bool
+
+	// logger, when set, is the chain's logger in place of one that discards.
+	logger *slog.Logger
 }
 
 // ada is the stored user, whose verified email is emailLoginAddress.
@@ -163,8 +167,13 @@ func (f *emailLoginFixture) chain(t *testing.T, emailLogin bool, opts ...httpsec
 	sessions, err := session.New(session.WithStore(store))
 	require.NoError(t, err)
 
+	logger := f.logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
 	base := []httpsec.Option{
-		httpsec.WithLogger(slog.New(slog.DiscardHandler)),
+		httpsec.WithLogger(logger),
 		httpsec.WithPolicyEngine(engineOf(t, f.lockout)),
 		httpsec.EnableFormLogin(httpsec.FormLoginDeps{
 			Authenticator: provider, Sessions: sessions, Tokens: tokens, Attempts: f.lockout.Attempts(),
@@ -224,7 +233,7 @@ func TestLogin_EmailSharesLockout(t *testing.T) {
 	}
 
 	// lockedBothWays is the shared invariant: the account is locked whichever
-	// identifier is presented next, every failure counts under the username,
+	// identifier is presented next, every failure counts under the account,
 	// and the email carries only its own, for the automation challenge.
 	lockedBothWays := func(t *testing.T, f *emailLoginFixture, c *httpsec.Chain, endpoint emailLoginEndpoint, byEmail int) {
 		t.Helper()
@@ -236,11 +245,11 @@ func TestLogin_EmailSharesLockout(t *testing.T) {
 		}
 
 		since := time.Now().Add(-time.Hour)
-		n, err := f.attempts.FailureCount(t.Context(), emailLoginUsername, since)
+		n, err := f.attempts.FailureCount(t.Context(), acctKey(emailLoginAdaID), since)
 		require.NoError(t, err)
-		assert.Equal(t, 5, n, "every failure counts under the account's username")
+		assert.Equal(t, 5, n, "every failure counts under the account")
 
-		n, err = f.attempts.FailureCount(t.Context(), emailLoginAddress, since)
+		n, err = f.attempts.FailureCount(t.Context(), identKey(emailLoginAddress), since)
 		require.NoError(t, err)
 		assert.Equal(t, byEmail, n, "only the failures presented as the email count under it")
 	}
@@ -322,9 +331,9 @@ func TestLogin_HeldAccountByEmail(t *testing.T) {
 
 			f := newEmailLoginFixture(t, lockout.WithSliding(5, time.Hour), lockout.WithFailureStreakLimit(6))
 
-			// Held under the username, through the policy's own view.
+			// Held under the account, through the policy's own view.
 			for range 6 {
-				require.NoError(t, f.lockout.RecordFailure(t.Context(), emailLoginUsername))
+				require.NoError(t, f.lockout.RecordFailure(t.Context(), policy.AccountKey(emailLoginAdaID)))
 			}
 
 			// The resolution is the only load: the hold is judged on its
@@ -341,7 +350,7 @@ func TestLogin_HeldAccountByEmail(t *testing.T) {
 // TestLogin_ResolvesOnce pins that each lookup is made once per attempt: the
 // resolution the endpoint runs before its pre-authentication phase is what
 // the provider authenticates, without a second load. With login by email off,
-// nothing is resolved: the provider's own username lookup is the only one.
+// the resolution's username lookup is the only one.
 func TestLogin_ResolvesOnce(t *testing.T) {
 	t.Parallel()
 
@@ -394,7 +403,7 @@ func TestLogin_ResolvesOnce(t *testing.T) {
 				assert: func(t *testing.T, f *emailLoginFixture, out served) {
 					refusedOnce(t, f, out)
 
-					n, err := f.attempts.FailureCount(t.Context(), "nobody@example.com", time.Now().Add(-time.Hour))
+					n, err := f.attempts.FailureCount(t.Context(), identKey("nobody@example.com"), time.Now().Add(-time.Hour))
 					require.NoError(t, err)
 					assert.Equal(t, 1, n, "an unknown identifier is counted as presented")
 				},
@@ -413,14 +422,14 @@ func TestLogin_ResolvesOnce(t *testing.T) {
 					assert.Zero(t, f.matched.Load())
 
 					for _, id := range []string{emailLoginAddress, emailLoginUsername} {
-						n, err := f.attempts.FailureCount(t.Context(), id, time.Now().Add(-time.Hour))
+						n, err := f.attempts.FailureCount(t.Context(), identKey(id), time.Now().Add(-time.Hour))
 						require.NoError(t, err)
 						assert.Zero(t, n, "an outage judged no credential, so nothing counts under %s", id)
 					}
 				},
 			},
 			testCase{
-				name: ep.name + ": email login off, the provider's username lookup alone", endpoint: ep,
+				name: ep.name + ": email login off, the resolution's username lookup alone", endpoint: ep,
 				identifier: emailLoginAddress,
 				expect: func(f *emailLoginFixture) {
 					f.users.EXPECT().LoadByUsername(gomock.Any(), emailLoginAddress).Return(nil, identity.ErrUserNotFound).Times(1)
@@ -429,7 +438,7 @@ func TestLogin_ResolvesOnce(t *testing.T) {
 					refusedOnce(t, f, out)
 					assert.Equal(t, int32(1), f.referenced.Load(), "an email is an unknown username")
 
-					n, err := f.attempts.FailureCount(t.Context(), emailLoginAddress, time.Now().Add(-time.Hour))
+					n, err := f.attempts.FailureCount(t.Context(), identKey(emailLoginAddress), time.Now().Add(-time.Hour))
 					require.NoError(t, err)
 					assert.Equal(t, 1, n, "counted under the identifier as typed, as before")
 				},
@@ -472,7 +481,7 @@ func TestLogin_UnknownEmailLocksAfterFiveFailures(t *testing.T) {
 		require.ErrorIs(t, sixth.err, lockout.ErrAccountLocked, "the sixth attempt is not refused by the lockout")
 		assert.False(t, sixth.handlerRan)
 
-		n, err := f.attempts.FailureCount(t.Context(), unknownEmail, time.Now().Add(-time.Hour))
+		n, err := f.attempts.FailureCount(t.Context(), identKey(unknownEmail), time.Now().Add(-time.Hour))
 		require.NoError(t, err)
 		assert.Equal(t, 5, n, "only the five judged failures count under the presented identifier")
 	}
@@ -503,9 +512,9 @@ func TestLogin_UnknownEmailLocksAfterFiveFailures(t *testing.T) {
 }
 
 // TestLogin_EmailSuccessClearsAccount pins that a success by email, at either
-// endpoint, clears the failures recorded under the account's username: the
-// success is keyed on the account, as the failures were. It clears those the
-// email carries for the automation challenge too.
+// endpoint, clears the failures recorded under the account: the success is
+// keyed on the account, as the failures were. It clears those the email
+// carries for the automation challenge too.
 func TestLogin_EmailSuccessClearsAccount(t *testing.T) {
 	t.Parallel()
 
@@ -526,10 +535,10 @@ func TestLogin_EmailSuccessClearsAccount(t *testing.T) {
 			out := ep.present(t, c, emailLoginAddress, emailLoginRight)
 			require.NoError(t, out.err)
 
-			for _, id := range []string{emailLoginUsername, emailLoginAddress} {
-				n, err := f.attempts.FailureCount(t.Context(), id, time.Now().Add(-time.Hour))
+			for _, key := range []string{acctKey(emailLoginAdaID), identKey(emailLoginAddress)} {
+				n, err := f.attempts.FailureCount(t.Context(), key, time.Now().Add(-time.Hour))
 				require.NoError(t, err)
-				assert.Zero(t, n, "the success by email supersedes the failures under %s", id)
+				assert.Zero(t, n, "the success by email supersedes the failures under %s", key)
 			}
 		})
 	}
@@ -542,11 +551,11 @@ type consumerResolvingAuthenticator struct {
 	*MockIdentifierResolver
 }
 
-// TestLogin_ResolverGate pins when the endpoints run the resolution and what
-// they key the lockout on, against a consumer's resolver: never when it
-// reports email login off; once, keyed on its Key, when on, with the
-// identifier as typed counted too; and, when the resolution fails, refused as
-// an outage without asking the authenticator and with nothing counted.
+// TestLogin_ResolverGate pins that the endpoints run a consumer's resolver
+// whether or not it reports email login, and what they key the lockout on:
+// once, keyed on its Key when it names no account, with the identifier as
+// typed counted too; and, when the resolution fails, refused as an outage
+// without asking the authenticator and with nothing counted.
 func TestLogin_ResolverGate(t *testing.T) {
 	t.Parallel()
 
@@ -564,7 +573,7 @@ func TestLogin_ResolverGate(t *testing.T) {
 
 		since := time.Now().Add(-time.Hour)
 		for _, id := range []string{emailLoginUsername, emailLoginAddress} {
-			n, err := attempts.FailureCount(t.Context(), id, since)
+			n, err := attempts.FailureCount(t.Context(), identKey(id), since)
 			require.NoError(t, err)
 			if slices.Contains(keys, id) {
 				assert.Equal(t, 1, n, "the failure counts under %s", id)
@@ -579,15 +588,50 @@ func TestLogin_ResolverGate(t *testing.T) {
 	for _, ep := range emailLoginEndpoints {
 		cases = append(cases,
 			testCase{
-				name: ep.name + ": email login off, nothing resolved", endpoint: ep,
+				name: ep.name + ": email login off, still resolved once and keyed on its Key", endpoint: ep,
 				expect: func(r *MockIdentifierResolver, a *MockAuthenticator) {
 					r.EXPECT().EmailLogin().Return(false).AnyTimes()
-					r.EXPECT().ResolveIdentifier(gomock.Any(), gomock.Any()).Times(0)
+					r.EXPECT().ResolveIdentifier(gomock.Any(), emailLoginAddress).
+						Return(authenticate.ResolvedIdentifier{Key: emailLoginUsername}, nil).Times(1)
+					a.EXPECT().Authenticate(gomock.Any(), gomock.Any()).Return(nil, authenticate.ErrAuthenticationFailed).Times(1)
+				},
+				assert: func(t *testing.T, attempts *lockout.MemoryAttemptStore, out served) {
+					require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed)
+					countedUnder(t, attempts, emailLoginUsername, emailLoginAddress)
+				},
+			},
+			testCase{
+				name: ep.name + ": a resolution naming an account is keyed on the account", endpoint: ep,
+				expect: func(r *MockIdentifierResolver, a *MockAuthenticator) {
+					r.EXPECT().EmailLogin().Return(true).AnyTimes()
+					r.EXPECT().ResolveIdentifier(gomock.Any(), emailLoginAddress).
+						Return(authenticate.ResolvedIdentifier{Key: emailLoginUsername, Details: emailLoginAda()}, nil).Times(1)
 					a.EXPECT().Authenticate(gomock.Any(), gomock.Any()).Return(nil, authenticate.ErrAuthenticationFailed).Times(1)
 				},
 				assert: func(t *testing.T, attempts *lockout.MemoryAttemptStore, out served) {
 					require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed)
 					countedUnder(t, attempts, emailLoginAddress)
+					n, err := attempts.FailureCount(t.Context(), acctKey(emailLoginAdaID), time.Now().Add(-time.Hour))
+					require.NoError(t, err)
+					assert.Equal(t, 1, n, "judged and counted under the account")
+				},
+			},
+			testCase{
+				name: ep.name + ": a resolution whose Details has no identifier is keyed on its Key", endpoint: ep,
+				expect: func(r *MockIdentifierResolver, a *MockAuthenticator) {
+					idless := emailLoginAda()
+					idless.ID = ""
+					r.EXPECT().EmailLogin().Return(true).AnyTimes()
+					r.EXPECT().ResolveIdentifier(gomock.Any(), emailLoginAddress).
+						Return(authenticate.ResolvedIdentifier{Key: emailLoginUsername, Details: idless}, nil).Times(1)
+					a.EXPECT().Authenticate(gomock.Any(), gomock.Any()).Return(nil, authenticate.ErrAuthenticationFailed).Times(1)
+				},
+				assert: func(t *testing.T, attempts *lockout.MemoryAttemptStore, out served) {
+					require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed)
+					countedUnder(t, attempts, emailLoginUsername, emailLoginAddress)
+					n, err := attempts.FailureCount(t.Context(), policy.AccountKeyPrefix, time.Now().Add(-time.Hour))
+					require.NoError(t, err)
+					assert.Zero(t, n, "never the shared key user:")
 				},
 			},
 			testCase{
@@ -751,11 +795,11 @@ func TestLogin_LockedAccountRefusedWhenResolverFails(t *testing.T) {
 		assert.False(t, out.handlerRan)
 
 		since := time.Now().Add(-time.Hour)
-		n, err := attempts.FailureCount(t.Context(), emailLoginAddress, since)
+		n, err := attempts.FailureCount(t.Context(), identKey(emailLoginAddress), since)
 		require.NoError(t, err)
 		assert.Zero(t, n, "an outage judged no credential")
 
-		n, err = attempts.FailureCount(t.Context(), emailLoginUsername, since)
+		n, err = attempts.FailureCount(t.Context(), identKey(emailLoginUsername), since)
 		require.NoError(t, err)
 		assert.Equal(t, 5, n, "the account's own failures are untouched")
 	}
@@ -768,7 +812,7 @@ func TestLogin_LockedAccountRefusedWhenResolverFails(t *testing.T) {
 		assert.NotErrorIs(t, out.err, authenticate.ErrUnavailable, "a hang-up is not an outage")
 		assert.False(t, out.handlerRan)
 
-		n, err := attempts.FailureCount(t.Context(), emailLoginAddress, time.Now().Add(-time.Hour))
+		n, err := attempts.FailureCount(t.Context(), identKey(emailLoginAddress), time.Now().Add(-time.Hour))
 		require.NoError(t, err)
 		assert.Zero(t, n, "no password was compared")
 	}
@@ -828,7 +872,7 @@ func TestLogin_LockedAccountRefusedWhenResolverFails(t *testing.T) {
 
 			// Locked under the account's username.
 			for range 5 {
-				require.NoError(t, lp.RecordFailure(t.Context(), emailLoginUsername))
+				require.NoError(t, lp.RecordFailure(t.Context(), policy.IdentifierKey(emailLoginUsername)))
 			}
 
 			sessions, err := session.New(session.WithStore(NewMockStore(ctrl)))

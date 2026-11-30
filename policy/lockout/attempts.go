@@ -40,12 +40,34 @@ var ErrRetainSinceRequired = errors.New("lockout: a retain-since cutoff is requi
 // without being counted, which is the one thing a lockout store must never do.
 var ErrAttemptStoreFull = errors.New("lockout: the attempt store is full")
 
+// ErrTypedRecordNotStored is returned by Store.RecordFailures when it recorded
+// the failure under the key the lockout judges but could not record the one
+// under the identifier as typed. It wraps the reason: ErrAttemptStoreFull from
+// a full MemoryAttemptStore, or a SQL store's refusal of text it cannot hold.
+//
+// The judged key's failure counts: the lockout's view reports its transitions
+// as for any recorded failure and returns this error so the caller can log it.
+// Only the automation challenge, which reads the identifier as typed, misses
+// this one failure. Its text names neither identifier.
+var ErrTypedRecordNotStored = errors.New("lockout: the failure under the identifier as typed was not recorded")
+
 // ErrAccountHeld matches the refusal of an identifier held by the
 // failure-streak limit, alongside ErrAccountLocked.
 //
 // A hold has no wait: it lasts until the identifier's failures are cleared,
 // by a password change through the chain or by the policy's Reset.
 var ErrAccountHeld = errors.New("lockout: account held until its failures are cleared")
+
+// ErrInvalidAttemptKey is returned by the policy's RecordFailure and Reset for
+// the zero key, and by its attempt view (Policy.Attempts) for text that is
+// neither an account key nor an identifier key (policy.ParseAttemptKey): a bare
+// username, the empty string, an unknown prefix, or the account prefix with no
+// user identifier. Nothing is read from or written to the store.
+//
+// It exists so that a flow still recording failures under bare usernames fails
+// loudly, rather than writing failures the policy never judges. Its text names
+// no key.
+var ErrInvalidAttemptKey = errors.New("lockout: not a valid attempt key")
 
 // AttemptReaper is the optional half of Store: a store that can delete
 // the failures it no longer needs to hold.
@@ -107,8 +129,10 @@ func (s FailureStreak) Held() bool { return !s.HeldAt.IsZero() }
 // may ever see the failure log cleared and the hold kept, or the reverse, so
 // that every path that clears an identifier's failures also lifts its hold.
 //
-// Identifiers are matched exactly, as policy.AttemptStore matches them. Every instant
-// is the caller's, never the store's clock.
+// Every string a Store method takes is an attempt key's text
+// (policy.AttemptKey.String), matched exactly, as policy.AttemptStore matches
+// it: the store attaches no meaning to it. Every instant is the caller's,
+// never the store's clock.
 //
 // An identifier the store cannot hold, such as one with a NUL byte in a
 // PostgreSQL text column, is refused by AddStreakFailure with an error whose
@@ -140,7 +164,7 @@ func (s FailureStreak) Held() bool { return !s.HeldAt.IsZero() }
 type Store interface {
 	policy.AttemptStore
 
-	// AddStreakFailure adds one failure at at to username's streak, in one
+	// AddStreakFailure adds one failure at at to key's streak, in one
 	// atomic write, and returns the streak after it.
 	//
 	// A streak that is not held and whose newest failure is at or before since
@@ -163,10 +187,10 @@ type Store interface {
 	// An identifier the store cannot hold is refused with an error whose text
 	// does not contain it.
 	AddStreakFailure(
-		ctx context.Context, username string, at, since time.Time, limit int,
+		ctx context.Context, key string, at, since time.Time, limit int,
 	) (streak FailureStreak, setHold bool, err error)
 
-	// FailureStreak reads username's streak. One that is not held and whose
+	// FailureStreak reads key's streak. One that is not held and whose
 	// newest failure is at or before since reads as the zero FailureStreak.
 	// An identifier with no streak reads as the zero FailureStreak, and is
 	// not an error. So is an identifier the store cannot hold: it reads as the
@@ -181,7 +205,7 @@ type Store interface {
 	// and never holds an identifier, with no error to show for it. The
 	// "advances by one per add" case of RunFailureStreakSuite, in package
 	// storetest, fails on such a store.
-	FailureStreak(ctx context.Context, username string, since time.Time) (FailureStreak, error)
+	FailureStreak(ctx context.Context, key string, since time.Time) (FailureStreak, error)
 
 	// DeleteStreaksBefore removes every streak that is not held and whose
 	// newest failure is strictly before retainSince, and reports how many
@@ -190,6 +214,45 @@ type Store interface {
 	// A zero retainSince is refused with ErrRetainSinceRequired and nothing is
 	// deleted.
 	DeleteStreaksBefore(ctx context.Context, retainSince time.Time) (int, error)
+
+	// RecordFailures records one failed attempt under each of two attempt
+	// keys at the instant at, in one store call: key, the key the lockout
+	// judges, and typed, the identifier as it was typed, which the automation
+	// challenge reads. Each is recorded exactly as RecordFailure records it,
+	// in the failure log only: neither streak is touched, since the policy
+	// advances key's streak itself through AddStreakFailure. When key and
+	// typed are the same string, byte for byte, one failure is recorded.
+	//
+	// It exists so a login that resolved to an account and one that resolved
+	// to none make the same store calls: one pair write, with an unknown
+	// identifier passing its key as both arguments. Under a cap the policy
+	// also advances the key's streak, and observers and sinks read the
+	// window, the same for both. Two writes for a known account against one
+	// for an unknown identifier would be a timing difference telling which
+	// identifiers are accounts. A SQL store runs it as one statement, the
+	// in-memory store in one critical section.
+	//
+	// key's failure is recorded whenever key can be stored; typed's is best
+	// effort. When typed cannot be written (text the store cannot hold, or no
+	// room for it in a full in-memory store), key's failure is recorded alone
+	// and the error is ErrTypedRecordNotStored, wrapping the reason, so
+	// errors.Is matches both. A store with no reason to give may return
+	// ErrTypedRecordNotStored itself, and a store may return its own type
+	// that matches it through an Is method. The lockout's view accepts every
+	// such shape and gives the drop a node of its own, with the sentinel as a
+	// direct child, so what the store joined to the sentinel is read as part
+	// of the drop's reason. Nothing is written only when key itself cannot
+	// be: text the store cannot hold, or no room for it (ErrAttemptStoreFull),
+	// and then the error is not ErrTypedRecordNotStored. Every error's text
+	// contains neither argument. The judged key is never dropped for the typed
+	// record's sake: an all-or-nothing pair would let an attacker who filled
+	// the store keep an account from locking by typing a new spelling of its
+	// identifier on every guess.
+	//
+	// A wrapper that embeds a Store and overrides RecordFailure, to count,
+	// filter or inject faults, must override RecordFailures too: otherwise the
+	// pair write is promoted from the inner store and skips the wrapper.
+	RecordFailures(ctx context.Context, key, typed string, at time.Time) error
 }
 
 // defaultAttemptStoreCapacity is how many identifiers MemoryAttemptStore holds
@@ -276,7 +339,9 @@ func WithAttemptStoreMaxIdentifiers(maxIdentifiers int) MemoryAttemptOption {
 // lockout policy denies its login. That is the trade-off: a flood of distinct
 // identifiers can stop new identifiers from logging in on this replica until
 // the flood's failures age out, rather than let any of them guess uncounted.
-// Identifiers the store already holds are counted and judged as before.
+// Identifiers the store already holds are counted and judged as before, and
+// so is a login's account key when only the identifier as typed has no room
+// (RecordFailures drops that record, with ErrTypedRecordNotStored).
 // Forgetting counts to make room was rejected, because a way to make the store
 // forget is a way to disarm lockout.
 //
@@ -375,8 +440,12 @@ func (s *MemoryAttemptStore) entryForWriteLocked(key attemptKey, now time.Time) 
 
 // roomLocked reports whether the store can take one more identifier, sweeping
 // a full store first when that sweep is due.
-func (s *MemoryAttemptStore) roomLocked(now time.Time) bool {
-	if len(s.entries) < s.capacity {
+func (s *MemoryAttemptStore) roomLocked(now time.Time) bool { return s.roomForLocked(now, 1) }
+
+// roomForLocked reports whether the store can take n more identifiers,
+// sweeping a store without that room first when the sweep is due.
+func (s *MemoryAttemptStore) roomForLocked(now time.Time, n int) bool {
+	if len(s.entries)+n <= s.capacity {
 		return true
 	}
 	if s.retention <= 0 {
@@ -393,7 +462,7 @@ func (s *MemoryAttemptStore) roomLocked(now time.Time) bool {
 		s.fullSweptAt = now
 	}
 
-	return len(s.entries) < s.capacity
+	return len(s.entries)+n <= s.capacity
 }
 
 // sweepLocked sweeps the store at most once per retention, from the writes
@@ -463,7 +532,7 @@ func dropBefore(at []time.Time, cutoff time.Time) []time.Time {
 	return kept
 }
 
-// RecordFailure records one failed attempt for username at the instant at.
+// RecordFailure records one failed attempt for key at the instant at.
 //
 // The instant is the caller's, not the store's: the policy counting the window
 // and the store holding the failures must agree about when it happened, and
@@ -471,50 +540,65 @@ func dropBefore(at []time.Time, cutoff time.Time) []time.Time {
 //
 // A full store refuses an identifier it does not hold with
 // ErrAttemptStoreFull; see MemoryAttemptStore.
-func (s *MemoryAttemptStore) RecordFailure(_ context.Context, username string, at time.Time) error {
+func (s *MemoryAttemptStore) RecordFailure(_ context.Context, key string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	e, err := s.entryForWriteLocked(keyFor(username), at)
-	if err != nil {
-		return err
+	s.sweepLocked(at)
+
+	k := keyFor(key)
+	if _, ok := s.entries[k]; !ok && !s.roomForLocked(at, 1) {
+		return ErrAttemptStoreFull
+	}
+	s.appendFailureLocked(k, at)
+
+	return nil
+}
+
+// appendFailureLocked appends a failure at at to key's entry, creating the
+// entry when the store does not hold it, and drops the entry's failures older
+// than the retention. The caller holds s.mu and has made room for a new entry.
+func (s *MemoryAttemptStore) appendFailureLocked(key attemptKey, at time.Time) {
+	e, ok := s.entries[key]
+	if !ok {
+		e = &attemptEntry{}
+		s.entries[key] = e
+		s.highWater = max(s.highWater, len(s.entries))
 	}
 	if s.retention > 0 {
 		e.failures = dropBefore(e.failures, at.Add(-s.retention))
 	}
 	e.failures = append(e.failures, at)
-
-	return nil
 }
 
-// Reset clears username's recorded failures and its consecutive-failure
+// Reset clears key's recorded failures and its consecutive-failure
 // streak, hold included, and is not an error for an identifier that has
 // neither.
-func (s *MemoryAttemptStore) Reset(_ context.Context, username string) error {
+func (s *MemoryAttemptStore) Reset(_ context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	delete(s.entries, keyFor(username))
+	delete(s.entries, keyFor(key))
 
 	return nil
 }
 
-// FailureCount reports how many of username's failures were recorded strictly
+// FailureCount reports how many of key's failures were recorded strictly
 // after since.
 //
 // Nothing the store holds leaves it: the count is a number, and the instants
 // it was computed from stay behind the lock, so a caller cannot reach into the
 // record of what an account has been locked for.
 //
-// A full store that does not hold username, and cannot make room for it,
+// A full store that does not hold key, and cannot make room for it,
 // answers ErrAttemptStoreFull rather than zero: the failure that login would
 // go on to record could not be counted, so it must not be let through to make
 // it.
-func (s *MemoryAttemptStore) FailureCount(_ context.Context, username string, since time.Time) (int, error) {
+func (s *MemoryAttemptStore) FailureCount(_ context.Context, key string, since time.Time) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	e, ok := s.entries[keyFor(username)]
+	e, ok := s.entries[keyFor(key)]
 	if !ok {
 		if s.fullLocked() {
 			return 0, ErrAttemptStoreFull
@@ -599,7 +683,7 @@ func (s *MemoryAttemptStore) DeleteAttemptsBefore(_ context.Context, retainSince
 
 var _ AttemptReaper = (*MemoryAttemptStore)(nil)
 
-// AddStreakFailure adds one failure at at to username's streak and returns
+// AddStreakFailure adds one failure at at to key's streak and returns
 // the streak after it, under the store's lock, so concurrent adds each see the
 // previous one's result. It follows Store's contract: an inactive
 // streak that is not held restarts at one with Newest at at, the add that
@@ -609,12 +693,12 @@ var _ AttemptReaper = (*MemoryAttemptStore)(nil)
 // It holds any identifier, long ones by digest, but a full store refuses one
 // it does not hold with ErrAttemptStoreFull; see MemoryAttemptStore.
 func (s *MemoryAttemptStore) AddStreakFailure(
-	_ context.Context, username string, at, since time.Time, limit int,
+	_ context.Context, key string, at, since time.Time, limit int,
 ) (FailureStreak, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	e, err := s.entryForWriteLocked(keyFor(username), at)
+	e, err := s.entryForWriteLocked(keyFor(key), at)
 	if err != nil {
 		return FailureStreak{}, false, err
 	}
@@ -636,14 +720,14 @@ func (s *MemoryAttemptStore) AddStreakFailure(
 	return cur, setHold, nil
 }
 
-// FailureStreak reads username's streak. One that is not held and whose
+// FailureStreak reads key's streak. One that is not held and whose
 // newest failure is at or before since reads as the zero FailureStreak, as
 // does an identifier with no streak.
-func (s *MemoryAttemptStore) FailureStreak(_ context.Context, username string, since time.Time) (FailureStreak, error) {
+func (s *MemoryAttemptStore) FailureStreak(_ context.Context, key string, since time.Time) (FailureStreak, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	e, ok := s.entries[keyFor(username)]
+	e, ok := s.entries[keyFor(key)]
 	if !ok {
 		return FailureStreak{}, nil
 	}
@@ -690,4 +774,44 @@ func (s *MemoryAttemptStore) DeleteStreaksBefore(_ context.Context, retainSince 
 	return n, nil
 }
 
-var _ Store = (*MemoryAttemptStore)(nil)
+// RecordFailures records one failure under key and one under typed at at, in
+// one critical section, as RecordFailure records each: in the failure log, and
+// in neither streak. When key and typed are the same string it records one.
+//
+// The key the lockout judges is recorded whenever the store holds it or has
+// room for it. The identifier as typed is best effort: when the store is full
+// and does not hold it, key is recorded alone and the error is
+// ErrTypedRecordNotStored wrapping ErrAttemptStoreFull. Only when there is no
+// room for key itself is nothing recorded, with ErrAttemptStoreFull, even if
+// the store holds typed. See MemoryAttemptStore.
+func (s *MemoryAttemptStore) RecordFailures(_ context.Context, key, typed string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.sweepLocked(at)
+
+	k := keyFor(key)
+	if _, ok := s.entries[k]; !ok && !s.roomForLocked(at, 1) {
+		return ErrAttemptStoreFull
+	}
+	s.appendFailureLocked(k, at)
+
+	// The room for typed is judged after key is written, so the full sweep a
+	// full store may run here cannot forget key: its failure at at is inside
+	// the retention.
+	tk := keyFor(typed)
+	if tk == k {
+		return nil
+	}
+	if _, ok := s.entries[tk]; !ok && !s.roomForLocked(at, 1) {
+		return fmt.Errorf("%w: %w", ErrTypedRecordNotStored, ErrAttemptStoreFull)
+	}
+	s.appendFailureLocked(tk, at)
+
+	return nil
+}
+
+var (
+	_ Store                      = (*MemoryAttemptStore)(nil)
+	_ policy.AttemptPairRecorder = (*MemoryAttemptStore)(nil)
+)

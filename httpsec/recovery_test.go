@@ -274,7 +274,7 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 			},
 		},
 		{
-			name: "a wrong password is recorded as a failed attempt, as login records it",
+			name: "a wrong password is recorded as a failed attempt under the account and as typed, as login records it",
 			act: func(t *testing.T, h *recoveryHarness) served {
 				return h.complete(t, recoveryForm(
 					httpsec.RecoverySavedCodeParam, h.saved(t),
@@ -283,9 +283,8 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 			assert: func(t *testing.T, h *recoveryHarness, out served) {
 				require.ErrorIs(t, out.err, recovery.ErrRefused)
 
-				n, err := h.attempts.FailureCount(t.Context(), e2eAddress, time.Now().Add(-time.Hour))
-				require.NoError(t, err)
-				assert.Equal(t, 1, n)
+				assert.Equal(t, 1, failuresUnder(t, h.attempts, acctKey(e2eUser)), "judged and counted under the account")
+				assert.Equal(t, 1, failuresUnder(t, h.attempts, identKey(e2eAddress)), "and under the identifier as typed")
 			},
 		},
 		{
@@ -308,7 +307,7 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 				assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(out.err),
 					"the outage was not answered as a refused proof is")
 
-				n, err := h.attempts.FailureCount(t.Context(), e2eAddress, time.Now().Add(-time.Hour))
+				n, err := h.attempts.FailureCount(t.Context(), identKey(e2eAddress), time.Now().Add(-time.Hour))
 				require.NoError(t, err)
 				assert.Zero(t, n, "the outage was recorded as a failed attempt against the account")
 
@@ -367,7 +366,7 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 					"the hang-up was not marked as a refusal after a valid code")
 				assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(out.err))
 
-				n, err := h.attempts.FailureCount(t.Context(), e2eAddress, time.Now().Add(-time.Hour))
+				n, err := h.attempts.FailureCount(t.Context(), identKey(e2eAddress), time.Now().Add(-time.Hour))
 				require.NoError(t, err)
 				assert.Zero(t, n,
 					"the hang-up was recorded as a failed attempt, though no password was compared")
@@ -1200,12 +1199,14 @@ func lockRecovery(t *testing.T, h *recoveryHarness) {
 	require.NoError(t, err)
 
 	h.chainOpts = append(h.chainOpts, httpsec.WithPolicyEngine(engineOf(t, lockoutPolicy)))
-	require.NoError(t, h.attempts.RecordFailure(t.Context(), e2eAddress, time.Now()))
+	// Locked under the account e2eAddress resolves to.
+	require.NoError(t, h.attempts.RecordFailure(t.Context(), acctKey(e2eUser), time.Now()))
 }
 
 // lockDecoyAuthenticator is a manager over the password provider whose user
-// loader and encoder are strict doubles: loading the user, which checking the
-// account's own password would need, fails the row, and the presented password
+// loader and encoder are strict doubles: the user is loaded once, by the
+// resolution before the lockout, and a second load, which checking the
+// account's own password would need, fails the row; the presented password
 // must be matched against the reference hash exactly decoys times.
 func lockDecoyAuthenticator(t *testing.T, decoys int) authenticate.Authenticator {
 	t.Helper()
@@ -1215,7 +1216,12 @@ func lockDecoyAuthenticator(t *testing.T, decoys int) authenticate.Authenticator
 	enc.EXPECT().Encode(gomock.Any()).Return(lockReferenceHash, nil).Times(1)
 	enc.EXPECT().Match(e2ePassword, lockReferenceHash).Return(false).Times(decoys)
 
-	provider, err := authenticate.NewUsernamePasswordAuthenticator(NewMockUserLoader(ctrl),
+	users := NewMockUserLoader(ctrl)
+	users.EXPECT().LoadByUsername(gomock.Any(), e2eAddress).Return(&identity.Details{
+		ID: e2eUser, Username: e2eAddress, Password: []byte("e2e-hash"), Active: true,
+	}, nil).Times(1)
+
+	provider, err := authenticate.NewUsernamePasswordAuthenticator(users,
 		authenticate.WithPasswordEncoder(enc),
 		authenticate.WithPasswordLogger(slog.New(slog.DiscardHandler)))
 	require.NoError(t, err)

@@ -45,6 +45,7 @@ func runUserSuite(t *testing.T, newFixture Factory) {
 	t.Run("SetPasswordRecordsChange", func(t *testing.T) { runSetPasswordRecordsChangeCase(t, newFixture) })
 	t.Run("Rename", func(t *testing.T) { runRenameCases(t, newFixture) })
 	t.Run("RenameThroughService", func(t *testing.T) { runRenameThroughServiceCase(t, newFixture) })
+	t.Run("Reservation", func(t *testing.T) { runReservationCases(t, newFixture) })
 	t.Run("OffsetAndCount", func(t *testing.T) { runOffsetAndCountCases(t, newFixture) })
 }
 
@@ -84,7 +85,7 @@ func arrangeStaleUser(ctx context.Context, t *testing.T, f Fixture) staleFixture
 
 	// A colleague's write moves the version past the one this caller read.
 	name := "Renamed by a colleague"
-	moved, _, err := f.Users().UpdateUser(ctx, u.ID, set.Version, admin.UserChange{Name: &name})
+	moved, _, err := f.Users().UpdateUser(ctx, u.ID, set.Version, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 	require.NoError(t, err, "an update naming the current version must succeed")
 	require.Greater(t, moved.Version, set.Version, "a successful update must increase the version")
 	assert.Equal(t, name, moved.Name, "UpdateUser must return the updated record")
@@ -107,7 +108,7 @@ func runStaleUpdateCases(t *testing.T, newFixture Factory) {
 	cases := []testCase{
 		{"UpdateUser", func(ctx context.Context, f Fixture, s staleFixture) error {
 			name := "Lost update"
-			_, _, err := f.Users().UpdateUser(ctx, s.ID, s.Stale, admin.UserChange{Name: &name})
+			_, _, err := f.Users().UpdateUser(ctx, s.ID, s.Stale, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 
 			return err
 		}},
@@ -175,7 +176,7 @@ func runStaleAfterLoginUpdateCase(t *testing.T, newFixture Factory) {
 			"across it overwrites what the login wrote")
 
 	edited := "Ada from the form"
-	_, _, err = f.Users().UpdateUser(ctx, read.ID, read.Version, admin.UserChange{Name: &edited})
+	_, _, err = f.Users().UpdateUser(ctx, read.ID, read.Version, admin.UserChange{Name: &edited}, admin.UsernameRelease{})
 	require.ErrorIs(t, err, admin.ErrStaleUpdate,
 		"an update naming the version read before a login-time update must be stale (reason matched: %s)",
 		reasonOf(err))
@@ -215,7 +216,7 @@ func runUnknownUserCases(t *testing.T, newFixture Factory) {
 		}},
 		{"UpdateUser", func(ctx context.Context, f Fixture, id identity.UserID) error {
 			name := "x"
-			_, _, err := f.Users().UpdateUser(ctx, id, 1, admin.UserChange{Name: &name})
+			_, _, err := f.Users().UpdateUser(ctx, id, 1, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 
 			return err
 		}},
@@ -278,7 +279,7 @@ func runUpdateKeepsUnnamedFieldsCase(t *testing.T, newFixture Factory) {
 	before := readUserState(ctx, t, f, u.ID)
 
 	name := "Ada Lovelace"
-	updated, _, err := f.Users().UpdateUser(ctx, u.ID, before.User.Version, admin.UserChange{Name: &name})
+	updated, _, err := f.Users().UpdateUser(ctx, u.ID, before.User.Version, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 	require.NoError(t, err)
 
 	after := readUserState(ctx, t, f, u.ID)
@@ -293,7 +294,7 @@ func runUpdateKeepsUnnamedFieldsCase(t *testing.T, newFixture Factory) {
 
 	// A pointer to the zero time clears the verification and nothing else.
 	var zero time.Time
-	_, _, err = f.Users().UpdateUser(ctx, u.ID, after.User.Version, admin.UserChange{EmailVerifiedAt: &zero})
+	_, _, err = f.Users().UpdateUser(ctx, u.ID, after.User.Version, admin.UserChange{EmailVerifiedAt: &zero}, admin.UsernameRelease{})
 	require.NoError(t, err)
 
 	cleared := mustGetUser(ctx, t, f, u.ID)
@@ -432,7 +433,7 @@ func runUpdateEmailVerificationCases(t *testing.T, newFixture Factory) {
 			u := mustCreateUser(ctx, t, f, nu)
 			before := readUserState(ctx, t, f, u.ID)
 
-			_, _, err := f.Users().UpdateUser(ctx, u.ID, before.User.Version, tc.change(t, before.User.Email))
+			_, _, err := f.Users().UpdateUser(ctx, u.ID, before.User.Version, tc.change(t, before.User.Email), admin.UsernameRelease{})
 
 			tc.assert(t, before, mustGetUser(ctx, t, f, u.ID), err)
 		})
@@ -595,7 +596,7 @@ func runUsernameEmailCollisionCases(t *testing.T, newFixture Factory) {
 			name: "update to an email equal to another user's username",
 			act: func(ctx context.Context, _ *testing.T, f Fixture, bob, other admin.User) (identity.UserID, error) {
 				addr := strings.ToUpper(bob.Username)
-				_, _, err := f.Users().UpdateUser(ctx, other.ID, other.Version, admin.UserChange{Email: &addr})
+				_, _, err := f.Users().UpdateUser(ctx, other.ID, other.Version, admin.UserChange{Email: &addr}, admin.UsernameRelease{})
 
 				return other.ID, err
 			},
@@ -605,7 +606,7 @@ func runUsernameEmailCollisionCases(t *testing.T, newFixture Factory) {
 			name: "update to an email equal to another user's email",
 			act: func(ctx context.Context, _ *testing.T, f Fixture, bob, other admin.User) (identity.UserID, error) {
 				addr := strings.ToUpper(bob.Email)
-				_, _, err := f.Users().UpdateUser(ctx, other.ID, other.Version, admin.UserChange{Email: &addr})
+				_, _, err := f.Users().UpdateUser(ctx, other.ID, other.Version, admin.UserChange{Email: &addr}, admin.UsernameRelease{})
 
 				return other.ID, err
 			},
@@ -678,7 +679,7 @@ func runUsernameEmailRaceCase(t *testing.T, newFixture Factory) {
 				return err
 			}
 
-			_, _, err := f.Users().UpdateUser(ctx, other.ID, other.Version, admin.UserChange{Email: &addr})
+			_, _, err := f.Users().UpdateUser(ctx, other.ID, other.Version, admin.UserChange{Email: &addr}, admin.UsernameRelease{})
 
 			return err
 		})
@@ -828,7 +829,7 @@ func runDeletedUserWriteCases(t *testing.T, newFixture Factory) {
 	cases := []testCase{
 		{"UpdateUser", func(ctx context.Context, f Fixture, id identity.UserID, v int64) error {
 			name := "Renamed after deletion"
-			_, _, err := f.Users().UpdateUser(ctx, id, v, admin.UserChange{Name: &name})
+			_, _, err := f.Users().UpdateUser(ctx, id, v, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 
 			return err
 		}},
@@ -916,16 +917,16 @@ func runAttributesRoundTripCase(t *testing.T, newFixture Factory) {
 
 	replaced := map[string]string{"phone": "+62 21 777"}
 
-	updated, _, err := f.Users().UpdateUser(ctx, u.ID, got.Version, admin.UserChange{Attributes: replaced})
+	updated, _, err := f.Users().UpdateUser(ctx, u.ID, got.Version, admin.UserChange{Attributes: replaced}, admin.UsernameRelease{})
 	require.NoError(t, err)
 	assert.Equal(t, replaced, mustGetUser(ctx, t, f, u.ID).Attributes, "named attributes replace the whole set")
 
 	name := "Renamed"
-	updated, _, err = f.Users().UpdateUser(ctx, u.ID, updated.Version, admin.UserChange{Name: &name})
+	updated, _, err = f.Users().UpdateUser(ctx, u.ID, updated.Version, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 	require.NoError(t, err)
 	assert.Equal(t, replaced, mustGetUser(ctx, t, f, u.ID).Attributes, "nil attributes leave the set unchanged")
 
-	_, _, err = f.Users().UpdateUser(ctx, u.ID, updated.Version, admin.UserChange{Attributes: map[string]string{}})
+	_, _, err = f.Users().UpdateUser(ctx, u.ID, updated.Version, admin.UserChange{Attributes: map[string]string{}}, admin.UsernameRelease{})
 	require.NoError(t, err)
 	assert.Empty(t, mustGetUser(ctx, t, f, u.ID).Attributes, "an empty non-nil map removes every attribute")
 }
@@ -981,19 +982,19 @@ func runOrganizationRoundTripCase(t *testing.T, newFixture Factory) {
 	requireOrganization(t, first, got, "after create")
 
 	ref := &identity.Organization{ID: second.ID}
-	upd, _, err := f.Users().UpdateUser(ctx, u.ID, got.Version, admin.UserChange{Organization: &ref})
+	upd, _, err := f.Users().UpdateUser(ctx, u.ID, got.Version, admin.UserChange{Organization: &ref}, admin.UsernameRelease{})
 	require.NoError(t, err)
 	got = mustGetUser(ctx, t, f, u.ID)
 	requireOrganization(t, second, got, "after an update naming another organization")
 	assert.Greater(t, got.Version, u.Version)
 
 	name := "Renamed"
-	upd, _, err = f.Users().UpdateUser(ctx, u.ID, upd.Version, admin.UserChange{Name: &name})
+	upd, _, err = f.Users().UpdateUser(ctx, u.ID, upd.Version, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 	require.NoError(t, err)
 	requireOrganization(t, second, mustGetUser(ctx, t, f, u.ID), "after an update not naming the organization")
 
 	var none *identity.Organization
-	_, _, err = f.Users().UpdateUser(ctx, u.ID, upd.Version, admin.UserChange{Organization: &none})
+	_, _, err = f.Users().UpdateUser(ctx, u.ID, upd.Version, admin.UserChange{Organization: &none}, admin.UsernameRelease{})
 	require.NoError(t, err)
 	requireOrganization(t, nil, mustGetUser(ctx, t, f, u.ID), "after an update naming no organization")
 
@@ -1331,7 +1332,7 @@ func runForgedIdentifierCases(t *testing.T, newFixture Factory) {
 			u := mustCreateUser(ctx, t, f, admin.NewUser{Username: username(t, 1)})
 			ref := &identity.Organization{ID: forgedID}
 
-			_, _, err := f.Users().UpdateUser(ctx, u.ID, u.Version, admin.UserChange{Organization: &ref})
+			_, _, err := f.Users().UpdateUser(ctx, u.ID, u.Version, admin.UserChange{Organization: &ref}, admin.UsernameRelease{})
 			if err == nil {
 				requireOrganization(t, org, mustGetUser(ctx, t, f, u.ID),
 					"a store that accepts the organization must store it")
@@ -1471,7 +1472,7 @@ type renameEnv struct {
 
 // rename calls UpdateUser on ada at version with change.
 func (e renameEnv) rename(ctx context.Context, version int64, change admin.UserChange) (admin.User, bool, error) {
-	return e.f.Users().UpdateUser(ctx, e.ada.ID, version, change)
+	return e.f.Users().UpdateUser(ctx, e.ada.ID, version, change, admin.UsernameRelease{})
 }
 
 // runRenameCases checks UpdateUser's rename against the rules of creation: a
@@ -1988,7 +1989,7 @@ func runOffsetFilterCases(t *testing.T, newFixture Factory) {
 	needle := "Zebra-" + key
 	for _, i := range []int{0, 2} {
 		u := mustGetUser(ctx, t, f, ids[i])
-		_, _, err := f.Users().UpdateUser(ctx, u.ID, u.Version, admin.UserChange{Name: &needle})
+		_, _, err := f.Users().UpdateUser(ctx, u.ID, u.Version, admin.UserChange{Name: &needle}, admin.UsernameRelease{})
 		require.NoError(t, err)
 	}
 

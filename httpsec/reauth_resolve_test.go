@@ -294,7 +294,9 @@ func TestReauthResolve(t *testing.T) {
 				f.authn.EXPECT().Authenticate(gomock.Any(), gomock.Any()).Return(&authenticate.Authentication{
 					Principal: &identity.Principal{ID: testMFAUser, Username: mfaUsername},
 				}, nil)
-				f.resets()
+				// A consumer's authenticator exposing no resolver keeps
+				// identifier keying: the login clears ada as typed alone.
+				f.attempts.EXPECT().Reset(gomock.Any(), identKey(mfaUsername)).Return(nil)
 			},
 			state: session.MFANone,
 			act: func(t *testing.T, f *pwFixture, c *httpsec.Chain, s *session.Session) served {

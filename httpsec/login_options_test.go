@@ -221,7 +221,7 @@ func TestFormLogin_Lifetime(t *testing.T) {
 			require.NoError(t, err)
 
 			h.expectAuthenticated(testPrincipal())
-			h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+			h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 
 			if !tc.mockStore {
 				h.tokens.EXPECT().Generate(gomock.Any(), gomock.Any(), gomock.Any()).Return("tok", nil)

@@ -164,6 +164,11 @@ type reauthInterceptor struct {
 	mfa   *mfaInterceptor
 	login *formLogin
 
+	// attempts are the stores the chain's password logins record failures
+	// into, each with the keys those logins judge in it, handed over once the
+	// chain exists. A successful re-proof clears the caller's keys in each.
+	attempts []passwordAttemptStore
+
 	// sessions rotates a re-proved session, now reads the chain's clock, and
 	// log and sampler are the chain's, handed over once the chain exists.
 	sessions *session.Sessions

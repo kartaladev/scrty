@@ -570,6 +570,10 @@ func TestIdentityStore_DriverErrorText(t *testing.T) {
 		_, err := s.LoadPrivileges(ctx, "driver-text-role")
 		return err
 	}
+	purge := func(ctx context.Context, s *sqlstore.IdentityStore) error {
+		_, err := s.PurgeUsernameReservations(ctx, time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+		return err
+	}
 
 	assertQuotingCut := func(t *testing.T, err error, op string) {
 		t.Helper()
@@ -600,6 +604,14 @@ func TestIdentityStore_DriverErrorText(t *testing.T) {
 			call: privileges,
 			assert: func(t *testing.T, err error) {
 				assertQuotingCut(t, err, "load role privileges")
+			},
+		},
+		{
+			name: "a reservation purge failing with a message quoting a value",
+			err:  quoting,
+			call: purge,
+			assert: func(t *testing.T, err error) {
+				assertQuotingCut(t, err, "purge username reservations")
 			},
 		},
 		{

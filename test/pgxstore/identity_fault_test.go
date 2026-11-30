@@ -595,6 +595,13 @@ func TestIdentityStore_DriverErrorText(t *testing.T) {
 				return err
 			},
 		},
+		"Exec (reservation purge)": {
+			op: "purge username reservations",
+			run: func(ctx context.Context, s *pgxstore.IdentityStore) error {
+				_, err := s.PurgeUsernameReservations(ctx, time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+				return err
+			},
+		},
 		"QueryRow": {
 			op: "load user",
 			run: func(ctx context.Context, s *pgxstore.IdentityStore) error {

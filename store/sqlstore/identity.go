@@ -82,6 +82,14 @@ import (
 // the user's version whenever it writes to the user, so an administrator's
 // earlier read of the user becomes stale; it never compares the version.
 //
+// Under the same lock, Provision refuses a username a username reservation
+// holds while it is live by the store's clock (WithClock), with
+// identity.ErrUserExists and nothing written: an administrative rename
+// reserved it when it released it (admin.UsernameRelease), and a user being
+// provisioned is never its releaser. A rename takes the same lock for the
+// username it releases, so a provisioning racing that rename is refused
+// whichever commits first.
+//
 // Organizations, groups, the role catalogue (roles) and resource privileges
 // have no write path through this store either: the consumer's own user
 // management owns them, and Provision and Update store only an organization's
@@ -369,6 +377,9 @@ func (s *IdentityStore) Provision(
 		if err := refuseAnotherUsersEmail(ctx, q, op, username); err != nil {
 			return err
 		}
+		if err := refuseReservedUsername(ctx, q, op, username, now); err != nil {
+			return err
+		}
 
 		res, err := q.ExecContext(ctx, pgschema.InsertUser, userID, u.Name, username,
 			storekit.OrEmpty(u.Password), true, primary, org, changedAt, false, now, now)
@@ -523,6 +534,26 @@ func refuseAnotherUsersEmail(ctx context.Context, q DBTX, op, username string) e
 		return scanFailed(op, err)
 	}
 	if held {
+		return failed(op, identity.ErrUserExists)
+	}
+
+	return nil
+}
+
+// refuseReservedUsername refuses username with identity.ErrUserExists when a
+// reservation live at now, the store's clock, holds it
+// (pgschema.UsernameReserved, excluding no user: a user being provisioned is
+// new, so no reservation is its own). Run it holding username's identifier
+// lock, which refuseAnotherUsersEmail takes: a rename takes the same lock for
+// the username it releases, so a provisioning racing that rename either runs
+// before it, and finds the name taken, or after its commit, and finds it
+// reserved.
+func refuseReservedUsername(ctx context.Context, q DBTX, op, username string, now time.Time) error {
+	var reserved bool
+	if err := q.QueryRowContext(ctx, pgschema.UsernameReserved, username, now, nil).Scan(&reserved); err != nil {
+		return scanFailed(op, err)
+	}
+	if reserved {
 		return failed(op, identity.ErrUserExists)
 	}
 

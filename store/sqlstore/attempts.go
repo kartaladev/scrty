@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/kartaladev/scrty/internal/idgen"
 	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/internal/storekit"
+	"github.com/kartaladev/scrty/pkg/id"
+	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 )
 
@@ -19,8 +22,10 @@ import (
 // lockout.Store (policy.AttemptStore and the streaks) and lockout.AttemptReaper, and
 // is safe for concurrent use.
 //
-// The submitted identifier is stored and matched byte for byte, never folded
-// or trimmed. Every instant comes from the caller.
+// The string every method takes is an attempt key's text
+// (policy.AttemptKey.String, such as "user:<id>" or "name:<identifier>"),
+// stored in the tables' username column and matched byte for byte, never
+// folded or trimmed. Every instant comes from the caller.
 type AttemptStore struct{ c *config }
 
 // NewAttemptStore returns a durable login-attempt store on db.
@@ -96,8 +101,9 @@ func (s *AttemptStore) DeleteAttemptsBefore(ctx context.Context, retainSince tim
 }
 
 var (
-	_ lockout.Store         = (*AttemptStore)(nil)
-	_ lockout.AttemptReaper = (*AttemptStore)(nil)
+	_ lockout.Store              = (*AttemptStore)(nil)
+	_ lockout.AttemptReaper      = (*AttemptStore)(nil)
+	_ policy.AttemptPairRecorder = (*AttemptStore)(nil)
 )
 
 // AddStreakFailure adds one failure at at to username's streak, in one
@@ -212,4 +218,52 @@ func (s *AttemptStore) DeleteStreaksBefore(ctx context.Context, retainSince time
 	n, err := s.c.exec(ctx, "purge login failure streaks", pgschema.StreakDeleteBefore, storekit.Time(retainSince))
 
 	return int(n), err
+}
+
+// RecordFailures records one failure under key and one under typed at at, in
+// one statement (pgschema.AttemptRecordPair), so both rows are written or
+// neither is. When key and typed are the same string, byte for byte, one row
+// is written. Neither streak is touched.
+//
+// The key the lockout judges is written whenever PostgreSQL can hold it. When
+// typed holds text it cannot (a NUL byte or invalid UTF-8), key's row is
+// written alone, in one statement, and the error is
+// lockout.ErrTypedRecordNotStored wrapping the refusal of typed. When key
+// holds such text nothing is written. No error names either argument.
+func (s *AttemptStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	const op = "record login failures"
+
+	if err := storekit.CheckStorable(storekit.Text("key", key)); err != nil {
+		return failed(op, err)
+	}
+	keyRowID, err := idgen.New(s.c.ids)
+	if err != nil {
+		return failed(op, err)
+	}
+	// The typed record is best effort: text PostgreSQL cannot hold is
+	// dropped before any statement runs, so the key's row is written alone
+	// and no caller's transaction is aborted by a refused value.
+	if typedErr := storekit.CheckStorable(storekit.Text("typed identifier", typed)); typedErr != nil {
+		if err := s.recordKeyAlone(ctx, op, keyRowID, key, at); err != nil {
+			return err
+		}
+
+		return failed(op, fmt.Errorf("%w: %w", lockout.ErrTypedRecordNotStored, typedErr))
+	}
+	typedRowID, err := idgen.New(s.c.ids)
+	if err != nil {
+		return failed(op, err)
+	}
+
+	_, err = s.c.exec(ctx, op, pgschema.AttemptRecordPair, keyRowID, typedRowID, key, typed, storekit.Time(at))
+
+	return err
+}
+
+// recordKeyAlone writes one failure row, rowID, under key at at: the pair
+// write's key when its typed identifier cannot be stored.
+func (s *AttemptStore) recordKeyAlone(ctx context.Context, op string, rowID id.ID, key string, at time.Time) error {
+	_, err := s.c.exec(ctx, op, pgschema.AttemptInsert, rowID, key, storekit.Time(at))
+
+	return err
 }

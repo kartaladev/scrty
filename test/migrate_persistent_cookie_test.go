@@ -51,7 +51,7 @@ func TestPersistentCookieMigration_PopulatedUpgrade(t *testing.T) {
 		files = append(files, queryStrings(t, db, `SELECT pg_relation_filenode($1::regclass)::text`, table)...)
 	}
 
-	results, err := p.Up(ctx)
+	results, err := p.UpTo(ctx, versionPersistentCookie)
 	require.NoError(t, err)
 	require.Len(t, results, 1, "only the persistent-cookie migration is pending")
 	assert.Equal(t, versionPersistentCookie, results[0].Source.Version)

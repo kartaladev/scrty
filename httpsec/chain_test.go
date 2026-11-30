@@ -569,7 +569,7 @@ func TestUnenforcedChallengeAtRuntime(t *testing.T) {
 
 	loginTail := func(_ *testing.T, h *authHarness, _ *session.Session) {
 		h.expectAuthenticated(testPrincipal())
-		h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+		h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 		// No expectation on the store or the generator: no session is
 		// opened, so none is marked, and no token is issued.
 	}

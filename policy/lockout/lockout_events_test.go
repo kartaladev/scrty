@@ -211,7 +211,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 	// the identifier from allowed to locked by the policy's own rule.
 	locksAgain := func(t *testing.T, ctx context.Context, p *lockout.Policy) error {
 		require.Equal(t, policy.Allow, p.Evaluate(ctx, lockoutInput("ada")).Outcome, "allowed before the failure")
-		err := p.Attempts().RecordFailure(ctx, "ada", lockoutNow)
+		err := p.Attempts().RecordFailure(ctx, adaStored, lockoutNow)
 		require.ErrorIs(t, p.Evaluate(ctx, lockoutInput("ada")).Reason, lockout.ErrAccountLocked, "locked after it")
 
 		return err
@@ -220,7 +220,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 	// identifier was locked before it and still is after.
 	staysLocked := func(t *testing.T, ctx context.Context, p *lockout.Policy) error {
 		require.ErrorIs(t, p.Evaluate(ctx, lockoutInput("ada")).Reason, lockout.ErrAccountLocked, "locked before the failure")
-		err := p.Attempts().RecordFailure(ctx, "ada", lockoutNow)
+		err := p.Attempts().RecordFailure(ctx, adaStored, lockoutNow)
 		require.ErrorIs(t, p.Evaluate(ctx, lockoutInput("ada")).Reason, lockout.ErrAccountLocked, "locked after it")
 
 		return err
@@ -230,7 +230,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 	// identifier was held before it and still is after.
 	staysHeld := func(t *testing.T, ctx context.Context, p *lockout.Policy) error {
 		require.ErrorIs(t, p.Evaluate(ctx, lockoutInput("ada")).Reason, lockout.ErrAccountHeld, "held before the failure")
-		err := p.Attempts().RecordFailure(ctx, "ada", lockoutNow)
+		err := p.Attempts().RecordFailure(ctx, adaStored, lockoutNow)
 		require.ErrorIs(t, p.Evaluate(ctx, lockoutInput("ada")).Reason, lockout.ErrAccountHeld, "held after it")
 
 		return err
@@ -239,7 +239,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 	// the identifier from allowed to held.
 	setsHold := func(t *testing.T, ctx context.Context, p *lockout.Policy) error {
 		require.Equal(t, policy.Allow, p.Evaluate(ctx, lockoutInput("ada")).Outcome, "allowed before the failure")
-		err := p.Attempts().RecordFailure(ctx, "ada", lockoutNow)
+		err := p.Attempts().RecordFailure(ctx, adaStored, lockoutNow)
 		require.ErrorIs(t, p.Evaluate(ctx, lockoutInput("ada")).Reason, lockout.ErrAccountHeld, "held after it")
 
 		return err
@@ -249,7 +249,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		{
 			name:    "failures below the threshold report nothing",
 			ownSink: true,
-			before:  prior("ada", 3),
+			before:  prior(adaStored, 3),
 			assert: func(t *testing.T, own, chain []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own)
 				assert.Empty(t, chain)
@@ -258,7 +258,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		{
 			name:    "the failure that reaches the threshold reports the lock once",
 			ownSink: true,
-			before:  prior("ada", 4),
+			before:  prior(adaStored, 4),
 			assert: func(t *testing.T, own, chain []event.Event, _ []lockout.Report) {
 				assert.Equal(t, lockEvents(lockoutNow, ""), own)
 				assert.Empty(t, chain)
@@ -267,7 +267,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		{
 			name:    "a failure on an identifier already at its threshold reports nothing more",
 			ownSink: true,
-			before:  prior("ada", 5),
+			before:  prior(adaStored, 5),
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own)
 			},
@@ -276,7 +276,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			name:    "the failure that reaches the window failure limit reports that lock",
 			ownSink: true,
 			opts:    []lockout.Option{lockout.WithWindowFailureLimit(8)},
-			before:  prior("ada", 7),
+			before:  prior(adaStored, 7),
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Equal(t, lockEvents(lockoutNow, ""), own)
 			},
@@ -285,7 +285,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			name:    "the failure that sets a hold reports that lock",
 			ownSink: true,
 			opts:    []lockout.Option{lockout.WithFailureStreakLimit(6)},
-			before:  cappedFailures("ada", 6, 5),
+			before:  cappedFailures(adaStored, 6, 5),
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Equal(t, lockEvents(lockoutNow, ""), own)
 			},
@@ -294,30 +294,30 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			name:    "a configured observer is still told beside the sink",
 			ownSink: true,
 			observe: true,
-			before:  prior("ada", 4),
+			before:  prior(adaStored, 4),
 			assert: func(t *testing.T, own, _ []event.Event, reports []lockout.Report) {
 				assert.Equal(t, lockEvents(lockoutNow, ""), own)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
 				}, reports)
 			},
 		},
 		{
 			name:    "without a sink the observer alone is told",
 			observe: true,
-			before:  prior("ada", 4),
+			before:  prior(adaStored, 4),
 			assert: func(t *testing.T, own, chain []event.Event, reports []lockout.Report) {
 				assert.Empty(t, own)
 				assert.Empty(t, chain)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
 				}, reports)
 			},
 		},
 		{
 			name:    "on a chain's request the lock reports through the chain, not the policy's own sink",
 			ownSink: true,
-			before:  prior("ada", 4),
+			before:  prior(adaStored, 4),
 			ctx:     onChain,
 			assert: func(t *testing.T, own, chain []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own, "one lock is reported once")
@@ -326,7 +326,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		},
 		{
 			name:   "on a chain's request a policy with no sink of its own reports through the chain",
-			before: prior("ada", 4),
+			before: prior(adaStored, 4),
 			ctx:    onChain,
 			assert: func(t *testing.T, _, chain []event.Event, _ []lockout.Report) {
 				assert.Equal(t, lockEvents(lockoutNow, ""), chain)
@@ -335,7 +335,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		{
 			name:    "the first factor the request names is carried",
 			ownSink: true,
-			before:  prior("ada", 4),
+			before:  prior(adaStored, 4),
 			ctx: func(ctx context.Context, _ eventsink.Emitter) context.Context {
 				return eventsink.WithFactor(ctx, factor.Password)
 			},
@@ -346,9 +346,9 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		{
 			name:    "the policy's own RecordFailure reports the lock at its clock's instant",
 			ownSink: true,
-			before:  prior("ada", 4),
+			before:  prior(adaStored, 4),
 			act: func(_ *testing.T, ctx context.Context, p *lockout.Policy) error {
-				return p.RecordFailure(ctx, "ada")
+				return p.RecordFailure(ctx, adaKey)
 			},
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Equal(t, lockEvents(lockoutNow, ""), own)
@@ -357,9 +357,9 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		{
 			name:    "a failure recorded straight into the store, not through the view, is not reported",
 			ownSink: true,
-			before:  prior("ada", 4),
+			before:  prior(adaStored, 4),
 			act: func(_ *testing.T, ctx context.Context, p *lockout.Policy) error {
-				return p.StoreForTest().RecordFailure(ctx, "ada", lockoutNow)
+				return p.StoreForTest().RecordFailure(ctx, adaStored, lockoutNow)
 			},
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own)
@@ -369,12 +369,12 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			name:    "a failure after the escalating wait has run out locks again, longer, and reports again",
 			ownSink: true,
 			observe: true,
-			before:  priorAged("ada", 5, time.Hour),
+			before:  priorAged(adaStored, 5, time.Hour),
 			act:     locksAgain,
 			assert: func(t *testing.T, own, _ []event.Event, reports []lockout.Report) {
 				assert.Equal(t, lockEvents(lockoutNow, ""), own)
 				assert.Equal(t, []lockout.Report{
-					{Identifier: "ada", Kind: lockout.ReportLocked, Failures: 6, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportLocked, Failures: 6, At: lockoutNow},
 				}, reports)
 			},
 		},
@@ -383,7 +383,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			ownSink: true,
 			// Six failures owe a minute, twice the first wait; the newest is
 			// 45 seconds old, past the first wait but not past the minute.
-			before: priorAged("ada", 6, 45*time.Second),
+			before: priorAged(adaStored, 6, 45*time.Second),
 			act:    staysLocked,
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own)
@@ -393,7 +393,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			name:    "under the sliding lock a failure on an identifier at its threshold reports nothing more, however old its failures",
 			ownSink: true,
 			opts:    []lockout.Option{lockout.WithSliding(5, 24*time.Hour)},
-			before:  priorAged("ada", 5, time.Hour),
+			before:  priorAged(adaStored, 5, time.Hour),
 			act:     staysLocked,
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own)
@@ -403,7 +403,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			name:    "the failure that reaches the window failure limit while a wait still runs reports that lock",
 			ownSink: true,
 			opts:    []lockout.Option{lockout.WithWindowFailureLimit(8)},
-			before:  priorAged("ada", 7, time.Second),
+			before:  priorAged(adaStored, 7, time.Second),
 			act:     staysLocked,
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Equal(t, lockEvents(lockoutNow, ""), own)
@@ -415,7 +415,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			name:    "the failure that sets a hold while its window is below the threshold reports that lock",
 			ownSink: true,
 			opts:    []lockout.Option{lockout.WithFailureStreakLimit(6)},
-			before:  streakFailures("ada", 4, 1),
+			before:  streakFailures(adaStored, 4, 1),
 			act:     setsHold,
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Equal(t, lockEvents(lockoutNow, ""), own)
@@ -425,7 +425,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			name:    "a failure that brings a held identifier's window to the threshold reports nothing more",
 			ownSink: true,
 			opts:    []lockout.Option{lockout.WithFailureStreakLimit(6)},
-			before:  streakFailures("ada", 4, 4),
+			before:  streakFailures(adaStored, 4, 4),
 			act:     staysHeld,
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own, "a held identifier reported a second lock")
@@ -435,7 +435,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			name:    "a failure that brings a held identifier's window to the window failure limit reports nothing more",
 			ownSink: true,
 			opts:    []lockout.Option{lockout.WithFailureStreakLimit(6), lockout.WithWindowFailureLimit(8)},
-			before:  streakFailures("ada", 4, 7),
+			before:  streakFailures(adaStored, 4, 7),
 			act:     staysHeld,
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own, "a held identifier reported reaching the window failure limit")
@@ -445,7 +445,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			name:       "a failure whose streak could not be read before the write reports no lock",
 			ownSink:    true,
 			opts:       []lockout.Option{lockout.WithFailureStreakLimit(6)},
-			before:     prior("ada", 4),
+			before:     prior(adaStored, 4),
 			failStreak: true,
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own, "an unknown streak is not taken for an identifier that is not held")
@@ -457,7 +457,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			// hour of the longest wait, have not.
 			name:    "a failure after the wait its count owes has run out locks again, though a longer wait would still run",
 			ownSink: true,
-			before:  priorAged("ada", 6, 90*time.Second),
+			before:  priorAged(adaStored, 6, 90*time.Second),
 			act:     locksAgain,
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Equal(t, lockEvents(lockoutNow, ""), own)
@@ -466,7 +466,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		{
 			name:      "a failure whose window could not be counted before the write reports no lock",
 			ownSink:   true,
-			before:    prior("ada", 4),
+			before:    prior(adaStored, 4),
 			failCount: 1,
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own, "an unknown count before the write is not taken for zero")
@@ -475,7 +475,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		{
 			name:      "a failure whose recency could not be read before the write reports no lock",
 			ownSink:   true,
-			before:    priorAged("ada", 5, time.Hour),
+			before:    priorAged(adaStored, 5, time.Hour),
 			failCount: 2,
 			assert: func(t *testing.T, own, _ []event.Event, _ []lockout.Report) {
 				assert.Empty(t, own, "an unknown recency is not taken for an allowed identifier")
@@ -531,7 +531,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 			act := tc.act
 			if act == nil {
 				act = func(_ *testing.T, ctx context.Context, p *lockout.Policy) error {
-					return p.Attempts().RecordFailure(ctx, "ada", lockoutNow)
+					return p.Attempts().RecordFailure(ctx, adaStored, lockoutNow)
 				}
 			}
 			require.NoError(t, act(t, ctx, p))
@@ -635,15 +635,28 @@ func newBarrierStore(t *testing.T, want int) *barrierStore {
 	return b
 }
 
-func (b *barrierStore) RecordFailure(ctx context.Context, username string, at time.Time) error {
+func (b *barrierStore) wait() {
 	b.arrived <- struct{}{}
 
 	select {
 	case <-b.release:
 	case <-time.After(100 * time.Millisecond):
 	}
+}
+
+func (b *barrierStore) RecordFailure(ctx context.Context, username string, at time.Time) error {
+	b.wait()
 
 	return b.Store.RecordFailure(ctx, username, at)
+}
+
+// RecordFailures waits at the same barrier, so the pair write, which would
+// otherwise be promoted from the embedded store, is held back like the single
+// one.
+func (b *barrierStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	b.wait()
+
+	return b.Store.RecordFailures(ctx, key, typed, at)
 }
 
 // TestSecurityEvents_LockReportedOnce pins that one lock is reported once:
@@ -658,7 +671,7 @@ func TestSecurityEvents_LockReportedOnce(t *testing.T) {
 
 	store := newBarrierStore(t, concurrent)
 	for i := range 4 {
-		require.NoError(t, store.Store.RecordFailure(t.Context(), "ada", lockoutNow.Add(-time.Duration(i+1)*time.Second)))
+		require.NoError(t, store.Store.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-time.Duration(i+1)*time.Second)))
 	}
 
 	var (
@@ -678,7 +691,7 @@ func TestSecurityEvents_LockReportedOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for range concurrent {
 		wg.Go(func() {
-			assert.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow))
+			assert.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow))
 		})
 	}
 	wg.Wait()
@@ -689,6 +702,41 @@ func TestSecurityEvents_LockReportedOnce(t *testing.T) {
 	defer mu.Unlock()
 
 	assert.Equal(t, concurrent, reports, "the observer is told of every failure that leaves the identifier locked")
+}
+
+// TestSecurityEvents_LockReportedOnceThroughThePairWrite pins that the pair
+// write, which records a refused password under the account's key and the
+// identifier as typed, reports one lock once as the single write does, when
+// concurrent pair writes take the key past its threshold together: the typed
+// record is never reported.
+func TestSecurityEvents_LockReportedOnceThroughThePairWrite(t *testing.T) {
+	t.Parallel()
+
+	const concurrent = 4
+
+	store := newBarrierStore(t, concurrent)
+	for i := range 4 {
+		require.NoError(t, store.Store.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-time.Duration(i+1)*time.Second)))
+	}
+
+	var own eventLog
+
+	p := lockoutWith(t, lockout.WithAttemptStore(store), lockout.WithSecurityEvents(own.sink))
+
+	pair, ok := p.Attempts().(policy.AttemptPairRecorder)
+	require.True(t, ok, "the view records a pair in one write")
+
+	typed := policy.IdentifierKey("ada@example.com").String()
+
+	var wg sync.WaitGroup
+	for range concurrent {
+		wg.Go(func() {
+			assert.NoError(t, pair.RecordFailures(t.Context(), adaStored, typed, lockoutNow))
+		})
+	}
+	wg.Wait()
+
+	assert.Equal(t, lockEvents(lockoutNow, ""), own.all(), "one lock, reported once, never for the typed record")
 }
 
 // TestSecurityEvents_LockoutStoreReads pins what deciding a lock costs the
@@ -710,46 +758,46 @@ func TestSecurityEvents_LockoutStoreReads(t *testing.T) {
 	cases := []testCase{
 		{
 			name:   "with no sink and no observer the failure is only written",
-			before: priorAged("ada", 5, time.Hour),
+			before: priorAged(adaStored, 5, time.Hour),
 			assert: func(t *testing.T, reads int32) { assert.Zero(t, reads) },
 		},
 		{
 			name:    "with an observer and no sink the window is counted once, after the write",
 			observe: true,
-			before:  priorAged("ada", 5, time.Hour),
+			before:  priorAged(adaStored, 5, time.Hour),
 			assert:  func(t *testing.T, reads int32) { assert.Equal(t, int32(1), reads) },
 		},
 		{
 			name:    "with a sink, below the threshold, the window is counted before and after",
 			ownSink: true,
-			before:  priorAged("ada", 3, time.Hour),
+			before:  priorAged(adaStored, 3, time.Hour),
 			assert:  func(t *testing.T, reads int32) { assert.Equal(t, int32(2), reads) },
 		},
 		{
 			name:    "with a sink and an observer, below the threshold, the observer shares the count after",
 			ownSink: true,
 			observe: true,
-			before:  priorAged("ada", 3, time.Hour),
+			before:  priorAged(adaStored, 3, time.Hour),
 			assert:  func(t *testing.T, reads int32) { assert.Equal(t, int32(2), reads) },
 		},
 		{
 			name:    "with a sink, between the threshold and the window failure limit, the recency is read too",
 			ownSink: true,
-			before:  priorAged("ada", 5, time.Hour),
+			before:  priorAged(adaStored, 5, time.Hour),
 			assert:  func(t *testing.T, reads int32) { assert.Equal(t, int32(3), reads) },
 		},
 		{
 			name:    "with a sink, at the window failure limit, no recency is read",
 			ownSink: true,
 			opts:    []lockout.Option{lockout.WithWindowFailureLimit(8)},
-			before:  priorAged("ada", 8, time.Hour),
+			before:  priorAged(adaStored, 8, time.Hour),
 			assert:  func(t *testing.T, reads int32) { assert.Equal(t, int32(2), reads) },
 		},
 		{
 			name:    "with a sink, under the sliding lock, no recency is read",
 			ownSink: true,
 			opts:    []lockout.Option{lockout.WithSliding(5, 24*time.Hour)},
-			before:  priorAged("ada", 5, time.Hour),
+			before:  priorAged(adaStored, 5, time.Hour),
 			assert:  func(t *testing.T, reads int32) { assert.Equal(t, int32(2), reads) },
 		},
 	}
@@ -773,7 +821,7 @@ func TestSecurityEvents_LockoutStoreReads(t *testing.T) {
 			}
 
 			p := lockoutWith(t, opts...)
-			require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow))
+			require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow))
 
 			tc.assert(t, reads.Load())
 		})
@@ -818,7 +866,7 @@ func TestSecurityEvents_LockoutStreakReads(t *testing.T) {
 			name:    "with a sink and a streak limit, below the threshold, the streak is read once and the window before and after",
 			ownSink: true,
 			opts:    streakLimit,
-			before:  streakFailures("ada", 0, 3),
+			before:  streakFailures(adaStored, 0, 3),
 			assert:  reads(2, 1),
 		},
 		{
@@ -826,48 +874,48 @@ func TestSecurityEvents_LockoutStreakReads(t *testing.T) {
 			ownSink: true,
 			// A limit of 7, so that the sixth failure sets no hold.
 			opts:   []lockout.Option{lockout.WithFailureStreakLimit(7)},
-			before: streakFailures("ada", 0, 5),
+			before: streakFailures(adaStored, 0, 5),
 			assert: reads(3, 1),
 		},
 		{
 			name:    "with a sink, a held identifier's window is counted only after the write",
 			ownSink: true,
 			opts:    streakLimit,
-			before:  streakFailures("ada", 4, 2),
+			before:  streakFailures(adaStored, 4, 2),
 			assert:  reads(1, 1),
 		},
 		{
 			name:    "with a sink, the failure that sets a hold counts the window before the write and not after",
 			ownSink: true,
 			opts:    streakLimit,
-			before:  streakFailures("ada", 4, 1),
+			before:  streakFailures(adaStored, 4, 1),
 			assert:  reads(1, 1),
 		},
 		{
 			name:    "with only an observer, the failure that sets a hold reads nothing",
 			observe: true,
 			opts:    streakLimit,
-			before:  streakFailures("ada", 4, 1),
+			before:  streakFailures(adaStored, 4, 1),
 			assert:  reads(0, 0),
 		},
 		{
 			name:    "with only an observer, a failure on a held identifier counts the window once, after the write",
 			observe: true,
 			opts:    streakLimit,
-			before:  streakFailures("ada", 4, 2),
+			before:  streakFailures(adaStored, 4, 2),
 			assert:  reads(1, 0),
 		},
 		{
 			name:    "with a sink, a failure whose log write failed counts the window once before it, below the threshold",
 			ownSink: true,
-			before:  priorAged("ada", 3, time.Hour),
+			before:  priorAged(adaStored, 3, time.Hour),
 			faults:  streakStoreFaults{logWrite: true},
 			assert:  readsAfterLogFailure(1, 0),
 		},
 		{
 			name:    "with a sink, a failure whose log write failed reads the recency too, between the threshold and the window failure limit",
 			ownSink: true,
-			before:  priorAged("ada", 5, time.Hour),
+			before:  priorAged(adaStored, 5, time.Hour),
 			faults:  streakStoreFaults{logWrite: true},
 			assert:  readsAfterLogFailure(2, 0),
 		},
@@ -875,14 +923,14 @@ func TestSecurityEvents_LockoutStreakReads(t *testing.T) {
 			name:    "with a sink and a streak limit, a failure whose log write failed reads the streak and the window before it",
 			ownSink: true,
 			opts:    streakLimit,
-			before:  streakFailures("ada", 0, 3),
+			before:  streakFailures(adaStored, 0, 3),
 			faults:  streakStoreFaults{logWrite: true},
 			assert:  readsAfterLogFailure(1, 1),
 		},
 		{
 			name:    "with only an observer, a failure whose log write failed reads nothing",
 			observe: true,
-			before:  priorAged("ada", 5, time.Hour),
+			before:  priorAged(adaStored, 5, time.Hour),
 			faults:  streakStoreFaults{logWrite: true},
 			assert:  readsAfterLogFailure(0, 0),
 		},
@@ -909,7 +957,7 @@ func TestSecurityEvents_LockoutStreakReads(t *testing.T) {
 			}
 
 			p := lockoutWith(t, opts...)
-			err = p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow)
+			err = p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow)
 
 			tc.assert(t, counts, err)
 		})
@@ -962,11 +1010,11 @@ func TestSecurityEvents_LockoutIdentifierLocks(t *testing.T) {
 				return panickingAttemptStore(t, under)
 			},
 			act: func(t *testing.T, ctx context.Context, p *lockout.Policy) {
-				assert.Panics(t, func() { _ = p.Attempts().RecordFailure(ctx, "ada", lockoutNow) },
+				assert.Panics(t, func() { _ = p.Attempts().RecordFailure(ctx, adaStored, lockoutNow) },
 					"the consumer's panic is the consumer's to see")
 
 				done := make(chan error, 1)
-				go func() { done <- p.Attempts().RecordFailure(ctx, "ada", lockoutNow) }()
+				go func() { done <- p.Attempts().RecordFailure(ctx, adaStored, lockoutNow) }()
 
 				select {
 				case err := <-done:
@@ -982,7 +1030,7 @@ func TestSecurityEvents_LockoutIdentifierLocks(t *testing.T) {
 				var wg sync.WaitGroup
 				for i := range 50 {
 					wg.Go(func() {
-						assert.NoError(t, p.Attempts().RecordFailure(ctx, fmt.Sprintf("user-%d", i), lockoutNow))
+						assert.NoError(t, p.Attempts().RecordFailure(ctx, policy.IdentifierKey(fmt.Sprintf("user-%d", i)).String(), lockoutNow))
 					})
 				}
 				wg.Wait()
@@ -1068,7 +1116,7 @@ func TestAttempts_CountsZeroInstantFailuresAtThePolicyClock(t *testing.T) {
 
 			p := lockoutWith(t, append([]lockout.Option{lockout.WithSliding(3, 15*time.Minute)}, tt.opts(&eventLog{})...)...)
 			for range 3 {
-				require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", time.Time{}))
+				require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, time.Time{}))
 			}
 
 			d := p.Evaluate(t.Context(), &policy.Input{Username: "ada"})
@@ -1111,7 +1159,7 @@ func TestAttempts_ReportsLockOnceOnTheZeroInstantFailureThatLocks(t *testing.T) 
 			store := longRetentionStore(t)
 			// Three failures two hours ago: inside the 48-hour retention, outside
 			// the 15-minute window, so none is a failure the lock counts.
-			failuresAt(t, store, "ada",
+			failuresAt(t, store, adaKey,
 				lockoutNow.Add(-2*time.Hour), lockoutNow.Add(-2*time.Hour+time.Second), lockoutNow.Add(-2*time.Hour+2*time.Second))
 
 			events := &eventLog{}
@@ -1124,7 +1172,7 @@ func TestAttempts_ReportsLockOnceOnTheZeroInstantFailureThatLocks(t *testing.T) 
 			var afterEach [][]string
 			seen := 0
 			for range 3 {
-				require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", time.Time{}))
+				require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, time.Time{}))
 
 				var names []string
 				for _, e := range events.all()[seen:] {
@@ -1152,7 +1200,7 @@ func TestAttempts_ReportsLockedToTheObserverOnlyWhenTheWindowReachesTheThreshold
 	t.Parallel()
 
 	store := longRetentionStore(t)
-	failuresAt(t, store, "ada",
+	failuresAt(t, store, adaKey,
 		lockoutNow.Add(-2*time.Hour), lockoutNow.Add(-2*time.Hour+time.Second), lockoutNow.Add(-2*time.Hour+2*time.Second))
 
 	var reports []lockout.Report
@@ -1163,10 +1211,10 @@ func TestAttempts_ReportsLockedToTheObserverOnlyWhenTheWindowReachesTheThreshold
 	)
 
 	for i := range 2 {
-		require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", time.Time{}))
+		require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, time.Time{}))
 		assert.Empty(t, reports, "failure %d reported a lock with %d failure(s) in the window, below the threshold of 3", i+1, i+1)
 	}
-	require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", time.Time{}))
+	require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, time.Time{}))
 
 	require.Len(t, reports, 1)
 	assert.Equal(t, lockout.ReportLocked, reports[0].Kind)
@@ -1189,10 +1237,10 @@ func TestAttempts_KeepsAGivenFailureInstant(t *testing.T) {
 			assert: func(t *testing.T, store *lockout.MemoryAttemptStore) {
 				t.Helper()
 
-				n, err := store.FailureCount(t.Context(), "ada", lockoutNow.Add(-5*time.Minute))
+				n, err := store.FailureCount(t.Context(), adaStored, lockoutNow.Add(-5*time.Minute))
 				require.NoError(t, err)
 				assert.Zero(t, n, "a failure given at now-10m was counted at the policy clock")
-				n, err = store.FailureCount(t.Context(), "ada", lockoutNow.Add(-15*time.Minute))
+				n, err = store.FailureCount(t.Context(), adaStored, lockoutNow.Add(-15*time.Minute))
 				require.NoError(t, err)
 				assert.Equal(t, 1, n)
 			},
@@ -1203,7 +1251,7 @@ func TestAttempts_KeepsAGivenFailureInstant(t *testing.T) {
 			assert: func(t *testing.T, store *lockout.MemoryAttemptStore) {
 				t.Helper()
 
-				n, err := store.FailureCount(t.Context(), "ada", lockoutNow.Add(-5*time.Minute))
+				n, err := store.FailureCount(t.Context(), adaStored, lockoutNow.Add(-5*time.Minute))
 				require.NoError(t, err)
 				assert.Zero(t, n, "a failure given at now-10m was counted at the policy clock")
 			},
@@ -1219,7 +1267,7 @@ func TestAttempts_KeepsAGivenFailureInstant(t *testing.T) {
 				lockout.WithAttemptStore(store), lockout.WithSliding(3, 15*time.Minute),
 			}, tt.opts...)...)
 
-			require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow.Add(-10*time.Minute)))
+			require.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, lockoutNow.Add(-10*time.Minute)))
 			tt.assert(t, store)
 		})
 	}

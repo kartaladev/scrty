@@ -170,6 +170,11 @@ type Effects struct {
 	// scenario can pin that a password was never checked.
 	authCalls atomic.Int64
 
+	// decoyCalls counts the decoy password verifications a scenario's
+	// authenticator was asked for, which a lock refused before any password was
+	// checked spends in place of one.
+	decoyCalls atomic.Int64
+
 	// recoveryStandalone and recoveryCompletion are a held-recovery scenario's
 	// own Recoverer, sharing the run's durable stores with the chain the
 	// adapter serves, and the completion token its hold returned. They let a
@@ -201,6 +206,10 @@ type Effects struct {
 // AuthenticatorCalls is how many times the fixture authenticator was asked to
 // resolve a credential.
 func (e *Effects) AuthenticatorCalls() int { return int(e.authCalls.Load()) }
+
+// DecoyVerifications is how many decoy password verifications the scenario's
+// authenticator was asked for, where it counts them.
+func (e *Effects) DecoyVerifications() int { return int(e.decoyCalls.Load()) }
 
 // ClientAddress is the address the chain read through Request.ClientIP, and
 // whether an interceptor got far enough to read one at all.
@@ -234,7 +243,7 @@ func (e *Effects) ActiveSessions(t *testing.T) int {
 func (e *Effects) RecordedFailures(t *testing.T) int {
 	t.Helper()
 
-	n, err := e.Attempts.FailureCount(t.Context(), Username, time.Time{})
+	n, err := e.Attempts.FailureCount(t.Context(), policy.IdentifierKey(Username).String(), time.Time{})
 	require.NoError(t, err)
 
 	return n

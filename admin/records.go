@@ -106,17 +106,23 @@ type UserChange struct {
 	// What a rename leaves behind:
 	//   - Sessions are keyed by the user identifier and survive a rename,
 	//     unless WithSessionRevocation is given.
-	//   - Lockout state (failure counts and holds) is keyed by the username
-	//     and stays under the old one. The renamed account starts clean. The
-	//     next holder of the old username inherits what it carries: counts
-	//     age out of their window, but a hold never expires. An administrator
-	//     who renames a user should call the lockout policy's Reset with the
-	//     old username to release it.
+	//   - Lockout state (failure counts, streaks and holds) stays with the
+	//     account: the lockout keys it by the user identifier, which a rename
+	//     does not change, so a renamed account keeps its counts and its hold
+	//     under its new username, and by its email with login by email. No
+	//     Reset of the old username is needed. Whoever takes the old username
+	//     next resolves to their own account and starts clean. An import that
+	//     renames reserves the old name only under WithImportUsernameReservation.
 	//   - The standalone JWTAuthenticator in username-subject mode keeps
 	//     accepting tokens naming the old username until they expire, and once
-	//     another user takes that username they name that user. Consumers of
-	//     that mode keep token lifetimes short or do not reuse released
-	//     usernames.
+	//     another user takes that username they name that user. The user
+	//     identifier as the token subject, the default, is the real fix: an
+	//     identifier is never reused. A consumer that keeps the username
+	//     subject gives NewUsers WithUsernameReservation, set to at least the
+	//     longest lifetime of any token issued in that mode, so the old
+	//     username is refused to every other user for that long. A token that
+	//     outlives the period is not protected, and without the option the
+	//     old username is free at once.
 	Username *string
 	Name     *string
 	Email    *string
@@ -134,6 +140,24 @@ type UserChange struct {
 	// removes it.
 	Organization **identity.Organization
 }
+
+// UsernameRelease is what a store records of the username a rename releases.
+// The service decides it, never the caller: it is a parameter of
+// UserStore.UpdateUser and ImportStore.ImportUser, not a field of UserChange or
+// ImportedUser.
+//
+// The zero value records nothing: the released username is free at once.
+type UsernameRelease struct {
+	// ReservedUntil is when the reservation of the released username ends.
+	// Until then the store refuses that username to every user but the one
+	// who released it. A reservation is live while ReservedUntil is strictly
+	// after the store's own clock, so a time already past records a
+	// reservation that refuses nothing. The zero time records none.
+	ReservedUntil time.Time
+}
+
+// IsZero reports whether r records no reservation.
+func (r UsernameRelease) IsZero() bool { return r.ReservedUntil.IsZero() }
 
 // UserQuery is a UserFilter the service has validated: the page size is the
 // bounded Limit and the cursor is decoded into the last pair of the previous

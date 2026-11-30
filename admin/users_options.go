@@ -2,6 +2,7 @@ package admin
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/internal/nilcheck"
@@ -57,6 +58,8 @@ type usersConfig struct {
 	policy    *password.Policy
 	ids       id.Generator
 	revoker   SessionRevoker
+	// reserve is how long a renamed-away username is reserved; zero is off.
+	reserve time.Duration
 }
 
 // attributeLimits are the bounds on profile attributes Users and Importer

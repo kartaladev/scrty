@@ -44,8 +44,8 @@ func RunConformanceSuite(t *testing.T, newFixture Factory) {
 }
 
 // RunUserSuite checks the user administration port alone. Its preflight
-// requires the Users, Loader and Provisioner ports and the UserResidue and
-// SeedOrganization hooks, and a way to seed password history (see
+// requires the Users, Loader and Provisioner ports and the UserResidue,
+// SeedOrganization and PortsAt hooks, and a way to seed password history (see
 // HistorySeeder). Roles, Grants, Assignments and Importer may be nil, and the
 // grant hooks unsupported: every case that needs a role runs in RunRoleSuite.
 func RunUserSuite(t *testing.T, newFixture Factory) {
@@ -56,7 +56,7 @@ func RunUserSuite(t *testing.T, newFixture Factory) {
 }
 
 // RunImportSuite checks the import port alone. Its preflight requires the
-// Importer, Users and Loader ports and the UserResidue hook. Roles, Grants,
+// Importer, Users and Loader ports and the UserResidue and PortsAt hooks. Roles, Grants,
 // Assignments and Provisioner may be nil, and the other hooks unsupported:
 // the import cases that name roles run in RunRoleSuite.
 func RunImportSuite(t *testing.T, newFixture Factory) {
@@ -141,6 +141,19 @@ func requireUsableFixture(t *testing.T, newFixture Factory, parts part) {
 		}},
 		{"SeedOrganization", partUsers, func() error {
 			return f.SeedOrganization(ctx, &identity.Organization{ID: string(newUserID(t)), Name: "probe"})
+		}},
+		{"PortsAt", partUsers | partImport, func() error {
+			p, err := f.PortsAt(reservationEpoch)
+			switch {
+			case err != nil:
+				return err
+			case p.Users == nil:
+				return errors.New("it returned no user port")
+			case parts&partImport != 0 && p.Importer == nil:
+				return errors.New("it returned no import port")
+			}
+
+			return nil
 		}},
 		{"SeedPasswordHistory", partUsers, func() error {
 			if historySeeder(f) == nil {

@@ -34,14 +34,19 @@ func (p *countingPolicy) Evaluate(context.Context, *policy.Input) policy.Decisio
 	return policy.Decision{}
 }
 
-// barrierAttempts is an attempt store whose RecordFailure waits until want
-// callers are inside it at once, or a short wait passes, so every login that
-// can record concurrently does.
+// barrierAttempts is an attempt store whose RecordFailure and RecordFailures
+// wait until want callers are inside them at once, or a short wait passes, so
+// every login that can record concurrently does. RecordFailures, the pair
+// write the chain records a refused password with, is overridden as well:
+// otherwise the embedded store's would be promoted past the barrier.
 type barrierAttempts struct {
 	lockout.Store
 
 	arrived chan struct{}
 	release chan struct{}
+
+	// pairs counts the pair writes that reached the barrier.
+	pairs atomic.Int32
 }
 
 func newBarrierAttempts(t *testing.T, want int) *barrierAttempts {
@@ -65,15 +70,27 @@ func newBarrierAttempts(t *testing.T, want int) *barrierAttempts {
 	return b
 }
 
-func (b *barrierAttempts) RecordFailure(ctx context.Context, username string, at time.Time) error {
+func (b *barrierAttempts) RecordFailure(ctx context.Context, key string, at time.Time) error {
+	b.wait()
+
+	return b.Store.RecordFailure(ctx, key, at)
+}
+
+func (b *barrierAttempts) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	b.pairs.Add(1)
+	b.wait()
+
+	return b.Store.RecordFailures(ctx, key, typed, at)
+}
+
+// wait arrives at the barrier and waits for its release, or a short while.
+func (b *barrierAttempts) wait() {
 	b.arrived <- struct{}{}
 
 	select {
 	case <-b.release:
 	case <-time.After(100 * time.Millisecond):
 	}
-
-	return b.Store.RecordFailure(ctx, username, at)
 }
 
 // basicGuess presents the user's identifier and a wrong password to Basic.
@@ -199,8 +216,10 @@ func TestSecurityEvents_LockReportedOnce(t *testing.T) {
 				const concurrent = 4
 
 				store := newBarrierAttempts(t, concurrent)
+				// The login resolves e2eAddress to its account, whose key the
+				// failures are judged under.
 				for i := range 4 {
-					require.NoError(t, store.Store.RecordFailure(t.Context(), e2eAddress,
+					require.NoError(t, store.Store.RecordFailure(t.Context(), acctKey(e2eUser),
 						time.Date(2026, 11, 2, 8, 59, 0, 0, time.UTC).Add(time.Duration(i)*time.Second)))
 				}
 
@@ -211,6 +230,9 @@ func TestSecurityEvents_LockReportedOnce(t *testing.T) {
 					wg.Go(func() { _ = w.login(t, "wrong guess") })
 				}
 				wg.Wait()
+
+				require.Equal(t, int32(concurrent), store.pairs.Load(),
+					"every concurrent failure crossed the barrier through the pair write")
 
 				return lockRun{events: w.rec.all()}
 			},
