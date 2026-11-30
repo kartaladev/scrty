@@ -88,8 +88,10 @@ type UserStore interface {
 	// compared exactly, a username a live reservation holds for a user other
 	// than this one, or one equal to another live user's email ignoring case,
 	// is an AlreadyExistsError with FieldUsername. The user's own username and
-	// email never clash. A user renamed back onto a username it released while
-	// that reservation is live takes it back, and the reservation is removed.
+	// email never clash. A user renamed back onto a username it released takes
+	// it back: no reservation of its own refuses it, and the rename removes
+	// that reservation, live or ended, in the same transaction, so the name is
+	// not held for it again once it renames away with a zero release.
 	//
 	// When renamed is true and release is not zero, the store records the
 	// username the user had, reserved for this user until
@@ -98,10 +100,12 @@ type UserStore interface {
 	// takes the identifier lock of it together with those of the new username
 	// and email, in key order, before any check, so a creation of the old
 	// username racing the rename is refused whichever commits first. A
-	// reservation of that username that has ended is replaced; a live one
-	// held for another user cannot exist, since this user held the name. A
-	// zero release, a refused write and a write with renamed false record
-	// nothing. renamed reports whether the stored username differed
+	// reservation of that username that has ended, or that this user
+	// released, is replaced. A live one another user released is kept as it
+	// is: it can exist only when stores judging liveness by different clocks,
+	// or a writer that skips the check, let this user take the name, and it
+	// still keeps the name from everyone but its own releaser. A zero
+	// release, a refused write and a write with renamed false record nothing. renamed reports whether the stored username differed
 	// from the named one, byte for byte, decided under the row lock; a change of
 	// case only is a rename. Re-sending the current username is still a write
 	// (the version increases) with renamed false, and a change naming no
@@ -219,8 +223,9 @@ type ImportStore interface {
 	// import that changes an existing user's username is a rename: with a
 	// release that is not zero it records the username the user had as
 	// UserStore.UpdateUser does, in the same transaction and under the same
-	// locks. A creation, an unchanged import and a zero release record
-	// nothing.
+	// locks, and takes back a username the user released as UpdateUser does,
+	// removing its reservation. A creation, an unchanged import and a zero
+	// release record nothing.
 	ImportUser(ctx context.Context, user ImportedUser, release UsernameRelease) (ImportOutcome, error)
 }
 

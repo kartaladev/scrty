@@ -30,6 +30,15 @@ ON CONFLICT (username) DO UPDATE SET released_by = EXCLUDED.released_by, reserve
 WHERE scrty_username_reservations.reserved_until <= $4
    OR scrty_username_reservations.released_by = EXCLUDED.released_by`
 
+	// TakeBackUsername deletes the reservation of the username $1 that user
+	// $2 released, live or ended, in the transaction of a rename that gives
+	// $2 that username again: the releaser has taken it back, and the
+	// reservation must not outlive that, or it would keep the name from
+	// everyone once $2 renames away again without a release. A reservation
+	// another user released is left as it is. Run it holding the lock
+	// IdentifierLockKeys gives $1, as the rename does.
+	TakeBackUsername = `DELETE FROM scrty_username_reservations WHERE username = $1 AND released_by = $2`
+
 	// PurgeUsernameReservations deletes every reservation whose
 	// reserved_until is at or before $1: the reservations that have ended by
 	// then, which refuse nothing whether or not they are deleted.

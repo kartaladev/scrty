@@ -334,6 +334,8 @@ func (s *IdentityStore) CreateUser(ctx context.Context, in admin.NewUser) (admin
 // it renames and release is not zero, it records the released username in the
 // same transaction (pgschema.ReserveUsername), so a creation of that username
 // is refused whether it commits before the rename or after it.
+// A rename onto a username this user released takes it back: it removes that
+// reservation in the same transaction (pgschema.TakeBackUsername).
 func (s *IdentityStore) UpdateUser(
 	ctx context.Context, ref identity.UserID, version int64, change admin.UserChange, release admin.UsernameRelease,
 ) (admin.User, bool, error) {
@@ -398,6 +400,9 @@ func (s *IdentityStore) UpdateUser(
 			}
 		}
 		if renamed {
+			if err := takeBackUsername(ctx, q, op, username, uid); err != nil {
+				return err
+			}
 			if err := reserveUsername(ctx, q, op, cur.username, uid, release, now); err != nil {
 				return err
 			}
@@ -851,6 +856,9 @@ func (s *IdentityStore) ImportUser(
 					return alreadyExists(op, admin.FieldUsername)
 				}
 				return dbFailed(op, err)
+			}
+			if err := takeBackUsername(ctx, q, op, setUsername, uid); err != nil {
+				return err
 			}
 			if err := reserveUsername(ctx, q, op, released, uid, release, now); err != nil {
 				return err
@@ -1443,6 +1451,17 @@ func reserveUsername(
 	return nil
 }
 
+// takeBackUsername removes the reservation of username that user uid released
+// (pgschema.TakeBackUsername), in the transaction q is, of a rename that gives
+// uid that username again.
+func takeBackUsername(ctx context.Context, q DBTX, op, username string, uid id.ID) error {
+	if _, err := q.Exec(ctx, pgschema.TakeBackUsername, username, uid); err != nil {
+		return dbFailed(op, err)
+	}
+
+	return nil
+}
+
 // PurgeUsernameReservations implements admin.UserStore. It deletes the
 // reservations that ended at or before before (pgschema.
 // PurgeUsernameReservations) in one statement, and refuses a zero cutoff with
@@ -1454,7 +1473,14 @@ func (s *IdentityStore) PurgeUsernameReservations(ctx context.Context, before ti
 		return 0, invalidInput(op, "the cutoff is the zero time")
 	}
 
-	n, err := s.c.exec(ctx, op, pgschema.PurgeUsernameReservations, storekit.Time(before))
+	q, _, err := s.c.conn(ctx)
+	if err != nil {
+		return 0, failed(op, err)
+	}
+	tag, err := q.Exec(ctx, pgschema.PurgeUsernameReservations, storekit.Time(before))
+	if err != nil {
+		return 0, dbFailed(op, err)
+	}
 
-	return int(n), err
+	return int(tag.RowsAffected()), nil
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
@@ -71,6 +72,10 @@ func TestIdentityStore_DatabaseErrorText(t *testing.T) {
 		_, err := s.RecentPasswords(ctx, user, 3)
 		return err
 	}
+	purge := func(ctx context.Context, s *gormstore.IdentityStore) error {
+		_, err := s.PurgeUsernameReservations(ctx, time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+		return err
+	}
 
 	type testCase struct {
 		name string
@@ -107,6 +112,12 @@ func TestIdentityStore_DatabaseErrorText(t *testing.T) {
 			err:    quoting,
 			call:   read,
 			assert: cutWithState("read password history"),
+		},
+		{
+			name:   "a reservation purge's driver error keeps only its SQLSTATE",
+			err:    quoting,
+			call:   purge,
+			assert: cutWithState("purge username reservations"),
 		},
 		{
 			name:   "a driver error wrapped by the consumer's connection keeps only its SQLSTATE",

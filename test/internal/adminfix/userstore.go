@@ -124,6 +124,7 @@ func Run(t *testing.T, h Harness) {
 		t.Run("Grants", func(t *testing.T) { runGrants(t, h) })
 	}
 	t.Run("Rename", func(t *testing.T) { runRename(t, h) })
+	t.Run("Reservation", func(t *testing.T) { runReservation(t, h) })
 	if h.Ambient != nil {
 		t.Run("RetireRacesDelete", func(t *testing.T) { runRetireRacesDelete(t, h) })
 		t.Run("RetireThenSetPassword", func(t *testing.T) { runRetireThenSetPassword(t, h) })
