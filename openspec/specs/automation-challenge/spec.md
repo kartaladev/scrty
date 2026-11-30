@@ -52,7 +52,7 @@ With a verifier configured, form login, Basic authentication, magic-link request
 - **THEN** the request fails with an error matching the cancellation, and nothing is recorded at ERROR
 
 ### Requirement: The verifier can ask only for suspicious requests
-The verifier SHALL receive whether the request's source has recent failures recorded by the chain's limiters and, at form login and Basic authentication, whether the identifier has failures within the lockout's failure window, so it can answer not needed for ordinary traffic and ask only for suspicious requests. Recovery start, magic-link requests and passwordless begin SHALL report no identifier failures: an owner's sign-in clears an account's failures, so the signal would let a challenge tell a known account from an unknown one on a flow that otherwise answers alike for both. When the source limiter keeps an IPv6 aggregate, the verifier SHALL also receive whether the aggregate holding the request's source has recent failures, reported apart from the source's own, which keeps its meaning; for IPv4, or without an aggregate, it SHALL be reported as none. The library's limiters, in memory and durable, SHALL answer whether a key has recent failures. A limiter that cannot answer SHALL be reported to the verifier as having recent failures, so it can ask.
+The verifier SHALL receive whether the request's source has recent failures recorded by the chain's limiters and, at form login and Basic authentication, whether the identifier has failures within the lockout's failure window, so it can answer not needed for ordinary traffic and ask only for suspicious requests. Recovery start, magic-link requests and passwordless begin SHALL report no identifier failures: an owner's sign-in clears an account's failures, so the signal would let a challenge tell a known account from an unknown one on a flow that otherwise answers alike for both. When the source limiter keeps an IPv6 aggregate, the verifier SHALL also receive whether the aggregate holding the request's source has recent failures, reported apart from the source's own, which keeps its meaning; for IPv4, or without an aggregate, it SHALL be reported as none. Every limiter, the library's in memory and durable and a consumer's own alike, SHALL answer whether a key has recent failures. A limiter whose answer fails SHALL be reported to the verifier as having recent failures, so it can ask.
 
 #### Scenario: Clean source
 - **WHEN** a source with no recorded failures posts a login, and the verifier answers not needed when there are none
@@ -77,6 +77,10 @@ The verifier SHALL receive whether the request's source has recent failures reco
 #### Scenario: Durable limiter
 - **WHEN** the chain's source limit is kept by the Redis or SQL limiter and a source with no recorded failures posts a login
 - **THEN** the verifier is told the source has no recent failures
+
+#### Scenario: Limiter whose answer fails
+- **WHEN** the source limiter's answer to whether a source has recent failures returns an error
+- **THEN** the verifier is told the source has recent failures
 
 ### Requirement: A challenge refusal is counted against the source
 A refused challenge SHALL count against the request's per-source rate limit, like a failed attempt, unless the consumer opts out. It SHALL NOT count against the identifier's lockout. A flow with no per-source limit, such as magic-link requests, counts the refusal nowhere.

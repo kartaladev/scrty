@@ -445,7 +445,7 @@ The library SHALL export a check that reports whether a user has a way back into
 - the user holds at least one unspent saved code;
 - the user has a linked federated identity whose login would be admitted without a local second factor whatever the provider asserts, as decided by the MFA requirement policy the login itself is evaluated by: the policy is in the exempt federated-assurance mode, the exemption rule marks `oidc` exempt, or the user is not required to use MFA. Provider assurance SHALL NOT be assumed, because it is known only at a login.
 
-Linked identities SHALL be read through a lookup the consumer supplies. With none supplied they SHALL NOT count, and the documentation SHALL say so. Kinds of authenticator added later SHALL feed the check through the authenticator-reset port. A kind that holds authenticators that cannot authenticate SHALL report only its usable ones to the check, while still listing every one it holds for the reset. A kind SHALL report each usable authenticator's delivery channel where it has one. A failed lookup SHALL return an error and SHALL NOT report no. A lookup that returns no user and no error SHALL be treated as a user with nothing, never dereferenced.
+Linked identities SHALL be read through a lookup the consumer supplies. With none supplied they SHALL NOT count, and the documentation SHALL say so. Kinds of authenticator added later SHALL feed the check through the authenticator-reset port. Every kind SHALL report to the check only the authenticators that can authenticate now, while still listing every one it holds for the reset. A kind SHALL report each usable authenticator's delivery channel where it has one. A failed lookup SHALL return an error and SHALL NOT report no. A lookup that returns no user and no error SHALL be treated as a user with nothing, never dereferenced.
 
 #### Scenario: Password with issued codes
 - **WHEN** issued codes are enabled and `u-1` has a password and no saved codes
@@ -489,6 +489,10 @@ Linked identities SHALL be read through a lookup the consumer supplies. With non
 
 #### Scenario: Only an emailed MFA method with issued codes
 - **WHEN** issued codes are enabled and `u-1` has no password, no saved codes, and only an MFA method whose codes are sent by email
+- **THEN** the check reports no
+
+#### Scenario: Consumer kind reports only usable authenticators
+- **WHEN** issued codes are enabled, `u-1` has no password and no saved codes, and a consumer's kind holds one authenticator for `u-1` and reports none usable
 - **THEN** the check reports no
 
 #### Scenario: Loader returns no user
