@@ -385,6 +385,7 @@ What the code does today, as far as reservation goes:
 | A loader returns an account with an empty user identifier | Handled, tested | Refused as unknown, keyed by identifier, a contract-breach record; never the shared key `user:` |
 | A consumer resolver returns `Key` without `Details` | Handled, tested | Keyed by `IdentifierKey(Key)`, as its key is used today |
 | A consumer resolver's `Details.ID` names an account other than the one its authenticator authenticates | Accepted | The resolver's documented contract, as today for `Key`; scrty cannot check it |
+| A `FirstOf` without an email-login member puts a consumer's password member before scrty's | Accepted (D3), documented | Resolution goes through scrty's member, so the lockout keys the attempt under scrty's account for that username while the consumer's member decides the password; each attempt also costs one scrty user load. Order the members so the deciding one comes first, or expose no resolver; the `NewFirstOf` godoc says so |
 | A consumer authenticator exposes no resolver | Accepted (D1 line) | Keyed by the identifier as typed; a rename leaves its state behind as before |
 | A rename commits between resolution and the password check | Handled (by design) | The attempt is judged and recorded under the user identifier, which the rename does not change |
 | A failure is recorded concurrently with a rename | Handled (by design) | Recorded under the user identifier either way |

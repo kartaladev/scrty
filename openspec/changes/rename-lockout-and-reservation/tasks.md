@@ -99,16 +99,16 @@ green step runs
 
 ## 2. Resolve before the lockout at every password login (`authenticate`, `httpsec`) — lane K, second dispatch
 
-- [ ] 2.1 `FirstOf.ResolveIdentifier` with no email-login member forwards to its first
+- [x] 2.1 `FirstOf.ResolveIdentifier` with no email-login member forwards to its first
   `UsernamePasswordAuthenticator` member in offer order (D3). Red first: a `FirstOf` of one
   username-only provider resolves `ada` with `Details.ID` set, where today it returns no details.
-- [ ] 2.2 A resolved account with an empty user identifier is refused as unknown and recorded as a
+- [x] 2.2 A resolved account with an empty user identifier is refused as unknown and recorded as a
   contract breach (`found`). Red first: spec scenario "Account without a user identifier".
-- [ ] 2.3 `httpsec.resolveIdentifier` runs for any `IdentifierResolver`, sets `Input.Account` from
+- [x] 2.3 `httpsec.resolveIdentifier` runs for any `IdentifierResolver`, sets `Input.Account` from
   `Details.ID`, and returns the attempt key; the post-authentication input keeps the username.
   Red first: spec scenarios "One load without login by email" (a loader mock expecting exactly one
   `LoadByUsername`) and "Lookup fails before the lockout" (no attempt-store call, one decoy).
-- [ ] 2.4 Form login, Basic, the re-proof and the recovery password proof record under the account
+- [x] 2.4 Form login, Basic, the re-proof and the recovery password proof record under the account
   key and, unreported, under `IdentifierKey(typed)`; a success clears both; `hadRecentFailures` and
   the automation challenge read the right keys (D5, D8). Every refused password records through one
   `RecordFailures(ctx, key, typed, at)` pair write, and known and unknown identifiers make the same
