@@ -122,7 +122,7 @@ green step runs
 - [x] 2.5 Make the two scenarios from 0.1 pass on every adapter, and add "Unknown and known still
   look alike" and "Identifier shaped like an account key" to `test/httpsecconformance`. Verify on
   net/http, gin and fiber.
-- [ ] 2.6 The password-change gate clears `AccountKey(principal.ID)` and, unreported,
+- [x] 2.6 The password-change gate clears `AccountKey(principal.ID)` and, unreported,
   `IdentifierKey(principal.Username)`. Red first: spec scenario "Failures made before a rename".
 - [x] 2.7 Move the test-module fixtures that seed lockout state for a known user
   to the user's account key wherever the chain under test now judges that key, that is, where its
@@ -132,7 +132,7 @@ green step runs
 - [x] 2.8 Documentation: `IdentifierResolver` (account keyed by `Details.ID`), `ResolverOf`,
   `FirstOf`, the chain's login documentation, and `lockout`'s cross-references. Verify with
   `go vet` and `gofmt -l` on the touched packages.
-- [ ] 2.9 Before the scoped run, cover the `schema-migrations` scenarios "Unknown identifier's hold
+- [x] 2.9 Before the scoped run, cover the `schema-migrations` scenarios "Unknown identifier's hold
   survives the upgrade" and "Account state recorded under a username" at the policy level, which
   group 3 could only check through the store: on a PostgreSQL database migrated up to the version
   before the key rewrite, hold `nobody` and `ada` (a user) under their bare keys, apply the rewrite,
