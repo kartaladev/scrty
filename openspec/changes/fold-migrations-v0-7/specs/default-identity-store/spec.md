@@ -6,7 +6,7 @@
 The identity baseline SHALL fail when the schema already holds any relation it creates, and SHALL then leave no relation of its own behind and record no applied version. It SHALL NOT detect or upgrade a database migrated by an earlier release; such a database is recreated. A database migrated by the previous release's identity baseline SHALL be refused in the same way, never read as already migrated.
 
 #### Scenario: Relation already present
-- **WHEN** the identity set is applied to a database that already holds a relation the baseline creates late in its order, such as `scrty_password_history`
+- **WHEN** the identity set is applied to a database that already holds a relation the baseline creates late in its order, such as `scrty_username_reservations`
 - **THEN** applying fails
 - **AND** none of the set's other relations exists and no version is recorded
 

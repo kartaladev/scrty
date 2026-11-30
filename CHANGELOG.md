@@ -22,9 +22,51 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
 - Account lockout that follows the account, and an opt-in reservation of renamed-away usernames. `policy.AttemptKey`, built by `policy.AccountKey(id)` (`user:<id>`) and `policy.IdentifierKey(identifier)` (`name:<identifier>`) and read back by `policy.ParseAttemptKey`, names what the lockout counts, locks and holds: the account when the identifier resolves to a user, the identifier as typed when it resolves to none. Unknown identifiers are counted, locked and held as before, so lockout still cannot tell a client which usernames exist. A rename moves no lockout state, and the next holder of the old username starts clean. `policy.AttemptPairRecorder` is the optional interface through which the chain records a refused password's account key and typed identifier in one write, so a known account and an unknown identifier make the same store calls; a consumer attempt store implements it to avoid one extra write for a known account.
 - `admin.WithUsernameReservation(d)` on `admin.NewUsers`, and `admin.WithImportUsernameReservation(d)` on `admin.NewImporter`, both off by default: a rename, or an import that renames, reserves the released username for `d`, in the rename's own transaction. While a reservation is live every scrty write that sets that username refuses it with `ErrAlreadyExists` for the username, except the user who released it: creating a user, renaming onto it, importing it under another identifier, and provisioning it in the default identity store (`identity.ErrUserExists`). A period of zero or less is `ErrConfig` at construction. Set it to at least the longest lifetime of any token issued in username-subject mode; the user-identifier subject, the default, needs none. Give the service and the store the same clock: skew between them lengthens or shortens every reservation. Reservations stay honoured after the option is turned off, until they end.
 - `admin.Users.PurgeExpiredReservations` and `admin.UsernameReservationExpiryTask(users)` (task name `username-reservations`), which delete expired reservations. An expired reservation refuses nothing, so skipping the purge only costs space.
-- The identity migration set gains `scrty_username_reservations`; apply it before the release if you use the default identity store.
 
 ### BREAKING
+
+- **BREAKING: each migration set is now one baseline at `20261201000000`, and a database migrated by v0.6.0 must be recreated.** `migrate.SecurityState()` is the single migration `20261201000000_security_state` and `migrate.Identity()` is the single migration `20261201000000_identity`. The identity baseline includes `scrty_username_reservations`. The version tables keep their names, `scrty_state_migrate` and `scrty_identity_migrate`. A database that v0.6.0 migrated, or that unreleased migrations from `main` migrated, is not recognised: applying v0.7.0 fails on the first existing relation, with nothing changed. Stop every instance and recreate the database, or drop scrty's relations and both version tables, then start this release. Run the statements for the sets you use, in a schema you own (`CASCADE` makes the order irrelevant; a table that does not exist is skipped):
+
+  ```sql
+  DROP TABLE IF EXISTS scrty_account_recoveries CASCADE;
+  DROP TABLE IF EXISTS scrty_api_keys CASCADE;
+  DROP TABLE IF EXISTS scrty_assigned_roles CASCADE;
+  DROP TABLE IF EXISTS scrty_groups CASCADE;
+  DROP TABLE IF EXISTS scrty_login_attempts CASCADE;
+  DROP TABLE IF EXISTS scrty_login_failure_streaks CASCADE;
+  DROP TABLE IF EXISTS scrty_mfa_enrolments CASCADE;
+  DROP TABLE IF EXISTS scrty_oidc_flows CASCADE;
+  DROP TABLE IF EXISTS scrty_oidc_handoffs CASCADE;
+  DROP TABLE IF EXISTS scrty_oidc_links CASCADE;
+  DROP TABLE IF EXISTS scrty_one_time_tokens CASCADE;
+  DROP TABLE IF EXISTS scrty_op_access_tokens CASCADE;
+  DROP TABLE IF EXISTS scrty_op_authorization_codes CASCADE;
+  DROP TABLE IF EXISTS scrty_op_browser_sessions CASCADE;
+  DROP TABLE IF EXISTS scrty_op_client_assertions CASCADE;
+  DROP TABLE IF EXISTS scrty_op_clients CASCADE;
+  DROP TABLE IF EXISTS scrty_op_consents CASCADE;
+  DROP TABLE IF EXISTS scrty_op_device_authorizations CASCADE;
+  DROP TABLE IF EXISTS scrty_op_grants CASCADE;
+  DROP TABLE IF EXISTS scrty_op_pending_requests CASCADE;
+  DROP TABLE IF EXISTS scrty_op_refresh_tokens CASCADE;
+  DROP TABLE IF EXISTS scrty_organizations CASCADE;
+  DROP TABLE IF EXISTS scrty_passkey_credentials CASCADE;
+  DROP TABLE IF EXISTS scrty_passkey_user_handles CASCADE;
+  DROP TABLE IF EXISTS scrty_password_history CASCADE;
+  DROP TABLE IF EXISTS scrty_rate_limit_buckets CASCADE;
+  DROP TABLE IF EXISTS scrty_recovery_codes CASCADE;
+  DROP TABLE IF EXISTS scrty_resource_privileges CASCADE;
+  DROP TABLE IF EXISTS scrty_roles CASCADE;
+  DROP TABLE IF EXISTS scrty_sessions CASCADE;
+  DROP TABLE IF EXISTS scrty_signing_keys CASCADE;
+  DROP TABLE IF EXISTS scrty_user_attributes CASCADE;
+  DROP TABLE IF EXISTS scrty_username_reservations CASCADE;
+  DROP TABLE IF EXISTS scrty_users CASCADE;
+  DROP TABLE IF EXISTS scrty_state_migrate;
+  DROP TABLE IF EXISTS scrty_identity_migrate;
+  ```
+
+  The statements drop both sets and their data: lockout state, MFA enrolments, API keys, OIDC links, signing keys and identity users do not survive. Back up what you need first. Going back is not supported: running v0.6.0 against a v0.7.0 database fails on its first migration, and an earlier release needs its own recreated database.
 
 These changes break consumer implementations of ports that v0.6.0 offered as optional. Each port below was detected by a type assertion; it is now part of its base interface, so a consumer's implementation fails to compile until it adds the methods. There is no opt-in and no fallback, and each port's conformance suite in the test module now always runs its cases. The migration is to add the methods, with the semantics their godoc gives.
 
@@ -50,13 +92,6 @@ Lockout follows the account, and a rename can reserve the old username. These br
 - **The admin test kit's `admintest.Fixture` gains the required `PortsAt(now) (Ports, error)` hook**, which returns ports whose store clock is fixed at `now`. A consumer fixture that runs the kit fails to compile until it adds it.
 - **Behaviour: every password login now loads the user before the lockout.** Form login, HTTP Basic, the password re-proof and account recovery's password proof resolve the identifier to an account before the pre-authentication phase, with or without login by email. Known and unknown identifiers do the same work, but a locked identifier now costs one user load. A user-store outage on a username-only login is refused as unavailable before the lockout, and logs an extra `resolve-unavailable` record beside the authenticator's own. An authenticator, or a wrapper around one, that exposes no `authenticate.IdentifierResolver` keeps identifier keying: a rename leaves its lockout state behind, as before. `authenticate.FirstOf` now resolves through its first `UsernamePasswordAuthenticator` member when no member logs in by email; a consumer whose own password member comes before scrty's should order the deciding member first or expose no resolver, else the lockout keys the attempt under scrty's account for that username.
 - **Behaviour: scrty's password provider refuses an account record whose user identifier is empty, at every login, HTTP Basic included.** `authenticate.UsernamePasswordAuthenticator` treats a record its loader returns with an empty `ID` as a broken loader contract: it logs a `user-without-identifier` warning and refuses the identifier as unknown. The failure is counted under the identifier as typed (`name:<identifier>`), never under the account key every such record would share (`user:`). Basic used to accept such a principal, since it establishes no session or token; it now answers it as a wrong password, 401 with the challenge. A loader must return every user's identifier. A consumer's own provider that returns a principal with no user identifier is still accepted by Basic.
-- **BREAKING (data): the security-state migration `20261130000000_attempt_keys` rewrites every attempt and streak key into the `name:` namespace.** Counts and holds recorded under an existing account's username stop applying to that account: a hold on an existing account is lifted at upgrade. An unknown identifier's counts and holds survive. Account state cannot be converted, because the security-state set cannot read the identity tables. Before upgrading, an operator who uses failure-streak holds lists them and watches those accounts:
-
-  ```sql
-  SELECT username, held_at FROM scrty_login_failure_streaks WHERE held_at IS NOT NULL
-  ```
-
-  **Order.** Apply the security-state set before any instance runs the new version. A new version run first writes keys the migration then prefixes a second time, orphaning its account state. During a mixed-version rollout each version writes keys the other never reads, so the lockout has a gap until the last old instance stops: finish the rollout promptly. Down removes the `user:` rows, merges a `name:x` streak into an unprefixed `x` beside it, as an earlier version writes during a mixed rollout (the larger failure count, the newer last failure, the later hold, a hold kept if either row has one), and strips the `name:` prefix from the rest, so a rollback after a mixed-version rollout does not fail on the unique key.
 
 ### Changed
 

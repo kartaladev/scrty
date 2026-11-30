@@ -4677,7 +4677,7 @@ which every session store implements.
 
 A durable deployment applies two embedded migration sets, `migrate.SecurityState()` and, when it
 uses the identity store, `migrate.Identity()`. Each set is one baseline migration
-(`20261126000000_security_state` and `20261126000000_identity`) that creates every table, index and
+(`20261201000000_security_state` and `20261201000000_identity`) that creates every table, index and
 sequence directly as `scrty_<name>`, so scrty's tables never collide with a table of your own called
 `sessions` or `users`. The prefix is fixed: no option changes it, and the stores and limiters always
 use it. To keep scrty's tables apart from yours, put them in a PostgreSQL schema and give each
@@ -4702,22 +4702,14 @@ release. A binary against a database that was not migrated is refused when the r
 is verified (`Verify` returns an error wrapping `ratelimit.ErrConfig` that names
 `scrty_rate_limit_buckets`), instead of failing at its first request.
 
-**Upgrading from a release that keyed lockout by username.** `20261130000000_attempt_keys` moves every
-attempt and streak key into the `name:` namespace, so holds and counts recorded under an existing
-account's username stop applying to that account; an unknown identifier's survive. List held keys
-first (`SELECT username, held_at FROM scrty_login_failure_streaks WHERE held_at IS NOT NULL`), apply
-the security-state set before any instance runs the new version, and finish the rollout promptly:
-old and new versions side by side write keys the other never reads. The identity set gains
-`20261130000000_username_reservations`. See [CHANGELOG.md](CHANGELOG.md).
-
 **Earlier databases are not upgraded.** The baselines do not look for an earlier history. A database
-migrated by an earlier release must be dropped and recreated: against `scrty_` relations from v0.3.0
-to v0.5.0 the first `CREATE TABLE` fails and nothing is applied, and against unprefixed tables from
+migrated by an earlier release, v0.6.0 included, must be dropped and recreated: against `scrty_` relations
+from v0.3.0 to v0.6.0 the first `CREATE TABLE` fails and nothing is applied, and against unprefixed tables from
 v0.2.x and earlier the baselines create new, empty `scrty_` tables beside them. The statements that
 clear scrty's relations and version tables are in the `Unreleased` entry of
 [CHANGELOG.md](CHANGELOG.md).
 
-**Rolling back.** Going back to v0.5.0 is not supported: its migrations fail partway on a database
+**Rolling back.** Going back to v0.6.0 or earlier is not supported: its migrations fail on a database
 these baselines created. `goose down` on a baseline drops the whole set and its data, with each table
 lock waited for at most 5 seconds (`lock_timeout`), so back up first.
 
