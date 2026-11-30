@@ -635,15 +635,28 @@ func newBarrierStore(t *testing.T, want int) *barrierStore {
 	return b
 }
 
-func (b *barrierStore) RecordFailure(ctx context.Context, username string, at time.Time) error {
+func (b *barrierStore) wait() {
 	b.arrived <- struct{}{}
 
 	select {
 	case <-b.release:
 	case <-time.After(100 * time.Millisecond):
 	}
+}
+
+func (b *barrierStore) RecordFailure(ctx context.Context, username string, at time.Time) error {
+	b.wait()
 
 	return b.Store.RecordFailure(ctx, username, at)
+}
+
+// RecordFailures waits at the same barrier, so the pair write, which would
+// otherwise be promoted from the embedded store, is held back like the single
+// one.
+func (b *barrierStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	b.wait()
+
+	return b.Store.RecordFailures(ctx, key, typed, at)
 }
 
 // TestSecurityEvents_LockReportedOnce pins that one lock is reported once:

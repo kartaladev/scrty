@@ -435,15 +435,16 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 			},
 		},
 		{
-			// Either argument holding a NUL byte is refused, with an error that
+			// Either argument holding a NUL byte or invalid UTF-8 is refused, with an error that
 			// echoes neither, and then nothing is written under the other; or
 			// both are kept. Never one without the other.
 			name: "RecordFailuresAllOrNothing",
 			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				const canary = "canary-7e2a"
 				bad := "name:ada\x00" + canary
+				badUTF8 := "name:caf\xe9" + canary
 
-				for _, pair := range [][2]string{{bad, pairTyped}, {pairKey, bad}} {
+				for _, pair := range [][2]string{{bad, pairTyped}, {pairKey, bad}, {badUTF8, pairTyped}, {pairKey, badUTF8}} {
 					err := s.RecordFailures(ctx, pair[0], pair[1], suiteStart)
 					if err == nil {
 						assertFailureCount(ctx, t, s, pair[0], streakSince, 1)
