@@ -64,7 +64,11 @@ task that owns it:
 3. **A realm whose only entries are roles** (zero users). A reasonable expectation is a valid realm
    with no default, every unmarked request anonymous, and no panic. Owner: Task A1.
 4. **Header-name case.** A selection sent as `scrty-test-identity` (lower case) still selects on
-   net/http, gin and fiber. Owner: Task D.
+   net/http, gin and fiber. Owner: Task D. Coverage reaches as far as the frameworks'
+   canonicalisation: net/http, gin and fiber (fasthttp) canonicalise a name before the chain reads
+   it, so the conformance row proves the selection survives that step. A hand-built
+   non-canonical key does not select, which is accepted in `design.md`. The realm's own tests pin
+   that the route never reads such a key.
 5. **Closing races a request.** A request in flight while the test's cleanup runs either completes
    as the user or is refused as closed, never a data race. Owner: Task A2 (`-race`).
 
@@ -408,8 +412,10 @@ Closing is an `atomic.Bool` set in `t.Cleanup`.
 
 - [ ] **Step 1:** Add `httpsectestPath = "github.com/kartaladev/scrty/httpsec/httpsectest"`. Add a
   test, `TestLayout_NoProductionImportOfTestSupport`, that walks every module in the workspace's
-  `release-modules.txt` plus the root. It parses non-`_test.go` Go files outside `testdata`
-  (imports only) and fails, naming each file that imports the path.
+  `release-modules.txt` plus the root, except the `test` module (exempt: nothing requires it, and
+  Task D's conformance scenarios import the package). It parses non-`_test.go` Go files outside
+  `testdata` (imports only) and fails, naming each file that imports the path. A table test over a
+  `t.TempDir()` tree pins a violating file being named and a non-test file under `test/` passing.
 - [ ] **Step 2 (red):** Create a temporary `httpsec/zz_guard_probe.go` that imports the package
   with a blank import, run `go test -run 'TestLayout_NoProductionImportOfTestSupport' -count=1 .`,
   and expect FAIL naming `httpsec/zz_guard_probe.go`. Delete the probe file by editing it away;
@@ -434,8 +440,9 @@ var ErrUnknownSelection, ErrIdentityConflict, ErrSelectionNotRemovable // each "
 ```
 
 **Tokens:** `NewRealm` issues them, one per user and one for anonymous: 16 bytes from
-`crypto/rand`, base64url without padding. They are held in a `map[string]selection` that is
-read-only after construction.
+`crypto/rand`, base64url without padding. They are held read-only after construction and found by
+a scan of every issued token that never stops early (design D5, "Token lookup"). A collision fails
+construction.
 
 **Interceptor order (final, replacing A2's):**
 1. Closed: `ErrRealmClosed`.
@@ -453,6 +460,8 @@ read-only after construction.
   - `Anonymous` on a one-user realm: 401;
   - `req.Header.Set(realm.SelectionHeader(t,"reader"))`: 200;
   - the Review Focus case: the request given to `As` has no header afterwards.
+  Also complete `Example_oneUserPerChain` (task 2.5): add the 401 assertion for the same request
+  through `realm.Anonymous`.
 - [ ] **Step 2 (3.2):** Write `TestRealm_UnknownSelection`, a table test. Its cases:
   - another realm's token for the same key;
   - the header set to `"reader"`;
@@ -465,7 +474,9 @@ read-only after construction.
   - a valid token plus `As`;
   - a valid token plus `Anonymous`;
   - no token, a request built with `http.NewRequestWithContext(realm.Context(t, ctx, "reader"),
-    ...)`, plus `As(t, "nobody", req)`.
+    ...)`, plus `As(t, "nobody", req)`;
+  - a consumer interceptor that sets only `Exchange.Authentication`, plus `As(t, "reader", req)`.
+  The check uses A2's `callerPresent(ex)`, the one caller-present rule (D6).
   Each gives 500 and `ErrIdentityConflict`, the route does not run, and the error text contains
   neither a key nor `"bearer"`.
 - [ ] **Step 4 (3.4):** Write `TestRealm_IgnoredBeforeItsSlot`. The chain enables form login,
@@ -479,7 +490,8 @@ read-only after construction.
   - `EnableTrustedProxies` chain: the route reads `""`;
   - `WithHeader("X-Who")`: selection works through `X-Who`, and a request carrying only
     `DefaultHeader` is treated as unmarked;
-  - a consumer `httpsec.Request` wrapper without `DelHeaders`, installed by an outer interceptor:
+  - a consumer adapter whose `httpsec.Request` lacks `DelHeaders`, run through `Chain.Assemble` and
+    `NewExchange` (an interceptor may not replace `Exchange.Request` once the exchange has started):
     500 and `ErrSelectionNotRemovable`.
 - [ ] **Step 6:** Run red for steps 1–5. Expected: FAIL on the assertions. Step 4 may pass on A2's
   code. If it does, invert it in a scratch edit (make the interceptor run at `OrderFormLogin`),
@@ -605,12 +617,13 @@ func PendingPasswordChange() UserOption
 
 **Files:**
 - Create: `test/httpsecconformance/realm_scenarios.go`
-- Modify: the scenario registry in `test/httpsecconformance/scenarios.go` so that `RealmScenarios()`
+- Modify: the scenario registry in `test/httpsecconformance/scenarios.go` so that `realmScenarios()`
   is included where the other `*Scenarios()` are collected
 
 **Interfaces:**
 - **Consumes:** the public `httpsectest` API.
-- **Produces:** `func RealmScenarios() []Scenario`.
+- **Produces:** `func realmScenarios() []Scenario`. It is unexported, because `Scenarios()`
+  already collects it and a shared slice would share state across adapters.
 
 - [ ] **Step 1 (7.1):** Write the eight scenarios as `Scenario{Name, Build, Request, Assert}`.
   - `Build` constructs the realm with its `t` and returns the `ChainSpec` options.

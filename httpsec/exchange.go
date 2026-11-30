@@ -30,7 +30,17 @@ import (
 // remove the forwarded headers EnableTrustedProxies consumed from that request
 // too. Every integration the library provides has it. Without it the removed
 // headers are still hidden from every interceptor, but not from the
-// framework's own handlers.
+// framework's own handlers. Whenever the chain wraps the request to resolve the
+// client (EnableTrustedProxies, or the HTTPS-deployment rewrite), the chain's
+// request has DelHeaders if and only if the integration's request does, so an
+// interceptor that asserts for it learns whether removal is possible.
+//
+// DelHeaders receives each header name as the integration stores it (net/http
+// canonicalises names), and match must compare names case-insensitively, for
+// example with strings.EqualFold. A case-sensitive match can leave the
+// integration's request and the chain's request disagreeing about which
+// headers are removed. Like the integrations' own requests, the chain's wrapper
+// is per request and not safe for concurrent use.
 type Request interface {
 	Method() string
 

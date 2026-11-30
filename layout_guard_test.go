@@ -838,3 +838,170 @@ func goFloorViolations(directives map[string]string) []violation {
 	}
 	return vs
 }
+
+// httpsectestPath is the import path of the HTTP test support package. It
+// exists for consumers' tests, so no production file of any module in this
+// repository may import it.
+const httpsectestPath = "github.com/kartaladev/scrty/httpsec/httpsectest"
+
+// testSupportImportViolations reports every non-test Go file under root, in
+// the root module and every nested module, that imports httpsectestPath or a
+// package below it. It reads imports only. It skips the root test module
+// (./test), and testdata, dot and underscore directories. Locations are
+// slash-separated, relative to root. It also returns the files it scanned, so
+// callers can detect a walk that saw nothing.
+func testSupportImportViolations(t *testing.T, root string) ([]violation, []string) {
+	t.Helper()
+	var vs []violation
+	var scanned []string
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if path == filepath.Join(root, "test") {
+				// The shared test module's conformance suite imports it from
+				// non-test files by design.
+				return filepath.SkipDir
+			}
+			if path != root && (name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, parseErr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if parseErr != nil {
+			return parseErr
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
+		scanned = append(scanned, filepath.ToSlash(rel))
+		for _, imp := range f.Imports {
+			p, unquoteErr := strconv.Unquote(imp.Path.Value)
+			if unquoteErr != nil {
+				return unquoteErr
+			}
+			if p == httpsectestPath || strings.HasPrefix(p, httpsectestPath+"/") {
+				vs = append(vs, violation{Where: filepath.ToSlash(rel), What: "imports " + p})
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	return vs, scanned
+}
+
+func TestLayout_NoProductionImportOfTestSupport(t *testing.T) {
+	t.Parallel()
+
+	const importingSrc = "package x\n\nimport _ \"" + httpsectestPath + "\"\n"
+	const clean = "package x\n\nimport _ \"fmt\"\n"
+
+	type testCase struct {
+		name   string
+		files  map[string]string
+		assert func(t *testing.T, vs []violation)
+	}
+
+	cases := []testCase{
+		{
+			name:  "non-test file in a nested module is named",
+			files: map[string]string{"httpsec/ginsec/x.go": importingSrc},
+			assert: func(t *testing.T, vs []violation) {
+				require.Len(t, vs, 1)
+				require.Equal(t, "httpsec/ginsec/x.go", vs[0].Where)
+			},
+		},
+		{
+			name:  "test file importing it passes",
+			files: map[string]string{"httpsec/ginsec/x_test.go": importingSrc},
+			assert: func(t *testing.T, vs []violation) {
+				require.Empty(t, vs)
+			},
+		},
+		{
+			name:  "non-test file in the root test module passes",
+			files: map[string]string{"test/conformance/x.go": importingSrc},
+			assert: func(t *testing.T, vs []violation) {
+				require.Empty(t, vs)
+			},
+		},
+		{
+			name:  "non-test file in a nested directory named test is flagged",
+			files: map[string]string{"store/test/x.go": importingSrc},
+			assert: func(t *testing.T, vs []violation) {
+				require.Len(t, vs, 1)
+				require.Equal(t, "store/test/x.go", vs[0].Where)
+			},
+		},
+		{
+			name:  "non-test file importing a sub-package is flagged",
+			files: map[string]string{"httpsec/ginsec/x.go": "package x\n\nimport _ \"" + httpsectestPath + "/sub\"\n"},
+			assert: func(t *testing.T, vs []violation) {
+				require.Len(t, vs, 1)
+				require.Equal(t, "httpsec/ginsec/x.go", vs[0].Where)
+				require.Equal(t, "imports "+httpsectestPath+"/sub", vs[0].What)
+			},
+		},
+		{
+			name: "testdata, dot and underscore directories are not scanned",
+			files: map[string]string{
+				"a/testdata/x.go": importingSrc,
+				"a/.hidden/x.go":  importingSrc,
+				"a/_x/x.go":       importingSrc,
+			},
+			assert: func(t *testing.T, vs []violation) {
+				require.Empty(t, vs)
+			},
+		},
+		{
+			name:  "clean tree passes",
+			files: map[string]string{"a/x.go": clean, "b/y.go": clean},
+			assert: func(t *testing.T, vs []violation) {
+				require.Empty(t, vs)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			for rel, src := range tc.files {
+				path := filepath.Join(root, filepath.FromSlash(rel))
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+				require.NoError(t, os.WriteFile(path, []byte(src), 0o600))
+			}
+			vs, _ := testSupportImportViolations(t, root)
+			tc.assert(t, vs)
+		})
+	}
+}
+
+// TestLayout_NoProductionImportOfTestSupport_RealTree runs the guard on this
+// repository and checks that it actually scanned the test support package, so
+// a wrong root or a skip bug cannot pass it vacuously.
+func TestLayout_NoProductionImportOfTestSupport_RealTree(t *testing.T) {
+	t.Parallel()
+
+	root, err := filepath.Abs(".")
+	require.NoError(t, err)
+
+	// The root test module is exempt from the guard, so it must exist for the
+	// exemption to mean anything.
+	require.FileExists(t, filepath.Join(root, "test", "go.mod"))
+
+	vs, scanned := testSupportImportViolations(t, root)
+	require.Empty(t, vs, "production files must not import the test support package: %v", vs)
+	require.True(t, slices.ContainsFunc(scanned, func(rel string) bool {
+		return strings.HasPrefix(rel, "httpsec/httpsectest/")
+	}), "the walk never reached httpsec/httpsectest/; scanned %d files", len(scanned))
+}

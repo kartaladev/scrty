@@ -124,7 +124,14 @@ func (cr *clientResolver) begin(ex *Exchange) error {
 			rr.cert = &forwardedCert{raw: res.forwardedCert, decode: cr.proxies.settings.certDecode}
 		}
 
-		ex.Request = rr
+		// The wrapper offers DelHeaders only when the wrapped request can
+		// remove headers, so an interceptor that asks for it is told the
+		// truth.
+		if _, ok := ex.Request.(headerRemover); ok {
+			ex.Request = &removableResolvedRequest{resolvedRequest: rr}
+		} else {
+			ex.Request = rr
+		}
 	}
 
 	return nil
@@ -157,6 +164,10 @@ func (cr *clientResolver) removeForwarded(r Request) {
 // headerRemover is implemented by an integration's request that can remove
 // headers from the request its framework hands to the handlers after the
 // chain. DelHeaders removes every header whose name match reports true.
+// match receives names as the integration stores them (net/http canonicalises
+// them) and must compare them case-insensitively, for example with
+// strings.EqualFold; a case-sensitive match can leave the integration's request
+// and the chain's wrapper disagreeing.
 //
 // The chain needs it to remove the forwarded headers it consumed
 // (EnableTrustedProxies), so code behind the chain cannot read them again with
@@ -168,7 +179,10 @@ type headerRemover interface {
 
 // resolvedRequest is the adapter's request with the resolved client values.
 // Everything else is read from the adapter's request unchanged, except the
-// removed forwarded headers, which it never returns.
+// removed headers, which it never returns: the forwarded headers the chain
+// consumed and any an interceptor removed with DelHeaders. It has no
+// DelHeaders itself: removableResolvedRequest adds it, and is used only when
+// the adapter's request can remove headers.
 type resolvedRequest struct {
 	Request
 
@@ -176,6 +190,14 @@ type resolvedRequest struct {
 
 	// hide names the removed forwarded headers, and is nil when none are.
 	hide func(name string) bool
+
+	// removed holds the predicates of the DelHeaders calls made on this
+	// request, in order, and stays empty on a request that cannot remove. It
+	// grows by one entry per call, so it is bounded by the number of
+	// interceptors. The wrapper is made per request and its interceptors run
+	// one after another, so it needs no lock; it is not safe for concurrent
+	// use, like the adapter's own DelHeaders.
+	removed []func(name string) bool
 
 	// cert is the client certificate a trusted proxy forwarded, and nil when
 	// the peer is not a trusted proxy, whose request answers its own
@@ -235,23 +257,76 @@ func (r *resolvedRequest) Host() string { return r.client.Host }
 // Secure is the resolved transport security.
 func (r *resolvedRequest) Secure() bool { return r.client.Secure }
 
-// Header is the adapter's header, or "" for a removed forwarded header.
-func (r *resolvedRequest) Header(name string) string {
+// hidden reports whether the header name is no longer visible: a removed
+// forwarded header, or one an interceptor removed with DelHeaders.
+func (r *resolvedRequest) hidden(name string) bool {
 	if r.hide != nil && r.hide(name) {
+		return true
+	}
+
+	for _, match := range r.removed {
+		if match(name) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// removableResolvedRequest is a resolvedRequest over an adapter request that
+// can remove headers (headerRemover). It alone has DelHeaders, so the wrapper
+// offers DelHeaders if and only if the wrapped request can remove headers: an
+// interceptor that finds it on Exchange.Request can rely on it, and one that
+// does not find it knows the request cannot remove headers.
+type removableResolvedRequest struct {
+	*resolvedRequest
+}
+
+// DelHeaders removes every header whose name match reports true from the
+// adapter's request, as its own DelHeaders does, and records it so a later
+// interceptor reading through this request no longer sees them either. A nil
+// match removes nothing.
+//
+// match receives names as the adapter stores them (net/http canonicalises
+// them) and must compare them case-insensitively, for example with
+// strings.EqualFold; a case-sensitive match can leave the adapter's request and
+// this wrapper disagreeing about what is removed.
+func (r *removableResolvedRequest) DelHeaders(match func(name string) bool) {
+	if match == nil {
+		return
+	}
+
+	r.removed = append(r.removed, match)
+
+	// The constructor chose this type because the request is a headerRemover.
+	r.Request.(headerRemover).DelHeaders(match)
+}
+
+// Header is the adapter's header, or "" for a removed header.
+func (r *resolvedRequest) Header(name string) string {
+	if r.hidden(name) {
 		return ""
 	}
 
 	return r.Request.Header(name)
 }
 
-// HeaderValues is the adapter's header lines, or nil for a removed forwarded
-// header.
+// HeaderValues is the adapter's header lines, or nil for a removed header.
 func (r *resolvedRequest) HeaderValues(name string) []string {
-	if r.hide != nil && r.hide(name) {
+	if r.hidden(name) {
 		return nil
 	}
 
 	return r.Request.HeaderValues(name)
+}
+
+// Cookie is the adapter's cookie, or none once the Cookie header is removed.
+func (r *resolvedRequest) Cookie(name string) (string, bool) {
+	if r.hidden("Cookie") {
+		return "", false
+	}
+
+	return r.Request.Cookie(name)
 }
 
 // signInUserAgentKey is the context key the request's user agent is carried

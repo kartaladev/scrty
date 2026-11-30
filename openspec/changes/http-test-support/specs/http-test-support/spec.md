@@ -243,8 +243,12 @@ When the test that built a realm ends, the realm SHALL stop signing anyone in. A
 - **THEN** the chain answers 500 and the route does not run, with an error identifying a closed realm
 
 ### Requirement: No scrty production code imports the test support
-No non-test file in any scrty module SHALL import the test-support package. This SHALL be enforced by a check that fails the build gates.
+No non-test file in any scrty module other than the shared test module SHALL import the test-support package. The shared test module is exempt because no other module requires it, so its files never reach a consumer's build. This SHALL be enforced by a check that fails the build gates.
 
 #### Scenario: Production import is caught
-- **WHEN** a non-test file in any scrty module imports the test-support package
+- **WHEN** a non-test file in any scrty module other than the shared test module imports the test-support package
 - **THEN** the build gates fail naming the file
+
+#### Scenario: Shared test module may import it
+- **WHEN** a non-test file in the shared test module, such as the conformance suite, imports the test-support package
+- **THEN** the build gates pass
