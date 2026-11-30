@@ -116,19 +116,20 @@ green step runs
   and "Known and unknown cost the same" (a recording store capturing the call sequence for a known
   username and for an unknown one, with and without a streak cap and an observer: the sequences
   are equal, each with exactly one `RecordFailures`).
-- [ ] 2.4a A successful form login or Basic by email also clears, unreported, `IdentifierKey` of the
+- [x] 2.4a A successful form login or Basic by email also clears, unreported, `IdentifierKey` of the
   account's username when it differs from the identifier typed (D8). Red first: failures typed as
   `ada`, then a success by `ada@example.com`: no window failures remain under `name:ada`.
-- [ ] 2.5 Make the two scenarios from 0.1 pass on every adapter, and add "Unknown and known still
+- [x] 2.5 Make the two scenarios from 0.1 pass on every adapter, and add "Unknown and known still
   look alike" and "Identifier shaped like an account key" to `test/httpsecconformance`. Verify on
   net/http, gin and fiber.
 - [ ] 2.6 The password-change gate clears `AccountKey(principal.ID)` and, unreported,
   `IdentifierKey(principal.Username)`. Red first: spec scenario "Failures made before a rename".
-- [ ] 2.7 Move the test-module fixtures that seed lockout state for a known user
-  (`test/httpsecconformance/hold_scenarios.go`, `recovery_scenarios.go`) from identifier keys to the
-  user's account key, since the chain now judges that key. Verify each scenario passes on every
-  adapter.
-- [ ] 2.8 Documentation: `IdentifierResolver` (account keyed by `Details.ID`), `ResolverOf`,
+- [x] 2.7 Move the test-module fixtures that seed lockout state for a known user
+  to the user's account key wherever the chain under test now judges that key, that is, where its
+  authenticator exposes a resolver (the rename scenarios). Fixtures whose authenticator exposes none
+  (`hold_scenarios.go`, `recovery_scenarios.go`) stay on identifier keys, which is what the chain
+  judges for them (D1's line), and say so. Verify each scenario passes on every adapter.
+- [x] 2.8 Documentation: `IdentifierResolver` (account keyed by `Details.ID`), `ResolverOf`,
   `FirstOf`, the chain's login documentation, and `lockout`'s cross-references. Verify with
   `go vet` and `gofmt -l` on the touched packages.
 - [ ] 2.9 Before the scoped run, cover the `schema-migrations` scenarios "Unknown identifier's hold

@@ -191,8 +191,9 @@ type AttemptPairRecorder interface { // optional, on an AttemptStore
 - [ ] **Step 4 (2.5):** P1's two scenarios now pass on net/http, gin and fiber; add "Unknown and
   known still look alike" and "Identifier shaped like an account key".
 - [ ] **Step 5 (2.6–2.7):** The password-change gate clears `AccountKey(principal.ID)` and, unreported,
-  `IdentifierKey(principal.Username)`; move test fixtures that seed lockout for known users to
-  account keys.
+  `IdentifierKey(principal.Username)`; move the fixtures that seed lockout for known users to
+  account keys where the chain under test resolves (the rename scenarios); fixtures whose
+  authenticator exposes no resolver stay on identifier keys.
 - [ ] **Step 6 (2.9):** `TestAttemptKeysMigration_PolicyAfterUpgrade` in
   `test/migrate_attempt_keys_test.go`: `UpTo` the version before `20261130000000`, hold `nobody` and
   `ada` (a created user) under their bare keys, `Up`; then a `lockout.Policy` over the pgx attempt
