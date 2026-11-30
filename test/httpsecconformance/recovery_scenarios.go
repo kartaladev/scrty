@@ -516,7 +516,7 @@ func recoveryAtTheCeilingSignsInAfterTheResolve() Scenario {
 			attempts := must.Must(lockout.NewMemoryAttemptStore())
 			now := time.Now()
 			for i := range 100 {
-				require.NoError(t, attempts.RecordFailure(ctx, Username, now.Add(-time.Duration(i)*time.Second)))
+				require.NoError(t, attempts.RecordFailure(ctx, policy.IdentifierKey(Username).String(), now.Add(-time.Duration(i)*time.Second)))
 			}
 
 			lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(attempts))

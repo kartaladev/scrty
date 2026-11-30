@@ -532,7 +532,7 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 				run.outages = append(run.outages, serveIn(ctx, t, chain, tc.request(ctx, rightPassword)))
 			}
 
-			run.recordedFailures, err = holds.Attempts().FailureCount(t.Context(), username,
+			run.recordedFailures, err = holds.Attempts().FailureCount(t.Context(), identKey(username),
 				time.Now().Add(-time.Hour))
 			require.NoError(t, err)
 			run.sourceFailures = int(charged.Load())

@@ -654,7 +654,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 			name:    "a successful change clears the principal's username in the login store",
 			options: login,
 			expect: func(h *authHarness, _ *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), testUsername).Return(nil).Times(1)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).Return(nil).Times(1)
 			},
 			change: changes, request: post, assert: succeeded,
 		},
@@ -667,8 +667,8 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 				}
 			},
 			expect: func(h *authHarness, other *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), testUsername).Return(nil).Times(1)
-				other.EXPECT().Reset(gomock.Any(), testUsername).Return(nil).Times(1)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).Return(nil).Times(1)
+				other.EXPECT().Reset(gomock.Any(), identKey(testUsername)).Return(nil).Times(1)
 			},
 			change: changes, request: post, assert: succeeded,
 		},
@@ -681,7 +681,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 				}
 			},
 			expect: func(h *authHarness, _ *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), testUsername).Return(nil).Times(1)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).Return(nil).Times(1)
 			},
 			change: changes, request: post, assert: succeeded,
 		},
@@ -708,7 +708,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 				}
 			},
 			expect: func(h *authHarness, _ *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), testUsername).Return(nil).Times(2)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).Return(nil).Times(2)
 			},
 			change: changes, request: post, assert: succeeded,
 		},
@@ -727,7 +727,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 				}
 			},
 			expect: func(h *authHarness, _ *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), testUsername).Return(nil).Times(2)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).Return(nil).Times(2)
 			},
 			change: changes, request: post, assert: succeeded,
 		},
@@ -737,7 +737,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 			name:    "a change function that replaces the context cannot change the username cleared",
 			options: login,
 			expect: func(h *authHarness, _ *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), testUsername).Return(nil).Times(1)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).Return(nil).Times(1)
 			},
 			change: func(ex *httpsec.Exchange) error {
 				ex.SetContext(identity.WithPrincipal(ex.Context(), &identity.Principal{Username: "mallory"}))
@@ -751,7 +751,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 			name:    "a change function that drops the principal still has the original username cleared",
 			options: login,
 			expect: func(h *authHarness, _ *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), testUsername).Return(nil).Times(1)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).Return(nil).Times(1)
 			},
 			change: func(ex *httpsec.Exchange) error {
 				ex.SetContext(context.Background())
@@ -772,7 +772,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 			name:    "a client that hangs up after changing its password is still cleared",
 			options: login,
 			expect: func(h *authHarness, _ *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), testUsername).
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).
 					DoAndReturn(func(ctx context.Context, _ string) error {
 						if ctx.Err() != nil {
 							return fmt.Errorf("cleared on a cancelled context: %w", ctx.Err())
@@ -808,7 +808,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 			name:    "a session that cannot be saved after the change is still cleared",
 			options: login,
 			expect: func(h *authHarness, _ *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), testUsername).Return(nil).Times(1)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).Return(nil).Times(1)
 			},
 			change: changes, request: post,
 			saveErr: errSaveFailed,
@@ -830,7 +830,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 				return d
 			}(),
 			expect: func(h *authHarness, _ *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), "Ada").Return(nil).Times(1)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("Ada")).Return(nil).Times(1)
 			},
 			change: changes, request: post, assert: succeeded,
 		},
@@ -855,7 +855,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 			name:    "a clearing that fails is logged and the consumer's response stands",
 			options: login,
 			expect: func(h *authHarness, _ *MockAttemptStore) {
-				h.attempts.EXPECT().Reset(gomock.Any(), testUsername).
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).
 					Return(errors.New("db: column secret_hint=hunter2")).Times(1)
 			},
 			change: changes, request: post,
@@ -986,7 +986,7 @@ func TestChangePasswordEndpointLetsTheNewPasswordIn(t *testing.T) {
 	store := must.Must(lockout.NewMemoryAttemptStore())
 	now := time.Now()
 	for i := range 7 {
-		require.NoError(t, store.RecordFailure(t.Context(), testUsername, now.Add(-time.Duration(i)*time.Second)))
+		require.NoError(t, store.RecordFailure(t.Context(), identKey(testUsername), now.Add(-time.Duration(i)*time.Second)))
 	}
 
 	lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(store))

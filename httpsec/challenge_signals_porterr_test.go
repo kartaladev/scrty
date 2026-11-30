@@ -37,7 +37,7 @@ func attemptCountThrough(t *testing.T, portErr error, run stepUpRun) stepUpOutco
 	ctx, onCall := requestContext(t, run.cancelDuring)
 
 	h := newAuthHarness(t)
-	h.attempts.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).
+	h.attempts.EXPECT().FailureCount(gomock.Any(), identKey("ada"), gomock.Any()).
 		DoAndReturn(func(context.Context, string, time.Time) (int, error) {
 			onCall()
 

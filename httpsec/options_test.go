@@ -331,7 +331,7 @@ func TestChain_Clock(t *testing.T) {
 				engine, seen := recordNow(t, policy.PreAuthentication)
 
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.expectSessionOpened("issued-token")
 
 				c, err := httpsec.New(httpsec.WithLogger(h.logger()), httpsec.WithPolicyEngine(engine),
@@ -351,7 +351,7 @@ func TestChain_Clock(t *testing.T) {
 				engine, seen := recordNow(t, policy.PreAuthentication)
 
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 
 				c, err := httpsec.New(httpsec.WithLogger(h.logger()), httpsec.WithPolicyEngine(engine),
 					httpsec.EnableBasicAuth(h.basicAuthDeps()), httpsec.WithClock(clk))
@@ -1247,7 +1247,7 @@ func TestHeld(t *testing.T) {
 			at := time.Now().Add(-time.Hour)
 			for _, user := range tc.users {
 				for i := range heldCap {
-					require.NoError(t, lockoutPolicy.Attempts().RecordFailure(t.Context(), user,
+					require.NoError(t, lockoutPolicy.Attempts().RecordFailure(t.Context(), identKey(user),
 						at.Add(time.Duration(i)*time.Second)))
 				}
 			}

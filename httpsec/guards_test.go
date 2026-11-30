@@ -693,7 +693,7 @@ func TestGuardBehindAuthentication(t *testing.T) {
 			name: "behind form login",
 			build: func(t *testing.T, h *authHarness, published *context.Context) *httpsec.Chain {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.expectSessionOpened("tok-1")
 
 				chain, err := httpsec.New(
@@ -722,7 +722,7 @@ func TestGuardBehindAuthentication(t *testing.T) {
 			name: "behind Basic authentication",
 			build: func(t *testing.T, h *authHarness, _ *context.Context) *httpsec.Chain {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 
 				chain, err := httpsec.New(
 					httpsec.WithLogger(h.logger()),

@@ -500,10 +500,14 @@ func (p *Policy) Evaluate(ctx context.Context, in *policy.Input) policy.Decision
 		now = p.clock.Now()
 	}
 
+	// Every read is keyed on the attempt's key, the account when the input
+	// carries one, so a failure is judged under the key it was recorded under.
+	key := in.AttemptKey().String()
+
 	if p.capLimit > 0 {
 		// A hold is checked first and decides alone: it outlives every
 		// window, so the windowed count has nothing to add to it.
-		streak, err := p.store.FailureStreak(ctx, in.Username, now.Add(-p.capRetention))
+		streak, err := p.store.FailureStreak(ctx, key, now.Add(-p.capRetention))
 		err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
 		if err != nil {
 			return storeDenied(err)
@@ -513,7 +517,7 @@ func (p *Policy) Evaluate(ctx context.Context, in *policy.Input) policy.Decision
 		}
 	}
 
-	count, err := p.store.FailureCount(ctx, in.Username, now.Add(-p.window))
+	count, err := p.store.FailureCount(ctx, key, now.Add(-p.window))
 	err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
 		return storeDenied(err)
@@ -535,7 +539,7 @@ func (p *Policy) Evaluate(ctx context.Context, in *policy.Input) policy.Decision
 	}
 
 	wait := p.waitFor(count)
-	recent, err := p.store.FailureCount(ctx, in.Username, now.Add(-wait))
+	recent, err := p.store.FailureCount(ctx, key, now.Add(-wait))
 	err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
 		return storeDenied(err)
@@ -592,8 +596,9 @@ func lockedDecision(failures int, window, wait time.Duration) policy.Decision {
 	}
 }
 
-// RecordFailure records one failed authentication for username, at the
-// policy's own instant.
+// RecordFailure records one failed authentication under key, at the policy's
+// own instant. The zero key is refused with ErrInvalidAttemptKey and nothing
+// is written.
 //
 // It is the consumer's login flow that decides what counts as a failure — a
 // wrong password, an unknown identifier, a refused second factor — so the flow
@@ -604,18 +609,21 @@ func lockedDecision(failures int, window, wait time.Duration) policy.Decision {
 // The store's own error comes back behind fixed library text; it stays
 // reachable through errors.Is and errors.As, but its text never is.
 //
-// It records through Attempts, so a failure that leaves username locked is
+// It records through Attempts, so a failure that leaves key locked is
 // reported to the observer given by WithObserver, and a failure that locks it
 // is reported as a security event (see Attempts).
-func (p *Policy) RecordFailure(ctx context.Context, username string) error {
-	if err := p.attempts.RecordFailure(ctx, username, p.clock.Now()); err != nil {
+func (p *Policy) RecordFailure(ctx context.Context, key policy.AttemptKey) error {
+	if key.IsZero() {
+		return ErrInvalidAttemptKey
+	}
+	if err := p.attempts.RecordFailure(ctx, key.String(), p.clock.Now()); err != nil {
 		return diag.Wrap(err, "lockout: record a failed attempt")
 	}
 
 	return nil
 }
 
-// Reset clears username's failures, which is what a successful authentication
+// Reset clears key's failures, which is what a successful authentication
 // does: the account is back in good standing, and the failures before it must
 // not be able to lock it on the next mistyped password.
 //
@@ -626,13 +634,19 @@ func (p *Policy) RecordFailure(ctx context.Context, username string) error {
 // (WithFailureStreakLimit) it lifts a hold, which nothing else in the policy does: the
 // store's Reset clears the hold and the consecutive count together with the
 // failures in the window, so the identifier is neither held nor waiting
-// afterwards. It is not an error for an identifier with nothing to clear.
+// afterwards. It is not an error for an identifier with nothing to clear. An
+// administrator unlocks an account with policy.AccountKey(id), and an
+// identifier that names no account with policy.IdentifierKey(identifier). The
+// zero key is refused with ErrInvalidAttemptKey and nothing is cleared.
 //
 // It clears through Attempts, so an administrator's reset that removed
 // failures is reported to the observer given by WithObserver, just as
 // a login's is, and one that lifted a hold is reported as ReportReleased.
-func (p *Policy) Reset(ctx context.Context, username string) error {
-	if err := p.attempts.Reset(ctx, username); err != nil {
+func (p *Policy) Reset(ctx context.Context, key policy.AttemptKey) error {
+	if key.IsZero() {
+		return ErrInvalidAttemptKey
+	}
+	if err := p.attempts.Reset(ctx, key.String()); err != nil {
 		return diag.Wrap(err, "lockout: clear failed attempts")
 	}
 

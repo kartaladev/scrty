@@ -654,7 +654,7 @@ func runBasicRecord(ctx context.Context, t *testing.T, p *deadlineProbe, fail er
 
 	h := newAuthHarness(t)
 	h.expectAuthenticationFailed()
-	h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
+	h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, _ string, _ time.Time) error {
 			p.see(ctx)
 
@@ -676,7 +676,7 @@ func runLoginRecord(ctx context.Context, t *testing.T, p *deadlineProbe, fail er
 
 	h := newAuthHarness(t)
 	h.expectAuthenticationFailed()
-	h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
+	h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, _ string, _ time.Time) error {
 			p.see(ctx)
 
@@ -852,13 +852,13 @@ func runPasswordChange(ctx context.Context, t *testing.T, p *deadlineProbe, fail
 	// The first store's clearing is the one that fails, so the second one shows
 	// the failure of one store leaves the next still cleared.
 	other := NewMockAttemptStore(gomock.NewController(t))
-	h.attempts.EXPECT().Reset(gomock.Any(), testUsername).
+	h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).
 		DoAndReturn(func(ctx context.Context, _ string) error {
 			p.see(ctx)
 
 			return fail
 		})
-	other.EXPECT().Reset(gomock.Any(), testUsername).
+	other.EXPECT().Reset(gomock.Any(), identKey(testUsername)).
 		DoAndReturn(func(ctx context.Context, _ string) error {
 			p.see(ctx)
 
@@ -887,7 +887,7 @@ func runRehash(ctx context.Context, t *testing.T, p *deadlineProbe, fail error) 
 	t.Helper()
 
 	r := newRehashRig(t, rehashOldMemory) //nolint:contextcheck // the case's ctx is the caller's; fixtures are built on t.Context()
-	r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+	r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 	r.h.expectSessionOpened("issued-token")
 
 	write := func(ctx context.Context, _ *identity.Details, _, _ []byte) error {

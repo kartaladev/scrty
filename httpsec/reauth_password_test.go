@@ -206,12 +206,12 @@ func newPwFixtureOn(t *testing.T, h *reauthHarness) *pwFixture {
 
 // resets pins that a success clears ada's recorded failures, once.
 func (f *pwFixture) resets() {
-	f.attempts.EXPECT().Reset(gomock.Any(), mfaUsername).Return(nil)
+	f.attempts.EXPECT().Reset(gomock.Any(), identKey(mfaUsername)).Return(nil)
 }
 
 // recordsAttempt pins that exactly one failed attempt is recorded, against ada.
 func (f *pwFixture) recordsAttempt() {
-	f.attempts.EXPECT().RecordFailure(gomock.Any(), mfaUsername, gomock.Any()).Return(nil)
+	f.attempts.EXPECT().RecordFailure(gomock.Any(), identKey(mfaUsername), gomock.Any()).Return(nil)
 }
 
 // passwordPost is a form re-proof with values, carrying tok.
@@ -928,7 +928,7 @@ func TestReauthPassword(t *testing.T) {
 			wire: func(t *testing.T, f *pwFixture) {
 				f.capture = new([]policy.Input)
 				f.chainOpts = append(f.chainOpts, httpsec.WithPolicyEngine(capturingInputs(t, f.capture)))
-				f.attempts.EXPECT().Reset(gomock.Any(), mfaUsername).Return(nil).Times(2)
+				f.attempts.EXPECT().Reset(gomock.Any(), identKey(mfaUsername)).Return(nil).Times(2)
 			},
 			before: func(t *testing.T, f *pwFixture, c *httpsec.Chain, _ string) {
 				out := adaLogin(t, c)

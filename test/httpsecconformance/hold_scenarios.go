@@ -49,7 +49,7 @@ func heldLockout(t *testing.T) *lockout.Policy {
 
 	first := time.Now().Add(-time.Hour)
 	for i := range holdCap {
-		require.NoError(t, lockoutPolicy.Attempts().RecordFailure(t.Context(), Username,
+		require.NoError(t, lockoutPolicy.Attempts().RecordFailure(t.Context(), policy.IdentifierKey(Username).String(),
 			first.Add(time.Duration(i)*time.Second)))
 	}
 

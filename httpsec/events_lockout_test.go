@@ -200,7 +200,7 @@ func TestSecurityEvents_LockReportedOnce(t *testing.T) {
 
 				store := newBarrierAttempts(t, concurrent)
 				for i := range 4 {
-					require.NoError(t, store.Store.RecordFailure(t.Context(), e2eAddress,
+					require.NoError(t, store.Store.RecordFailure(t.Context(), identKey(e2eAddress),
 						time.Date(2026, 11, 2, 8, 59, 0, 0, time.UTC).Add(time.Duration(i)*time.Second)))
 				}
 

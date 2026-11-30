@@ -560,6 +560,7 @@ var sentinelRegistry = map[string]map[string]error{
 	"github.com/kartaladev/scrty/policy/lockout": {
 		"lockout.ErrAccountLocked":       lockout.ErrAccountLocked,
 		"lockout.ErrAccountHeld":         lockout.ErrAccountHeld,
+		"lockout.ErrInvalidAttemptKey":   lockout.ErrInvalidAttemptKey,
 		"lockout.ErrAttemptStoreFull":    lockout.ErrAttemptStoreFull,
 		"lockout.ErrReapUnsupported":     lockout.ErrReapUnsupported,
 		"lockout.ErrRetainSinceRequired": lockout.ErrRetainSinceRequired,
@@ -708,12 +709,14 @@ func TestStatusForErrorCoversEverySentinel(t *testing.T) {
 		"lockout.ErrAttemptStoreFull": "returned by a full in-memory attempt store; the lockout policy denies with ErrDenied",
 		"ratelimit.ErrLimiterFull": "returned by a full in-memory limiter, never by a flow: every built-in caller " +
 			"wraps or replaces it with a throttle or refusal sentinel before it leaves",
-		"ratelimit.ErrSourceUnattributable":     "converted to authenticate.ErrAuthenticationFailed before it leaves the chain",
-		"ratelimit.ErrSourceEmpty":              "converted to authenticate.ErrAuthenticationFailed before it leaves the chain",
-		"ratelimit.ErrSourceNotAnIP":            "converted to authenticate.ErrAuthenticationFailed before it leaves the chain",
-		"ratelimit.ErrSourceUnspecified":        "converted to authenticate.ErrAuthenticationFailed before it leaves the chain",
-		"policy.ErrConfig":                      "a wiring fault, refused at construction",
-		"lockout.ErrReapUnsupported":            "a maintenance-path fault, not a request refusal",
+		"ratelimit.ErrSourceUnattributable": "converted to authenticate.ErrAuthenticationFailed before it leaves the chain",
+		"ratelimit.ErrSourceEmpty":          "converted to authenticate.ErrAuthenticationFailed before it leaves the chain",
+		"ratelimit.ErrSourceNotAnIP":        "converted to authenticate.ErrAuthenticationFailed before it leaves the chain",
+		"ratelimit.ErrSourceUnspecified":    "converted to authenticate.ErrAuthenticationFailed before it leaves the chain",
+		"policy.ErrConfig":                  "a wiring fault, refused at construction",
+		"lockout.ErrReapUnsupported":        "a maintenance-path fault, not a request refusal",
+		"lockout.ErrInvalidAttemptKey": "a caller's programming fault on the lockout's record, reset or attempt view; " +
+			"the chain only logs an attempt store's error, never answers with it",
 		"lockout.ErrRetainSinceRequired":        "a maintenance-path fault, not a request refusal",
 		"policy.ErrMFARequirementLookupMissing": "a wiring fault, refused at construction",
 		"mfa.ErrConfig":                         "a wiring fault, refused at construction",

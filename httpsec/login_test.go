@@ -137,7 +137,7 @@ func TestChain_PasswordLoginGuard(t *testing.T) {
 				require.NoError(t, err)
 
 				h.lockout = lockoutPolicy
-				require.NoError(t, h.attempts.RecordFailure(t.Context(), "ada", time.Now()))
+				require.NoError(t, h.attempts.RecordFailure(t.Context(), identKey("ada"), time.Now()))
 			},
 			act: func(t *testing.T, h *loginGuardHarness, c *httpsec.Chain) (counts, served) {
 				for i := range 50 {
@@ -162,7 +162,7 @@ func TestChain_PasswordLoginGuard(t *testing.T) {
 				require.NoError(t, err)
 
 				h.lockout = lockoutPolicy
-				require.NoError(t, h.attempts.RecordFailure(t.Context(), "ada", time.Now()))
+				require.NoError(t, h.attempts.RecordFailure(t.Context(), identKey("ada"), time.Now()))
 			},
 			act: func(t *testing.T, h *loginGuardHarness, c *httpsec.Chain) (counts, served) {
 				for i := range 50 {
@@ -935,7 +935,7 @@ func lockingAda(t *testing.T) *policy.Engine {
 	t.Helper()
 
 	attempts := must.Must(lockout.NewMemoryAttemptStore())
-	require.NoError(t, attempts.RecordFailure(t.Context(), "ada", time.Now()))
+	require.NoError(t, attempts.RecordFailure(t.Context(), identKey("ada"), time.Now()))
 
 	lockoutPolicy, err := lockout.New(
 		lockout.WithAttemptStore(attempts), lockout.WithSliding(1, time.Hour))
@@ -1164,7 +1164,7 @@ func TestFormLogin(t *testing.T) {
 			name: "a correct login answers with the token and never calls the handler",
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.expectSessionOpened("issued-token")
 			},
 			request: func(ctx context.Context) *http.Request {
@@ -1222,7 +1222,7 @@ func TestFormLogin(t *testing.T) {
 
 						return &authenticate.Authentication{Principal: testPrincipal()}, nil
 					})
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada@example.com").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada@example.com")).Return(nil)
 				h.expectSessionOpened("issued-token")
 			},
 			request: func(ctx context.Context) *http.Request {
@@ -1237,7 +1237,7 @@ func TestFormLogin(t *testing.T) {
 			name: "a JSON body when the form yields neither field",
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.expectSessionOpened("issued-token")
 			},
 			request: func(ctx context.Context) *http.Request {
@@ -1278,7 +1278,7 @@ func TestFormLogin(t *testing.T) {
 			},
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.expectSessionOpened("issued-token")
 			},
 			request: func(ctx context.Context) *http.Request {
@@ -1308,7 +1308,7 @@ func TestFormLogin(t *testing.T) {
 			opts: []httpsec.LoginOption{httpsec.WithLoginRequestPath("/session")},
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.expectSessionOpened("issued-token")
 			},
 			request: func(ctx context.Context) *http.Request {
@@ -1388,7 +1388,7 @@ func TestFormLoginSequence(t *testing.T) {
 			opts: []httpsec.Option{httpsec.EnableGateForTest(policy.ChallengePasswordChange)},
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.expectSessionOpened("issued-token")
 			},
 			assert: func(t *testing.T, _ *authHarness, s served) {
@@ -1405,7 +1405,7 @@ func TestFormLoginSequence(t *testing.T) {
 			engine: func(*testing.T) *policy.Engine { return nil },
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticationFailed()
-				h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
+				h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
 					Return(nil).Times(1)
 			},
 			assert: func(t *testing.T, _ *authHarness, s served) {
@@ -1419,7 +1419,7 @@ func TestFormLoginSequence(t *testing.T) {
 			engine: func(*testing.T) *policy.Engine { return nil },
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil).Times(1)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil).Times(1)
 				h.expectSessionOpened("issued-token")
 			},
 			assert: func(t *testing.T, _ *authHarness, s served) {
@@ -1432,7 +1432,7 @@ func TestFormLoginSequence(t *testing.T) {
 			engine: func(*testing.T) *policy.Engine { return nil },
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticationFailed()
-				h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
+				h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
 					Return(errors.New("attempts: store unreachable"))
 			},
 			assert: func(t *testing.T, h *authHarness, s served) {
@@ -1452,7 +1452,7 @@ func TestFormLoginSequence(t *testing.T) {
 			engine: func(*testing.T) *policy.Engine { return nil },
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).
 					Return(errors.New("attempts: store unreachable"))
 				h.expectSessionOpened("issued-token")
 			},
@@ -1474,7 +1474,7 @@ func TestFormLoginSequence(t *testing.T) {
 			},
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				// No expectation on the store or the generator: a login the
 				// policy refused must mint neither a session nor a token.
 			},
@@ -1495,7 +1495,7 @@ func TestFormLoginSequence(t *testing.T) {
 			opts: []httpsec.Option{httpsec.EnableGateForTest(policy.ChallengeMFA)},
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				// The mark is in the one write that creates the session: no
 				// Save is expected, so one fails the test.
 				h.tokens.EXPECT().Generate(gomock.Any(), gomock.Any(), gomock.Any()).
@@ -1625,7 +1625,7 @@ func TestFormLogin_TokenCannotBeIssued(t *testing.T) {
 				})
 
 			h.expectAuthenticated(testPrincipal())
-			h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil).AnyTimes()
+			h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil).AnyTimes()
 			h.attempts.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 				DoAndReturn(func(context.Context, string, time.Time) error {
 					failed.Add(1)
@@ -1707,7 +1707,7 @@ func TestFormLoginBody(t *testing.T) {
 			name: "a body just under the default limit logs in normally",
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.expectSessionOpened("issued-token")
 			},
 			request: func(ctx context.Context) *http.Request {
@@ -1723,7 +1723,7 @@ func TestFormLoginBody(t *testing.T) {
 			opts: []httpsec.LoginOption{httpsec.WithLoginBodyLimit(256 << 10)},
 			wire: func(_ *testing.T, h *authHarness) {
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.expectSessionOpened("issued-token")
 			},
 			request: func(ctx context.Context) *http.Request {
@@ -1886,7 +1886,7 @@ func TestFormLoginResponse(t *testing.T) {
 
 			h := newAuthHarness(t)
 			h.expectAuthenticated(testPrincipal())
-			h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+			h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			h.store.EXPECT().Create(gomock.Any(), gomock.Any()).
 				DoAndReturn(func(_ context.Context, s *session.Session) error {
 					opened = s
@@ -1944,7 +1944,7 @@ func TestFormLoginIgnoresQueryCredentials(t *testing.T) {
 
 	succeeds := func(_ *testing.T, h *authHarness) {
 		h.expectAuthenticated(testPrincipal())
-		h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+		h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 		h.expectSessionOpened("issued-token")
 	}
 
@@ -2016,7 +2016,7 @@ func expectCancelThenFail(h *authHarness, cancel context.CancelFunc) *storeCall 
 
 			return nil, authenticate.ErrAuthenticationFailed
 		})
-	h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
+	h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, _ string, _ time.Time) error {
 			recorded.reached = true
 			recorded.ctxErr = ctx.Err()
@@ -2149,7 +2149,7 @@ func TestLoginFields_NeverShowsThePassword(t *testing.T) {
 
 			h := newAuthHarness(t)
 			h.expectAuthenticated(testPrincipal())
-			h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+			h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			h.expectSessionOpened("tok")
 
 			var (

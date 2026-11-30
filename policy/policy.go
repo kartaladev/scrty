@@ -337,6 +337,12 @@ type Input struct {
 	// this and nothing else to key on.
 	Username string
 
+	// Account is the user the submitted identifier resolved to before the
+	// pre-authentication phase, and empty when it resolved to none or was not
+	// resolved. It is the consumer's own opaque reference, matched
+	// byte-for-byte. The lockout keys on it when it is set (AttemptKey).
+	Account identity.UserID
+
 	// Principal is the resolved caller once authentication has produced one,
 	// and nil before that.
 	Principal *identity.Principal

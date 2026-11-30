@@ -206,7 +206,7 @@ func TestExpiryTasks(t *testing.T) {
 
 		// Login failures: the three outside the window are gone and the two
 		// inside it are still counted.
-		assert.Equal(t, 2, countRows(t, db, "scrty_login_attempts", "username = '"+failedAccount+"'"),
+		assert.Equal(t, 2, countRows(t, db, "scrty_login_attempts", "username = '"+policy.IdentifierKey(failedAccount).String()+"'"),
 			"the in-window failures remain")
 
 		// State a sweep never owns is untouched, expired or not.
@@ -253,7 +253,7 @@ func TestExpiryTasks(t *testing.T) {
 			_, _, err = mgr.Issue(ctx, tokenSubject)
 			require.NoError(t, err)
 			for range 3 {
-				require.NoError(t, lockoutPolicy.RecordFailure(ctx, failedAccount))
+				require.NoError(t, lockoutPolicy.RecordFailure(ctx, policy.IdentifierKey(failedAccount)))
 			}
 			clk.Advance(90 * time.Minute)
 			_, _, err = mgr.Issue(ctx, tokenSubject)
@@ -262,7 +262,7 @@ func TestExpiryTasks(t *testing.T) {
 			_, _, err = mgr.Issue(ctx, tokenSubject)
 			require.NoError(t, err)
 			for range 2 {
-				require.NoError(t, lockoutPolicy.RecordFailure(ctx, failedAccount))
+				require.NoError(t, lockoutPolicy.RecordFailure(ctx, policy.IdentifierKey(failedAccount)))
 			}
 			clk.Advance(5 * time.Minute)
 			now := clk.Now()
@@ -320,6 +320,8 @@ func TestExpiryLockoutStreaks(t *testing.T) {
 		// retention is the policy's default retention for a count below the cap.
 		retention = 30 * day
 	)
+	// holdKey is holdName's attempt key, as the policy and the store keep it.
+	holdKey := policy.IdentifierKey(holdName).String()
 
 	type env struct {
 		db      *sql.DB
@@ -343,7 +345,7 @@ func TestExpiryLockoutStreaks(t *testing.T) {
 			failures:  capLimit,
 			newestAge: 90 * day,
 			assert: func(t *testing.T, e env) {
-				s, err := e.streaks.FailureStreak(t.Context(), holdName, e.clk.Now().Add(-retention))
+				s, err := e.streaks.FailureStreak(t.Context(), holdKey, e.clk.Now().Add(-retention))
 				require.NoError(t, err)
 				assert.True(t, s.Held(), "the streak is still held")
 				assert.Equal(t, capLimit, s.Failures)
@@ -359,7 +361,7 @@ func TestExpiryLockoutStreaks(t *testing.T) {
 			failures:  10,
 			newestAge: 29 * day,
 			assert: func(t *testing.T, e env) {
-				s, err := e.streaks.FailureStreak(t.Context(), holdName, e.clk.Now().Add(-retention))
+				s, err := e.streaks.FailureStreak(t.Context(), holdKey, e.clk.Now().Add(-retention))
 				require.NoError(t, err)
 				assert.Equal(t, 10, s.Failures)
 				assert.False(t, s.Held())
@@ -372,8 +374,8 @@ func TestExpiryLockoutStreaks(t *testing.T) {
 			assert: func(t *testing.T, e env) {
 				assert.Equal(t, 0, countRows(t, e.db, "scrty_login_failure_streaks", ""), "the streak row is gone")
 
-				require.NoError(t, e.lockout.Attempts().RecordFailure(t.Context(), holdName, e.clk.Now()))
-				s, err := e.streaks.FailureStreak(t.Context(), holdName, e.clk.Now().Add(-retention))
+				require.NoError(t, e.lockout.Attempts().RecordFailure(t.Context(), holdKey, e.clk.Now()))
+				s, err := e.streaks.FailureStreak(t.Context(), holdKey, e.clk.Now().Add(-retention))
 				require.NoError(t, err)
 				assert.Equal(t, 1, s.Failures, "the next failure starts a new count")
 			},
@@ -403,7 +405,7 @@ func TestExpiryLockoutStreaks(t *testing.T) {
 			require.NoError(t, err)
 
 			for range tc.failures {
-				require.NoError(t, lockoutPolicy.Attempts().RecordFailure(ctx, holdName, clk.Now()))
+				require.NoError(t, lockoutPolicy.Attempts().RecordFailure(ctx, holdKey, clk.Now()))
 			}
 			clk.Advance(tc.newestAge)
 			require.Equal(t, now, clk.Now())
