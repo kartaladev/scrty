@@ -17,7 +17,7 @@ import (
 // lockoutScenarios is every lockout behaviour that must be identical on every
 // adapter.
 func lockoutScenarios() []Scenario {
-	return []Scenario{unknownAndKnownUsernamesLockAlike()}
+	return append([]Scenario{unknownAndKnownUsernamesLockAlike()}, renameLockoutScenarios()...)
 }
 
 // unknownAndKnownUsernamesLockAlike pins that a lock reveals nothing about
