@@ -185,7 +185,7 @@ green step runs
   a creation of `ada`; the creation is refused in every interleaving the barrier forces (spec
   scenario "Racing creation"), and a race of two users claiming one released name lets at most one
   through.
-- [ ] 4.9 Make the reservation cases load-bearing: the toy store gains one named defect per case
+- [x] 4.9 Make the reservation cases load-bearing: the toy store gains one named defect per case
   ("records no reservation", "never lets the releaser back", "ignores expiry", "honours no
   reservation on import"), and `TestAdminSuiteIsLoadBearing` shows each fails its named case (spec
   scenarios "Conformance suite on a store that ignores reservations", "Conformance suite on a store
@@ -198,24 +198,24 @@ green step runs
 
 ## 5. The reservation option and its sweep (`admin`) — lane R, second dispatch
 
-- [ ] 5.1 `WithUsernameReservation(d)`; `d <= 0` fails `NewUsers` with `ErrConfig` (D9). Red first:
+- [x] 5.1 `WithUsernameReservation(d)`; `d <= 0` fails `NewUsers` with `ErrConfig` (D9). Red first:
   spec scenario "Invalid period", with zero and a negative period.
-- [ ] 5.2 `Users.Update` passes `UsernameRelease{ReservedUntil: now + d}` from the service clock when
+- [x] 5.2 `Users.Update` passes `UsernameRelease{ReservedUntil: now + d}` from the service clock when
   the option is on and the change names a username, and a zero release otherwise. Red first, with
   the mocked store: "Default" (zero release), "Consumer opts in" (service side: the release carries
   the clock's now plus the period).
-- [ ] 5.3 `Users.PurgeExpiredReservations` and `UsernameReservationExpiryTask` named
+- [x] 5.3 `Users.PurgeExpiredReservations` and `UsernameReservationExpiryTask` named
   `username-reservations` with no interval (D12). Red first: `expiry-sweeping` scenario "Expired and
   live reservations" over the memory toy store and one SQL store, and a test that the task's name
   and interval are as stated; a store error is returned wrapped.
-- [ ] 5.4 `admin.WithImportUsernameReservation(d)` on `NewImporter` (D11): `d <= 0` fails construction
+- [x] 5.4 `admin.WithImportUsernameReservation(d)` on `NewImporter` (D11): `d <= 0` fails construction
   with `ErrConfig`, and an import that renames passes the release. Red first: spec scenario "Import
   that renames", over the toy store and one SQL store.
-- [ ] 5.5 Godoc of the option, the release, the purge and the task: the period covers the longest
+- [x] 5.5 Godoc of the option, the release, the purge and the task: the period covers the longest
   username-subject token lifetime; the user-identifier subject is the fix; both clocks should be
   the same; reservations outlive turning the option off; an import reserves only under its own option. Add an example test
   of the option. Verify with `go test ./admin/ -count=1`, `go vet ./admin/`, `gofmt -l admin`.
-- [ ] 5.6 Scoped verification: `admin` and its dependents in `test/`; read the output. Then a Sonnet
+- [x] 5.6 Scoped verification: `admin` and its dependents in `test/`; read the output. Then a Sonnet
   reviewer checks the diff against D9, D12 and the option and purge requirements.
 
 ## 6. Documentation shared by both halves

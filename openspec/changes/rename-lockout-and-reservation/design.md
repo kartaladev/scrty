@@ -427,6 +427,7 @@ What the code does today, as far as reservation goes:
 | The option is turned off with live reservations | Accepted, documented | They are honoured until they expire |
 | A user releases a name and is then deleted | Accepted | The reservation stands until it expires; no one can take the name meanwhile |
 | Import renames a user | Handled, tested (D11) | With `admin.WithImportUsernameReservation(d)` it reserves the old name as an update does; without it the name is free at once, as with the option off on `Users` |
+| An identifier, reservation or role-holder check in the GORM store returns no row (a consumer connection wrapper or callback rewrote the result) | Handled, tested | The write is refused with an error naming no identifier, and nothing is written: the check fails closed. On PostgreSQL an `EXISTS` query always returns a row, so this changes nothing there |
 | A consumer store written before this change | Accepted (BREAKING) | It fails to compile until it takes the release and purges |
 | A consumer store that ignores the release or the check | Handled, tested (conformance) | Its run of the admin suite fails named cases |
 | An import whose insert collides with a creation of the same identifier, racing a third write on the created user's username | Accepted | The import's second batch of identifier locks is out of key order, since the colliding row's username is known only after the insert waits; PostgreSQL detects the deadlock (40P01) and aborts one transaction, returned as a database failure; nothing written; a retry succeeds |
