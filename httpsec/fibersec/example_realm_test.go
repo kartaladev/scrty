@@ -76,7 +76,7 @@ func realmExample(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, err := app.Test(tc.request())
 			require.NoError(t, err)
-			defer resp.Body.Close()
+			defer func() { require.NoError(t, resp.Body.Close()) }()
 			tc.assert(t, resp.StatusCode)
 		})
 	}
