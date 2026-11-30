@@ -184,10 +184,10 @@ var (
 	// reserved".
 	errReservationCheckNoRow = errors.New("the username reservation check returned no row")
 
-	// errIdentifierCheckNoRow is an identifier check (a username or email
-	// held by another user) that returned no row, which its EXISTS query
-	// always does: the handle is not running the store's statement. The write
-	// is refused rather than read as "not held".
+	// errIdentifierCheckNoRow is a holder check (a username or email held by
+	// another user, or a role held by a live user) that returned no row,
+	// which its EXISTS query never does: the handle is not running the store's
+	// statement. The write is refused rather than read as "not held".
 	errIdentifierCheckNoRow = errors.New("the identifier check returned no row")
 )
 
@@ -536,10 +536,10 @@ func (s *IdentityStore) Update(
 // refuseAnotherUsersEmail takes the advisory lock of username, inside the
 // transaction q is, and refuses it with identity.ErrUserExists when it is the
 // email of a live user, ignoring case. A check that returns no row refuses
-// the write, as a reservation check does. Every write that sets an email takes the
-// same lock before checking the other way, so a username and another user's
-// email cannot be written to coincide by two writers racing. The lock is held
-// until the transaction ends.
+// the write, as a reservation check does. Every write that sets an email
+// takes the same lock before checking the other way, so a username and
+// another user's email cannot be written to coincide by two writers racing.
+// The lock is held until the transaction ends.
 func refuseAnotherUsersEmail(q *gorm.DB, op, username string) error {
 	if err := lockIdentifiers(q, op, username); err != nil {
 		return err

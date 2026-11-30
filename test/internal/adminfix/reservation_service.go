@@ -33,6 +33,8 @@ type ReservationService struct {
 func RunReservationService(t *testing.T, s ReservationService) {
 	t.Helper()
 
+	t.Run("Default", func(t *testing.T) { runRenameDefault(t, s) })
+	t.Run("Consumer opts in", func(t *testing.T) { runRenameOptIn(t, s) })
 	t.Run("Expired and live reservations", func(t *testing.T) { runSweepExpiredAndLive(t, s) })
 	t.Run("Identity records untouched", func(t *testing.T) { runSweepKeepsIdentity(t, s) })
 	t.Run("Import that renames", func(t *testing.T) { runImportRenames(t, s) })
@@ -82,6 +84,46 @@ func sweepScenario(t *testing.T, s ReservationService) (ended, live string, user
 	require.Equal(t, "username-reservations", task.Name)
 
 	return ended, live, []identity.UserID{first.ID, second.ID}, func() (int, error) { return task.Run(t.Context()) }
+}
+
+// renameThrough creates a user through a Users service built with opts and
+// renames it, returning the username given up.
+func renameThrough(t *testing.T, s ReservationService, opts ...admin.UsersOption) string {
+	t.Helper()
+
+	svc, err := admin.NewUsers(s.Users, opts...)
+	require.NoError(t, err)
+
+	old := uniq("ada")
+	created, err := svc.Create(serviceCtx(t), admin.NewUser{Username: old, Name: "Ada"})
+	require.NoError(t, err)
+
+	next := old + ".lovelace"
+	_, err = svc.Update(serviceCtx(t), created.ID, created.Version, admin.UserChange{Username: &next})
+	require.NoError(t, err)
+
+	return old
+}
+
+func runRenameDefault(t *testing.T, s ReservationService) {
+	old := renameThrough(t, s)
+
+	_, err := s.Users.CreateUser(t.Context(), admin.NewUser{ID: newID(t), Username: old, Name: "Taker"})
+	require.NoError(t, err, "without the option a renamed-away username is free at once")
+}
+
+func runRenameOptIn(t *testing.T, s ReservationService) {
+	// The fake clock starts at the wall clock on purpose: the store judges a
+	// reservation by its own (wall) clock, so a start far from now would make
+	// the reservation expired (a past start) or trivially live (a future one).
+	clk := clockwork.NewFakeClockAt(time.Now())
+	old := renameThrough(t, s, admin.WithClock(clk), admin.WithUsernameReservation(time.Hour))
+
+	clk.Advance(10 * time.Minute)
+
+	_, err := s.Users.CreateUser(t.Context(), admin.NewUser{ID: newID(t), Username: old, Name: "Taker"})
+	requireExists(t, err, admin.FieldUsername)
+	assert.NotContains(t, err.Error(), old, "the refusal carries no username")
 }
 
 func runSweepExpiredAndLive(t *testing.T, s ReservationService) {
