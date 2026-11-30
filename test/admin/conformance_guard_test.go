@@ -140,6 +140,12 @@ var guards = []guard{
 	{defect: defectKeepsReservationOnTakeBack, run: "Import/Reservation/ImportReleaserTakesBack", failing: "Import/Reservation/ImportReleaserTakesBack"},
 	{defect: defectReplacesLiveReservation, run: "Users/Reservation/KeepsAnotherUsersLive", failing: "Users/Reservation/KeepsAnotherUsersLive"},
 	{defect: defectPurgesBeforeCutoffOnly, run: "Users/Reservation/Purge", failing: "Users/Reservation/Purge"},
+	{defect: defectRenameIgnoresReservation, run: "Users/Reservation/RenameOntoRefused", failing: "Users/Reservation/RenameOntoRefused"},
+	{defect: defectKeepsEndedReservation, run: "Users/Reservation/ReplacesEnded", failing: "Users/Reservation/ReplacesEnded"},
+	{defect: defectPurgeIgnoresCutoff, run: "Users/Reservation/Purge", failing: "Users/Reservation/Purge"},
+	{defect: defectPurgeAcceptsZeroCutoff, run: "Users/Reservation/PurgeZeroCutoff", failing: "Users/Reservation/PurgeZeroCutoff"},
+	{defect: defectKeepsReservationOnTakeBack, run: "Users/Reservation/ReleaserTakesBackUnderRelease", failing: "Users/Reservation/ReleaserTakesBackUnderRelease"},
+	{defect: defectRecordsNoReservation, run: "Users/Reservation/ReleaserTakesBackUnderRelease", failing: "Users/Reservation/ReleaserTakesBackUnderRelease"},
 }
 
 // TestAdminSuiteIsLoadBearing checks the suite itself: the conforming toy

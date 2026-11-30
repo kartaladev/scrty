@@ -155,6 +155,16 @@ const (
 	defectReplacesLiveReservation defect = "replaces-live-reservation"
 	// A purge keeps a reservation ending exactly at its cutoff.
 	defectPurgesBeforeCutoffOnly defect = "purges-before-cutoff-only"
+	// A username rename skips the reservation check, though a creation and an
+	// import keep it.
+	defectRenameIgnoresReservation defect = "rename-ignores-reservation"
+	// A rename keeps an ended reservation another user released, instead of
+	// replacing it with its own.
+	defectKeepsEndedReservation defect = "keeps-ended-reservation"
+	// A purge deletes every reservation, live ones too, whatever its cutoff.
+	defectPurgeIgnoresCutoff defect = "purge-ignores-cutoff"
+	// A purge accepts a zero cutoff instead of refusing it.
+	defectPurgeAcceptsZeroCutoff defect = "purge-accepts-zero-cutoff"
 )
 
 // defectDeletedWritable is the defect under which one operation, named after
@@ -403,7 +413,8 @@ func (s *toyStore) reserve(name string, self identity.UserID, rel admin.Username
 		return
 	}
 
-	if r, ok := s.held[name]; ok && r.by != self && r.until.After(s.clock()) && s.d != defectReplacesLiveReservation {
+	if r, ok := s.held[name]; ok && r.by != self && s.d != defectReplacesLiveReservation &&
+		(r.until.After(s.clock()) || s.d == defectKeepsEndedReservation) {
 		return
 	}
 
@@ -832,7 +843,7 @@ func (s *toyStore) UpdateUser(
 	}
 
 	if c.Username != nil && *c.Username != u.username && s.d != defectRenameUnchecked &&
-		(s.renameTaken(*c.Username, id) || s.reservedFor(*c.Username, id)) {
+		(s.renameTaken(*c.Username, id) || (s.d != defectRenameIgnoresReservation && s.reservedFor(*c.Username, id))) {
 		return admin.User{}, false, admin.AlreadyExistsError{Field: admin.FieldUsername}
 	}
 
@@ -891,7 +902,7 @@ func (s *toyStore) renameTaken(name string, self identity.UserID) bool {
 
 // PurgeUsernameReservations implements admin.UserStore.
 func (s *toyStore) PurgeUsernameReservations(_ context.Context, before time.Time) (int, error) {
-	if before.IsZero() {
+	if before.IsZero() && s.d != defectPurgeAcceptsZeroCutoff {
 		return 0, admin.ErrInvalidInput
 	}
 
@@ -900,7 +911,8 @@ func (s *toyStore) PurgeUsernameReservations(_ context.Context, before time.Time
 
 	n := 0
 	for name, r := range s.held {
-		if !r.until.After(before) && !(s.d == defectPurgesBeforeCutoffOnly && r.until.Equal(before)) {
+		if s.d == defectPurgeIgnoresCutoff ||
+			(!r.until.After(before) && !(s.d == defectPurgesBeforeCutoffOnly && r.until.Equal(before))) {
 			delete(s.held, name)
 			n++
 		}

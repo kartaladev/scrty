@@ -183,6 +183,12 @@ var (
 	// store's statement. Provisioning refuses rather than read it as "not
 	// reserved".
 	errReservationCheckNoRow = errors.New("the username reservation check returned no row")
+
+	// errIdentifierCheckNoRow is an identifier check (a username or email
+	// held by another user) that returned no row, which its EXISTS query
+	// always does: the handle is not running the store's statement. The write
+	// is refused rather than read as "not held".
+	errIdentifierCheckNoRow = errors.New("the identifier check returned no row")
 )
 
 // LoadByUsername loads the user with this exact username, or returns
@@ -529,7 +535,8 @@ func (s *IdentityStore) Update(
 
 // refuseAnotherUsersEmail takes the advisory lock of username, inside the
 // transaction q is, and refuses it with identity.ErrUserExists when it is the
-// email of a live user, ignoring case. Every write that sets an email takes the
+// email of a live user, ignoring case. A check that returns no row refuses
+// the write, as a reservation check does. Every write that sets an email takes the
 // same lock before checking the other way, so a username and another user's
 // email cannot be written to coincide by two writers racing. The lock is held
 // until the transaction ends.
@@ -543,7 +550,10 @@ func refuseAnotherUsersEmail(q *gorm.DB, op, username string) error {
 	if err != nil {
 		return err
 	}
-	if found && held {
+	if !found {
+		return failed(op, errIdentifierCheckNoRow)
+	}
+	if held {
 		return failed(op, identity.ErrUserExists)
 	}
 

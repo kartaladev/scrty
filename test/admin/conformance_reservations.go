@@ -242,6 +242,29 @@ func runReservedCases(t *testing.T, newFixture Factory) {
 			assert: created,
 		},
 		{
+			// The production path with the option on: the releaser takes the
+			// name back while renaming away under a new release. The name she
+			// leaves is then reserved for her, and the one she took back is
+			// free once she leaves it under a zero release.
+			name: "ReleaserTakesBackUnderRelease",
+			act: func(ctx context.Context, t *testing.T, e reservedEnv) (admin.User, identity.UserID, error) {
+				left := e.ada.Username
+				back := renameAt(ctx, t, e.f, reservationEpoch.Add(10*time.Minute), e.ada, e.old,
+					release(reservationEpoch.Add(10*time.Minute+reservationPeriod)))
+				require.Equal(t, e.old, back.Username, "the releaser must hold the username again")
+
+				leftID, err := createAt(ctx, t, e.f, reservationEpoch.Add(20*time.Minute), left)
+				requireRefusedUnwritten(ctx, t, e.f, err, leftID, left)
+
+				renameAt(ctx, t, e.f, reservationEpoch.Add(30*time.Minute), back, username(t, 6), admin.UsernameRelease{})
+
+				id, err := createAt(ctx, t, e.f, reservationEpoch.Add(40*time.Minute), e.old)
+
+				return admin.User{}, id, err
+			},
+			assert: created,
+		},
+		{
 			// A live reservation another user released is kept. Bob takes
 			// ada's old username at a store clock past her reservation's
 			// end, then releases it at a clock at which hers is still live:
