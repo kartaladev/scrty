@@ -36,9 +36,34 @@ type Fixture struct {
 	Store Store
 	DB    *sql.DB
 	T     *testing.T
+	// StoreAt builds another store of the same adapter over DB whose clock
+	// reads now and stands still (the adapter's WithClock option), for the
+	// suite's PortsAt hook. Nil makes PortsAt unsupported.
+	StoreAt func(now time.Time) (Store, error)
 }
 
 var _ admintest.Fixture = Fixture{}
+
+// PortsAt returns the user and import ports of a store StoreAt builds at
+// now, over the same tables.
+func (f Fixture) PortsAt(now time.Time) (admintest.Ports, error) {
+	if f.StoreAt == nil {
+		return admintest.Ports{}, admintest.ErrHookUnsupported
+	}
+
+	s, err := f.StoreAt(now)
+	if err != nil {
+		return admintest.Ports{}, fmt.Errorf("adminfix: store at a fixed clock: %w", err)
+	}
+
+	return admintest.Ports{Users: s, Importer: s}, nil
+}
+
+// FixedClock is a clock that reads one time and never moves, for StoreAt.
+type FixedClock time.Time
+
+// Now returns the clock's time.
+func (c FixedClock) Now() time.Time { return time.Time(c) }
 
 // Users returns the store as the user port.
 func (f Fixture) Users() admin.UserStore { return f.Store }

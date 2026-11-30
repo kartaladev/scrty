@@ -294,7 +294,7 @@ func (s *IdentityStore) CreateUser(ctx context.Context, in admin.NewUser) (admin
 		if err := checkOrganization(q, op, org); err != nil {
 			return err
 		}
-		if err := checkIdentifiers(q, op, uid, in.Username, in.Email); err != nil {
+		if err := checkIdentifiers(q, op, uid, now, in.Username, in.Email, ""); err != nil {
 			return err
 		}
 
@@ -330,8 +330,15 @@ func (s *IdentityStore) CreateUser(ctx context.Context, in admin.NewUser) (admin
 // renamed is whether the stored username differed, byte for byte; a change
 // naming no username takes no username lock, runs no rename statement and
 // reports false.
+//
+// A rename also locks the username it releases, read under the row lock, with
+// the new username and email, and refuses a new username a reservation live
+// by the store's clock keeps from this user (pgschema.UsernameReserved). When
+// it renames and release is not zero, it records the released username in the
+// same transaction (pgschema.ReserveUsername), so a creation of that username
+// is refused whether it commits before the rename or after it.
 func (s *IdentityStore) UpdateUser(
-	ctx context.Context, ref identity.UserID, version int64, change admin.UserChange,
+	ctx context.Context, ref identity.UserID, version int64, change admin.UserChange, release admin.UsernameRelease,
 ) (admin.User, bool, error) {
 	const op = "update user"
 
@@ -371,18 +378,30 @@ func (s *IdentityStore) UpdateUser(
 			username = *change.Username
 		}
 		// A username re-sent unchanged, byte for byte, is not checked again.
-		checked := username
+		// A changed one releases the stored username, read under the row
+		// lock, which is locked with the others so a creation of it waits
+		// for this transaction (D10).
+		checked, released := username, ""
 		if change.Username != nil && username == cur.username {
 			checked = ""
 		}
+		if checked != "" {
+			released = cur.username
+		}
+		now := storekit.Time(s.c.clock.Now())
 		if email := upd.changedEmail(cur); checked != "" || email != "" {
-			if err := checkIdentifiers(q, op, uid, checked, email); err != nil {
+			if err := checkIdentifiers(q, op, uid, now, checked, email, released); err != nil {
 				return err
 			}
 		}
 
 		if change.Username != nil {
 			if renamed, err = renameAdminUser(q, op, uid, username); err != nil {
+				return err
+			}
+		}
+		if renamed {
+			if err := reserveUsername(q, op, cur.username, uid, release, now); err != nil {
 				return err
 			}
 		}
@@ -679,7 +698,9 @@ func (s *IdentityStore) SetPassword(
 // admin.ErrNotFound. A new grant takes its super-role flag from the
 // catalogue; an existing grant of a kept role keeps its own identifier, flags
 // and window.
-func (s *IdentityStore) ImportUser(ctx context.Context, in admin.ImportedUser) (admin.ImportOutcome, error) {
+func (s *IdentityStore) ImportUser(
+	ctx context.Context, in admin.ImportedUser, release admin.UsernameRelease,
+) (admin.ImportOutcome, error) {
 	const op = "import user"
 
 	// The identifier is returned as given, so only the one spelling the
@@ -731,7 +752,7 @@ func (s *IdentityStore) ImportUser(ctx context.Context, in admin.ImportedUser) (
 		}
 
 		if !found {
-			if err := checkIdentifiers(q, op, uid, in.Username, in.Email); err != nil {
+			if err := checkIdentifiers(q, op, uid, now, in.Username, in.Email, ""); err != nil {
 				return err
 			}
 
@@ -820,8 +841,14 @@ func (s *IdentityStore) ImportUser(ctx context.Context, in admin.ImportedUser) (
 		if want.email != "" && want.email != cur.values.email {
 			setEmail = want.email
 		}
+		// A changed username releases the stored one, locked with the
+		// others as a rename's is (D10).
+		var released string
+		if setUsername != "" {
+			released = cur.values.username
+		}
 		if setUsername != "" || setEmail != "" {
-			if err := checkIdentifiers(q, op, uid, setUsername, setEmail); err != nil {
+			if err := checkIdentifiers(q, op, uid, now, setUsername, setEmail, released); err != nil {
 				return err
 			}
 		}
@@ -843,6 +870,9 @@ func (s *IdentityStore) ImportUser(ctx context.Context, in admin.ImportedUser) (
 				}
 
 				return dbFailed(op, err)
+			}
+			if err := reserveUsername(q, op, released, uid, release, now); err != nil {
+				return err
 			}
 		}
 
@@ -1112,14 +1142,26 @@ func lockAdminUser(q *gorm.DB, op string, uid id.ID, version int64) (lockedUser,
 	return u, nil
 }
 
-// checkIdentifiers takes the advisory locks of username and email (each
-// skipped when empty), then refuses a username another user holds, deleted
-// or not, or that is another live user's email, and an email that is another
-// live user's email or username, ignoring case. self is the writing user,
-// whom no check counts.
-func checkIdentifiers(q *gorm.DB, op string, self id.ID, username, email string) error {
-	if err := lockIdentifiers(q, op, username, email); err != nil {
+// checkIdentifiers takes the advisory locks of username, email and released
+// (each skipped when empty) in key order, then refuses a username another
+// user holds, deleted or not, that a reservation live at now keeps from self,
+// or that is another live user's email, and an email that is another live
+// user's email or username, ignoring case. self is the writing user, whom no
+// check counts. released is the username a rename gives up: it is locked, so
+// a creation of it waits for the rename's transaction, and not checked.
+func checkIdentifiers(q *gorm.DB, op string, self id.ID, now time.Time, username, email, released string) error {
+	if err := lockIdentifiers(q, op, username, email, released); err != nil {
 		return err
+	}
+
+	if username != "" {
+		var reserved bool
+		if _, err := queryRow(q, op, pgschema.UsernameReserved, []any{username, now, self}, &reserved); err != nil {
+			return err
+		}
+		if reserved {
+			return alreadyExists(op, admin.FieldUsername)
+		}
 	}
 
 	checks := []struct {
@@ -1381,4 +1423,41 @@ func attributesByUsers(q *gorm.DB, op string, ids []id.ID) (map[id.ID]map[string
 	}
 
 	return out, nil
+}
+
+// reserveUsername records username, released by user uid, as reserved until
+// rel's end (pgschema.ReserveUsername), in the transaction q is, judging an
+// existing reservation's end by now. A zero rel records nothing.
+func reserveUsername(q *gorm.DB, op, username string, uid id.ID, rel admin.UsernameRelease, now time.Time) error {
+	if rel.IsZero() {
+		return nil
+	}
+	if err := q.Exec(pgschema.ReserveUsername, username, uid, storekit.Time(rel.ReservedUntil), now).Error; err != nil {
+		return dbFailed(op, err)
+	}
+
+	return nil
+}
+
+// PurgeUsernameReservations implements admin.UserStore. It deletes the
+// reservations that ended at or before before (pgschema.
+// PurgeUsernameReservations) in one statement, and refuses a zero cutoff with
+// admin.ErrInvalidInput before deleting anything.
+func (s *IdentityStore) PurgeUsernameReservations(ctx context.Context, before time.Time) (int, error) {
+	const op = "purge username reservations"
+
+	if before.IsZero() {
+		return 0, invalidInput(op, "the cutoff is the zero time")
+	}
+
+	q, _, err := s.c.conn(ctx)
+	if err != nil {
+		return 0, failed(op, err)
+	}
+	res := q.Exec(pgschema.PurgeUsernameReservations, storekit.Time(before))
+	if res.Error != nil {
+		return 0, dbFailed(op, res.Error)
+	}
+
+	return int(res.RowsAffected), nil
 }

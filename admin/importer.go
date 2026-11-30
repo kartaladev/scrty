@@ -122,7 +122,7 @@ func (im *Importer) Import(ctx context.Context, user ImportedUser) (ImportOutcom
 		return 0, err
 	}
 
-	out, err := im.store.ImportUser(ctx, user)
+	out, err := im.store.ImportUser(ctx, user, UsernameRelease{})
 	if err != nil {
 		return 0, fmt.Errorf("admin: import user: %w", err)
 	}

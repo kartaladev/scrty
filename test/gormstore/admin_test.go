@@ -2,6 +2,7 @@ package gormstore_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/kartaladev/scrty/store/gormstore"
 	admintest "github.com/kartaladev/scrty/test/admin"
@@ -29,7 +30,9 @@ func TestAdminConformance(t *testing.T) {
 	d := migratedIdentityDB(t)
 	store := newIdentityStore(t, d.db)
 	factory := func(t *testing.T) admintest.Fixture {
-		return adminfix.Fixture{Store: store, DB: d.conn.DB, T: t}
+		return adminfix.Fixture{Store: store, DB: d.conn.DB, T: t, StoreAt: func(now time.Time) (adminfix.Store, error) {
+			return gormstore.NewIdentityStore(d.db, gormstore.WithClock(adminfix.FixedClock(now)))
+		}}
 	}
 
 	admintest.RunConformanceSuite(t, factory)

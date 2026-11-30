@@ -100,7 +100,7 @@ func runImportQueue(t *testing.T, h Harness, newImported func(t *testing.T, role
 
 	first := newImported(t)
 	first.Username = uniq("probe-b")
-	out, err := h.Imports.ImportUser(ctxB, first)
+	out, err := h.Imports.ImportUser(ctxB, first, admin.UsernameRelease{})
 	require.NoError(t, err)
 	require.Equal(t, admin.ImportCreated, out)
 
@@ -111,7 +111,7 @@ func runImportQueue(t *testing.T, h Harness, newImported func(t *testing.T, role
 	ctxA, cancelA := context.WithTimeout(ctx, importQueueBound)
 	defer cancelA()
 	go func() {
-		o, err := h.Imports.ImportUser(ctxA, second)
+		o, err := h.Imports.ImportUser(ctxA, second, admin.UsernameRelease{})
 		done <- importResult{o, err}
 	}()
 
@@ -119,7 +119,7 @@ func runImportQueue(t *testing.T, h Harness, newImported func(t *testing.T, role
 
 	ctxB2, cancelB := context.WithTimeout(ctxB, importQueueBound)
 	defer cancelB()
-	out, err = h.Imports.ImportUser(ctxB2, second)
+	out, err = h.Imports.ImportUser(ctxB2, second, admin.UsernameRelease{})
 	require.NoError(t, err, "the caller's second import of the identifier must not deadlock with the waiting one")
 	assert.Equal(t, admin.ImportUpdated, out)
 
@@ -148,7 +148,7 @@ func runImportKeySpace(t *testing.T, h Harness, newImported func(t *testing.T, r
 
 	ctx := t.Context()
 	in := newImported(t)
-	out, err := h.Imports.ImportUser(ctx, in)
+	out, err := h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 	require.NoError(t, err)
 	require.Equal(t, admin.ImportCreated, out)
 
@@ -157,7 +157,7 @@ func runImportKeySpace(t *testing.T, h Harness, newImported func(t *testing.T, r
 	require.NoError(t, err)
 
 	name := "Renamed"
-	user, _, err = h.Users.UpdateUser(ctxB, in.ID, user.Version, admin.UserChange{Name: &name})
+	user, _, err = h.Users.UpdateUser(ctxB, in.ID, user.Version, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 	require.NoError(t, err)
 
 	changed := in
@@ -167,7 +167,7 @@ func runImportKeySpace(t *testing.T, h Harness, newImported func(t *testing.T, r
 	ctxA, cancelA := context.WithTimeout(ctx, importQueueBound)
 	defer cancelA()
 	go func() {
-		o, err := h.Imports.ImportUser(ctxA, changed)
+		o, err := h.Imports.ImportUser(ctxA, changed, admin.UsernameRelease{})
 		done <- importResult{o, err}
 	}()
 
@@ -176,7 +176,7 @@ func runImportKeySpace(t *testing.T, h Harness, newImported func(t *testing.T, r
 	email := "scrty-import:" + string(in.ID)
 	ctxB2, cancelB := context.WithTimeout(ctxB, importQueueBound)
 	defer cancelB()
-	_, _, err = h.Users.UpdateUser(ctxB2, in.ID, user.Version, admin.UserChange{Email: &email})
+	_, _, err = h.Users.UpdateUser(ctxB2, in.ID, user.Version, admin.UserChange{Email: &email}, admin.UsernameRelease{})
 	require.NoError(t, err, "an email that spells the import lock's text must not deadlock with the waiting import")
 
 	rollbackB()

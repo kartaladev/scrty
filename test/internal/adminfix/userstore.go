@@ -434,7 +434,7 @@ VALUES ($1, 'Org', now(), now())`, orgID)
 					_, err := h.Users.CreateUser(t.Context(), admin.NewUser{ID: newID(t), Username: value})
 					return err
 				}
-				_, _, err := h.Users.UpdateUser(t.Context(), other.ID, other.Version, admin.UserChange{Email: &value})
+				_, _, err := h.Users.UpdateUser(t.Context(), other.ID, other.Version, admin.UserChange{Email: &value}, admin.UsernameRelease{})
 				return err
 			})
 			ok := 0
@@ -562,7 +562,7 @@ VALUES ($1, 'Org', now(), now())`, orgID)
 					EmailVerifiedAt: time.Now().UTC().Truncate(time.Second), Attributes: map[string]string{"k": "v"},
 				})
 				version, change := tc.change(t, before)
-				_, _, err := h.Users.UpdateUser(t.Context(), before.ID, version, change)
+				_, _, err := h.Users.UpdateUser(t.Context(), before.ID, version, change, admin.UsernameRelease{})
 				after, gerr := h.Users.GetUser(t.Context(), before.ID)
 				require.NoError(t, gerr)
 				tc.assert(t, before, after, err)
@@ -576,7 +576,7 @@ VALUES ($1, 'Org', now(), now())`, orgID)
 		for _, ref := range []identity.UserID{newID(t), "not-a-uuid"} {
 			_, err := h.Users.GetUser(ctx, ref)
 			require.ErrorIs(t, err, admin.ErrNotFound)
-			_, _, err = h.Users.UpdateUser(ctx, ref, 1, admin.UserChange{})
+			_, _, err = h.Users.UpdateUser(ctx, ref, 1, admin.UserChange{}, admin.UsernameRelease{})
 			require.ErrorIs(t, err, admin.ErrNotFound)
 			_, _, err = h.Users.SetActive(ctx, ref, 1, false)
 			require.ErrorIs(t, err, admin.ErrNotFound)
@@ -637,7 +637,7 @@ VALUES ($1, $2, 'hash-0', now())`, string(newID(t)), string(u.ID))
 		// Every write at the deleted user's current version is not found.
 		current := u.Version + 1
 		name := "x"
-		_, _, err = h.Users.UpdateUser(ctx, u.ID, current, admin.UserChange{Name: &name})
+		_, _, err = h.Users.UpdateUser(ctx, u.ID, current, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 		require.ErrorIs(t, err, admin.ErrNotFound)
 		_, _, err = h.Users.SetActive(ctx, u.ID, current, true)
 		require.ErrorIs(t, err, admin.ErrNotFound)
@@ -719,7 +719,7 @@ VALUES ($1, $2, 'hash-0', now())`, string(newID(t)), string(u.ID))
 				name: "UpdateUser",
 				write: func(t *testing.T, org *identity.Organization) (admin.User, error) {
 					u := create(t, h, admin.NewUser{Username: uniq("org")})
-					_, _, err := h.Users.UpdateUser(t.Context(), u.ID, u.Version, admin.UserChange{Organization: &org})
+					_, _, err := h.Users.UpdateUser(t.Context(), u.ID, u.Version, admin.UserChange{Organization: &org}, admin.UsernameRelease{})
 					after, gerr := h.Users.GetUser(t.Context(), u.ID)
 					require.NoError(t, gerr)
 					assert.Equal(t, u, after, "a refused update changes nothing")
@@ -747,7 +747,7 @@ VALUES ($1, $2, 'hash-0', now())`, string(newID(t)), string(u.ID))
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		name := "never"
-		_, _, err := h.Users.UpdateUser(ctx, u.ID, u.Version, admin.UserChange{Name: &name})
+		_, _, err := h.Users.UpdateUser(ctx, u.ID, u.Version, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 		require.Error(t, err)
 		got, err := h.Users.GetUser(t.Context(), u.ID)
 		require.NoError(t, err)
@@ -865,7 +865,7 @@ func runImport(t *testing.T, h Harness) {
 		seedRole(t, h.DB, second, true)
 		in := newImported(t, role)
 
-		out, err := h.Imports.ImportUser(ctx, in)
+		out, err := h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 		require.NoError(t, err)
 		assert.Equal(t, admin.ImportCreated, out)
 
@@ -880,7 +880,7 @@ func runImport(t *testing.T, h Harness) {
 		require.NoError(t, err)
 		assert.Equal(t, in.PasswordHash, hash)
 
-		out, err = h.Imports.ImportUser(ctx, in)
+		out, err = h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 		require.NoError(t, err)
 		assert.Equal(t, admin.ImportUnchanged, out)
 		again, err := h.Users.GetUser(ctx, in.ID)
@@ -890,7 +890,7 @@ func runImport(t *testing.T, h Harness) {
 		in.Name = "Changed"
 		in.Roles = []string{second, role}
 		in.UpdatedAt = in.UpdatedAt.Add(time.Hour)
-		out, err = h.Imports.ImportUser(ctx, in)
+		out, err = h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 		require.NoError(t, err)
 		assert.Equal(t, admin.ImportUpdated, out)
 		updated, err := h.Users.GetUser(ctx, in.ID)
@@ -912,7 +912,7 @@ func runImport(t *testing.T, h Harness) {
 		bare := newImported(t)
 		bare.CreatedAt, bare.UpdatedAt = time.Time{}, time.Time{}
 		lower := time.Now().Add(-time.Minute)
-		out, err := h.Imports.ImportUser(ctx, bare)
+		out, err := h.Imports.ImportUser(ctx, bare, admin.UsernameRelease{})
 		require.NoError(t, err)
 		require.Equal(t, admin.ImportCreated, out)
 		got, err := h.Users.GetUser(ctx, bare.ID)
@@ -921,22 +921,22 @@ func runImport(t *testing.T, h Harness) {
 		assert.True(t, got.UpdatedAt.After(lower), "an update time not given is the time of the import, got %v", got.UpdatedAt)
 
 		// Reimported without times: nothing to compare or write, so unchanged.
-		out, err = h.Imports.ImportUser(ctx, bare)
+		out, err = h.Imports.ImportUser(ctx, bare, admin.UsernameRelease{})
 		require.NoError(t, err)
 		assert.Equal(t, admin.ImportUnchanged, out, "times not given are not compared")
 
 		// An existing user with stored times, reimported without them and
 		// with a changed name: updated, and the stored times are kept.
 		timed := newImported(t)
-		_, err = h.Imports.ImportUser(ctx, timed)
+		_, err = h.Imports.ImportUser(ctx, timed, admin.UsernameRelease{})
 		require.NoError(t, err)
 		timed.CreatedAt, timed.UpdatedAt = time.Time{}, time.Time{}
-		out, err = h.Imports.ImportUser(ctx, timed)
+		out, err = h.Imports.ImportUser(ctx, timed, admin.UsernameRelease{})
 		require.NoError(t, err)
 		assert.Equal(t, admin.ImportUnchanged, out, "times not given are not compared with the stored ones")
 
 		timed.Name = "Renamed"
-		out, err = h.Imports.ImportUser(ctx, timed)
+		out, err = h.Imports.ImportUser(ctx, timed, admin.UsernameRelease{})
 		require.NoError(t, err)
 		assert.Equal(t, admin.ImportUpdated, out)
 		kept, err := h.Users.GetUser(ctx, timed.ID)
@@ -1048,7 +1048,7 @@ func runImport(t *testing.T, h Harness) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				in := tc.setup(t)
-				_, err := h.Imports.ImportUser(t.Context(), in)
+				_, err := h.Imports.ImportUser(t.Context(), in, admin.UsernameRelease{})
 				tc.assert(t, in, err)
 				assert.Equal(t, 0, count(t, h.DB,
 					`SELECT count(*) FROM scrty_users WHERE id::text = $1 AND deleted_at IS NULL`, string(in.ID)))
@@ -1070,7 +1070,7 @@ func runImport(t *testing.T, h Harness) {
 		outs := make([]admin.ImportOutcome, 8)
 		errs := race(8, func(i int) error {
 			var err error
-			outs[i], err = h.Imports.ImportUser(t.Context(), in)
+			outs[i], err = h.Imports.ImportUser(t.Context(), in, admin.UsernameRelease{})
 			return err
 		})
 		created := 0
@@ -1131,7 +1131,7 @@ func runRenameResentChecksEmail(t *testing.T, h Harness) {
 	username := ada.Username
 	email := strings.ToUpper(bobMail)
 	_, renamed, err := h.Users.UpdateUser(ctx, ada.ID, ada.Version,
-		admin.UserChange{Username: &username, Email: &email})
+		admin.UserChange{Username: &username, Email: &email}, admin.UsernameRelease{})
 	requireExists(t, err, admin.FieldEmail)
 	assert.False(t, renamed, "a refused update reports no rename")
 	noValues(t, err, bobMail, email, ada.Email)
@@ -1162,7 +1162,7 @@ func runRenameResentOverClashingData(t *testing.T, h Harness) {
 
 	name := "Ada Lovelace"
 	_, renamed, err := h.Users.UpdateUser(ctx, ada.ID, ada.Version,
-		admin.UserChange{Username: &username, Name: &name})
+		admin.UserChange{Username: &username, Name: &name}, admin.UsernameRelease{})
 	require.NoError(t, err)
 	assert.False(t, renamed, "a re-sent username is no rename")
 
@@ -1206,7 +1206,7 @@ func runRenameHitsUniqueIndex(t *testing.T, h Harness) {
 	ctxA, cancelA := context.WithTimeout(ctx, importQueueBound)
 	defer cancelA()
 	go func() {
-		_, renamed, err := h.Users.UpdateUser(ctxA, ada.ID, ada.Version, admin.UserChange{Username: &taken})
+		_, renamed, err := h.Users.UpdateUser(ctxA, ada.ID, ada.Version, admin.UserChange{Username: &taken}, admin.UsernameRelease{})
 		done <- renameResult{renamed, err}
 	}()
 
@@ -1267,7 +1267,7 @@ func runRenameEmailHitsUniqueIndex(t *testing.T, h Harness) {
 	defer cancelA()
 	go func() {
 		_, renamed, err := h.Users.UpdateUser(ctxA, ada.ID, ada.Version,
-			admin.UserChange{Username: &freeName, Email: &takenEmail})
+			admin.UserChange{Username: &freeName, Email: &takenEmail}, admin.UsernameRelease{})
 		done <- renameResult{renamed, err}
 	}()
 

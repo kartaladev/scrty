@@ -28,17 +28,23 @@ func TestIdentitySet(t *testing.T) {
 
 	entries, err := fs.ReadDir(sub, ".")
 	require.NoError(t, err)
-	require.Len(t, entries, 1, "the identity set is one baseline migration")
-	assert.Equal(t, "20261126000000_identity.sql", entries[0].Name())
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.Equal(t, []string{"20261126000000_identity.sql", "20261130000000_username_reservations.sql"}, names,
+		"the identity set is the baseline and the username reservations, in order")
 
-	data, err := fs.ReadFile(sub, entries[0].Name())
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "-- +goose Up")
-	assert.Contains(t, string(data), "-- +goose Down")
+	for _, name := range names {
+		data, err := fs.ReadFile(sub, name)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "-- +goose Up", name)
+		assert.Contains(t, string(data), "-- +goose Down", name)
 
-	upper := strings.ToUpper(string(data))
-	assert.NotContains(t, upper, "REFERENCES", "no identity table declares a foreign key")
-	assert.NotContains(t, upper, "FOREIGN KEY", "no identity table declares a foreign key")
+		upper := strings.ToUpper(string(data))
+		assert.NotContains(t, upper, "REFERENCES", "%s: no identity table declares a foreign key", name)
+		assert.NotContains(t, upper, "FOREIGN KEY", "%s: no identity table declares a foreign key", name)
+	}
 }
 
 // TestSecurityStateSet pins the security-state set's directory, its default

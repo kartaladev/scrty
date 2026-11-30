@@ -146,7 +146,7 @@ func TestAudit_Delivers(t *testing.T) {
 				store := NewMockUserStore(ctrl)
 				gomock.InOrder(
 					store.EXPECT().GetUser(gomock.Any(), eventUser).Return(before, nil),
-					store.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(after, false, nil),
+					store.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any(), admin.UsernameRelease{}).Return(after, false, nil),
 				)
 
 				var uo []admin.UsersOption
@@ -452,7 +452,7 @@ func TestAudit_SinkFailureLogged(t *testing.T) {
 			mail := secretMail
 			store := NewMockUserStore(gomock.NewController(t))
 			store.EXPECT().GetUser(gomock.Any(), eventUser).Return(admin.User{ID: eventUser, Email: "old@example.com", Version: 4}, nil)
-			store.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).
+			store.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any(), admin.UsernameRelease{}).
 				Return(admin.User{ID: eventUser, Email: secretMail, Version: 5}, false, nil)
 
 			logs := &syncBuffer{}

@@ -42,18 +42,18 @@ func (m *MockImportStore) EXPECT() *MockImportStoreMockRecorder {
 }
 
 // ImportUser mocks base method.
-func (m *MockImportStore) ImportUser(ctx context.Context, user admin.ImportedUser) (admin.ImportOutcome, error) {
+func (m *MockImportStore) ImportUser(ctx context.Context, user admin.ImportedUser, release admin.UsernameRelease) (admin.ImportOutcome, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ImportUser", ctx, user)
+	ret := m.ctrl.Call(m, "ImportUser", ctx, user, release)
 	ret0, _ := ret[0].(admin.ImportOutcome)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ImportUser indicates an expected call of ImportUser.
-func (mr *MockImportStoreMockRecorder) ImportUser(ctx, user any) *MockImportStoreImportUserCall {
+func (mr *MockImportStoreMockRecorder) ImportUser(ctx, user, release any) *MockImportStoreImportUserCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ImportUser", reflect.TypeOf((*MockImportStore)(nil).ImportUser), ctx, user)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ImportUser", reflect.TypeOf((*MockImportStore)(nil).ImportUser), ctx, user, release)
 	return &MockImportStoreImportUserCall{Call: call}
 }
 
@@ -69,13 +69,13 @@ func (c *MockImportStoreImportUserCall) Return(arg0 admin.ImportOutcome, arg1 er
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockImportStoreImportUserCall) Do(f func(context.Context, admin.ImportedUser) (admin.ImportOutcome, error)) *MockImportStoreImportUserCall {
+func (c *MockImportStoreImportUserCall) Do(f func(context.Context, admin.ImportedUser, admin.UsernameRelease) (admin.ImportOutcome, error)) *MockImportStoreImportUserCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockImportStoreImportUserCall) DoAndReturn(f func(context.Context, admin.ImportedUser) (admin.ImportOutcome, error)) *MockImportStoreImportUserCall {
+func (c *MockImportStoreImportUserCall) DoAndReturn(f func(context.Context, admin.ImportedUser, admin.UsernameRelease) (admin.ImportOutcome, error)) *MockImportStoreImportUserCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

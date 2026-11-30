@@ -42,8 +42,8 @@ func versionRows(t *testing.T, db *sql.DB, table string) []string {
 }
 
 // TestPrefix_SetsIndependent pins that the two sets are independent: the
-// identity baseline, applied or rolled back beside the applied security-state
-// baseline, changes no relation or version row of it.
+// identity set, applied or rolled back beside the applied security-state set,
+// changes no relation or version row of it.
 func TestPrefix_SetsIndependent(t *testing.T) {
 	t.Parallel()
 
@@ -78,7 +78,7 @@ func TestPrefix_SetsIndependent(t *testing.T) {
 				assert.Len(t, got.Tables, len(securityStateInventory.Tables)+len(identityInventory.Tables),
 					"nothing else is in the schema")
 				assert.Equal(t, ssVersions, versionRows(t, db, ss.VersionTable), "security-state versions are untouched")
-				assert.Equal(t, 1, appliedVersionCount(t, db, id.VersionTable))
+				assert.Equal(t, identityMigrationCount, appliedVersionCount(t, db, id.VersionTable))
 			},
 		},
 		{
@@ -93,7 +93,7 @@ func TestPrefix_SetsIndependent(t *testing.T) {
 
 				ssVersions := versionRows(t, db, ss.VersionTable)
 
-				_, err = idP.Down(ctx)
+				_, err = idP.DownTo(ctx, 0)
 				require.NoError(t, err)
 
 				got := catalogRelations(t, db)
