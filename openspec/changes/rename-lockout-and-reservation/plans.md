@@ -31,7 +31,7 @@ written by the store inside the rename's transaction and honoured by every usern
 - Table tests use the project's `table-test` skill; mocks `use-mockgen`; containers
   `use-testcontainers`. The toy admin store needs `-tags admin_stub`.
 - Agents never edit `openspec/`, never run `git checkout --`, `restore`, `reset --hard`, `stash`
-  or `clean`, never read or cite `.claude/.legacy/`, and commit only in their own worktree.
+  or `clean`, never read or cite the read-only reference snapshot, and commit only in their own worktree.
 - Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and carry no session
   link.
 

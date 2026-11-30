@@ -32,7 +32,7 @@ What the code does today, as far as lockout goes:
   events name no user.
 - **The established design** keyed failed attempts by the submitted username and had no rename, so
   the keying change below departs from it. The departure is required by the rename that the
-  previous change settled (`legacy-reference.md` precedence 1).
+  previous change settled, which outranks the established design.
 
 What the code does today, as far as reservation goes:
 
@@ -396,7 +396,7 @@ What the code does today, as far as reservation goes:
 | The view given a bare username or any string of neither kind | Handled, tested | `ErrInvalidAttemptKey`, store not called |
 | Consumer code reads a raw attempt store (not the policy's view) by bare username | Accepted (D2, D4) | It finds nothing, without an error: every row the chain and the lockout write is `name:` or `user:` prefixed, and raw stores accept any string. The `AttemptStore` godoc and the CHANGELOG say the string is an attempt key |
 | An administrator resets with a bare username, as the old godoc said | Handled (compile time) | The method takes an `AttemptKey`; the code does not compile until it passes one |
-| The typed-identifier record fails while the account's succeeds | Handled, tested (existing) | Each write is attempted and logged on its own |
+| The typed-identifier record fails while the account's succeeds | Handled, tested (D5) | Through `policy.AttemptPairRecorder` (every scrty store) the pair write is all or nothing. A consumer store without it gets the two separate writes, each attempted and logged on its own |
 | A known account's failure makes two writes, an unknown's one | Handled, tested (D5) | One `RecordFailures` pair write for both, through `policy.AttemptPairRecorder`; the same call sequence for known and unknown |
 | A consumer wrapper embeds `lockout.Store` and overrides only `RecordFailure` (metrics, filtering, fault injection) | Accepted (D5), documented | It compiles, and the pair write is promoted from the inner store, skipping the wrapper's override. The `RecordFailures` godoc and the CHANGELOG say an embedding wrapper must override it too |
 | The in-memory store has room for one more identifier, and a known account's typed identifier is new | Accepted (existing capacity limit) | The pair needs two entries and is refused with `ErrAttemptStoreFull`, where an unknown identifier's single entry fits; this depends on what the full store holds, not on the call sequence, and arises only while a capacity flood is already refusing writes |
@@ -410,7 +410,7 @@ What the code does today, as far as reservation goes:
 | The key-rewrite migration meets a large attempt table | Accepted | `lock_timeout` bounds only the wait for the lock; the two table-wide updates then run to completion in one transaction, holding row locks and leaving dead tuples for vacuum. Window rows age out within a day, so the tables stay small in practice |
 | A user who failed typing the username signs in by email | Handled, tested (D8) | The success clears the account key, the typed email and the username's identifier record, so the automation challenge is not left raised for the username |
 | The attempt store is slow when the password-change gate clears | Accepted (existing bound) | The gate clears two keys in each attempt store, each write under its own detached `detach.WriteTimeout`, so the response can wait up to twice that per store |
-| The password-change gate's clearing fails | Handled, tested (existing) | Logged; the consumer's response stands |
+| The password-change gate's clearing fails | Handled, tested | Logged as one error record per store, joining the account's and the username's failures; the consumer's response stands |
 
 ### Username reservation (D9 to D12)
 
@@ -449,7 +449,7 @@ What the code does today, as far as reservation goes:
   to list held keys before upgrading.
 - [A username-only login now loads the user before the lockout] → Same work, reordered; a locked
   identifier costs one load more, equally for known and unknown.
-- [Two writes for a known account's failure] → D5, accepted with an open question.
+- [A known account's failure writes two keys] → D5: one atomic pair write, and the same store calls as an unknown identifier's.
 - [Every consumer `UserStore`, lockout caller and observer breaks] → The owner waived compatibility
   for the only consumer (previous change D15), and confirmed on 2026-11-30 that breaking changes
   may be delivered to existing features, released ones included; the CHANGELOG names each change.
