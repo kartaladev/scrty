@@ -366,6 +366,7 @@ What the code does today, as far as reservation goes:
 | An identifier that looks like a key, such as `user:<id>` | Handled, tested | Keyed `name:user:<id>`; it never reaches the account's state |
 | `RecordFailure` or `Reset` given the zero key | Handled, tested | `ErrInvalidAttemptKey`, nothing written |
 | The view given a bare username or any string of neither kind | Handled, tested | `ErrInvalidAttemptKey`, store not called |
+| Consumer code reads a raw attempt store (not the policy's view) by bare username | Accepted (D2, D4) | It finds nothing, without an error: every row the chain and the lockout write is `name:` or `user:` prefixed, and raw stores accept any string. The `AttemptStore` godoc and the CHANGELOG say the string is an attempt key |
 | An administrator resets with a bare username, as the old godoc said | Handled (compile time) | The method takes an `AttemptKey`; the code does not compile until it passes one |
 | The typed-identifier record fails while the account's succeeds | Handled, tested (existing) | Each write is attempted and logged on its own |
 | A known account's failure makes two writes, an unknown's one | Accepted (D5) | One extra store round trip after equal password work |

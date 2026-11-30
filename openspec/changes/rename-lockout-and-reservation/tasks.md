@@ -48,32 +48,32 @@ green step runs
 
 ## 1. Lockout keys (`policy`, `policy/lockout`) — lane K, first dispatch
 
-- [ ] 1.1 Add `policy.AttemptKey`, `AccountKey`, `IdentifierKey`, `ParseAttemptKey`, the two prefix
+- [x] 1.1 Add `policy.AttemptKey`, `AccountKey`, `IdentifierKey`, `ParseAttemptKey`, the two prefix
   constants, `AttemptKey.Account`, `AttemptKey.Identifier`, `IsZero` and `String` (D2). Verify with
   a table test: round trip of both kinds; `AccountKey("")` is zero; `IdentifierKey("user:x")`
   parses back as an identifier, never an account (spec scenario "Identifier shaped like an account
   key", unit side); a bare `ada`, an empty string and an unknown prefix do not parse.
-- [ ] 1.2 Add `policy.Input.Account` and `Input.AttemptKey()` (D3). Verify with a table test:
+- [x] 1.2 Add `policy.Input.Account` and `Input.AttemptKey()` (D3). Verify with a table test:
   account set gives the account key; no account gives the identifier key of `Username`, the empty
   username included.
-- [ ] 1.3 `lockout.Policy.Evaluate` keys on `in.AttemptKey()`. Red first: spec scenario
+- [x] 1.3 `lockout.Policy.Evaluate` keys on `in.AttemptKey()`. Red first: spec scenario
   "Username-only login" at the policy level (five failures recorded under `AccountKey(id)`, an input
   carrying that account and the username `ada` is denied; the same input without the account is
   allowed). Existing `Evaluate` tests move to keys and stay green.
-- [ ] 1.4 `RecordFailure` and `Reset` take an `AttemptKey`; a zero key returns
+- [x] 1.4 `RecordFailure` and `Reset` take an `AttemptKey`; a zero key returns
   `ErrInvalidAttemptKey` and calls no store (D4). Red first: spec scenario "Missing key", with a
   mockgen store that expects no call.
-- [ ] 1.5 The view (`Attempts()`) and its unreported methods refuse a string that does not parse,
+- [x] 1.5 The view (`Attempts()`) and its unreported methods refuse a string that does not parse,
   before the store, with `ErrInvalidAttemptKey`. Red first: spec scenario "Bare username through the
   view", for `RecordFailure`, `Reset`, `FailureCount`, `RecordFailureUnreported` and
   `ResetUnreported`.
-- [ ] 1.6 `Report.Key` replaces `Report.Identifier` (D6). Red first: spec scenario "Unknown and known
+- [x] 1.6 `Report.Key` replaces `Report.Identifier` (D6). Red first: spec scenario "Unknown and known
   identifiers are reported alike" (the account's report names the account, the unknown one names
   the identifier, kinds and counts equal). Every other observer scenario moves to keys and stays
   green.
-- [ ] 1.7 Spec scenario "Unlock by account" at the policy level: a held `AccountKey(id)` is cleared
+- [x] 1.7 Spec scenario "Unlock by account" at the policy level: a held `AccountKey(id)` is cleared
   by `Reset(AccountKey(id))` and reported as released.
-- [ ] 1.8 Move every caller of `RecordFailure`, `Reset`, `Report.Identifier` and the attempt view to
+- [x] 1.8 Move every caller of `RecordFailure`, `Reset`, `Report.Identifier` and the attempt view to
   keys, found with gopls references: `httpsec` records, clears and reads under
   `policy.IdentifierKey(key).String()` and `IdentifierKey(typed)`, which keeps today's behaviour
   (identifier keying); the test-module callers (`test/httpsecconformance/hold_scenarios.go`,
