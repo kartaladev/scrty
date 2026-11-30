@@ -49,6 +49,10 @@ v0.6.0 is recreated, as one migrated by v0.5.0 was.
   - replaces the requirement on the sign-in proof migration with one on the baseline's columns;
   - adds the refusal of a database migrated by the previous release to the baseline's
     no-adoption requirement.
+- `security-state-stores`:
+  - rewords the scenarios about records from before the sign-in proof and persistent-cookie
+    migrations as rows whose columns are NULL, and adds one for a stored sign-in document that
+    holds no proof.
 - `default-identity-store`:
   - replaces the username reservations migration requirement with one on the baseline;
   - adds the same refusal scenario to the identity baseline's no-adoption requirement.

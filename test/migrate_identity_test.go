@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
@@ -18,16 +19,12 @@ import (
 	"github.com/kartaladev/scrty/store/sqlstore"
 )
 
-// identityBaselineTables lists the eight tables the identity set's baseline
-// migration creates: every one under its scrty_ name.
-var identityBaselineTables = prefixNames([]string{
+// identityTables lists the nine tables the identity set's baseline migration
+// creates: every one under its scrty_ name.
+var identityTables = prefixNames([]string{
 	"groups", "organizations", "roles", "users", "assigned_roles", "resource_privileges", "password_history",
-	"user_attributes",
+	"user_attributes", "username_reservations",
 })
-
-// identityTables lists the nine tables the identity set holds once it is
-// fully applied: the baseline's and the username reservations.
-var identityTables = append(slices.Clone(identityBaselineTables), scrtyPrefix+"username_reservations")
 
 // migratedIdentity returns a database the identity set alone has been applied
 // to, with the leftover-table check turned on so this set's own test proves
@@ -570,10 +567,10 @@ func TestIdentifierLockKeys(t *testing.T) {
 
 // versionIdentityBaseline is the version of the identity set's baseline
 // migration.
-const versionIdentityBaseline int64 = 20261126000000
+const versionIdentityBaseline int64 = 20261201000000
 
 // identityMigrationCount is how many migrations the identity set holds.
-const identityMigrationCount = 2
+const identityMigrationCount = 1
 
 // identityBaselineVersionTable is the version table the baseline records into
 // by default; it is spelled out so a changed default is caught here.
@@ -612,7 +609,7 @@ func TestIdentityBaseline(t *testing.T) {
 			versionTable: identityBaselineVersionTable,
 			assert: func(t *testing.T, db *sql.DB, err error) {
 				require.NoError(t, err)
-				assert.Equal(t, []string{"20261126000000"}, queryStrings(t, db,
+				assert.Equal(t, []string{"20261201000000"}, queryStrings(t, db,
 					`SELECT version_id::text FROM scrty_identity_migrate WHERE version_id > 0`))
 			},
 		},
@@ -622,25 +619,54 @@ func TestIdentityBaseline(t *testing.T) {
 			versionTable: identityBaselineVersionTable,
 			assert: func(t *testing.T, db *sql.DB, err error) {
 				require.NoError(t, err)
-				for _, tbl := range identityBaselineTables {
+				for _, tbl := range identityTables {
 					assert.True(t, regclassExists(t, db, tbl), "table %s should exist", tbl)
 				}
-				assert.Len(t, identityBaselineTables, 8)
+				assert.Len(t, identityTables, 9)
 				assert.Equal(t, 2, queryCount(t, db, `SELECT count(*) FROM users`), "the consumer's rows are kept")
 			},
 		},
 		{
 			name:         "last relation present",
-			prepare:      `CREATE TABLE scrty_password_history(id int)`,
+			prepare:      `CREATE TABLE scrty_username_reservations(id int)`,
 			versionTable: identityBaselineVersionTable,
 			assert: func(t *testing.T, db *sql.DB, err error) {
 				require.Error(t, err)
 				assert.Empty(t, queryStrings(t, db, `SELECT relname::text FROM pg_class
 					WHERE relnamespace = current_schema()::regnamespace
-					  AND relname <> 'scrty_password_history'
+					  AND relname <> 'scrty_username_reservations'
 					  AND relname NOT LIKE 'scrty\_identity\_migrate%'`),
 					"no relation of the set, under any name, survives the failed apply")
 				assert.Equal(t, 0, appliedVersionCount(t, db, identityBaselineVersionTable), "no version is recorded")
+			},
+		},
+		{
+			name:         "Fresh database",
+			versionTable: identityBaselineVersionTable,
+			assert: func(t *testing.T, db *sql.DB, err error) {
+				require.NoError(t, err)
+				require.True(t, regclassExists(t, db, "scrty_username_reservations"), "the relation is created")
+				assert.Zero(t, rowCount(t, db, "scrty_username_reservations"), "the relation starts empty")
+			},
+		},
+		{
+			name:         "One reservation per username",
+			versionTable: identityBaselineVersionTable,
+			assert: func(t *testing.T, db *sql.DB, err error) {
+				require.NoError(t, err)
+				const insert = `INSERT INTO scrty_username_reservations (username, released_by, reserved_until)
+					VALUES ('ada', $1, $2)`
+				until := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+				_, err = db.ExecContext(t.Context(), insert, firstUser, until)
+				require.NoError(t, err)
+				before := queryStrings(t, db, `SELECT to_jsonb(r)::text FROM scrty_username_reservations r`)
+
+				_, err = db.ExecContext(t.Context(), insert, secondUser, until.Add(time.Hour))
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, err, &pgErr)
+				assert.Equal(t, "23505", pgErr.Code, "unique_violation")
+				assert.Equal(t, before, queryStrings(t, db, `SELECT to_jsonb(r)::text FROM scrty_username_reservations r`),
+					"the first reservation is unchanged")
 			},
 		},
 		{
@@ -648,7 +674,7 @@ func TestIdentityBaseline(t *testing.T) {
 			versionTable: "auth_identity_versions",
 			assert: func(t *testing.T, db *sql.DB, err error) {
 				require.NoError(t, err)
-				assert.Equal(t, []string{"20261126000000"}, queryStrings(t, db,
+				assert.Equal(t, []string{"20261201000000"}, queryStrings(t, db,
 					`SELECT version_id::text FROM auth_identity_versions WHERE version_id > 0`))
 				assert.False(t, regclassExists(t, db, identityBaselineVersionTable),
 					"the default version table is not created")
@@ -712,90 +738,8 @@ func TestIdentityBaseline(t *testing.T) {
 			}
 			p := provider(t, db, set.FS(), set.Dir, tc.versionTable)
 
-			// The baseline alone: later migrations have tests of their own.
-			_, err := p.UpTo(t.Context(), versionIdentityBaseline)
+			_, err := p.Up(t.Context())
 			tc.assert(t, db, err)
-		})
-	}
-}
-
-// versionUsernameReservations is the version of the identity migration that
-// creates scrty_username_reservations.
-const versionUsernameReservations int64 = 20261130000000
-
-// TestUsernameReservationsMigration pins the identity migration that records
-// username reservations: applied to a database whose users table holds rows it
-// creates the reservations relation, empty, and leaves every user as it was;
-// rolled back it removes that relation alone and leaves the rest of the
-// identity set as the baseline created it.
-func TestUsernameReservationsMigration(t *testing.T) {
-	t.Parallel()
-
-	type testCase struct {
-		name string
-		// assert runs on a database at the baseline holding two users, read
-		// as users, whose catalog is baseline.
-		assert func(t *testing.T, db *sql.DB, p *goose.Provider, baseline schemaCatalog, users []string)
-	}
-
-	readUsers := func(t *testing.T, db *sql.DB) []string {
-		t.Helper()
-
-		return queryStrings(t, db, `SELECT to_jsonb(u)::text FROM scrty_users u ORDER BY id`)
-	}
-
-	cases := []testCase{
-		{
-			name: "Applied to a populated database",
-			assert: func(t *testing.T, db *sql.DB, p *goose.Provider, _ schemaCatalog, users []string) {
-				results, err := p.Up(t.Context())
-				require.NoError(t, err)
-				require.Len(t, results, 1, "only the reservations migration is pending")
-				assert.Equal(t, versionUsernameReservations, results[0].Source.Version)
-
-				require.True(t, regclassExists(t, db, "scrty_username_reservations"), "the relation is created")
-				assert.Zero(t, rowCount(t, db, "scrty_username_reservations"), "the relation starts empty")
-				assert.Equal(t, users, readUsers(t, db), "every existing user reads back unchanged")
-			},
-		},
-		{
-			name: "Rollback",
-			assert: func(t *testing.T, db *sql.DB, p *goose.Provider, baseline schemaCatalog, users []string) {
-				_, err := p.Up(t.Context())
-				require.NoError(t, err)
-				require.True(t, regclassExists(t, db, "scrty_username_reservations"), "the relation is created")
-
-				res, err := p.Down(t.Context())
-				require.NoError(t, err)
-				assert.Equal(t, versionUsernameReservations, res.Source.Version)
-
-				assert.False(t, regclassExists(t, db, "scrty_username_reservations"), "the relation is gone")
-				for _, tbl := range identityBaselineTables {
-					assert.True(t, regclassExists(t, db, tbl), "table %s should remain", tbl)
-				}
-				assertCatalogsEqual(t, baseline, catalogOf(t, db))
-				assert.Equal(t, users, readUsers(t, db), "the users are kept through the rollback")
-			},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			db, p := identityAt(t)
-			_, err := p.UpTo(t.Context(), versionIdentityBaseline)
-			require.NoError(t, err)
-
-			_, err = db.ExecContext(t.Context(), `INSERT INTO scrty_users (id, username, password, email, created_at, updated_at)
-			     VALUES ('00000000-0000-0000-0000-0000000000b1', 'ada', '\x01', 'ada@example.com', now(), now()),
-			            ('00000000-0000-0000-0000-0000000000b2', 'bob', '\x02', NULL, now(), now())`)
-			require.NoError(t, err)
-
-			users := readUsers(t, db)
-			require.Len(t, users, 2)
-
-			tc.assert(t, db, p, catalogOf(t, db), users)
 		})
 	}
 }

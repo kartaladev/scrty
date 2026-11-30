@@ -15,7 +15,7 @@ import (
 )
 
 // TestMigrationRollback_LockBound pins that rolling back the identity
-// and security-state baselines waits a bounded
+// and security-state baselines, each the whole set, waits a bounded
 // time for the ACCESS EXCLUSIVE lock their DROP statements take: a long transaction
 // holding a table fails the rollback with lock_not_available within the bound,
 // instead of queueing every query on the table behind it, and leaves the
@@ -46,16 +46,6 @@ func TestMigrationRollback_LockBound(t *testing.T) {
 			locked:  "scrty_users", column: "deleted_at",
 		},
 		{
-			name: "identity username reservations",
-			open: func(t *testing.T) (*sql.DB, *goose.Provider, string) {
-				db, p := identityAt(t)
-
-				return db, p, migrate.IdentityVersionTable
-			},
-			version: versionUsernameReservations,
-			locked:  "scrty_username_reservations", column: "reserved_until",
-		},
-		{
 			name: "security-state baseline",
 			open: func(t *testing.T) (*sql.DB, *goose.Provider, string) {
 				set := migrate.SecurityState()
@@ -79,6 +69,7 @@ func TestMigrationRollback_LockBound(t *testing.T) {
 
 			_, err := p.UpTo(ctx, tc.version)
 			require.NoError(t, err)
+			applied := catalogOf(t, db)
 
 			// A reader mid-transaction holds ACCESS SHARE, which the DROP's
 			// ACCESS EXCLUSIVE lock waits behind.
@@ -111,6 +102,7 @@ func TestMigrationRollback_LockBound(t *testing.T) {
 				` WHERE is_applied AND version_id = $1`, tc.version), "the migration stays applied")
 			assert.NotEmpty(t, tableColumns(t, db, tc.locked, []string{tc.column}),
 				"a refused rollback drops nothing")
+			assertCatalogsEqual(t, applied, catalogOf(t, db))
 
 			release()
 			res, err := p.Down(ctx)

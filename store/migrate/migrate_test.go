@@ -32,8 +32,8 @@ func TestIdentitySet(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	assert.Equal(t, []string{"20261126000000_identity.sql", "20261130000000_username_reservations.sql"}, names,
-		"the identity set is the baseline and the username reservations, in order")
+	assert.Equal(t, []string{"20261201000000_identity.sql"}, names,
+		"the identity set is one baseline migration")
 
 	for _, name := range names {
 		data, err := fs.ReadFile(sub, name)
@@ -66,8 +66,8 @@ func TestSecurityStateSet(t *testing.T) {
 	for i, e := range entries {
 		names[i] = e.Name()
 	}
-	assert.Equal(t, []string{"20261126000000_security_state.sql", "20261127000000_sign_in_proof.sql", "20261128000000_persistent_cookie.sql", "20261130000000_attempt_keys.sql"}, names,
-		"the security-state set is its baseline and the migrations after it, in order")
+	assert.Equal(t, []string{"20261201000000_security_state.sql"}, names,
+		"the security-state set is one baseline migration")
 
 	for _, name := range names {
 		data, err := fs.ReadFile(sub, name)

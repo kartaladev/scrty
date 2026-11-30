@@ -55,8 +55,8 @@ type sessionRow struct {
 	// MFAAtFirstFactor is written by the insert only; the update omits it.
 	MFAAtFirstFactor bool `gorm:"column:mfa_at_first_factor;type:boolean"`
 	// PersistentCookie marks that the sign-in's browser cookie persists. It is
-	// written by the insert only; the update omits it. NULL, a row written
-	// before the column existed, reads as unset.
+	// written by the insert only; the update omits it. The column is
+	// nullable, and NULL (a row written by SQL outside the library) reads as unset.
 	PersistentCookie *bool `gorm:"column:persistent_cookie;type:boolean"`
 	// FederatedAMR is the identity provider's asserted amr values as a JSON
 	// array of strings, '[]' for none; FederatedACR is the asserted acr, ''

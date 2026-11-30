@@ -511,8 +511,9 @@ func checkSignIn(s *oidcprovider.SignIn) error {
 }
 
 // signInProofArgs is the signInProofColumns' arguments for a sign-in's proof. Every
-// column is written, an unproved sign-in as false and empty values, so NULL is left to
-// mean a row written before the columns existed. The caller has checked the text.
+// column is written, an unproved sign-in as false and empty values. The columns are
+// nullable, and a NULL (a row written by SQL outside the library) reads as unproved. The
+// caller has checked the text.
 func signInProofArgs(verified bool, provider string, amr []string, acr string) ([]any, error) {
 	encoded, err := encodeList("upstream amr", amr)
 	if err != nil {

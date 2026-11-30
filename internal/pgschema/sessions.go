@@ -314,8 +314,8 @@ const (
   retain_until, rotated_strictly, COALESCE(client_ip, ''), COALESCE(user_agent, ''),
   COALESCE(binding_kind, ''), COALESCE(binding_thumbprint, ''), `
 	// sessionReadTail is the columns those statements read after the CSRF
-	// token. A NULL persistent_cookie, a row written before the column
-	// existed, reads as false.
+	// token. The persistent_cookie column is nullable, and NULL (a row written
+	// by SQL outside the library) reads as false.
 	sessionReadTail = `, COALESCE(selected_role, ''), COALESCE(persistent_cookie, false)`
 )
 

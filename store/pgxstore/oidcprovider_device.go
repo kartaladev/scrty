@@ -68,7 +68,7 @@ type DeviceAuthorizationStore struct {
 // lost with the process; pass this one to oidcprovider.WithDeviceAuthorizationStore to replace
 // it. The provider then also needs oidcprovider.WithUserCodeKey, the same on every replica,
 // or New fails. The table comes from the security-state baseline,
-// 20261126000000_security_state.
+// 20261201000000_security_state.sql.
 func NewDeviceAuthorizationStore(pool *pgxpool.Pool, opts ...Option) (*DeviceAuthorizationStore, error) {
 	c, err := newConfig(pool, opts)
 	if err != nil {
