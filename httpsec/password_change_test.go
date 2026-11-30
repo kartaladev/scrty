@@ -903,6 +903,40 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 				})
 			},
 		},
+		{
+			// Both resets of one store fail: still one record for that store,
+			// joining the two failures, with neither error's text nor the
+			// username in it.
+			name:    "a store failing both clearings is logged once",
+			options: login,
+			expect: func(h *authHarness, _ *MockAttemptStore) {
+				h.attempts.EXPECT().Reset(gomock.Any(), acctKey(testUserID)).
+					Return(errors.New("db: account secret_hint=hunter2")).Times(1)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).
+					Return(errors.New("db: username secret_hint=hunter3")).Times(1)
+			},
+			change: changes, request: post,
+			assert: func(t *testing.T, h *authHarness, s served) {
+				succeeded(t, h, s)
+
+				var cleared []slog.Record
+				for _, r := range h.logs.records() {
+					if r.Message == msgFailuresNotCleared {
+						cleared = append(cleared, r)
+					}
+				}
+				require.Len(t, cleared, 1, "one error record per store, not one per key")
+
+				for _, r := range h.logs.records() {
+					r.Attrs(func(a slog.Attr) bool {
+						assert.NotContains(t, a.Value.String(), "hunter", "a store's error text reached the log")
+						assert.NotEqual(t, testUsername, a.Value.String(), "the username reached the log")
+
+						return true
+					})
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {

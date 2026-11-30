@@ -3817,7 +3817,7 @@ Once enabled:
 - `ChallengePass` and `ChallengeNotNeeded` let the request through;
   `ChallengeRefuse` refuses it with `ErrChallengeRequired` (403). The refusal
   counts against the flow's source limit like a failed attempt, never against
-  the username's lockout; `WithoutChallengeRefusalCounting()` stops the count.
+  the account's or the identifier's lockout; `WithoutChallengeRefusalCounting()` stops the count.
   The magic-link request has no source limit, so a refusal there is counted
   nowhere;
 - a verifier error is a dependency failure: `ErrChallengeUnavailable` (500)

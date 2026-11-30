@@ -24,6 +24,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/must"
 	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
@@ -491,6 +492,10 @@ func TestReauthPassword(t *testing.T) {
 
 	errLookup := errors.New("reauthpassword_test: enrolment store unavailable for ada@example.com")
 
+	// renamedFrom holds the failures the re-proof of the renamed account row
+	// clears; no other row touches it.
+	var renamedFrom *lockout.MemoryAttemptStore
+
 	cases := []testCase{
 		{
 			// "Correct password", "A user without a second factor", "Re-proof
@@ -501,6 +506,27 @@ func TestReauthPassword(t *testing.T) {
 			assert: func(t *testing.T, f *pwFixture, s *session.Session, out served) {
 				passwordReproved(t, f.reauthHarness, s, out)
 				assert.Equal(t, int32(1), f.adaMatches.Load())
+			},
+		},
+		{
+			// "Re-proof clears the account", with real state: failures recorded
+			// under the account while she had another username, behind a
+			// store that forwards its clearings to a memory store.
+			name: "the correct password leaves no failures under her account, whatever her username was",
+			wire: func(t *testing.T, f *pwFixture) {
+				renamedFrom = must.Must(lockout.NewMemoryAttemptStore())
+				for range 4 {
+					require.NoError(t, renamedFrom.RecordFailure(t.Context(), acctKey(testMFAUser), time.Now()))
+				}
+				require.Equal(t, 4, failuresUnder(t, renamedFrom, acctKey(testMFAUser)))
+
+				f.attempts.EXPECT().Reset(gomock.Any(), gomock.Any()).AnyTimes().
+					DoAndReturn(func(ctx context.Context, key string) error { return renamedFrom.Reset(ctx, key) })
+			},
+			request: passwordOf(reauthAdaPassword),
+			assert: func(t *testing.T, f *pwFixture, s *session.Session, out served) {
+				passwordReproved(t, f.reauthHarness, s, out)
+				assert.Zero(t, failuresUnder(t, renamedFrom, acctKey(testMFAUser)), "failures remain under her account")
 			},
 		},
 		{

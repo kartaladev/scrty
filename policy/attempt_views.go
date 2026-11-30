@@ -107,8 +107,8 @@ type UnreportedAttemptRecorder interface {
 // the lockout judges and reports, and typed, the identifier as it was typed
 // (an identifier key), which the automation challenge reads.
 //
-// It exists so that a login whose identifier resolved to an account costs the
-// store what a login whose identifier resolved to no account costs. The first
+// It exists so that a login whose identifier resolved to an account and one
+// whose identifier resolved to no account make the same store calls. The first
 // has two keys to record, the account's and the identifier as typed; the
 // second has one, and passes it as both. Two writes against one would be a
 // timing difference after the same password work, telling an attacker which

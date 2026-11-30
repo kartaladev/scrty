@@ -363,7 +363,8 @@ type BasicAuthDeps struct {
 	// authn_login_fail_max and authn_login_lock. A bare store the policy also
 	// reads locks just the same, but nothing recorded through it is reported. A password
 	// guessed at over Basic counts towards the same lockout as one guessed at over
-	// the login form. A successful authentication clears the username's failures
+	// the login form. A successful authentication clears the account's failures
+	// (or the identifier's, for an authenticator that resolves no account)
 	// through it, as form login does.
 	//
 	// When the policy has a consecutive-failure cap (lockout.WithFailureStreakLimit),
@@ -419,7 +420,8 @@ type BasicAuthOption func(*basicAuth) error
 //     (a provider that wants the uniform refusal returns
 //     authenticate.ErrAuthenticationFailed, or is wrapped in FirstOf). A
 //     principal with no user identifier is allowed. A success clears the
-//     username's failures through BasicAuthDeps.Attempts, as form login does,
+//     account's failures (the identifier's, for an authenticator that resolves
+//     no account) through BasicAuthDeps.Attempts, as form login does,
 //     including its count towards a cap set with
 //     lockout.WithFailureStreakLimit; a store that fails to clear is logged
 //     and the request still succeeds. It costs one reset of

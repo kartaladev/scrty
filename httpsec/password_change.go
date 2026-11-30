@@ -473,7 +473,8 @@ const msgFailuresNotCleared = "httpsec: lockout failures could not be cleared af
 // cancellation would otherwise keep the old guesses against the new password.
 //
 // A store that cannot clear is bookkeeping that failed, not a refusal: the
-// password has changed and the consumer's response stands. The record carries
+// password has changed and the consumer's response stands. A store failing
+// both clearings is reported once, joining the two. The record carries
 // a fixed reason and the store's error type, never its text and never the
 // username or identifier.
 func (g *passwordChangeGate) clearFailures(reqCtx context.Context, who clearable) {
@@ -485,14 +486,35 @@ func (g *passwordChangeGate) clearFailures(reqCtx context.Context, who clearable
 	}
 
 	for _, store := range g.attempts {
+		var failed []error
+
 		if !account.IsZero() {
-			g.logClearing(reqCtx, resetBounded(reqCtx, store, account, false))
+			failed = appendErr(failed, resetBounded(reqCtx, store, account, false))
 		}
 
 		if !identifier.IsZero() {
-			g.logClearing(reqCtx, resetBounded(reqCtx, store, identifier, true))
+			failed = appendErr(failed, resetBounded(reqCtx, store, identifier, true))
+		}
+
+		// One record per store. A single failure is logged as it is, so the
+		// record names the store's own error type; two are joined.
+		switch len(failed) {
+		case 0:
+		case 1:
+			g.logClearing(reqCtx, failed[0])
+		default:
+			g.logClearing(reqCtx, errors.Join(failed...))
 		}
 	}
+}
+
+// appendErr appends err to errs unless it is nil.
+func appendErr(errs []error, err error) []error {
+	if err == nil {
+		return errs
+	}
+
+	return append(errs, err)
 }
 
 // logClearing logs err, a clearing a store refused, if any, with the fixed

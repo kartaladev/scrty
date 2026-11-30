@@ -109,8 +109,9 @@ type ResolvedIdentifier struct {
 	// Key is the resolved user's username, or the identifier as presented when
 	// it resolved to no single user: unknown, conflicting, without a username
 	// (a loader breaking its contract), or not looked up because the store was
-	// unavailable. A found account is always keyed on its username, never on
-	// the identifier as typed.
+	// unavailable. A found account's Key is its username, never the identifier
+	// as typed. Key is not what the lockout keys a found account on: that is
+	// its user identifier, Details.ID.
 	Key string
 
 	// Details is the resolved user, or nil when the identifier resolved to no

@@ -11,6 +11,7 @@ import (
 
 	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/expiry"
 	"github.com/kartaladev/scrty/identity"
 )
 
@@ -18,12 +19,18 @@ import (
 // over. Users and Imports are required; Roles may be nil, which leaves the
 // role half of "Identity records untouched" unchecked.
 //
+// Tasks are the other built-in expiry tasks a caller built over the same
+// database. "Identity records untouched" runs every one of them beside the
+// reservation task, so a task of another kind that reached the identity tables
+// would be caught. It may be nil, when the store has no other task to build.
+//
 // The store must be empty of other reservations: the purge deletes every
 // ended reservation it holds, and the scenarios count what it removes.
 type ReservationService struct {
 	Users   admin.UserStore
 	Imports admin.ImportStore
 	Roles   admin.RoleStore
+	Tasks   []expiry.Task
 }
 
 // RunReservationService runs the service-level reservation scenarios over s:
@@ -155,6 +162,11 @@ func runSweepKeepsIdentity(t *testing.T, s ReservationService) {
 
 	_, err := run()
 	require.NoError(t, err)
+
+	for _, task := range s.Tasks {
+		_, err := task.Run(t.Context())
+		require.NoError(t, err, "the %s task runs", task.Name)
+	}
 
 	if s.Roles != nil {
 		got, err := s.Roles.GetRole(t.Context(), role.Name)

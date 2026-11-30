@@ -212,11 +212,14 @@ type Store interface {
 	// advances key's streak itself through AddStreakFailure. When key and
 	// typed are the same string, byte for byte, one failure is recorded.
 	//
-	// It exists so a login that resolved to an account costs the store one
-	// call, as one that resolved to no account does: two writes for a known
-	// account against one for an unknown identifier would be a timing
-	// difference telling which identifiers are accounts. A SQL store runs it
-	// as one statement, the in-memory store in one critical section.
+	// It exists so a login that resolved to an account and one that resolved
+	// to none make the same store calls: one pair write, with an unknown
+	// identifier passing its key as both arguments. Under a cap the policy
+	// also advances the key's streak, and observers and sinks read the
+	// window, the same for both. Two writes for a known account against one
+	// for an unknown identifier would be a timing difference telling which
+	// identifiers are accounts. A SQL store runs it as one statement, the
+	// in-memory store in one critical section.
 	//
 	// Either both failures are recorded or neither is. An identifier the store
 	// cannot hold, in either argument, is refused with an error whose text
