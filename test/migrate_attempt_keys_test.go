@@ -332,6 +332,93 @@ func TestAttemptKeysMigration_RollbackAfterMixedRollout(t *testing.T) {
 	}
 }
 
+// TestAttemptKeysMigration_LiteralPrefixedIdentifier pins that the rewrite is exact in both
+// directions when an identifier itself begins with the prefix: a pre-upgrade "x" beside a
+// pre-upgrade "name:x" is prefixed to "name:x" and "name:name:x" whatever the row order, and the
+// rollback restores each row to its original key without merging them.
+func TestAttemptKeysMigration_LiteralPrefixedIdentifier(t *testing.T) {
+	t.Parallel()
+
+	const heldAt = "2030-01-02 04:00:00+00"
+	type seed struct {
+		key  string
+		n    int
+		held bool
+	}
+	type testCase struct {
+		name        string
+		seeds       []seed
+		assertUp    func(t *testing.T, rows []string)
+		assertAfter func(t *testing.T, rows []string)
+	}
+	cases := []testCase{
+		{
+			name:  "x inserted first beside name:x",
+			seeds: []seed{{key: "x", n: 1}, {key: "name:x", n: 9, held: true}},
+			assertUp: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{"name:name:x|9|held", "name:x|1|none"}, rows)
+			},
+			assertAfter: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{"name:x|9|held", "x|1|none"}, rows)
+			},
+		},
+		{
+			name:  "name:x inserted first beside x",
+			seeds: []seed{{key: "name:x", n: 9, held: true}, {key: "x", n: 1}},
+			assertUp: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{"name:name:x|9|held", "name:x|1|none"}, rows)
+			},
+			assertAfter: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{"name:x|9|held", "x|1|none"}, rows)
+			},
+		},
+		{
+			name:  "three levels",
+			seeds: []seed{{key: "name:name:x", n: 3}, {key: "x", n: 1}, {key: "name:x", n: 2, held: true}},
+			assertUp: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{"name:name:name:x|3|none", "name:name:x|2|held", "name:x|1|none"}, rows)
+			},
+			assertAfter: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{"name:name:x|3|none", "name:x|2|held", "x|1|none"}, rows)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			set := migrate.SecurityState()
+			db := RunTestPostgres(t).DB
+			p := provider(t, db, set.FS(), set.Dir, set.VersionTable)
+			rollBackAtCleanup(t, db, p, set.VersionTable)
+			ctx := t.Context()
+
+			_, err := p.UpTo(ctx, versionPersistentCookie)
+			require.NoError(t, err)
+			for i, s := range tc.seeds {
+				var held any
+				if s.held {
+					held = heldAt
+				}
+				_, err = db.ExecContext(ctx, `INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_at, held_at)
+					VALUES ($1, $2, $3, '2030-01-02 03:00:00+00', $4)`, fmt.Sprintf("0192f000-0000-7000-8000-0000000020%02d", i), s.key, s.n, held)
+				require.NoError(t, err)
+			}
+
+			const rowsQuery = `SELECT username || '|' || failures::text || '|' ||
+				CASE WHEN held_at IS NULL THEN 'none' ELSE 'held' END FROM scrty_login_failure_streaks ORDER BY username`
+
+			_, err = p.Up(ctx)
+			require.NoError(t, err, "the rewrite must not meet the unique key whatever the row order")
+			tc.assertUp(t, queryStrings(t, db, rowsQuery))
+
+			_, err = p.Down(ctx)
+			require.NoError(t, err)
+			tc.assertAfter(t, queryStrings(t, db, rowsQuery))
+		})
+	}
+}
+
 // TestAttemptKeysMigration_RollbackSkipsTableDroppedOutOfBand pins that the rollback
 // tolerates a table removed outside the migrations: it skips the missing table, still
 // restores the other one without the prefix, and reports no error.
