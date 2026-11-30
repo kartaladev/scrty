@@ -952,7 +952,7 @@ func TestSecurityStateMigrations_Schema(t *testing.T) {
 
 // securityStateMigrationCount is how many migration files the security-state
 // set holds: the baseline, and the sign-in proof and persistent-cookie migrations after it.
-const securityStateMigrationCount = 3
+const securityStateMigrationCount = 4
 
 // rollBackAtCleanup registers a cleanup that rolls p back to version zero,
 // failing the test if that errors, and then fails naming every table left in
@@ -1951,7 +1951,7 @@ func TestSecurityStateBaseline(t *testing.T) {
 			versionTable: securityStateBaselineVersionTable,
 			assert: func(t *testing.T, db *sql.DB, err error) {
 				require.NoError(t, err)
-				assert.Equal(t, []string{"20261126000000", "20261127000000", "20261128000000"}, queryStrings(t, db,
+				assert.Equal(t, []string{"20261126000000", "20261127000000", "20261128000000", "20261130000000"}, queryStrings(t, db,
 					`SELECT version_id::text FROM scrty_state_migrate WHERE version_id > 0 ORDER BY version_id`))
 			},
 		},
@@ -1990,7 +1990,7 @@ func TestSecurityStateBaseline(t *testing.T) {
 			versionTable: "auth_schema_versions",
 			assert: func(t *testing.T, db *sql.DB, err error) {
 				require.NoError(t, err)
-				assert.Equal(t, []string{"20261126000000", "20261127000000", "20261128000000"}, queryStrings(t, db,
+				assert.Equal(t, []string{"20261126000000", "20261127000000", "20261128000000", "20261130000000"}, queryStrings(t, db,
 					`SELECT version_id::text FROM auth_schema_versions WHERE version_id > 0 ORDER BY version_id`))
 				assert.False(t, regclassExists(t, db, securityStateBaselineVersionTable),
 					"the default version table is not created")
