@@ -21,7 +21,8 @@ written by the store inside the rename's transaction and honoured by every usern
   this change targets a later release.
 - Key prefixes are exactly `user:` and `name:`; an identifier is stored after `name:` as typed,
   never case-folded (usernames stay exact).
-- A refused password makes exactly one `lockout.Store.RecordFailures` call, known or unknown (D5).
+- A refused password makes one `lockout.Store.RecordFailures` pair write, and the same sequence of
+  lockout-store calls whether or not its identifier names an account (D5).
 - Security events name no user; error text never contains a username, email or identifier.
 - `WithUsernameReservation` and `WithImportUsernameReservation` are off by default; `d <= 0` is
   `ErrConfig` at construction.
@@ -37,7 +38,7 @@ written by the store inside the rename's transaction and honoured by every usern
 ## Review Focus
 
 1. **A known and an unknown identifier must stay indistinguishable at the login.** Same loads, same
-   lockout reads, one `RecordFailures` call, same refusal. Task P3 tests the call count; the Opus
+   lockout reads, one `RecordFailures` pair write, the same call sequence, same refusal. Task P3 tests the call sequence; the Opus
    review of P3 checks the order of loads against D3.
 2. **An identifier typed as `user:<someone's id>` must never reach that account's state.** It is
    stored as `name:user:<id>`. Tasks P2 (unit) and P3 (conformance) test it.
@@ -158,7 +159,7 @@ type AttemptPairRecorder interface { // optional, on an AttemptStore
   Existing tests stay green.
 - [ ] **Step 4 (1.10):** `TestStreakSuite` cases `RecordFailuresBothKeys`,
   `RecordFailuresEqualKeysOnce`, `RecordFailuresTypedNoStreak` in `test/storetest`, seen red against
-  a stub recording only `key`; implement in the memory store and as one statement in each SQL store
+  a stub recording only `key`; implement in the memory store (one critical section) and as one statement in each SQL store, window log only (the view advances the streak first through `AddStreakFailure`)
   (`pgschema.AttemptRecordPair`). Then `policy.AttemptPairRecorder` (in `policy/attempt_views.go`,
   `RecordFailures(ctx context.Context, key, typed string, at time.Time) error`) on the lockout view:
   `TestPolicy_ViewRefusesTextThatIsNoKey` gains `RecordFailures` (either argument bad, mock store
@@ -182,7 +183,7 @@ type AttemptPairRecorder interface { // optional, on an AttemptStore
   `LoadByUsername`), "Lookup fails before the lockout" (no attempt-store call, one decoy).
   Implement `resolveIdentifier` for any `IdentifierResolver`, setting `Input.Account`.
 - [ ] **Step 3 (2.4):** Red: "Re-proof clears the account" and "Known and unknown cost the same"
-  (store mock expects exactly one `RecordFailures` for a known username and one for an unknown).
+  (a recording store captures the call sequence for a known and an unknown username, with and without a cap and an observer: equal sequences, each with exactly one `RecordFailures`).
   Record via `RecordFailures(account-or-identifier key, IdentifierKey(typed))`; a success clears both.
 - [ ] **Step 4 (2.5):** P1's two scenarios now pass on net/http, gin and fiber; add "Unknown and
   known still look alike" and "Identifier shaped like an account key".

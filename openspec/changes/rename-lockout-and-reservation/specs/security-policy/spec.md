@@ -32,7 +32,7 @@ At every password login, with or without login by email, an identifier that reso
 
 #### Scenario: Known and unknown cost the same
 - **WHEN** a refused password is recorded once for `ada`, which names a user, and once for the unknown identifier `nobody`
-- **THEN** each refusal makes exactly one call to the lockout store
+- **THEN** both refusals make the same lockout store calls in the same order, and each records both of its failures in one write
 
 #### Scenario: Account without a user identifier
 - **WHEN** the loader answers `ada` with a record whose user identifier is empty

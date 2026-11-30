@@ -46,7 +46,7 @@ the godoc and ports that change introduced.
 - **BREAKING:** `policy` gains the `AttemptKey` type with `AccountKey` and `IdentifierKey`, and
   `policy.Input` gains `Account`. `lockout.Policy.RecordFailure` and `Reset` take an `AttemptKey`
   instead of a username. `lockout.Store` gains `RecordFailures`, which records a refused password's
-  account key and typed identifier in one call, so known and unknown identifiers cost the same. The
+  account key and typed identifier in one write, so known and unknown identifiers make the same store calls. The
   policy's attempt view refuses a key string that is neither kind. The
   observer's `Report` carries the key instead of the raw identifier, so it can now tell an account
   from an unknown identifier.

@@ -182,13 +182,25 @@ What the code does today, as far as reservation goes:
   `name:<old>` are window failures only (the unreported path advances no streak), so the next holder
   of `<old>`, keyed by their account, never sees them, and while `<old>` names no one they age out of
   the window like any unknown identifier's.
-- **One store call for both keys, so known and unknown cost the same.** Two writes for a known
+- **One pair write for both keys, so known and unknown cost the same.** Two log writes for a known
   account against one for an unknown identifier would be a timing difference after the password
   check, telling an attacker which usernames exist. `lockout.Store` therefore gains
-  `RecordFailures(ctx, key, typed string, at time.Time) error`: one statement that records a failure
-  under `key` (advancing its streak when a cap is set) and a window-only failure under `typed`, and
-  records once when the two are equal. The login path always makes exactly this one call for a
-  refused password. Decided by the main session on 2026-11-30, from the draft's open question.
+  `RecordFailures(ctx, key, typed string, at time.Time) error`: one atomic write (one statement in a
+  SQL store) that records a failure under `key` and a window-only failure under `typed` in the
+  failure log, and records once when the two are equal. Decided by the main session on 2026-11-30,
+  from the draft's open question.
+- **The streak stays its own write.** Under a failure-streak cap, the policy advances `key`'s streak
+  through `AddStreakFailure` before the pair write, exactly as `RecordFailure` does. The two are kept
+  apart on purpose: a failing streak write does not skip the log, so the windowed lock keeps
+  counting while the streak store fails. Folding the streak into the pair write would lose that.
+- **The guarantee is equal calls, not one call.** A refused password makes the same lockout-store
+  calls, in the same order, whether its identifier names an account or not: the streak advance
+  under a cap, then the one pair write, then the same reads an observer or event sink needs. No
+  call's presence, count or order depends on whether an account was found. This is what the
+  enumeration concern requires (OWASP: responses for valid and invalid usernames take the same
+  time); a literal single call is neither required by it nor true once an observer reads the
+  window. Settled by the main session on 2026-11-30, at the user's direction to choose the correct
+  and consistent option on research; it corrects the earlier "exactly one call" wording.
 - **How the chain reaches it:** the chain holds a `policy.AttemptStore` (usually the lockout's view),
   not a `lockout.Store`, and already finds the unreported path through an optional interface. The
   pair write follows the same pattern: an optional `policy.AttemptPairRecorder` with
@@ -378,7 +390,8 @@ What the code does today, as far as reservation goes:
 | Consumer code reads a raw attempt store (not the policy's view) by bare username | Accepted (D2, D4) | It finds nothing, without an error: every row the chain and the lockout write is `name:` or `user:` prefixed, and raw stores accept any string. The `AttemptStore` godoc and the CHANGELOG say the string is an attempt key |
 | An administrator resets with a bare username, as the old godoc said | Handled (compile time) | The method takes an `AttemptKey`; the code does not compile until it passes one |
 | The typed-identifier record fails while the account's succeeds | Handled, tested (existing) | Each write is attempted and logged on its own |
-| A known account's failure makes two writes, an unknown's one | Handled, tested (D5) | One `RecordFailures` call for both, through `policy.AttemptPairRecorder` |
+| A known account's failure makes two writes, an unknown's one | Handled, tested (D5) | One `RecordFailures` pair write for both, through `policy.AttemptPairRecorder`; the same call sequence for known and unknown |
+| The streak write fails and the pair write succeeds (or the reverse) | Handled, tested (existing) | Each is attempted; the errors are joined; the window keeps counting while the streak store fails |
 | The chain's attempt store is a consumer's that does not implement `policy.AttemptPairRecorder` | Accepted (D5) | Two writes for a known account against one for an unknown: one extra round trip after equal password work. The godoc tells consumer stores to implement it |
 | An observer exposes reports outside the server | Accepted (D6) | The key tells an account from an unknown identifier; the godoc warns |
 | A user is soft-deleted with a hold | Accepted | The hold stays under the user identifier, which is never reused; `Reset(AccountKey(id))` removes it. The deleted user's username stays taken, so no one inherits anything |
@@ -414,6 +427,7 @@ What the code does today, as far as reservation goes:
 | Import renames a user | Handled, tested (D11) | With `admin.WithImportUsernameReservation(d)` it reserves the old name as an update does; without it the name is free at once, as with the option off on `Users` |
 | A consumer store written before this change | Accepted (BREAKING) | It fails to compile until it takes the release and purges |
 | A consumer store that ignores the release or the check | Handled, tested (conformance) | Its run of the admin suite fails named cases |
+| An import whose insert collides with a creation of the same identifier, racing a third write on the created user's username | Accepted | The import's second batch of identifier locks is out of key order, since the colliding row's username is known only after the insert waits; PostgreSQL detects the deadlock (40P01) and aborts one transaction, returned as a database failure; nothing written; a retry succeeds |
 | A consumer `Provisioner` outside scrty's stores | Accepted (D11 line) | It honours reservations only if it checks them; documented |
 | A token outlives the reservation period | Accepted (D9) | The consumer chose the period; the godoc says to cover the longest username-subject lifetime |
 
@@ -450,8 +464,8 @@ username can be recovered from an identifier) and drop the reservations table.
 
 None. Resolved by the main session on 2026-11-30:
 
-- One store call records both keys of a refused password (D5), so known and unknown identifiers make
-  the same round trips.
+- One pair write records both keys of a refused password (D5), and known and unknown identifiers make
+  the same lockout-store calls in the same order.
 - Holds on existing accounts lifted at upgrade are accepted (D7): pre-1.0, opt-in holds, and the
   CHANGELOG gives the query to list them first.
 - The `username` columns of the attempt and streak tables keep their names: behaviour does not
@@ -472,6 +486,10 @@ None. Resolved by the main session on 2026-11-30:
     login failures are recorded and looked up by user id.
   - [ASP.NET Core `IdentityUser`](https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.identity.identityuser-1):
     `AccessFailedCount` and `LockoutEnd` are properties of the user record.
+- D5 (equal calls, 2026-11-30):
+  - [OWASP Authentication Cheat Sheet, Authentication and Error Messages](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#authentication-and-error-messages):
+    valid and invalid usernames must not be told apart by response or by response time. Primary
+    documentation, not re-read on that date.
 - D9:
   - [OpenID Connect Core 1.0, §5.7 Claim Stability](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability):
     only `sub` with `iss` is a stable identifier; `sub` is never reassigned.

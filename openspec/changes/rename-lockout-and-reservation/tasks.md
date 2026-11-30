@@ -84,9 +84,10 @@ green step runs
   authenticator without a resolver. Update `example_test.go` files to keys. Verify with
   `go test ./policy/... -count=1`, `go vet ./policy/...`, `gofmt -l policy`.
 - [ ] 1.10 `lockout.Store.RecordFailures(ctx, key, typed string, at time.Time) error` (D5): one
-  statement in the memory store and the three SQL stores, recording a failure under `key` (its
-  streak advanced when a cap is set) and a window-only failure under `typed`, once when they are
-  equal. Add streak-suite cases in `test/storetest` that run on every store: both keys counted,
+  atomic write (one statement in each SQL store, one critical section in the memory store),
+  recording a failure under `key` and a window-only failure under `typed` in the failure log, once
+  when they are equal; neither streak is touched, since the policy advances `key`'s streak through
+  `AddStreakFailure` first under a cap. Add streak-suite cases in `test/storetest` that run on every store: both keys counted,
   equal keys counted once, `typed`'s streak not advanced. Red first against a stub that records only
   `key`. Then the optional `policy.AttemptPairRecorder` (D5): the lockout's view implements it,
   refusing text that is no key before the store (red: a mock store expecting no call), making one
@@ -109,10 +110,12 @@ green step runs
   `LoadByUsername`) and "Lookup fails before the lockout" (no attempt-store call, one decoy).
 - [ ] 2.4 Form login, Basic, the re-proof and the recovery password proof record under the account
   key and, unreported, under `IdentifierKey(typed)`; a success clears both; `hadRecentFailures` and
-  the automation challenge read the right keys (D5, D8). Every refused password makes exactly one
-  `lockout.Store.RecordFailures(ctx, key, typed, at)` call (D5). Red first: spec scenarios "Re-proof
-  clears the account" and "Known and unknown cost the same" (a store mock expecting exactly one
-  call for a known username and for an unknown one).
+  the automation challenge read the right keys (D5, D8). Every refused password records through one
+  `RecordFailures(ctx, key, typed, at)` pair write, and known and unknown identifiers make the same
+  lockout-store calls in the same order (D5). Red first: spec scenarios "Re-proof clears the account"
+  and "Known and unknown cost the same" (a recording store capturing the call sequence for a known
+  username and for an unknown one, with and without a streak cap and an observer: the sequences
+  are equal, each with exactly one `RecordFailures`).
 - [ ] 2.5 Make the two scenarios from 0.1 pass on every adapter, and add "Unknown and known still
   look alike" and "Identifier shaped like an account key" to `test/httpsecconformance`. Verify on
   net/http, gin and fiber.
@@ -171,14 +174,14 @@ green step runs
 - [x] 4.4 Every username write honours a live reservation (D11): `CreateUser`, `UpdateUser`,
   `ImportUser`. Red first: "Another user renamed onto it", "Import of another identifier",
   "Expired reservation" (store clock one second past the end), "Case differs".
-- [ ] 4.5 The releaser takes it back, and the reservation is removed. Red first: "The releaser takes
+- [x] 4.5 The releaser takes it back, and the reservation is removed. Red first: "The releaser takes
   it back".
-- [ ] 4.6 `PurgeUsernameReservations` deletes ended reservations and refuses a zero cutoff. Red
+- [x] 4.6 `PurgeUsernameReservations` deletes ended reservations and refuses a zero cutoff. Red
   first: "Purge" (store side) and "Zero cutoff".
-- [ ] 4.7 The default identity store's `Provision` refuses a live reserved username with
+- [x] 4.7 The default identity store's `Provision` refuses a live reserved username with
   `identity.ErrUserExists`. Red first: `default-identity-store` scenarios "Reserved username
   provisioned" and "Expired reservation", on every SQL store.
-- [ ] 4.8 Barrier race in `test/internal/adminfix`: a rename releasing `ada` under a release, racing
+- [x] 4.8 Barrier race in `test/internal/adminfix`: a rename releasing `ada` under a release, racing
   a creation of `ada`; the creation is refused in every interleaving the barrier forces (spec
   scenario "Racing creation"), and a race of two users claiming one released name lets at most one
   through.
@@ -187,7 +190,7 @@ green step runs
   reservation on import"), and `TestAdminSuiteIsLoadBearing` shows each fails its named case (spec
   scenarios "Conformance suite on a store that ignores reservations", "Conformance suite on a store
   that never lets the releaser back").
-- [ ] 4.10 Scoped verification: `admin`, `internal/pgschema`, `store/sqlstore`, `store/pgxstore`,
+- [x] 4.10 Scoped verification: `admin`, `internal/pgschema`, `store/sqlstore`, `store/pgxstore`,
   `store/gormstore`, `store/migrate`, and the `test/` packages that import them (`test/admin`,
   `test/sqlstore`, `test/pgxstore`, `test/gormstore`, `test/identity`); read the output. Then an Opus
   reviewer checks the diff against D10, D11 and the reservation requirements, enumerating failure
