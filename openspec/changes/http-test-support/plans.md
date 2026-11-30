@@ -64,7 +64,11 @@ task that owns it:
 3. **A realm whose only entries are roles** (zero users). A reasonable expectation is a valid realm
    with no default, every unmarked request anonymous, and no panic. Owner: Task A1.
 4. **Header-name case.** A selection sent as `scrty-test-identity` (lower case) still selects on
-   net/http, gin and fiber. Owner: Task D.
+   net/http, gin and fiber. Owner: Task D. Coverage reaches as far as the frameworks'
+   canonicalisation: net/http, gin and fiber (fasthttp) canonicalise a name before the chain reads
+   it, so the conformance row proves the selection survives that step. A hand-built
+   non-canonical key does not select, which is accepted in `design.md`. The realm's own tests pin
+   that the route never reads such a key.
 5. **Closing races a request.** A request in flight while the test's cleanup runs either completes
    as the user or is refused as closed, never a data race. Owner: Task A2 (`-race`).
 

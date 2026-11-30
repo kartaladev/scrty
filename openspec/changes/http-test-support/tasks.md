@@ -253,7 +253,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
 
 ## 7. Adapter parity (conformance suite, `test` module)
 
-- [ ] 7.1 Add realm scenarios to `test/httpsecconformance`:
+- [x] 7.1 Add realm scenarios to `test/httpsecconformance`:
   - default user;
   - selected user;
   - anonymous selection;
@@ -266,7 +266,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   by running them through net/http, gin and fiber with
   `cd test && go test -race -count=1 -run 'Conformance|Realm' .`, and by checking the fiber run
   selects the named user. (spec: "Every adapter produces the same realm outcome", both scenarios)
-- [ ] 7.2 Run route-side header removal on gin and fiber. Verify with conformance scenarios whose
+- [x] 7.2 Run route-side header removal on gin and fiber. Verify with conformance scenarios whose
   route asserts the mark header is absent on all three adapters. (scenario "Route sees no
   selection")
 
