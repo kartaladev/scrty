@@ -278,7 +278,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   `App.Test`. Verify with `cd httpsec/fibersec && go test -run Example_realm -count=1 .`.
 ## 8. Final gate
 
-- [ ] 8.1 Run the full suite once after the last code edit: `make check` and `make spec-check`.
+- [x] 8.1 Run the full suite once after the last code edit: `make check` and `make spec-check`.
   Verify by reading the output in the main session: every gate is green, and the full output is
   read after the last edit.
 - [ ] 8.2 Run one whole-branch review against every requirement of the `http-test-support` spec
