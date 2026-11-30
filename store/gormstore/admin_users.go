@@ -337,6 +337,8 @@ func (s *IdentityStore) CreateUser(ctx context.Context, in admin.NewUser) (admin
 // it renames and release is not zero, it records the released username in the
 // same transaction (pgschema.ReserveUsername), so a creation of that username
 // is refused whether it commits before the rename or after it.
+// A rename onto a username this user released takes it back: it removes that
+// reservation in the same transaction (pgschema.TakeBackUsername).
 func (s *IdentityStore) UpdateUser(
 	ctx context.Context, ref identity.UserID, version int64, change admin.UserChange, release admin.UsernameRelease,
 ) (admin.User, bool, error) {
@@ -401,6 +403,9 @@ func (s *IdentityStore) UpdateUser(
 			}
 		}
 		if renamed {
+			if err := takeBackUsername(q, op, username, uid); err != nil {
+				return err
+			}
 			if err := reserveUsername(q, op, cur.username, uid, release, now); err != nil {
 				return err
 			}
@@ -870,6 +875,9 @@ func (s *IdentityStore) ImportUser(
 				}
 
 				return dbFailed(op, err)
+			}
+			if err := takeBackUsername(q, op, setUsername, uid); err != nil {
+				return err
 			}
 			if err := reserveUsername(q, op, released, uid, release, now); err != nil {
 				return err
@@ -1433,6 +1441,17 @@ func reserveUsername(q *gorm.DB, op, username string, uid id.ID, rel admin.Usern
 		return nil
 	}
 	if err := q.Exec(pgschema.ReserveUsername, username, uid, storekit.Time(rel.ReservedUntil), now).Error; err != nil {
+		return dbFailed(op, err)
+	}
+
+	return nil
+}
+
+// takeBackUsername removes the reservation of username that user uid released
+// (pgschema.TakeBackUsername), in the transaction q is, of a rename that gives
+// uid that username again.
+func takeBackUsername(q *gorm.DB, op, username string, uid id.ID) error {
+	if err := q.Exec(pgschema.TakeBackUsername, username, uid).Error; err != nil {
 		return dbFailed(op, err)
 	}
 

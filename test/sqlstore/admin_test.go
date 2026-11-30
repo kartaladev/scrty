@@ -82,6 +82,7 @@ func TestAdminStatementsMatchSchema(t *testing.T) {
 		"SyncUserPrimaryRole":       pgschema.SyncUserPrimaryRole,
 		"UsernameReserved":          pgschema.UsernameReserved,
 		"ReserveUsername":           pgschema.ReserveUsername,
+		"TakeBackUsername":          pgschema.TakeBackUsername,
 		"PurgeUsernameReservations": pgschema.PurgeUsernameReservations,
 	}
 	q, _ := pgschema.UpdateAdminUserQuery([]string{pgschema.ColumnName, pgschema.ColumnEmail,

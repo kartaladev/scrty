@@ -134,6 +134,27 @@ const (
 	// a store that merged the two listing modes badly would: a cursor given
 	// with offset zero is ignored and the first page comes back.
 	defectCursorNeedsOffset defect = "cursor-needs-offset"
+
+	// A rename records no reservation, whatever its release.
+	defectRecordsNoReservation defect = "records-no-reservation"
+	// A reservation refuses its username to its own releaser too.
+	defectNeverLetsReleaserBack defect = "never-lets-releaser-back"
+	// A reservation refuses its username after its end, as before it.
+	defectIgnoresExpiry defect = "ignores-expiry"
+	// An import never checks a reservation.
+	defectHonoursNoReservationOnImport defect = "honours-no-reservation-on-import"
+	// A reservation refuses every spelling of its username, ignoring case.
+	defectFoldsReservations defect = "folds-reservations"
+	// A write re-sending the current username records a reservation of it.
+	defectReservesOnResentUsername defect = "reserves-on-resent-username"
+	// A rename refused for a stale version still records the reservation.
+	defectReservesOnRefusedRename defect = "reserves-on-refused-rename"
+	// The releaser's take-back leaves the reservation in place.
+	defectKeepsReservationOnTakeBack defect = "keeps-reservation-on-take-back"
+	// A rename replaces a live reservation another user released.
+	defectReplacesLiveReservation defect = "replaces-live-reservation"
+	// A purge keeps a reservation ending exactly at its cutoff.
+	defectPurgesBeforeCutoffOnly defect = "purges-before-cutoff-only"
 )
 
 // defectDeletedWritable is the defect under which one operation, named after
@@ -358,23 +379,47 @@ func (s *toyStore) clock() time.Time {
 // exactly, from self: one that self did not release, ending after the clock.
 func (s *toyStore) reservedFor(name string, self identity.UserID) bool {
 	r, ok := s.held[name]
+	if s.d == defectFoldsReservations {
+		for n, h := range s.held {
+			if fold(n) == fold(name) {
+				r, ok = h, true
+				break
+			}
+		}
+	}
 
-	return ok && r.by != self && r.until.After(s.clock())
+	if !ok || (r.by == self && s.d != defectNeverLetsReleaserBack) {
+		return false
+	}
+
+	return s.d == defectIgnoresExpiry || r.until.After(s.clock())
 }
 
 // reserve records name as released by self until rel's end, replacing a
 // reservation that has ended or that self released. A zero release records
 // nothing.
 func (s *toyStore) reserve(name string, self identity.UserID, rel admin.UsernameRelease) {
-	if rel.IsZero() {
+	if rel.IsZero() || s.d == defectRecordsNoReservation {
 		return
 	}
 
-	if r, ok := s.held[name]; ok && r.by != self && r.until.After(s.clock()) {
+	if r, ok := s.held[name]; ok && r.by != self && r.until.After(s.clock()) && s.d != defectReplacesLiveReservation {
 		return
 	}
 
 	s.held[name] = toyReservation{by: self, until: rel.ReservedUntil}
+}
+
+// takeBack removes the reservation of name that self released, live or
+// ended: self holds the name again.
+func (s *toyStore) takeBack(name string, self identity.UserID) {
+	if s.d == defectKeepsReservationOnTakeBack {
+		return
+	}
+
+	if r, ok := s.held[name]; ok && r.by == self {
+		delete(s.held, name)
+	}
 }
 
 // isCanonicalUUID reports whether s is a UUID in canonical lower-case text.
@@ -777,6 +822,12 @@ func (s *toyStore) UpdateUser(
 		u, err = s.live("UpdateUser", id)
 	}
 	if err != nil {
+		if s.d == defectReservesOnRefusedRename && c.Username != nil {
+			if cur, ok := s.users[id]; ok && cur.username != *c.Username {
+				s.reserve(cur.username, id, release)
+			}
+		}
+
 		return admin.User{}, false, err
 	}
 
@@ -802,7 +853,11 @@ func (s *toyStore) UpdateUser(
 		}
 	}
 
-	if renamed {
+	switch {
+	case renamed:
+		s.takeBack(u.username, id)
+		s.reserve(was, id, release)
+	case s.d == defectReservesOnResentUsername && c.Username != nil:
 		s.reserve(was, id, release)
 	}
 
@@ -845,7 +900,7 @@ func (s *toyStore) PurgeUsernameReservations(_ context.Context, before time.Time
 
 	n := 0
 	for name, r := range s.held {
-		if !r.until.After(before) {
+		if !r.until.After(before) && !(s.d == defectPurgesBeforeCutoffOnly && r.until.Equal(before)) {
 			delete(s.held, name)
 			n++
 		}
@@ -1056,7 +1111,8 @@ func (s *toyStore) ImportUser(
 
 	// A username the user already holds is not checked against
 	// reservations, as a re-sent username on an update is not.
-	if (!exists || u.username != in.Username) && s.reservedFor(in.Username, in.ID) {
+	if s.d != defectHonoursNoReservationOnImport && (!exists || u.username != in.Username) &&
+		s.reservedFor(in.Username, in.ID) {
 		return 0, admin.AlreadyExistsError{Field: admin.FieldUsername}
 	}
 
@@ -1088,6 +1144,7 @@ func (s *toyStore) ImportUser(
 	}
 
 	if exists && u.username != in.Username {
+		s.takeBack(in.Username, u.id)
 		s.reserve(u.username, u.id, release)
 	}
 

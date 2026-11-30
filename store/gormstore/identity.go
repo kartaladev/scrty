@@ -87,6 +87,14 @@ import (
 // transaction ends. Update increases the user's version whenever it writes to
 // the user; it never compares it.
 //
+// Under the same lock, Provision refuses a username a username reservation
+// holds while it is live by the store's clock (WithClock), with
+// identity.ErrUserExists and nothing written: an administrative rename
+// reserved it when it released it (admin.UsernameRelease), and a user being
+// provisioned is never its releaser. A rename takes the same lock for the
+// username it releases, so a provisioning racing that rename is refused
+// whichever commits first.
+//
 // # Defaults and options
 //
 // It honours WithTxResolver, WithIDGenerator (default id.NewV7Generator; the
@@ -169,6 +177,12 @@ var (
 
 	errConditionOnProvision     = errors.New("a password condition cannot apply to a new user")
 	errConditionWithoutPassword = errors.New("a password condition needs a new password named")
+
+	// errReservationCheckNoRow is a reservation check that returned no row,
+	// which its EXISTS query always does: the handle is not running the
+	// store's statement. Provisioning refuses rather than read it as "not
+	// reserved".
+	errReservationCheckNoRow = errors.New("the username reservation check returned no row")
 )
 
 // LoadByUsername loads the user with this exact username, or returns
@@ -376,6 +390,9 @@ func (s *IdentityStore) Provision(
 		if err := refuseAnotherUsersEmail(q, op, username); err != nil {
 			return err
 		}
+		if err := refuseReservedUsername(q, op, username, now); err != nil {
+			return err
+		}
 
 		res := q.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "username"}}, DoNothing: true}).
 			Create(&user)
@@ -527,6 +544,30 @@ func refuseAnotherUsersEmail(q *gorm.DB, op, username string) error {
 		return err
 	}
 	if found && held {
+		return failed(op, identity.ErrUserExists)
+	}
+
+	return nil
+}
+
+// refuseReservedUsername refuses username with identity.ErrUserExists when a
+// reservation live at now, the store's clock, holds it
+// (pgschema.UsernameReserved, excluding no user: a user being provisioned is
+// new, so no reservation is its own). Run it holding username's identifier
+// lock, which refuseAnotherUsersEmail takes: a rename takes the same lock for
+// the username it releases, so a provisioning racing that rename either runs
+// before it, and finds the name taken, or after its commit, and finds it
+// reserved.
+func refuseReservedUsername(q *gorm.DB, op, username string, now time.Time) error {
+	var reserved bool
+	found, err := queryRow(q, op, pgschema.UsernameReserved, []any{username, now, nil}, &reserved)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return failed(op, errReservationCheckNoRow)
+	}
+	if reserved {
 		return failed(op, identity.ErrUserExists)
 	}
 

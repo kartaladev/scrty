@@ -168,7 +168,10 @@ type Residue struct {
 //
 // The suite calls it per case. It may return a fresh, empty store each time,
 // or a fixture over one database shared by the whole run, or by several runs:
-// every case uses names unique to it and to the run.
+// every case uses names unique to it and to the run. Runs sharing records must
+// not overlap in time, though: the reservation purge case removes every ended
+// reservation in the store and checks how many it removed, so a concurrent
+// run's purge would take its reservations, or its purge another run's.
 type Factory func(t *testing.T) Fixture
 
 // ErrHookUnsupported is what a hook returns when the implementation under
