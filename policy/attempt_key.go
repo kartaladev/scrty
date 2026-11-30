@@ -74,15 +74,15 @@ func IdentifierKey(identifier string) AttemptKey {
 // empty string, an unknown or differently cased prefix, and AccountKeyPrefix
 // with no user identifier after it, which would otherwise be one key shared by
 // every account whose identifier was lost.
-func ParseAttemptKey(s string) (AttemptKey, bool) {
-	if id, ok := strings.CutPrefix(s, AccountKeyPrefix); ok {
+func ParseAttemptKey(text string) (AttemptKey, bool) {
+	if id, ok := strings.CutPrefix(text, AccountKeyPrefix); ok {
 		if id == "" {
 			return AttemptKey{}, false
 		}
 
 		return AttemptKey{kind: accountKey, value: id}, true
 	}
-	if identifier, ok := strings.CutPrefix(s, IdentifierKeyPrefix); ok {
+	if identifier, ok := strings.CutPrefix(text, IdentifierKeyPrefix); ok {
 		return AttemptKey{kind: identifierKey, value: identifier}, true
 	}
 

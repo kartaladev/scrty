@@ -13,7 +13,7 @@ import (
 const usernameReservationTaskName = "username-reservations"
 
 // WithUsernameReservation makes Users.Update reserve the username a rename
-// gives up. For d after the service clock's time, the store refuses that
+// gives up. For period after the service clock's time, the store refuses that
 // username to every user but the one who released it, so a token or a person
 // that still names the old username cannot be handed to a new account that
 // takes it. The releaser may take the username back, which ends the
@@ -21,7 +21,7 @@ const usernameReservationTaskName = "username-reservations"
 //
 // A period of zero or less fails NewUsers with an error matching ErrConfig.
 //
-// Choose d to cover the longest lifetime of any token issued while it carries
+// Choose period to cover the longest lifetime of any token issued while it carries
 // the username as its subject. Subjecting tokens to the user identifier, the
 // default, removes the need: an identifier is never reused, so nothing
 // outlives a rename. A token that outlives the period is not protected.
@@ -36,13 +36,13 @@ const usernameReservationTaskName = "username-reservations"
 // (UsernameReservationExpiryTask) to reclaim the space.
 //
 // Default: off. A rename then frees the old username at once.
-func WithUsernameReservation(d time.Duration) UsersOption {
+func WithUsernameReservation(period time.Duration) UsersOption {
 	return usersOption(func(c *usersConfig) error {
-		if d <= 0 {
+		if period <= 0 {
 			return fmt.Errorf("%w: WithUsernameReservation needs a period above zero", ErrConfig)
 		}
 
-		c.reserve = d
+		c.reserve = period
 
 		return nil
 	})
@@ -50,7 +50,7 @@ func WithUsernameReservation(d time.Duration) UsersOption {
 
 // WithImportUsernameReservation makes an Importer reserve the username an
 // import gives up when it renames a user, as WithUsernameReservation does for
-// Users.Update: the old username is reserved for d after the importer's clock
+// Users.Update: the old username is reserved for period after the importer's clock
 // (WithClock) and the store decides whether the import was a rename. The
 // same guidance on the period and on matching the store's clock applies.
 //
@@ -59,13 +59,13 @@ func WithUsernameReservation(d time.Duration) UsersOption {
 // given; the option only decides whether it records one.
 //
 // Default: off. An import that renames frees the old username at once.
-func WithImportUsernameReservation(d time.Duration) ImporterOption {
+func WithImportUsernameReservation(period time.Duration) ImporterOption {
 	return importerOption(func(c *importerConfig) error {
-		if d <= 0 {
+		if period <= 0 {
 			return fmt.Errorf("%w: WithImportUsernameReservation needs a period above zero", ErrConfig)
 		}
 
-		c.reserve = d
+		c.reserve = period
 
 		return nil
 	})
@@ -112,17 +112,17 @@ func (u *Users) PurgeExpiredReservations(ctx context.Context) (int, error) {
 // service's clock; it never deletes a user or role. Schedule it so ended
 // reservations do not accumulate.
 //
-// A nil u yields a task of the same name whose Run fails with an error
+// A nil users yields a task of the same name whose Run fails with an error
 // matching ErrConfig instead of panicking.
-func UsernameReservationExpiryTask(u *Users) expiry.Task {
+func UsernameReservationExpiryTask(users *Users) expiry.Task {
 	return expiry.Task{
 		Name: usernameReservationTaskName,
 		Run: func(ctx context.Context) (int, error) {
-			if u == nil {
+			if users == nil {
 				return 0, fmt.Errorf("%w: username reservation task has no Users service", ErrConfig)
 			}
 
-			return u.PurgeExpiredReservations(ctx)
+			return users.PurgeExpiredReservations(ctx)
 		},
 	}
 }
