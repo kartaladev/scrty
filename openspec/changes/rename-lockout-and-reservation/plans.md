@@ -179,7 +179,13 @@ func (p *Policy) Reset(ctx context.Context, key policy.AttemptKey) error
 - [ ] **Step 5 (2.6–2.7):** The password-change gate clears `AccountKey(principal.ID)` and, unreported,
   `IdentifierKey(principal.Username)`; move test fixtures that seed lockout for known users to
   account keys.
-- [ ] **Step 6 (2.8–2.9):** Docs; scoped verification (`PKGS` = `authenticate`, `httpsec`); commit
+- [ ] **Step 6 (2.9):** `TestAttemptKeysMigration_PolicyAfterUpgrade` in
+  `test/migrate_attempt_keys_test.go`: `UpTo` the version before `20261130000000`, hold `nobody` and
+  `ada` (a created user) under their bare keys, `Up`; then a `lockout.Policy` over the pgx attempt
+  store: `Evaluate(policy.Input{Username: "nobody"})` is refused with `lockout.ErrAccountHeld`, and
+  `Evaluate(policy.Input{Username: "ada", Account: adaID})` is allowed. Red: with the migration's Up
+  replaced by a no-op, `nobody`'s hold is not found under `name:nobody` and the first assertion fails.
+- [ ] **Step 7 (2.8–2.9):** Docs; scoped verification (`PKGS` = `authenticate`, `httpsec`); commit
   `feat(httpsec): lockout follows the account at every password login`.
 
 ### Task P4 (tasks 3.1–3.3): Rewrite existing lockout keys
@@ -192,6 +198,9 @@ func (p *Policy) Reset(ctx context.Context, key policy.AttemptKey) error
 - [ ] **Step 2:** Up: `UPDATE ... SET username = 'name:' || username` on both tables under
   `SET LOCAL lock_timeout`; Down: delete `user:` rows, strip `name:`.
 - [ ] **Step 3:** "Rollback" scenario; inventory and migration-count tests updated.
+- [ ] **Step 3b:** The rewrite is exact (no guard on existing prefixes): the set must run before the
+  new version (design.md failure modes, decided 2026-11-30). Down skips a table already dropped
+  (`TestAttemptKeysMigration_RollbackSkipsTableDroppedOutOfBand`).
 - [ ] **Step 4:** `(cd test && go test -run 'Migrat|Inventory' -count=1 ./...)` on PG 18 and 15;
   commit `feat(migrate): existing lockout rows move into the identifier namespace`.
 
@@ -258,7 +267,9 @@ func UsernameReservationExpiryTask(u *Users) expiry.Task // name "username-reser
 - [ ] **Step 2:** CHANGELOG BREAKING (lockout API, `Report.Key`, `Store.RecordFailures`,
   `UserStore`/`ImportStore` signatures, the upgrade's effect with the query
   `SELECT username FROM scrty_login_failure_streaks WHERE held_at IS NOT NULL` adjusted to the
-  actual column names) and Added (both options, the expiry task). README sections.
+  actual column names, and the order: apply the security-state set before any instance runs the
+  new version; during a mixed-version rollout each version writes keys the other never reads) and
+  Added (both options, the expiry task). README sections.
 - [ ] **Step 3:** `go doc` each cited name; commit `docs: lockout keys and username reservations`.
 
 ### Task P8 (tasks 7.1): Integration

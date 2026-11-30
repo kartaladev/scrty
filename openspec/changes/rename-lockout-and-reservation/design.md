@@ -364,7 +364,8 @@ What the code does today, as far as reservation goes:
 | A user is soft-deleted with a hold | Accepted | The hold stays under the user identifier, which is never reused; `Reset(AccountKey(id))` removes it. The deleted user's username stays taken, so no one inherits anything |
 | Account holds and counts recorded before the upgrade | Accepted (D7) | No longer applied to the account; the CHANGELOG gives the query to list held keys first |
 | The key-rewrite migration meets a long transaction on the table | Handled (migration bound) | It fails within `lock_timeout` and leaves nothing changed |
-| A streak row for `name:<x>` already exists when `<x>` is rewritten | Not reachable | Before the migration no key carries the prefix, so the rewrite cannot collide with the unique column |
+| The new version runs before the key-rewrite migration, or old and new versions run side by side during a rollout | Accepted (D7, decided by the user 2026-11-30) | The set must be applied before the new version runs. Run first, the new version's keys are prefixed a second time and its account state is orphaned, and a bare `x` beside `name:x` in the streak table fails the migration on the unique key, which rolls back and changes nothing. While old and new versions run together, each writes keys the other never reads, so the window is a lockout gap. The rewrite stays exact (no guard on existing prefixes), because a guard would misread a pre-upgrade identifier typed as `name:x`; the CHANGELOG and the migration's comment state the order |
+| The key-rewrite migration meets a large attempt table | Accepted | `lock_timeout` bounds only the wait for the lock; the two table-wide updates then run to completion in one transaction, holding row locks and leaving dead tuples for vacuum. Window rows age out within a day, so the tables stay small in practice |
 | The password-change gate's clearing fails | Handled, tested (existing) | Logged; the consumer's response stands |
 
 ### Username reservation (D9 to D12)
@@ -412,7 +413,9 @@ What the code does today, as far as reservation goes:
 1. Before upgrading, an operator who uses failure-streak holds lists held keys:
    `SELECT username, held_at FROM scrty_login_failure_streaks WHERE held_at IS NOT NULL`.
 2. Apply the security-state set (the key rewrite) and, for the default identity store, the identity
-   set (the reservations table). Each runs in its own transaction.
+   set (the reservations table), **before** any instance runs the new version. Each runs in its own
+   transaction. Old instances still running after the rewrite record under keys the new version
+   never reads, so finish the rollout promptly; the gap closes when the last old instance stops.
 3. Replace `Policy.Reset(ctx, username)` with `Reset(ctx, policy.AccountKey(id))`, observers' reads
    of `Report.Identifier` with `Report.Key`, and update consumer `UserStore` implementations.
 4. To use reservations, add `WithUsernameReservation` and schedule

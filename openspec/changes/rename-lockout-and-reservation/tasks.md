@@ -40,7 +40,7 @@ green step runs
 
 ## 0. Reproduce what a rename leaves behind
 
-- [ ] 0.1 Before any code changes, add the two rename scenarios of `http-security-chain` ("Held
+- [x] 0.1 Before any code changes, add the two rename scenarios of `http-security-chain` ("Held
   account renamed", "New holder of the old username") to `test/httpsecconformance` and run them
   against the current tree. Record the failing output of each: the renamed account logs in past its
   hold, and the new `ada` is refused. These become the red steps of 2.5. If either passes, stop:
@@ -122,22 +122,27 @@ green step runs
 - [ ] 2.8 Documentation: `IdentifierResolver` (account keyed by `Details.ID`), `ResolverOf`,
   `FirstOf`, the chain's login documentation, and `lockout`'s cross-references. Verify with
   `go vet` and `gofmt -l` on the touched packages.
-- [ ] 2.9 Scoped verification: `authenticate`, `httpsec`, `httpsec/ginsec`, `httpsec/fibersec`,
+- [ ] 2.9 Before the scoped run, cover the `schema-migrations` scenarios "Unknown identifier's hold
+  survives the upgrade" and "Account state recorded under a username" at the policy level, which
+  group 3 could only check through the store: on a PostgreSQL database migrated up to the version
+  before the key rewrite, hold `nobody` and `ada` (a user) under their bare keys, apply the rewrite,
+  then a `lockout.Policy` over the pgx store denies `nobody` as held and allows `ada` with her
+  account set. Scoped verification: `authenticate`, `httpsec`, `httpsec/ginsec`, `httpsec/fibersec`,
   `httpsec/prblmsec` and `test/` packages that import them; read the output. Then an Opus reviewer
   checks the diff against D1, D3, D5, D8 and the `security-policy` and `http-security-chain`
   requirements, enumerating failure modes first, with the timing rows of D3 and D5 in view.
 
 ## 3. Rewrite existing lockout keys (`store/migrate/securitystate`) — lane M
 
-- [ ] 3.1 Add a security-state migration that rewrites `scrty_login_attempts.username` and
+- [x] 3.1 Add a security-state migration that rewrites `scrty_login_attempts.username` and
   `scrty_login_failure_streaks.username` to `'name:' || username`, under `SET LOCAL lock_timeout`,
   and a Down that deletes `user:` rows and strips `name:` (D7). Red first, against the PostgreSQL
   helper on a populated database: spec scenarios "Unknown identifier's hold survives the upgrade"
   and "Account state recorded under a username" (read back through a store: the row is found under
   `name:ada` and not under `ada`).
-- [ ] 3.2 Spec scenario "Rollback": up, record under an account key and an identifier key, down;
+- [x] 3.2 Spec scenario "Rollback": up, record under an account key and an identifier key, down;
   only the identifier rows remain, without prefix.
-- [ ] 3.3 Update the schema inventory and the migration-count tests the new file changes. Verify
+- [x] 3.3 Update the schema inventory and the migration-count tests the new file changes. Verify
   with `(cd test && go test -run 'Migrat|Inventory' -count=1 ./...)`. Then a Sonnet reviewer checks
   the migration against D7 and the `schema-migrations` requirement.
 
