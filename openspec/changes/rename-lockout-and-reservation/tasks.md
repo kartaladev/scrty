@@ -293,14 +293,14 @@ migration, its test and the CHANGELOG's migration notes; 9.6 and 9.7 own `httpse
   provider, Basic included): a CHANGELOG BREAKING (behaviour) entry, and the `BasicAuthDeps` godoc
   (`httpsec/basic.go` ~:355 and ~:422) no longer says a principal with no user identifier is
   allowed, but that scrty's provider refuses such a record as unknown. Verify with `go doc`.
-- [ ] 9.4 Down merges a colliding streak pair (D7). Before stripping `name:`, where a bare `x` and
+- [x] 9.4 Down merges a colliding streak pair (D7). Before stripping `name:`, where a bare `x` and
   `name:x` both exist in `scrty_login_failure_streaks`, merge into `x` (larger failure count, the
   newest failure, the hold if either holds) and delete `name:x`; keep each Down statement on one line
   for the migration runner. Red first: the spec scenario "Rollback after a mixed-version rollout"
   (`nobody` held under `name:nobody`, a bare `nobody` row with a larger count, Down → succeeds,
   `nobody` held with the larger count); today Down fails on the unique key. Update the CHANGELOG's
   rollback note.
-- [ ] 9.5 The key rewrite is exact in both directions (D7). Found by the group-9 review; both REPRODUCED
+- [x] 9.5 The key rewrite is exact in both directions (D7). Found by the group-9 review; both REPRODUCED
   in a scratch copy. Up prefixes row by row, longest key first, so a pre-upgrade `x` beside a
   pre-upgrade identifier typed as `name:x` cannot collide (today Up fails on the unique key, the
   outcome depending on row order); correct Up's comment, which says no collision is possible. Down
@@ -311,24 +311,24 @@ migration, its test and the CHANGELOG's migration notes; 9.6 and 9.7 own `httpse
   then Down → both rows back unchanged; and the Up collision with the `x` row inserted first → Up
   succeeds, `x` and `name:x` read back under `name:x` and `name:name:x`. The mixed-rollout cases of
   9.4 stay green. Update the CHANGELOG's order and rollback notes. Each statement stays on one line.
-- [ ] 9.6 The re-proof reports every key its store's logins judge (D8). As the password-change gate
+- [x] 9.6 The re-proof reports every key its store's logins judge (D8). As the password-change gate
   does, the password re-proof clears through the reporting `Reset` each key the attempt store is
   judged under by the chain's logins (the account key for a login whose authenticator exposes an
   `IdentifierResolver`, the identifier key for one that exposes none), and the rest unreported. Red
   first: form login with a resolver and Basic without one share one store with an observer; `ada` is
   held under `name:ada` by Basic failures; a successful re-proof → `ReportReleased` for `name:ada`
   (today none). `TestReauthPasswordReportsReleaseWithoutResolver` stays green.
-- [ ] 9.7 A dropped typed record is logged as such (D14). When `RecordFailures` returns
+- [x] 9.7 A dropped typed record is logged as such (D14). When `RecordFailures` returns
   `lockout.ErrTypedRecordNotStored`, the chain logs its own message at WARN, saying the failure was
   counted under the judged key and only the record under the identifier as typed was dropped, in place
   of the ERROR "could not be recorded". The message names no identifier. Red first: in
   `TestLogin_FullStoreStillLocksTheAccount` (or beside it), the log carries the new WARN message and
   not the "not recorded" one; a store that refuses the key still logs the ERROR.
-- [ ] 9.8 Scoped verification of 9.1–9.7 (`policy/lockout`, the three stores, `httpsec` and its
+- [x] 9.8 Scoped verification of 9.1–9.7 (`policy/lockout`, the three stores, `httpsec` and its
   adapters, `authenticate`, `store/migrate`, and their `test/` dependents); then an Opus reviewer
   checks the group-9 diff against D7, D8, D14, the three new spec scenarios and the failure-modes
   rows they changed, enumerating failure modes first.
-- [ ] 9.9 Final gate again: `make check` and `make spec-check`, run by the main session after the last
+- [x] 9.9 Final gate again: `make check` and `make spec-check`, run by the main session after the last
   code edit; read the output. Push, and update PR #169's description (group 9).
 
 ## Workflow follow-up
