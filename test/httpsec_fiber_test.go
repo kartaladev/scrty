@@ -178,8 +178,18 @@ func fiberRoute(
 		res.RouteRan = true
 		res.RouteHeader = http.Header{}
 
+		// The Cookie lines are taken first, with PeekAll, which parses nothing:
+		// the walk below parses the request's cookies and rebuilds its Cookie
+		// header, so a route that read them after it would report fasthttp's
+		// rebuild of them rather than what the client sent.
+		for _, line := range fc.Request().Header.PeekAll(fiber.HeaderCookie) {
+			res.RouteHeader.Add(fiber.HeaderCookie, string(line))
+		}
+
 		for k, v := range fc.Request().Header.All() {
-			res.RouteHeader.Add(string(k), string(v))
+			if string(k) != fiber.HeaderCookie {
+				res.RouteHeader.Add(string(k), string(v))
+			}
 		}
 
 		httpsecconformance.ReadContext(fc.Context(), res)

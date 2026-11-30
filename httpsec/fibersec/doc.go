@@ -132,15 +132,103 @@
 // past the request — in a queued job, a goroutine, a cache — copies it first,
 // or sets fiber's own Config.Immutable.
 //
-// fiber cannot tell an empty cookie from an absent one: it answers "" for both,
-// so Request.Cookie reports an empty cookie as absent. No interceptor keys a
-// decision on the difference, and a consumer's should not either.
+// A cookie read leaves the request unchanged and answers as the net/http
+// adapter does. fasthttp's own cookie read, which fiber's Cookies calls,
+// rebuilds the Cookie header from its parse in place, so Request.Cookie never
+// calls it: it takes the Cookie lines fasthttp holds, without parsing them, and
+// answers with the standard library's reader, http.Request.Cookie, the one the
+// net/http adapter runs. The handler after the chain reads the Cookie lines
+// exactly as sent, and every answer is the standard library's: a cookie sent
+// with an empty value is present, and a value it refuses, such as one with a
+// non-ASCII byte, is absent. fiber's own c.Cookies runs fasthttp's parser
+// instead, so on input the two parse differently the chain and a handler that
+// calls c.Cookies can read different values: "a=é; a=2" reads "2" through the
+// chain and "é" through c.Cookies. A cookie a fiber middleware ahead of the
+// chain rewrote or added, as encryptcookie does, is read as that middleware
+// left it, from the line fasthttp rebuilds once something has parsed the
+// cookies. When no line is stored under the exact name Cookie, as with a line
+// received as "cookie" under fiber's DisableHeaderNormalizing, the read
+// collects the cookies on a copy of the header instead, so the cookie is still
+// found and the request is still unchanged. One case is not read: under
+// DisableHeaderNormalizing, a request that carries both a "cookie" line and a
+// "Cookie" line is read from the "Cookie" line alone, so a cookie only the
+// "cookie" line holds is absent, where net/http would find it.
 //
-// The login body limit is a length check here rather than a bounded read.
-// fasthttp has read the whole request before a handler runs, so there is
-// nothing left to bound: an oversized body is refused with
+// No header read changes the request either. fiber's Get walks every header,
+// which has fasthttp rebuild the Cookie header the same way, whenever the app
+// sets DisableHeaderNormalizing or the request holds a trailer section, and
+// the chain reads a header, User-Agent among them, on every request. So on
+// those requests Request.Header, and the Content-Type read behind FormValue,
+// answer what Get answers from a pooled copy of the header, at the cost of one
+// header copy per read; elsewhere they call Get, which parses nothing. fiber's
+// router drops a request's trailer section, and that drop rebuilds the Cookie
+// header, before any handler runs when the trailer names are announced or the
+// body is buffered, so such a request reaches the chain, and every handler,
+// already rebuilt. A streamed chunked body with unannounced trailers reaches
+// the chain intact: fiber clears the section when the body is read to its end,
+// so a chain stage that is first to read the body triggers the rebuild, as
+// would any reader of it, the handler included.
+//
+// A body read does not change the headers, and returns the body as received:
+// Request.Body reads fiber's raw body, with no Content-Encoding undone, as the
+// net/http and gin adapters do, and so without the header walk fiber's decoding
+// body accessor makes to find the coding. A body sent with a coding thus
+// reaches the chain compressed, and an endpoint that parses it refuses it; a
+// consumer who accepts compressed request bodies decodes them in a fiber
+// middleware ahead of the chain. A streamed body is buffered once (see the
+// trailer note above).
+//
+// When the app streams request bodies (StreamRequestBody), the stream is
+// buffered on the first read with a bounded read under fiber's BodyLimit, at
+// most one byte past it (up to BodyLimit itself when it is math.MaxInt). A
+// body over BodyLimit is httpsec.ErrRequestTooLarge, and any other failure of
+// the stream is an error, never the error text as a body. A refusal over
+// BodyLimit is remembered, unlike the net/http adapter's, because no caller
+// limit can read past BodyLimit, so a later call could only fail the same way;
+// the failed stream also carries fasthttp's ErrBodyTooLarge, so a
+// handler that reads the body after the chain gets fiber's own 413 handling.
+// BodyLimit is never zero or less: fiber.New replaces such a value
+// with its 4 MiB default. A field read (Request.FormValue) buffers the stream
+// the same way before it parses a form: a stream over BodyLimit, or one that
+// fails, gives no form, and Body is then refused as it would have been alone.
+//
+// Without streaming, the login body limit is a length check rather than a
+// bounded read. fasthttp has read the whole request before a handler runs, so
+// there is nothing left to bound: an oversized body is refused with
 // httpsec.ErrRequestTooLarge, but the bytes were already read. Set fiber's own
 // Config.BodyLimit to cap what the server reads at all.
+//
+// A multipart/form-data body with a declared length is the one body not read
+// as received on fiber's default configuration: fasthttp's server parses it on
+// arrival, keeps only the parsed form, and rebuilds the body from it, so the
+// preamble, the epilogue and every part header but Content-Disposition are
+// gone before the chain runs. The form values are intact. The first read
+// that rebuilds the body keeps the rebuild as the request's body, so every
+// later read, the chain's field reads and the handler's own c.Body() included,
+// returns the same bytes. fasthttp's parsed form is kept as it is: a handler
+// that asks for the form (c.FormValue, c.MultipartForm, c.FormFile), and a
+// fiber middleware ahead of the chain that already took it, get that same form
+// and its files, with no extra parse and the same values. fasthttp offers no
+// way to tell a rebuilt body from one read as received without parsing, so
+// every multipart/form-data body the chain reads is kept the same way; for a
+// body read as received the bytes do not change. An app that needs the bytes
+// as sent sets DisablePreParseMultipartForm or StreamRequestBody.
+//
+// fasthttp cannot rebuild a form whose field value starts with the boundary
+// delimiter or holds it after a line feed, though such a value parses. Every
+// body read the chain makes of such a request is refused with fasthttp's error,
+// wrapped, and returns no body, never the error's text. A field read answers
+// from the form fasthttp parsed on arrival, which it hands back without parsing
+// again: the posted value first, and the URL query only for a field the form
+// does not carry, as the net/http adapter answers the same bytes. The 32 MiB
+// cap on a multipart form is on the bytes as sent, in both directions: a form
+// whose declared length is over it is read no further, whatever fasthttp parsed
+// or rebuilt of it, and the field is answered from the query; a form within it
+// is read though fasthttp's rebuild is longer or shorter than the wire. A body
+// with no declared length is measured as buffered, and a streamed form
+// declaring more than the cap is not buffered by the field read. A handler's
+// own read of the body is fiber's, as it would be without the chain: fiber
+// answers it with the error's text.
 //
 // # Per-endpoint authorization
 //
