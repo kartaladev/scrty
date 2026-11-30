@@ -290,7 +290,7 @@ func UsernameReservationExpiryTask(u *Users) expiry.Task // name "username-reser
 
 - [ ] **Step 1:** `TestRenameKeepsLockoutAndReservesName` in `test/`: pgx store, streak cap, admin
   service with a one-hour reservation and a shared controlled clock; assertions as tasks.md 7.1.
-- [ ] **Step 2:** Red recorded before P3 and P6 both landed (run it on the wave-2 tip); green after.
+- [ ] **Step 2:** Red recorded by switching each half off in the test (resolver hidden; no reservation option); green with both on.
 - [ ] **Step 3:** Commit `test: a rename keeps the account's lockout and reserves its old name`.
 
 ### Task P9 (tasks 8.1–8.2): Final gate and review (main session)

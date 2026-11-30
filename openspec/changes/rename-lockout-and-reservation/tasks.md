@@ -237,9 +237,11 @@ green step runs
 - [ ] 7.1 A cross-package test in `test/`: a chain over the pgx store with a failure-streak cap and
   the admin service with a one-hour reservation; hold `ada`, rename her to `ada.lovelace` through
   `Users.Update`, then: a login as `ada.lovelace` is refused as held; creating a user `ada` is
-  refused as taken; after the reservation's end by the shared controlled clock, `ada` can be created
-  and logs in. Red step: run before groups 2 and 5 have both landed and record which assertion
-  fails.
+  refused as taken; after the reservation's end by the shared controlled clock (given to the
+  identity store, the admin service, the lockout policy and the chain; the attempt store takes its
+  times from the policy), `ada` can be created and logs in. Red step: switch each half off inside
+  the test (an authenticator that exposes no resolver; a service without the reservation option)
+  and record which assertion fails, since both halves have landed by the time the test is written.
 
 ## 8. Final gate and review
 
