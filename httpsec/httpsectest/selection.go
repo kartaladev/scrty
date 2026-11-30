@@ -46,6 +46,11 @@ type selection struct {
 // DefaultHeader alone is unmarked, and DefaultHeader reaches the route as any
 // other header does.
 //
+// Where the request adapter can remove headers, which every adapter the library
+// provides can, the realm removes its header before the route on every request
+// that reaches it, marked or not, so a name the application's own routes read
+// must not be chosen. A closed realm refuses first, before anything is removed.
+//
 // An empty name or one that is not a valid header field name fails
 // construction, and WithHeader may be given once.
 //
