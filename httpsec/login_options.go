@@ -25,6 +25,15 @@ type FormLoginDeps struct {
 	// the refusal-log flush to its delegates, so the chain's flush reaches
 	// each of them.
 	//
+	// When it implements authenticate.IdentifierResolver, as scrty's password
+	// provider and a FirstOf do, the login judges, counts, holds and clears
+	// lockout under the account the identifier resolves to, so the state follows
+	// the account through a rename of its username. One that exposes no
+	// resolver, including a consumer's wrapper around a scrty authenticator that
+	// does not forward ResolveIdentifier and EmailLogin, keeps the identifier as
+	// typed as its key, and a rename then leaves its lockout state behind:
+	// forward both methods from a wrapper.
+	//
 	// A principal it returns must carry the user's identifier. One with no
 	// identifier, or no principal, fails the login in every mode, a 500 whose
 	// cause matches token.ErrNoSubject, with no session stored and no credential

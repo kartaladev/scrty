@@ -464,8 +464,8 @@ func TestLogin_EmailTypedRecordThroughConsumerPort(t *testing.T) {
 				name: ep.name + ": a failed unreported reset is logged, the account's still clears", endpoint: ep,
 				store: &unreportedSpyStore{resetErr: errStoreDown}, success: true,
 				assert: func(t *testing.T, s *unreportedSpyStore, logs string) {
-					assert.Equal(t, []string{identKey(emailLoginAddress)}, s.cleared,
-						"the email is cleared through the store's unreported reset")
+					assert.Equal(t, []string{identKey(emailLoginAddress), identKey(emailLoginUsername)}, s.cleared,
+						"the email and the account's username are cleared through the store's unreported reset")
 					assert.Zero(t, countOf(t, s, acctKey(emailLoginAdaID)), "the account's failures are cleared")
 					assert.Equal(t, 2, countOf(t, s, identKey(emailLoginAddress)), "the email's failures outlive the failed reset")
 					assert.Contains(t, logs, "httpsec: failed login attempts could not be cleared")

@@ -40,7 +40,22 @@ func holdScenarios() []Scenario {
 // heldLockout is a lockout policy with a cap of holdCap, over the in-memory
 // store, with Username already held: holdCap failures recorded through the
 // policy's view, as the chain's logins record them.
+//
+// The hold is under the identifier key of Username, because every authenticator
+// these scenarios wire (fixtureAuthenticator, changingAccount) exposes no
+// authenticate.IdentifierResolver, so the chain keeps judging the identifier
+// as typed. A scenario whose authenticator resolves identifiers seeds under the
+// account key instead (heldLockoutUnder).
 func heldLockout(t *testing.T) *lockout.Policy {
+	t.Helper()
+
+	return heldLockoutUnder(t, policy.IdentifierKey(Username))
+}
+
+// heldLockoutUnder is a lockout policy with a cap of holdCap, over the
+// in-memory store, with key already held: holdCap failures recorded under it
+// through the policy's view.
+func heldLockoutUnder(t *testing.T, key policy.AttemptKey) *lockout.Policy {
 	t.Helper()
 
 	lockoutPolicy, err := lockout.New(
@@ -49,7 +64,7 @@ func heldLockout(t *testing.T) *lockout.Policy {
 
 	first := time.Now().Add(-time.Hour)
 	for i := range holdCap {
-		require.NoError(t, lockoutPolicy.Attempts().RecordFailure(t.Context(), policy.IdentifierKey(Username).String(),
+		require.NoError(t, lockoutPolicy.Attempts().RecordFailure(t.Context(), key.String(),
 			first.Add(time.Duration(i)*time.Second)))
 	}
 

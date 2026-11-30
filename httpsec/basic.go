@@ -337,6 +337,15 @@ func (b *basicAuth) challenge(ex *Exchange) {
 type BasicAuthDeps struct {
 	// Authenticator judges the decoded credentials.
 	//
+	// When it implements authenticate.IdentifierResolver, as scrty's password
+	// provider and a FirstOf do, lockout is judged, counted, held and cleared
+	// under the account the username resolves to, so it follows the account
+	// through a rename. One that exposes no resolver, including a consumer's
+	// wrapper around a scrty authenticator that does not forward
+	// ResolveIdentifier and EmailLogin, keeps the username as typed as its key,
+	// and a rename then leaves its lockout state behind: forward both methods
+	// from a wrapper.
+	//
 	// A provider that returns no authentication, or one with no principal, has
 	// proved no one: the request fails as a wiring fault, a 500 whose cause
 	// matches token.ErrNoSubject and carries no challenge, and nothing is

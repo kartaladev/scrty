@@ -402,7 +402,7 @@ func TestChain_DetachedCallsCarryDeadline(t *testing.T) {
 		{
 			name:   "password change: every store's clearing carries the write deadline",
 			run:    runPasswordChange,
-			assert: assertBounded(detach.WriteTimeout, 2),
+			assert: assertBounded(detach.WriteTimeout, 4),
 		},
 		{
 			name: "password change: a clearing that hits its deadline is logged and the next store is still cleared",
@@ -412,7 +412,7 @@ func TestChain_DetachedCallsCarryDeadline(t *testing.T) {
 				t.Helper()
 
 				require.NoError(t, o.s.err)
-				assert.Len(t, p.seen(), 2, "the second store was not cleared")
+				assert.Len(t, p.seen(), 4, "the second store was not cleared, nor the account key of the first")
 
 				_, ok := recordAt(o.records, slog.LevelError,
 					"httpsec: lockout failures could not be cleared after a password change")
@@ -851,19 +851,20 @@ func runPasswordChange(ctx context.Context, t *testing.T, p *deadlineProbe, fail
 
 	// The first store's clearing is the one that fails, so the second one shows
 	// the failure of one store leaves the next still cleared.
+	// Each store is cleared under the account's key and under the username's,
+	// all of them under the write deadline.
 	other := NewMockAttemptStore(gomock.NewController(t))
-	h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).
-		DoAndReturn(func(ctx context.Context, _ string) error {
+	sees := func(err error) func(context.Context, string) error {
+		return func(ctx context.Context, _ string) error {
 			p.see(ctx)
 
-			return fail
-		})
-	other.EXPECT().Reset(gomock.Any(), identKey(testUsername)).
-		DoAndReturn(func(ctx context.Context, _ string) error {
-			p.see(ctx)
-
-			return nil
-		})
+			return err
+		}
+	}
+	h.attempts.EXPECT().Reset(gomock.Any(), acctKey(testUserID)).DoAndReturn(sees(nil))
+	h.attempts.EXPECT().Reset(gomock.Any(), identKey(testUsername)).DoAndReturn(sees(fail))
+	other.EXPECT().Reset(gomock.Any(), acctKey(testUserID)).DoAndReturn(sees(nil))
+	other.EXPECT().Reset(gomock.Any(), identKey(testUsername)).DoAndReturn(sees(nil))
 
 	chain, err := httpsec.New(
 		httpsec.WithLogger(h.logger()),

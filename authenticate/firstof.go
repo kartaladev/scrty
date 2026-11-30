@@ -62,6 +62,15 @@ type FirstOf struct {
 // Authenticator in that position cannot be recognised as a password handler,
 // so it is allowed, and keeping it from authenticating an account other than
 // the resolved one is the consumer's responsibility.
+//
+// Without an email-login member, the first of scrty's own password providers
+// credentials are offered to decides how an identifier resolves, and with it
+// whose account the lockout keys on. A consumer's own password member placed
+// before it is invisible here and decides authentication without that
+// resolution, so order the members with the deciding one first, or expose no
+// resolver: an authenticator that does not implement IdentifierResolver keeps
+// the identifier as typed as its lockout key. That ordering is accepted rather
+// than detected.
 func NewFirstOf(delegates ...Authenticator) (*FirstOf, error) {
 	if len(delegates) == 0 {
 		return nil, fmt.Errorf("%w: a manager with no delegates authenticates nobody", ErrConfig)

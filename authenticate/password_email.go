@@ -375,19 +375,26 @@ func (r ResolvedIdentifier) names(username string) bool {
 // and so does FirstOf, by forwarding to its one member that logs in by email,
 // or, with none, to its first UsernamePasswordAuthenticator. The login
 // endpoints run any resolver an authenticator exposes, with or without login by
-// email, and key the lockout on the resolved account's user identifier
-// (Details.ID) when Details names one; an authenticator exposing none keeps
-// the identifier as typed as its key. ResolverOf reports whether an
-// authenticator logs in by email.
+// email. They judge, count, hold and clear failures under the account named by
+// Details.ID when Details names one, so they follow the account through a
+// rename of its username, and under Key otherwise: the username an identifier
+// that names no account resolved to, or the identifier as typed. An
+// authenticator exposing no resolver keeps the identifier as typed as its key,
+// and a rename then leaves its lockout state behind. A consumer's own wrapper
+// around a scrty authenticator must forward ResolveIdentifier and EmailLogin to
+// keep the account keying. ResolverOf reports whether an authenticator logs in
+// by email.
 //
-// A consumer's own implementation must return, as Key, the username of the
-// account the authenticator will then authenticate for that identifier, and the
-// identifier as presented only when it names no single account. The login
-// endpoints lock, count, hold and clear failures under Key, so a Key naming any
-// other account would judge one account's lockout while another is
-// authenticated, which is the bypass resolution exists to close. scrty cannot
-// check a consumer's resolver against its authenticator; this is that
-// implementation's contract.
+// A consumer's own implementation must return, as Details.ID and Key, the
+// account the authenticator will then authenticate for that identifier: Key its
+// username, and Details.ID its user identifier, or Details nil when the
+// identifier names no account, and the identifier as presented as Key only when
+// it names no single account. The login endpoints lock, count, hold and clear
+// failures under that account, so one naming any other account would judge one
+// account's lockout while another is authenticated, which is the bypass
+// resolution exists to close. A Details with an empty ID names no account and
+// is treated as an unknown identifier. scrty cannot check a consumer's
+// resolver against its authenticator; this is that implementation's contract.
 //
 // An identifier that names no single account is not an error: it returns a
 // nil error and the identifier as presented as Key. An error means the
@@ -426,9 +433,11 @@ var _ IdentifierResolver = (*UsernamePasswordAuthenticator)(nil)
 // in by username alone, and for one that
 // exposes no resolver at all.
 //
-// A consumer's own Authenticator that wraps a provider with login by email
-// hides it unless it implements IdentifierResolver too, forwarding both
-// methods; nothing outside the wrapper can see through it.
+// A consumer's own Authenticator that wraps a provider hides its resolver, and
+// with it login by email, unless it implements IdentifierResolver too,
+// forwarding both methods; nothing outside the wrapper can see through it. The
+// login endpoints then key the lockout on the identifier as typed, and a rename
+// of the account's username leaves its lockout state behind.
 func ResolverOf(authenticator Authenticator) (IdentifierResolver, bool) {
 	if nilcheck.IsNil(authenticator) {
 		return nil, false
