@@ -218,10 +218,12 @@
 // WithLockDisclosure answers it with the lock itself, mapped to 429.
 //
 // Form login, Basic, the re-proof and account recovery's password proof resolve
-// the identifier before the lockout, and judge, count, hold and clear failures
-// under the account it names (the user identifier of the resolution's Details),
-// so a renamed account keeps its lockout and a later holder of its old username
-// inherits none of it. This needs an authenticator that exposes an
+// the identifier before the lockout, and judge, count and hold failures under
+// the account it names (the user identifier of the resolution's Details), so a
+// renamed account keeps its lockout and a later holder of its old username
+// inherits none of it. A successful login or re-proof clears them, and the
+// password change that ends recovery clears them through the password-change
+// gate. This needs an authenticator that exposes an
 // authenticate.IdentifierResolver: scrty's password provider and FirstOf do, and
 // a consumer's wrapper around one must forward ResolveIdentifier and EmailLogin.
 // One that exposes none keeps the identifier as typed as its key, and a rename

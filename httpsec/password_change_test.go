@@ -846,9 +846,9 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 			change: changes, request: post, assert: succeeded,
 		},
 		{
-			// A principal with no username names no identifier, and an empty
-			// string is never cleared.
-			name:    "a principal with an empty username clears nothing and does not fail",
+			// A principal with no username names no identifier, so only the
+			// account is cleared, and an empty string never is.
+			name:    "a principal with an empty username clears only the account and does not fail",
 			options: login,
 			user: func() *identity.Details {
 				d := storedUser()
@@ -1039,6 +1039,82 @@ func TestChangePasswordEndpointLetsTheNewPasswordIn(t *testing.T) {
 		"username="+testUsername+"&password=the-new-one"))
 
 	require.NoError(t, got.err, "the new password was refused for guesses at the old one")
+}
+
+// TestChangePasswordEndpointReportsOneClearing pins, against a real lockout
+// policy's attempt store view over the in-memory store, that the clearing a
+// password change makes is reported once, under the account: the username's
+// failures are cleared too, but without a second report naming the identifier.
+func TestChangePasswordEndpointReportsOneClearing(t *testing.T) {
+	t.Parallel()
+
+	h := newAuthHarness(t)
+	store := must.Must(lockout.NewMemoryAttemptStore())
+
+	var (
+		mu      sync.Mutex
+		reports []lockout.Report
+	)
+
+	lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(store),
+		lockout.WithObserver(func(_ context.Context, r lockout.Report) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			reports = append(reports, r)
+		}))
+	require.NoError(t, err)
+
+	now := time.Now()
+	account, identifier := policy.AccountKey(testUserID), policy.IdentifierKey(testUsername)
+	for i := range 2 {
+		at := now.Add(-time.Duration(i) * time.Second)
+		require.NoError(t, store.RecordFailure(t.Context(), account.String(), at))
+		require.NoError(t, store.RecordFailure(t.Context(), identifier.String(), at))
+	}
+
+	h.expectVerified()
+	h.store.EXPECT().Load(gomock.Any(), testJTI).Return(owingPasswordChange(), nil).AnyTimes()
+	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
+	h.expectSaved(&savedSessions{}, nil)
+	h.acceptsActivityWriteBack()
+
+	login := h.formLoginDeps()
+	login.Attempts = lockoutPolicy.Attempts()
+
+	chain, err := httpsec.New(
+		httpsec.WithLogger(h.logger()),
+		httpsec.EnableBearerToken(h.bearerTokenDeps()),
+		httpsec.EnableFormLogin(login),
+		httpsec.EnablePasswordChangeGate(h.sessions,
+			httpsec.WithPasswordChangeEndpoint(testChangePasswordPath, func(ex *httpsec.Exchange) error {
+				ex.Writer.WriteHeader(http.StatusNoContent)
+
+				return nil
+			})),
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, serve(t, chain, changePasswordRequest(t.Context(), http.MethodPost, true)).err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	var cleared []lockout.Report
+	for _, r := range reports {
+		if r.Kind == lockout.ReportCleared {
+			cleared = append(cleared, r)
+		}
+	}
+
+	require.Len(t, cleared, 1, "one clearing is reported, not one per key")
+	assert.Equal(t, account, cleared[0].Key, "it is reported under the account")
+
+	for _, key := range []policy.AttemptKey{account, identifier} {
+		n, err := store.FailureCount(t.Context(), key.String(), now.Add(-time.Hour))
+		require.NoError(t, err)
+		assert.Zero(t, n, "no failures are left under %s", key)
+	}
 }
 
 // TestChangePasswordEndpointLetsTheNewPasswordInAfterARename pins, against a
