@@ -25,7 +25,10 @@ import (
 // SessionRevoker ends every session of a user. *session.Sessions and every
 // session.Store satisfy it through their DeleteByUser.
 type SessionRevoker interface {
-	// DeleteByUser removes every session of user.
+	// DeleteByUser removes every session of user. A reset calls it on a
+	// context that keeps the caller's values but not its cancellation, with
+	// a deadline of its own, so an implementation honours that deadline and
+	// does not rely on the caller's.
 	DeleteByUser(ctx context.Context, user identity.UserID) error
 }
 
@@ -36,7 +39,8 @@ const resetGrantCause = "mfa_reset"
 // offline access included. *oidcprovider.Provider satisfies it.
 type GrantRevoker interface {
 	// RevokeUserGrants revokes every grant of user, recording cause. Revoking
-	// what is already revoked is not an error.
+	// what is already revoked is not an error. A reset calls it on a context
+	// detached from the caller's cancellation, with a deadline of its own.
 	RevokeUserGrants(ctx context.Context, user identity.UserID, cause string) error
 }
 
@@ -247,7 +251,8 @@ func defaultResetMessage(at time.Time) (subject, body string) {
 //
 // Ending the sessions and revoking the grants run, on the failure path and the
 // success path alike, each on a context of its own that keeps the caller's
-// values but not its cancellation, bounded by 10 seconds: a caller that hangs
+// values but not its cancellation, bounded by 10 seconds (the library's
+// revocation limit, which this text follows when it changes): a caller that hangs
 // up mid-reset still has the user's access ended, and a store or revoker that
 // never answers ends with an error whose text says the time limit passed and
 // that matches context.DeadlineExceeded. The removals, the event, the user
