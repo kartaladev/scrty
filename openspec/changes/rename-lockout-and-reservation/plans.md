@@ -359,10 +359,10 @@ var ErrTypedRecordNotStored error
 - [ ] **Step 7 (9.6), red:** `TestReauthPasswordReportsEachJudgedKeyOfASharedStore` in
   `httpsec/reauth_password_test.go`: form login with `consumerResolvingAuthenticator`, Basic with a
   non-resolving authenticator, one shared memory store wrapped by a lockout with an observer; `ada`
-  held under `IdentifierKey("ada")` by Basic failures; a successful re-proof → reports contain one
-  `ReportReleased` for `IdentifierKey("ada")` and one clearing for `AccountKey("u-1")`
-  (`len == 2`). Today: only the account key is reported. Run
-  `go test -run 'TestReauthPassword' -count=1 ./httpsec/`; expected FAIL "should have 2 item(s), but has 1".
+  held under `IdentifierKey("ada")` by Basic failures; a successful re-proof → exactly one
+  `ReportReleased`, for `IdentifierKey("ada")` (the account key holds nothing, and a clearing reports
+  only what it lifts). Today: none. Run
+  `go test -run 'TestReauthPassword' -count=1 ./httpsec/`; expected FAIL "should have 1 item(s), but has 0".
 - [ ] **Step 8 (9.6), green:** the re-proof clears through the same per-store judged-key set as the
   gate (`passwordAttemptStores`); `TestReauthPasswordReportsReleaseWithoutResolver` stays green.
 - [ ] **Step 9 (9.7), red:** in `httpsec/login_account_key_test.go`, with a captured slog handler,
