@@ -111,6 +111,15 @@ func TestStores_NilGeneratedID(t *testing.T) {
 			},
 		},
 		{
+			name: "attempts pair nil id on the second row",
+			assert: func(t *testing.T, ctx context.Context, d database) {
+				s := newAttemptStore(t, d.db, gormstore.WithIDGenerator(sequenceIDs(t, good, id.Nil)))
+				refused(t, s.RecordFailures(ctx, "nil-pair-key", "nil-pair-typed", at), "record login failures")
+				assert.Empty(t, storefix.AttemptIDs(ctx, t, d.conn.DB, "nil-pair-key"))
+				assert.Empty(t, storefix.AttemptIDs(ctx, t, d.conn.DB, "nil-pair-typed"))
+			},
+		},
+		{
 			name: "attempts record good id",
 			assert: func(t *testing.T, ctx context.Context, d database) {
 				s := newAttemptStore(t, d.db, gormstore.WithIDGenerator(sequenceIDs(t, good)))

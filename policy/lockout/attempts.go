@@ -222,6 +222,10 @@ type Store interface {
 	// cannot hold, in either argument, is refused with an error whose text
 	// contains neither, and nothing is written; so is a write a full in-memory
 	// store has no room for (ErrAttemptStoreFull).
+	//
+	// A wrapper that embeds a Store and overrides RecordFailure, to count,
+	// filter or inject faults, must override RecordFailures too: otherwise the
+	// pair write is promoted from the inner store and skips the wrapper.
 	RecordFailures(ctx context.Context, key, typed string, at time.Time) error
 }
 

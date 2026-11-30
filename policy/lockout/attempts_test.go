@@ -290,6 +290,32 @@ func TestMemoryAttemptStore_ConsumerCapacity(t *testing.T) {
 			},
 		},
 		{
+			// The sweep a full store runs to make room can forget the one
+			// identifier of the pair counted as held, so the room is judged again
+			// after it: here K's only failure has expired, the regular sweep is
+			// not due, and the full sweep is, so it forgets K and the pair then
+			// needs room for two.
+			name: "a pair whose held key the full sweep forgets is judged again and refused",
+			build: func() *lockout.MemoryAttemptStore {
+				store := must.Must(lockout.NewMemoryAttemptStore(lockout.WithAttemptStoreMaxIdentifiers(2)))
+				// Building a policy over the store tells it the retention, the
+				// default 24-hour window.
+				must.Must(lockout.New(lockout.WithAttemptStore(store)))
+
+				return store
+			},
+			assert: func(t *testing.T, build func() *lockout.MemoryAttemptStore) {
+				s := build()
+				const retention = 24 * time.Hour
+				require.NoError(t, s.RecordFailure(t.Context(), "K", lockoutNow))
+				require.NoError(t, s.RecordFailure(t.Context(), "X", lockoutNow.Add(retention)))
+
+				err := s.RecordFailures(t.Context(), "K", "T", lockoutNow.Add(retention+retention/2))
+				require.ErrorIs(t, err, lockout.ErrAttemptStoreFull)
+				assert.Equal(t, 1, s.IdentifiersForTest(), "the store grew past its capacity or kept a pair half")
+			},
+		},
+		{
 			name: "a pair of one identifier needs room for one",
 			build: func() *lockout.MemoryAttemptStore {
 				return must.Must(lockout.NewMemoryAttemptStore(lockout.WithAttemptStoreMaxIdentifiers(1)))
