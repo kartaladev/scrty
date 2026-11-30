@@ -1292,6 +1292,18 @@ func (s *sweepingAttemptStore) RecordFailure(_ context.Context, username string,
 	return nil
 }
 
+func (s *sweepingAttemptStore) RecordFailures(_ context.Context, key, typed string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.failures[key] = append(s.failures[key], at)
+	if typed != key {
+		s.failures[typed] = append(s.failures[typed], at)
+	}
+
+	return nil
+}
+
 func (s *sweepingAttemptStore) Reset(_ context.Context, username string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

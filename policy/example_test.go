@@ -135,3 +135,26 @@ func ExampleWithMFAFederatedChallengeWhenUnmet() {
 	// true
 	// <nil>
 }
+
+// An attempt key's text is what an attempt store keeps: an account by its user
+// identifier, and an identifier that names no account exactly as given. An
+// identifier that looks like an account key is still an identifier, and a bare
+// username is no key at all.
+func ExampleParseAttemptKey() {
+	fmt.Println(policy.AccountKey("u-ada"))
+	fmt.Println(policy.IdentifierKey("ada"))
+	fmt.Println(policy.IdentifierKey("user:u-ada"))
+
+	key, ok := policy.ParseAttemptKey("user:u-ada")
+	id, isAccount := key.Account()
+	fmt.Println(ok, isAccount, id)
+
+	_, ok = policy.ParseAttemptKey("ada")
+	fmt.Println(ok)
+	// Output:
+	// user:u-ada
+	// name:ada
+	// name:user:u-ada
+	// true true u-ada
+	// false
+}

@@ -256,6 +256,53 @@ func TestMemoryAttemptStore_ConsumerCapacity(t *testing.T) {
 				require.ErrorIs(t, s.RecordFailure(t.Context(), "one-more", lockoutNow), lockout.ErrAttemptStoreFull)
 			},
 		},
+		{
+			// The pair is all or nothing: a full store with room for only one of
+			// two new identifiers records neither, rather than the key without
+			// the identifier as typed.
+			name: "a pair needing more room than the store has records neither",
+			build: func() *lockout.MemoryAttemptStore {
+				return must.Must(lockout.NewMemoryAttemptStore(lockout.WithAttemptStoreMaxIdentifiers(2)))
+			},
+			assert: func(t *testing.T, build func() *lockout.MemoryAttemptStore) {
+				s := build()
+				require.NoError(t, s.RecordFailure(t.Context(), "user-0", lockoutNow))
+
+				err := s.RecordFailures(t.Context(), "user-1", "user-2", lockoutNow)
+				require.ErrorIs(t, err, lockout.ErrAttemptStoreFull)
+				assert.Equal(t, 1, s.IdentifiersForTest(), "a refused pair wrote one of its records")
+			},
+		},
+		{
+			name: "a pair whose key the store holds is refused when the identifier as typed is new and the store full",
+			build: func() *lockout.MemoryAttemptStore {
+				return must.Must(lockout.NewMemoryAttemptStore(lockout.WithAttemptStoreMaxIdentifiers(1)))
+			},
+			assert: func(t *testing.T, build func() *lockout.MemoryAttemptStore) {
+				s := build()
+				require.NoError(t, s.RecordFailure(t.Context(), "user-0", lockoutNow))
+
+				err := s.RecordFailures(t.Context(), "user-0", "typed", lockoutNow.Add(time.Second))
+				require.ErrorIs(t, err, lockout.ErrAttemptStoreFull)
+				n, err := s.FailureCount(t.Context(), "user-0", lockoutCutoff)
+				require.NoError(t, err)
+				assert.Equal(t, 1, n, "a refused pair recorded its key")
+			},
+		},
+		{
+			name: "a pair of one identifier needs room for one",
+			build: func() *lockout.MemoryAttemptStore {
+				return must.Must(lockout.NewMemoryAttemptStore(lockout.WithAttemptStoreMaxIdentifiers(1)))
+			},
+			assert: func(t *testing.T, build func() *lockout.MemoryAttemptStore) {
+				s := build()
+				require.NoError(t, s.RecordFailures(t.Context(), "user-0", "user-0", lockoutNow))
+				require.NoError(t, s.RecordFailures(t.Context(), "user-0", "user-0", lockoutNow))
+				n, err := s.FailureCount(t.Context(), "user-0", lockoutCutoff)
+				require.NoError(t, err)
+				assert.Equal(t, 2, n)
+			},
+		},
 	}
 
 	for _, tc := range cases {

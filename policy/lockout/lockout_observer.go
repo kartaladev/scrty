@@ -260,6 +260,14 @@ func WithLogger(logger *slog.Logger) Option {
 // when it resolved to another account key, such as a verified email, so that
 // one account's lock or clearing is reported once, under its key.
 //
+// It implements policy.AttemptPairRecorder as well. Its RecordFailures records
+// a login's two keys in one call to the store's RecordFailures: the key as
+// RecordFailure records it, streak, reports and events included, and the
+// identifier as typed as RecordFailureUnreported records it, counted and
+// nothing else. Equal keys are one failure. A login whose identifier resolved
+// to an account and one whose identifier resolved to none so cost the store
+// the same.
+//
 // Every method of the view takes an attempt key's text (policy.AttemptKey's
 // String) and refuses text that is neither kind (policy.ParseAttemptKey) with
 // ErrInvalidAttemptKey before the store is called: a flow still recording
@@ -300,6 +308,47 @@ func (o *observedAttempts) RecordFailure(ctx context.Context, text string, at ti
 	if err != nil {
 		return err
 	}
+
+	return o.recordFailure(ctx, text, key, at, func(ctx context.Context, at time.Time) error {
+		return o.p.store.RecordFailure(ctx, text, at)
+	})
+}
+
+// The view records a login's pair of keys in one store call for the HTTP
+// security chain: the key it judges and the identifier as typed.
+var _ policy.AttemptPairRecorder = (*observedAttempts)(nil)
+
+// RecordFailures records one failure under the key text keyText and one under
+// typed, the identifier as typed, in one call to the store's RecordFailures,
+// which records one when the two are equal. keyText's failure is recorded,
+// judged and reported exactly as RecordFailure records it: its streak advanced
+// under a failure-streak limit, its transitions told to the observer, its lock
+// reported as a security event. typed's is counted in its window and nothing
+// else: no streak, no report, no event, as RecordFailureUnreported records it.
+//
+// Text that is not an attempt key, in either argument, is refused with
+// ErrInvalidAttemptKey before the store is called, and nothing is recorded.
+func (o *observedAttempts) RecordFailures(ctx context.Context, keyText, typed string, at time.Time) error {
+	key, err := parseKey(keyText)
+	if err != nil {
+		return err
+	}
+	if _, err := parseKey(typed); err != nil {
+		return err
+	}
+
+	return o.recordFailure(ctx, keyText, key, at, func(ctx context.Context, at time.Time) error {
+		return o.p.store.RecordFailures(ctx, keyText, typed, at)
+	})
+}
+
+// recordFailure records one failure under text, the stored form of key,
+// through write, the store call that writes the failure log, and reports what
+// it decides.
+func (o *observedAttempts) recordFailure(
+	ctx context.Context, text string, key policy.AttemptKey, at time.Time,
+	write func(ctx context.Context, at time.Time) error,
+) error {
 	p := o.p
 
 	// A zero instant is recorded at the policy's clock, for the streak and the
@@ -327,7 +376,7 @@ func (o *observedAttempts) RecordFailure(ctx context.Context, text string, at ti
 	out := func() recorded {
 		defer unlock()
 
-		return o.record(ctx, text, key, at, watched)
+		return o.record(ctx, text, key, at, watched, write)
 	}()
 
 	if out.report != nil {
@@ -349,12 +398,13 @@ type recorded struct {
 	locked bool
 }
 
-// record writes one failure under text, the stored form of key, and decides
-// what it reports. watched is whether a sink watches, so whether the
-// identifier was locked is read before the write as well as the window counted
-// after.
+// record writes one failure under text, the stored form of key, through
+// write, and decides what it reports. watched is whether a sink watches, so
+// whether the identifier was locked is read before the write as well as the
+// window counted after.
 func (o *observedAttempts) record(
 	ctx context.Context, text string, key policy.AttemptKey, at time.Time, watched bool,
+	write func(ctx context.Context, at time.Time) error,
 ) recorded {
 	p := o.p
 
@@ -379,7 +429,7 @@ func (o *observedAttempts) record(
 		streak, setHold, streakErr = p.store.AddStreakFailure(ctx, text, at, at.Add(-p.capRetention), p.capLimit)
 		streakErr = porterr.SanitizeTo(ctx, p.logger, streakErr, porterr.ErrUnwalkable)
 	}
-	logErr := p.store.RecordFailure(ctx, text, at)
+	logErr := write(ctx, at)
 	logErr = porterr.SanitizeTo(ctx, p.logger, logErr, porterr.ErrUnwalkable)
 
 	// The hold is reported by the one write the store says set it, whatever

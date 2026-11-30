@@ -1,0 +1,195 @@
+package lockout_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/kartaladev/scrty/internal/must"
+	"github.com/kartaladev/scrty/policy"
+	"github.com/kartaladev/scrty/policy/lockout"
+)
+
+// TestPolicy_ViewRecordsPair pins how the view records a login's pair of keys:
+// one store call for both, the key's streak advanced under a cap and the typed
+// identifier's never, the key's lock reported once, and the store's error
+// returned as it is.
+func TestPolicy_ViewRecordsPair(t *testing.T) {
+	t.Parallel()
+
+	account := policy.AccountKey("u-ada")
+	accountStored := account.String()
+
+	type fixture struct {
+		store  lockout.Store
+		mem    *lockout.MemoryAttemptStore // set when store is a memory store
+		events *eventLog
+		got    *reportLog
+	}
+
+	type testCase struct {
+		name   string
+		opts   func(f *fixture) []lockout.Option
+		mock   func(s *MockStore) // nil: a memory store
+		act    func(t *testing.T, view policy.AttemptPairRecorder) error
+		assert func(t *testing.T, f *fixture, err error)
+	}
+
+	pairs := func(key, typed string, n int, at time.Time) func(*testing.T, policy.AttemptPairRecorder) error {
+		return func(t *testing.T, view policy.AttemptPairRecorder) error {
+			for range n {
+				if err := view.RecordFailures(t.Context(), key, typed, at); err != nil {
+					return err
+				}
+			}
+
+			return nil
+		}
+	}
+	capped := func(limit int) func(*fixture) []lockout.Option {
+		return func(f *fixture) []lockout.Option {
+			return []lockout.Option{lockout.WithFailureStreakLimit(limit), lockout.WithObserver(f.got.observe)}
+		}
+	}
+	streakOf := func(t *testing.T, f *fixture, key string) lockout.FailureStreak {
+		t.Helper()
+
+		s, err := f.mem.FailureStreak(t.Context(), key, lockoutNow.Add(-defaultCapRetention))
+		require.NoError(t, err)
+
+		return s
+	}
+	countOf := func(t *testing.T, f *fixture, key string) int {
+		t.Helper()
+
+		n, err := f.mem.FailureCount(t.Context(), key, lockoutCutoff)
+		require.NoError(t, err)
+
+		return n
+	}
+
+	cases := []testCase{
+		{
+			name: "the pair is one store call",
+			mock: func(s *MockStore) {
+				s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(nil).Times(1)
+			},
+			act: pairs(accountStored, adaStored, 1, lockoutNow),
+			assert: func(t *testing.T, _ *fixture, err error) {
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "under a cap the key's streak is added to and the typed identifier's is not",
+			opts: capped(20),
+			mock: func(s *MockStore) {
+				gomock.InOrder(
+					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
+						lockoutNow.Add(-defaultCapRetention), 20).Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
+					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(nil),
+					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(1, nil),
+				)
+			},
+			act: pairs(accountStored, adaStored, 1, lockoutNow),
+			assert: func(t *testing.T, _ *fixture, err error) {
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "a cap holds the account and never the identifier as typed",
+			opts: capped(6),
+			act:  pairs(accountStored, adaStored, 6, lockoutNow),
+			assert: func(t *testing.T, f *fixture, err error) {
+				require.NoError(t, err)
+				assert.True(t, streakOf(t, f, accountStored).Held(), "the account is not held")
+				assert.Equal(t, 6, streakOf(t, f, accountStored).Failures)
+				assert.Zero(t, streakOf(t, f, adaStored), "the identifier as typed has a streak")
+				assert.Equal(t, 6, countOf(t, f, adaStored), "the identifier as typed is counted in its window")
+				assert.Equal(t, []lockout.Report{
+					{Key: account, Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
+					{Key: account, Kind: lockout.ReportHeld, Failures: 6, At: lockoutNow},
+				}, f.got.all())
+			},
+		},
+		{
+			name: "a pair of equal keys under a cap is one failure",
+			opts: capped(6),
+			act:  pairs(adaStored, adaStored, 6, lockoutNow),
+			assert: func(t *testing.T, f *fixture, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, 6, streakOf(t, f, adaStored).Failures)
+				assert.Equal(t, 6, countOf(t, f, adaStored))
+				assert.Equal(t, []lockout.Report{
+					{Key: adaKey, Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
+					{Key: adaKey, Kind: lockout.ReportHeld, Failures: 6, At: lockoutNow},
+				}, f.got.all())
+			},
+		},
+		{
+			name: "the key's lock is reported as a security event once",
+			opts: func(f *fixture) []lockout.Option {
+				return []lockout.Option{lockout.WithSecurityEvents(f.events.sink)}
+			},
+			act: pairs(accountStored, adaStored, 6, lockoutNow),
+			assert: func(t *testing.T, f *fixture, err error) {
+				require.NoError(t, err)
+				// lockEvents carries no user: an event that named the account
+				// would not equal it.
+				assert.Equal(t, lockEvents(lockoutNow, ""), f.events.all())
+			},
+		},
+		{
+			name: "a zero instant is recorded at the policy's clock",
+			mock: func(s *MockStore) {
+				s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(nil).Times(1)
+			},
+			act: pairs(accountStored, adaStored, 1, time.Time{}),
+			assert: func(t *testing.T, _ *fixture, err error) {
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "the store's error comes back as itself and nothing is reported",
+			opts: func(f *fixture) []lockout.Option {
+				return []lockout.Option{lockout.WithObserver(f.got.observe)}
+			},
+			mock: func(s *MockStore) {
+				s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(errAttemptStoreDown)
+			},
+			act: pairs(accountStored, adaStored, 1, lockoutNow),
+			assert: func(t *testing.T, f *fixture, err error) {
+				assert.True(t, err == errAttemptStoreDown, "got %v, want the store's own error", err) //nolint:errorlint // identity is the point
+				assert.Empty(t, f.got.all())
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := &fixture{events: &eventLog{}, got: &reportLog{}}
+			if tc.mock != nil {
+				m := NewMockStore(gomock.NewController(t))
+				tc.mock(m)
+				f.store = m
+			} else {
+				f.mem = must.Must(lockout.NewMemoryAttemptStore())
+				f.store = f.mem
+			}
+			opts := []lockout.Option{lockout.WithAttemptStore(f.store)}
+			if tc.opts != nil {
+				opts = append(opts, tc.opts(f)...)
+			}
+			p := lockoutWith(t, opts...)
+
+			view, ok := p.Attempts().(policy.AttemptPairRecorder)
+			require.True(t, ok, "the view does not record pairs")
+
+			tc.assert(t, f, tc.act(t, view))
+		})
+	}
+}

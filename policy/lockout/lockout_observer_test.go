@@ -207,6 +207,43 @@ func TestLockoutObserver(t *testing.T) {
 			},
 		},
 		{
+			// A login whose identifier resolved to an account records the pair:
+			// the account, judged and reported, and the identifier as typed,
+			// counted but never reported.
+			name: "pair reports the key only",
+			act: func(t *testing.T, p *lockout.Policy) error {
+				view := p.Attempts().(policy.AttemptPairRecorder)
+				var errs []error
+				for range 5 {
+					errs = append(errs, view.RecordFailures(t.Context(),
+						policy.AccountKey("u-ada").String(), adaStored, lockoutNow))
+				}
+
+				return errors.Join(errs...)
+			},
+			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
+				require.NoError(t, err)
+				assert.Equal(t, []lockout.Report{
+					{Key: policy.AccountKey("u-ada"), Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
+				}, r, "the typed identifier was reported, or the account's lock was not")
+			},
+		},
+		{
+			// A login whose identifier resolved to no account has one key, passed
+			// as both: it is one failure, reported as RecordFailure reports it.
+			name:   "a pair of equal keys behaves as one RecordFailure",
+			before: prior(adaStored, 4),
+			act: func(t *testing.T, p *lockout.Policy) error {
+				return p.Attempts().(policy.AttemptPairRecorder).RecordFailures(t.Context(), adaStored, adaStored, lockoutNow)
+			},
+			assert: func(t *testing.T, r []lockout.Report, err error, _ string) {
+				require.NoError(t, err)
+				assert.Equal(t, []lockout.Report{
+					{Key: adaKey, Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow},
+				}, r)
+			},
+		},
+		{
 			name: "a failure the store could not record is not reported",
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))

@@ -122,3 +122,39 @@ func ExampleWithFailureStreakLimit() {
 	// Deny true
 	// Allow
 }
+
+// An administrator's unlock: the account's key clears its failures, whichever
+// identifier its logins presented, since they were all recorded under the
+// account.
+func ExamplePolicy_Reset() {
+	lockPolicy, err := lockout.New()
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	ctx := context.Background()
+	account := policy.AccountKey("u-ada")
+	for range 5 {
+		if err := lockPolicy.RecordFailure(ctx, account); err != nil {
+			fmt.Println(err)
+
+			return
+		}
+	}
+
+	byUsername := &policy.Input{Account: "u-ada", Username: "ada"}
+	byEmail := &policy.Input{Account: "u-ada", Username: "ada@example.com"}
+	fmt.Println(lockPolicy.Evaluate(ctx, byUsername).Outcome, lockPolicy.Evaluate(ctx, byEmail).Outcome)
+
+	if err := lockPolicy.Reset(ctx, account); err != nil {
+		fmt.Println(err)
+
+		return
+	}
+	fmt.Println(lockPolicy.Evaluate(ctx, byUsername).Outcome, lockPolicy.Evaluate(ctx, byEmail).Outcome)
+	// Output:
+	// Deny Deny
+	// Allow Allow
+}

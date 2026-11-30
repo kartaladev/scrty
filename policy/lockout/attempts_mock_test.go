@@ -106,9 +106,9 @@ func (m *MockStore) EXPECT() *MockStoreMockRecorder {
 }
 
 // AddStreakFailure mocks base method.
-func (m *MockStore) AddStreakFailure(ctx context.Context, username string, at, since time.Time, limit int) (lockout.FailureStreak, bool, error) {
+func (m *MockStore) AddStreakFailure(ctx context.Context, key string, at, since time.Time, limit int) (lockout.FailureStreak, bool, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AddStreakFailure", ctx, username, at, since, limit)
+	ret := m.ctrl.Call(m, "AddStreakFailure", ctx, key, at, since, limit)
 	ret0, _ := ret[0].(lockout.FailureStreak)
 	ret1, _ := ret[1].(bool)
 	ret2, _ := ret[2].(error)
@@ -116,9 +116,9 @@ func (m *MockStore) AddStreakFailure(ctx context.Context, username string, at, s
 }
 
 // AddStreakFailure indicates an expected call of AddStreakFailure.
-func (mr *MockStoreMockRecorder) AddStreakFailure(ctx, username, at, since, limit any) *MockStoreAddStreakFailureCall {
+func (mr *MockStoreMockRecorder) AddStreakFailure(ctx, key, at, since, limit any) *MockStoreAddStreakFailureCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddStreakFailure", reflect.TypeOf((*MockStore)(nil).AddStreakFailure), ctx, username, at, since, limit)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddStreakFailure", reflect.TypeOf((*MockStore)(nil).AddStreakFailure), ctx, key, at, since, limit)
 	return &MockStoreAddStreakFailureCall{Call: call}
 }
 
@@ -185,18 +185,18 @@ func (c *MockStoreDeleteStreaksBeforeCall) DoAndReturn(f func(context.Context, t
 }
 
 // FailureCount mocks base method.
-func (m *MockStore) FailureCount(ctx context.Context, username string, since time.Time) (int, error) {
+func (m *MockStore) FailureCount(ctx context.Context, key string, since time.Time) (int, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "FailureCount", ctx, username, since)
+	ret := m.ctrl.Call(m, "FailureCount", ctx, key, since)
 	ret0, _ := ret[0].(int)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // FailureCount indicates an expected call of FailureCount.
-func (mr *MockStoreMockRecorder) FailureCount(ctx, username, since any) *MockStoreFailureCountCall {
+func (mr *MockStoreMockRecorder) FailureCount(ctx, key, since any) *MockStoreFailureCountCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FailureCount", reflect.TypeOf((*MockStore)(nil).FailureCount), ctx, username, since)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FailureCount", reflect.TypeOf((*MockStore)(nil).FailureCount), ctx, key, since)
 	return &MockStoreFailureCountCall{Call: call}
 }
 
@@ -224,18 +224,18 @@ func (c *MockStoreFailureCountCall) DoAndReturn(f func(context.Context, string, 
 }
 
 // FailureStreak mocks base method.
-func (m *MockStore) FailureStreak(ctx context.Context, username string, since time.Time) (lockout.FailureStreak, error) {
+func (m *MockStore) FailureStreak(ctx context.Context, key string, since time.Time) (lockout.FailureStreak, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "FailureStreak", ctx, username, since)
+	ret := m.ctrl.Call(m, "FailureStreak", ctx, key, since)
 	ret0, _ := ret[0].(lockout.FailureStreak)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // FailureStreak indicates an expected call of FailureStreak.
-func (mr *MockStoreMockRecorder) FailureStreak(ctx, username, since any) *MockStoreFailureStreakCall {
+func (mr *MockStoreMockRecorder) FailureStreak(ctx, key, since any) *MockStoreFailureStreakCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FailureStreak", reflect.TypeOf((*MockStore)(nil).FailureStreak), ctx, username, since)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FailureStreak", reflect.TypeOf((*MockStore)(nil).FailureStreak), ctx, key, since)
 	return &MockStoreFailureStreakCall{Call: call}
 }
 
@@ -263,17 +263,17 @@ func (c *MockStoreFailureStreakCall) DoAndReturn(f func(context.Context, string,
 }
 
 // RecordFailure mocks base method.
-func (m *MockStore) RecordFailure(ctx context.Context, username string, at time.Time) error {
+func (m *MockStore) RecordFailure(ctx context.Context, key string, at time.Time) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RecordFailure", ctx, username, at)
+	ret := m.ctrl.Call(m, "RecordFailure", ctx, key, at)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // RecordFailure indicates an expected call of RecordFailure.
-func (mr *MockStoreMockRecorder) RecordFailure(ctx, username, at any) *MockStoreRecordFailureCall {
+func (mr *MockStoreMockRecorder) RecordFailure(ctx, key, at any) *MockStoreRecordFailureCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordFailure", reflect.TypeOf((*MockStore)(nil).RecordFailure), ctx, username, at)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordFailure", reflect.TypeOf((*MockStore)(nil).RecordFailure), ctx, key, at)
 	return &MockStoreRecordFailureCall{Call: call}
 }
 
@@ -300,18 +300,56 @@ func (c *MockStoreRecordFailureCall) DoAndReturn(f func(context.Context, string,
 	return c
 }
 
-// Reset mocks base method.
-func (m *MockStore) Reset(ctx context.Context, username string) error {
+// RecordFailures mocks base method.
+func (m *MockStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Reset", ctx, username)
+	ret := m.ctrl.Call(m, "RecordFailures", ctx, key, typed, at)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordFailures indicates an expected call of RecordFailures.
+func (mr *MockStoreMockRecorder) RecordFailures(ctx, key, typed, at any) *MockStoreRecordFailuresCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordFailures", reflect.TypeOf((*MockStore)(nil).RecordFailures), ctx, key, typed, at)
+	return &MockStoreRecordFailuresCall{Call: call}
+}
+
+// MockStoreRecordFailuresCall wrap *gomock.Call
+type MockStoreRecordFailuresCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockStoreRecordFailuresCall) Return(arg0 error) *MockStoreRecordFailuresCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockStoreRecordFailuresCall) Do(f func(context.Context, string, string, time.Time) error) *MockStoreRecordFailuresCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockStoreRecordFailuresCall) DoAndReturn(f func(context.Context, string, string, time.Time) error) *MockStoreRecordFailuresCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// Reset mocks base method.
+func (m *MockStore) Reset(ctx context.Context, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Reset", ctx, key)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Reset indicates an expected call of Reset.
-func (mr *MockStoreMockRecorder) Reset(ctx, username any) *MockStoreResetCall {
+func (mr *MockStoreMockRecorder) Reset(ctx, key any) *MockStoreResetCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Reset", reflect.TypeOf((*MockStore)(nil).Reset), ctx, username)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Reset", reflect.TypeOf((*MockStore)(nil).Reset), ctx, key)
 	return &MockStoreResetCall{Call: call}
 }
 
