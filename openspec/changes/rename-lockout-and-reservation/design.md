@@ -414,7 +414,9 @@ What the code does today, as far as reservation goes:
   identifier costs one load more, equally for known and unknown.
 - [Two writes for a known account's failure] → D5, accepted with an open question.
 - [Every consumer `UserStore`, lockout caller and observer breaks] → The owner waived compatibility
-  for the only consumer (previous change D15); the CHANGELOG names each change.
+  for the only consumer (previous change D15), and confirmed on 2026-11-30 that breaking changes
+  may be delivered to existing features, released ones included; the CHANGELOG names each change.
+  A break is therefore not a review finding on its own; an unrecorded one is.
 - [Reservations add a lookup to every username write] → One indexed primary-key lookup.
 
 ## Migration Plan
