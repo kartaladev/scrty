@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,7 +32,13 @@ func (r *confirmingRemover) RemoveEnrolment(ctx context.Context, user identity.U
 		return err
 	}
 
-	enrolConfirmed(r.t, r.store, user, []byte("09876543210987654321"))
+	// Written on the reset's own context, as a racing confirmation would be.
+	require.NoError(r.t, r.store.PutPending(ctx, mfa.Enrolment{
+		User: user, Secret: []byte("09876543210987654321"), Generation: fixtureGen,
+	}))
+	ok, err := r.store.Confirm(ctx, user, fixtureGen, 0, time.Now())
+	require.NoError(r.t, err)
+	require.True(r.t, ok)
 
 	return nil
 }
