@@ -930,11 +930,18 @@ func (h *lockResponseHarness) chain(t *testing.T, engine *policy.Engine, opts ..
 	return httpsec.New(append(base, opts...)...)
 }
 
-// lockingAda is an engine whose sliding lockout holds ada locked.
+// lockedAdaID is the user identifier of the ada lockingAda locks.
+const lockedAdaID identity.UserID = "u-1"
+
+// lockingAda is an engine whose sliding lockout holds ada locked: her account
+// (lockedAdaID), which a chain over scrty's provider resolves her to, and the
+// identifier ada, which a chain over an authenticator exposing no resolver
+// keys her by.
 func lockingAda(t *testing.T) *policy.Engine {
 	t.Helper()
 
 	attempts := must.Must(lockout.NewMemoryAttemptStore())
+	require.NoError(t, attempts.RecordFailure(t.Context(), acctKey(lockedAdaID), time.Now()))
 	require.NoError(t, attempts.RecordFailure(t.Context(), identKey("ada"), time.Now()))
 
 	lockoutPolicy, err := lockout.New(
@@ -1033,9 +1040,13 @@ func TestChain_LockResponse(t *testing.T) {
 
 			h := newLockResponseHarness(t, true)
 
-			// The decoy is the presented password against the reference hash,
-			// and only that: the user loader is a strict double, so loading
-			// ada, which a real verification would, fails the row.
+			// ada is loaded once, by the resolution before the
+			// pre-authentication phase; a second load, which a real
+			// verification would make, fails the row. The decoy is the
+			// presented password against the reference hash, and only that.
+			h.users.EXPECT().LoadByUsername(gomock.Any(), "ada").Return(&identity.Details{
+				ID: lockedAdaID, Username: "ada", Password: []byte("ada-hash"), Active: true,
+			}, nil).Times(1)
 			if tc.matches > 0 {
 				h.enc.EXPECT().Match(lockedGuess, lockReferenceHash).Return(false).Times(tc.matches)
 			}

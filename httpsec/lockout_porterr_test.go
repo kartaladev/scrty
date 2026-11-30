@@ -82,8 +82,10 @@ func lockoutPortLoginThrough(t *testing.T, in lockoutPortLogin) lockoutPortOutco
 	// calls its streak methods, so none is expected.
 	attempts := NewMockLockoutStore(ctrl)
 	attempts.EXPECT().FailureCount(gomock.Any(), identKey("ada"), gomock.Any()).Return(in.count, in.countErr).AnyTimes()
-	attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).
-		DoAndReturn(func(context.Context, string, time.Time) error {
+	// The chain records through the store's pair write: the consumer's
+	// authenticator exposes no resolver, so both keys are ada as typed.
+	attempts.EXPECT().RecordFailures(gomock.Any(), identKey("ada"), identKey("ada"), gomock.Any()).
+		DoAndReturn(func(context.Context, string, string, time.Time) error {
 			mu.Lock()
 			defer mu.Unlock()
 

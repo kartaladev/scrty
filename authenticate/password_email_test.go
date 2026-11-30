@@ -828,9 +828,11 @@ func TestPassword_EmailTimingParity(t *testing.T) {
 }
 
 // TestPassword_ResolveRefusesAccountWithoutUsername pins that a loader answer
-// naming an account with no username is a contract violation, refused as an
-// unknown identifier is: a resolution keyed on the typed text would give every
-// case variant of one email its own lockout budget.
+// naming an account with no username, or with no user identifier, is a
+// contract violation, refused as an unknown identifier is: a resolution keyed
+// on the typed text would give every case variant of one email its own lockout
+// budget, and an account with no identifier would share the empty account key
+// with every other such record.
 func TestPassword_ResolveRefusesAccountWithoutUsername(t *testing.T) {
 	t.Parallel()
 
@@ -840,28 +842,39 @@ func TestPassword_ResolveRefusesAccountWithoutUsername(t *testing.T) {
 		// identifier is distinct per row, so the log assertion cannot be
 		// satisfied by another row's text.
 		identifier string
-		expect     func(f *emailFixture, nameless *identity.Details)
-		assert     func(t *testing.T, f *emailFixture, identifier string, result *authenticate.Authentication, err error)
+		// breach removes what the loader's contract requires from the record.
+		breach func(d *identity.Details)
+		expect func(f *emailFixture, nameless *identity.Details)
+		assert func(t *testing.T, f *emailFixture, identifier string, result *authenticate.Authentication, err error)
 	}
+
+	noUsername := func(d *identity.Details) { d.Username = "" }
+	noID := func(d *identity.Details) { d.ID = "" }
 
 	// The refusal is the uniform failure after the decoy work, no account is
-	// authenticated, and the contract breach is logged without the identifier.
-	refused := func(t *testing.T, f *emailFixture, identifier string, result *authenticate.Authentication, err error) {
-		t.Helper()
+	// authenticated, and the contract breach is logged under reason without
+	// the identifier.
+	refusedFor := func(reason string) func(t *testing.T, f *emailFixture, identifier string, result *authenticate.Authentication, err error) {
+		return func(t *testing.T, f *emailFixture, identifier string, result *authenticate.Authentication, err error) {
+			t.Helper()
 
-		assert.Nil(t, result)
-		assert.Equal(t, authenticate.ErrAuthenticationFailed, err)
-		f.oneReferenceVerification(t)
+			assert.Nil(t, result)
+			assert.Equal(t, authenticate.ErrAuthenticationFailed, err)
+			f.oneReferenceVerification(t)
 
-		assert.Contains(t, f.logs.String(), "user-without-username")
-		assert.NotContains(t, f.logs.String(), identifier)
+			assert.Contains(t, f.logs.String(), reason)
+			assert.NotContains(t, f.logs.String(), identifier)
+		}
 	}
+	refused := refusedFor("user-without-username")
+	refusedNoID := refusedFor("user-without-identifier")
 
 	cases := []testCase{
 		{
 			name:       "email path",
 			emailLogin: true,
 			identifier: "ADA@example.com",
+			breach:     noUsername,
 			expect: func(f *emailFixture, nameless *identity.Details) {
 				f.users.EXPECT().LoadByUsername(gomock.Any(), "ADA@example.com").Return(nil, identity.ErrUserNotFound).Times(1)
 				f.emails.EXPECT().LoadByEmail(gomock.Any(), "ADA@example.com").Return(nameless, nil).Times(1)
@@ -872,6 +885,7 @@ func TestPassword_ResolveRefusesAccountWithoutUsername(t *testing.T) {
 			name:       "username path with email login on",
 			emailLogin: true,
 			identifier: "nameless-user@host.test",
+			breach:     noUsername,
 			expect: func(f *emailFixture, nameless *identity.Details) {
 				f.users.EXPECT().LoadByUsername(gomock.Any(), "nameless-user@host.test").Return(nameless, nil).Times(1)
 				f.emails.EXPECT().LoadByEmail(gomock.Any(), "nameless-user@host.test").Return(nil, identity.ErrUserNotFound).Times(1)
@@ -881,10 +895,40 @@ func TestPassword_ResolveRefusesAccountWithoutUsername(t *testing.T) {
 		{
 			name:       "username path with email login off",
 			identifier: "nameless-off",
+			breach:     noUsername,
 			expect: func(f *emailFixture, nameless *identity.Details) {
 				f.users.EXPECT().LoadByUsername(gomock.Any(), "nameless-off").Return(nameless, nil).Times(1)
 			},
 			assert: refused,
+		},
+		{
+			name:       "account without a user identifier, email path",
+			emailLogin: true,
+			identifier: "ada@example.com",
+			breach:     noID,
+			expect: func(f *emailFixture, idless *identity.Details) {
+				f.users.EXPECT().LoadByUsername(gomock.Any(), "ada@example.com").Return(nil, identity.ErrUserNotFound).Times(1)
+				f.emails.EXPECT().LoadByEmail(gomock.Any(), "ada@example.com").Return(idless, nil).Times(1)
+			},
+			assert: refusedNoID,
+		},
+		{
+			name:       "account without a user identifier, username path with email login off",
+			identifier: "ada",
+			breach:     noID,
+			expect: func(f *emailFixture, idless *identity.Details) {
+				f.users.EXPECT().LoadByUsername(gomock.Any(), "ada").Return(idless, nil).Times(1)
+			},
+			assert: func(t *testing.T, f *emailFixture, _ string, result *authenticate.Authentication, err error) {
+				t.Helper()
+
+				// "ada" is the record's own username, so the log is checked for
+				// the reason only, with usernames out of the records by default.
+				assert.Nil(t, result)
+				assert.Equal(t, authenticate.ErrAuthenticationFailed, err)
+				f.oneReferenceVerification(t)
+				assert.Contains(t, f.logs.String(), "user-without-identifier")
+			},
 		},
 	}
 
@@ -896,7 +940,7 @@ func TestPassword_ResolveRefusesAccountWithoutUsername(t *testing.T) {
 
 			f := newEmailFixture(t)
 			nameless := *f.ada
-			nameless.Username = ""
+			tc.breach(&nameless)
 			tc.expect(f, &nameless)
 
 			var opts []authenticate.PasswordOption
@@ -906,7 +950,8 @@ func TestPassword_ResolveRefusesAccountWithoutUsername(t *testing.T) {
 			auth, err := f.build(f.loader(), opts...)
 			require.NoError(t, err)
 
-			// Resolution names no account.
+			// Resolution names no account: keyed by the identifier as
+			// presented, never by an account.
 			r, err := auth.ResolveIdentifier(ctx, tc.identifier)
 			require.NoError(t, err)
 			assert.Nil(t, r.Details)

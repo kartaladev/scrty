@@ -20,6 +20,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/must"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
@@ -95,7 +96,7 @@ func TestLogin_EmailReportedOnceUnderAccount(t *testing.T) {
 						"one fail-max event: events %v", namesOf(got.events))
 					assert.Equal(t, 5, emailCount(t, got.f), "the email still carries its failures for the challenge")
 
-					assert.Equal(t, []policy.AttemptKey{policy.IdentifierKey(emailLoginUsername)}, reportKeysOf(got.reports),
+					assert.Equal(t, []policy.AttemptKey{policy.AccountKey(emailLoginAdaID)}, reportKeysOf(got.reports),
 						"the lock is reported under the account, and not again under the email")
 					require.Len(t, got.reports, 1)
 					assert.Equal(t, lockout.ReportLocked, got.reports[0].Kind)
@@ -110,7 +111,7 @@ func TestLogin_EmailReportedOnceUnderAccount(t *testing.T) {
 					require.NoError(t, ep.present(t, c, emailLoginAddress, emailLoginRight).err)
 				},
 				assert: func(t *testing.T, got emailReportOutcome) {
-					assert.Equal(t, []policy.AttemptKey{policy.IdentifierKey(emailLoginUsername)}, reportKeysOf(got.reports),
+					assert.Equal(t, []policy.AttemptKey{policy.AccountKey(emailLoginAdaID)}, reportKeysOf(got.reports),
 						"the clearing is reported under the account, and not again under the email")
 					require.Len(t, got.reports, 1)
 					assert.Equal(t, lockout.ReportCleared, got.reports[0].Kind)
@@ -190,10 +191,10 @@ func (f *emailLoginFixture) unjudgedChain(t *testing.T, store policy.AttemptStor
 	return c
 }
 
-// TestLogin_EmailCountedUnderBothWithPlainStore pins the fallback: with an
-// attempt store that reports nothing, and so has nothing to report twice, a
-// failure by email is still counted under the account and under the email as
-// typed, and a success by email clears both, at both endpoints.
+// TestLogin_EmailCountedUnderBothWithPlainStore pins that with an attempt
+// store that reports nothing, and so has nothing to report twice, a failure by
+// email is still counted under the account and under the email as typed, and
+// a success by email clears both, at both endpoints.
 func TestLogin_EmailCountedUnderBothWithPlainStore(t *testing.T) {
 	t.Parallel()
 
@@ -208,10 +209,10 @@ func TestLogin_EmailCountedUnderBothWithPlainStore(t *testing.T) {
 		return func(t *testing.T, attempts *lockout.MemoryAttemptStore) {
 			t.Helper()
 
-			for _, id := range []string{emailLoginUsername, emailLoginAddress} {
-				n, err := attempts.FailureCount(t.Context(), identKey(id), time.Now().Add(-time.Hour))
+			for _, key := range []string{acctKey(emailLoginAdaID), identKey(emailLoginAddress)} {
+				n, err := attempts.FailureCount(t.Context(), key, time.Now().Add(-time.Hour))
 				require.NoError(t, err)
-				assert.Equal(t, want, n, "failures under %s", id)
+				assert.Equal(t, want, n, "failures under %s", key)
 			}
 		}
 	}
@@ -251,8 +252,13 @@ func TestLogin_EmailCountedUnderBothWithPlainStore(t *testing.T) {
 // unreportedSpyStore is a consumer's attempt store that offers the unreported
 // record (policy.UnreportedAttemptRecorder) over a memory store, noting the
 // identifiers written through it and failing those writes when told to.
+//
+// It embeds the memory store as a policy.AttemptStore, so it offers no pair
+// write (policy.AttemptPairRecorder) and the chain falls back to two writes:
+// embedding the memory store itself would promote its RecordFailures past the
+// overrides below.
 type unreportedSpyStore struct {
-	*lockout.MemoryAttemptStore
+	policy.AttemptStore
 
 	recordErr, resetErr error
 	// accountRecordErr fails RecordFailure, the account's write, and leaves
@@ -268,7 +274,7 @@ func (s *unreportedSpyStore) RecordFailure(ctx context.Context, username string,
 		return s.accountRecordErr
 	}
 
-	return s.MemoryAttemptStore.RecordFailure(ctx, username, at)
+	return s.AttemptStore.RecordFailure(ctx, username, at)
 }
 
 func (s *unreportedSpyStore) RecordFailureUnreported(ctx context.Context, identifier string, at time.Time) error {
@@ -280,7 +286,7 @@ func (s *unreportedSpyStore) RecordFailureUnreported(ctx context.Context, identi
 		return s.recordErr
 	}
 
-	return s.MemoryAttemptStore.RecordFailure(ctx, identifier, at)
+	return s.AttemptStore.RecordFailure(ctx, identifier, at)
 }
 
 func (s *unreportedSpyStore) ResetUnreported(ctx context.Context, identifier string) error {
@@ -296,6 +302,109 @@ func (s *unreportedSpyStore) ResetUnreported(ctx context.Context, identifier str
 }
 
 var _ policy.UnreportedAttemptRecorder = (*unreportedSpyStore)(nil)
+
+// pairSpyStore is a consumer's attempt store that offers the pair write
+// (policy.AttemptPairRecorder) over a memory store, noting the keys of every
+// pair written through it and failing those writes when told to.
+type pairSpyStore struct {
+	policy.AttemptStore
+	pairs policy.AttemptPairRecorder
+
+	pairErr error
+
+	mu    sync.Mutex
+	calls [][2]string
+}
+
+func (s *pairSpyStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	s.mu.Lock()
+	s.calls = append(s.calls, [2]string{key, typed})
+	s.mu.Unlock()
+
+	if s.pairErr != nil {
+		return s.pairErr
+	}
+
+	return s.pairs.RecordFailures(ctx, key, typed, at)
+}
+
+var _ policy.AttemptPairRecorder = (*pairSpyStore)(nil)
+
+// TestLogin_PairWriteThroughConsumerPort pins that the chain records a refused
+// password through a consumer store's pair write when the store offers one, at
+// both endpoints: one call with the account's key and the identifier as typed,
+// or the unknown identifier's key twice, and that a pair write that fails
+// changes nothing the client sees and is logged with its fixed record.
+func TestLogin_PairWriteThroughConsumerPort(t *testing.T) {
+	t.Parallel()
+
+	errStoreDown := errors.New("test: attempt store unavailable")
+
+	type testCase struct {
+		name       string
+		endpoint   emailLoginEndpoint
+		identifier string
+		pairErr    error
+		assert     func(t *testing.T, s *pairSpyStore, logs string)
+	}
+
+	var cases []testCase
+	for _, ep := range emailLoginEndpoints {
+		cases = append(cases,
+			testCase{
+				name: ep.name + ": a known email is one pair, the account and the email", endpoint: ep,
+				identifier: emailLoginAddress,
+				assert: func(t *testing.T, s *pairSpyStore, _ string) {
+					assert.Equal(t, [][2]string{{acctKey(emailLoginAdaID), identKey(emailLoginAddress)}}, s.calls)
+					assert.Equal(t, 1, failuresUnder(t, s, acctKey(emailLoginAdaID)))
+					assert.Equal(t, 1, failuresUnder(t, s, identKey(emailLoginAddress)))
+				},
+			},
+			testCase{
+				name: ep.name + ": an unknown identifier is one pair of the same key", endpoint: ep,
+				identifier: "nobody@example.com",
+				assert: func(t *testing.T, s *pairSpyStore, _ string) {
+					assert.Equal(t, [][2]string{{identKey("nobody@example.com"), identKey("nobody@example.com")}}, s.calls)
+					assert.Equal(t, 1, failuresUnder(t, s, identKey("nobody@example.com")), "recorded once")
+				},
+			},
+			testCase{
+				name: ep.name + ": a failed pair write is logged, the response unchanged", endpoint: ep,
+				identifier: emailLoginAddress, pairErr: errStoreDown,
+				assert: func(t *testing.T, s *pairSpyStore, logs string) {
+					assert.Len(t, s.calls, 1)
+					assert.Zero(t, failuresUnder(t, s, acctKey(emailLoginAdaID)), "neither key is written")
+					assert.Contains(t, logs, "httpsec: a failed login attempt could not be recorded")
+					assert.NotContains(t, logs, errStoreDown.Error(), "the store's text stays out of the log")
+				},
+			},
+		)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newEmailLoginFixture(t)
+			f.knowsAda()
+			f.users.EXPECT().LoadByUsername(gomock.Any(), "nobody@example.com").Return(nil, identity.ErrUserNotFound).AnyTimes()
+			f.emails.EXPECT().LoadByEmail(gomock.Any(), "nobody@example.com").Return(nil, identity.ErrUserNotFound).AnyTimes()
+
+			mem := must.Must(lockout.NewMemoryAttemptStore())
+			store := &pairSpyStore{AttemptStore: mem, pairs: mem, pairErr: tc.pairErr}
+
+			var logs syncBuffer
+			c := f.unjudgedChain(t, store, slog.New(slog.NewTextHandler(&logs, nil)))
+
+			out := tc.endpoint.present(t, c, tc.identifier, emailLoginWrong)
+			require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed, "the response is unchanged")
+
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			tc.assert(t, store, logs.String())
+		})
+	}
+}
 
 // TestLogin_EmailTypedRecordThroughConsumerPort pins that the chain writes the
 // identifier as typed through a consumer store's unreported record when the
@@ -333,7 +442,7 @@ func TestLogin_EmailTypedRecordThroughConsumerPort(t *testing.T) {
 				assert: func(t *testing.T, s *unreportedSpyStore, logs string) {
 					assert.Equal(t, []string{identKey(emailLoginAddress), identKey(emailLoginAddress)}, s.recorded,
 						"the email is written through the store's unreported record")
-					assert.Equal(t, 2, countOf(t, s, identKey(emailLoginUsername)), "the account's failures still count")
+					assert.Equal(t, 2, countOf(t, s, acctKey(emailLoginAdaID)), "the account's failures still count")
 					assert.Zero(t, countOf(t, s, identKey(emailLoginAddress)))
 					assert.Contains(t, logs, "httpsec: a failed login attempt could not be recorded")
 					assert.NotContains(t, logs, errStoreDown.Error(), "the store's text stays out of the log")
@@ -346,7 +455,7 @@ func TestLogin_EmailTypedRecordThroughConsumerPort(t *testing.T) {
 					assert.Equal(t, []string{identKey(emailLoginAddress), identKey(emailLoginAddress)}, s.recorded,
 						"the email is still written through the store's unreported record")
 					assert.Equal(t, 2, countOf(t, s, identKey(emailLoginAddress)), "the typed record lands")
-					assert.Zero(t, countOf(t, s, identKey(emailLoginUsername)), "the account's write failed")
+					assert.Zero(t, countOf(t, s, acctKey(emailLoginAdaID)), "the account's write failed")
 					assert.Contains(t, logs, "httpsec: a failed login attempt could not be recorded")
 					assert.NotContains(t, logs, errStoreDown.Error(), "the store's text stays out of the log")
 				},
@@ -357,7 +466,7 @@ func TestLogin_EmailTypedRecordThroughConsumerPort(t *testing.T) {
 				assert: func(t *testing.T, s *unreportedSpyStore, logs string) {
 					assert.Equal(t, []string{identKey(emailLoginAddress)}, s.cleared,
 						"the email is cleared through the store's unreported reset")
-					assert.Zero(t, countOf(t, s, identKey(emailLoginUsername)), "the account's failures are cleared")
+					assert.Zero(t, countOf(t, s, acctKey(emailLoginAdaID)), "the account's failures are cleared")
 					assert.Equal(t, 2, countOf(t, s, identKey(emailLoginAddress)), "the email's failures outlive the failed reset")
 					assert.Contains(t, logs, "httpsec: failed login attempts could not be cleared")
 					assert.NotContains(t, logs, errStoreDown.Error(), "the store's text stays out of the log")
@@ -372,7 +481,7 @@ func TestLogin_EmailTypedRecordThroughConsumerPort(t *testing.T) {
 
 			f := newEmailLoginFixture(t)
 			f.knowsAda()
-			tc.store.MemoryAttemptStore = must.Must(lockout.NewMemoryAttemptStore())
+			tc.store.AttemptStore = must.Must(lockout.NewMemoryAttemptStore())
 
 			var logs syncBuffer
 			c := f.unjudgedChain(t, tc.store, slog.New(slog.NewTextHandler(&logs, nil)))
