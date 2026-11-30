@@ -25,13 +25,12 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
 
 ### BREAKING
 
-- **BREAKING: each migration set is now one baseline at `20261201000000`, and a database migrated by v0.6.0 must be recreated.** `migrate.SecurityState()` is the single migration `20261201000000_security_state` and `migrate.Identity()` is the single migration `20261201000000_identity`. The identity baseline includes `scrty_username_reservations`. The version tables keep their names, `scrty_state_migrate` and `scrty_identity_migrate`. A database that v0.6.0 migrated, or that unreleased migrations from `main` migrated, is not recognised: applying v0.7.0 fails on the first existing relation, with nothing changed. Stop every instance and recreate the database, or drop scrty's relations and both version tables, then start this release. Run the statements for the sets you use, in a schema you own (`CASCADE` makes the order irrelevant; a table that does not exist is skipped):
+- **BREAKING: each migration set is now one baseline at `20261201000000`, and a database migrated by v0.6.0 must be recreated.** `migrate.SecurityState()` is the single migration `20261201000000_security_state` and `migrate.Identity()` is the single migration `20261201000000_identity`. The identity baseline includes `scrty_username_reservations`. The version tables keep their names, `scrty_state_migrate` and `scrty_identity_migrate`. A database that v0.6.0 migrated, or that unreleased migrations from `main` migrated, is not recognised: applying v0.7.0 fails on the first existing relation, with nothing changed. Stop every instance and recreate the database, or drop scrty's relations and both version tables, then start this release. Run the block of each set you use (security-state, identity, or both), in a schema you own (`CASCADE` makes the order irrelevant; a table that does not exist is skipped):
 
   ```sql
+  -- Security-state set
   DROP TABLE IF EXISTS scrty_account_recoveries CASCADE;
   DROP TABLE IF EXISTS scrty_api_keys CASCADE;
-  DROP TABLE IF EXISTS scrty_assigned_roles CASCADE;
-  DROP TABLE IF EXISTS scrty_groups CASCADE;
   DROP TABLE IF EXISTS scrty_login_attempts CASCADE;
   DROP TABLE IF EXISTS scrty_login_failure_streaks CASCADE;
   DROP TABLE IF EXISTS scrty_mfa_enrolments CASCADE;
@@ -49,24 +48,28 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
   DROP TABLE IF EXISTS scrty_op_grants CASCADE;
   DROP TABLE IF EXISTS scrty_op_pending_requests CASCADE;
   DROP TABLE IF EXISTS scrty_op_refresh_tokens CASCADE;
-  DROP TABLE IF EXISTS scrty_organizations CASCADE;
   DROP TABLE IF EXISTS scrty_passkey_credentials CASCADE;
   DROP TABLE IF EXISTS scrty_passkey_user_handles CASCADE;
-  DROP TABLE IF EXISTS scrty_password_history CASCADE;
   DROP TABLE IF EXISTS scrty_rate_limit_buckets CASCADE;
   DROP TABLE IF EXISTS scrty_recovery_codes CASCADE;
-  DROP TABLE IF EXISTS scrty_resource_privileges CASCADE;
-  DROP TABLE IF EXISTS scrty_roles CASCADE;
   DROP TABLE IF EXISTS scrty_sessions CASCADE;
   DROP TABLE IF EXISTS scrty_signing_keys CASCADE;
+  DROP TABLE IF EXISTS scrty_state_migrate;
+
+  -- Identity set
+  DROP TABLE IF EXISTS scrty_assigned_roles CASCADE;
+  DROP TABLE IF EXISTS scrty_groups CASCADE;
+  DROP TABLE IF EXISTS scrty_organizations CASCADE;
+  DROP TABLE IF EXISTS scrty_password_history CASCADE;
+  DROP TABLE IF EXISTS scrty_resource_privileges CASCADE;
+  DROP TABLE IF EXISTS scrty_roles CASCADE;
   DROP TABLE IF EXISTS scrty_user_attributes CASCADE;
   DROP TABLE IF EXISTS scrty_username_reservations CASCADE;
   DROP TABLE IF EXISTS scrty_users CASCADE;
-  DROP TABLE IF EXISTS scrty_state_migrate;
   DROP TABLE IF EXISTS scrty_identity_migrate;
   ```
 
-  The statements drop both sets and their data: lockout state, MFA enrolments, API keys, OIDC links, signing keys and identity users do not survive. Back up what you need first. Going back is not supported: running v0.6.0 against a v0.7.0 database fails on its first migration, and an earlier release needs its own recreated database.
+  The statements drop each set's tables and their data: lockout state, MFA enrolments, API keys, OIDC links, signing keys and identity users do not survive. Back up what you need first. Going back is not supported: running v0.6.0 against a v0.7.0 database fails on its first migration, and an earlier release needs its own recreated database.
 
 These changes break consumer implementations of ports that v0.6.0 offered as optional. Each port below was detected by a type assertion; it is now part of its base interface, so a consumer's implementation fails to compile until it adds the methods. There is no opt-in and no fallback, and each port's conformance suite in the test module now always runs its cases. The migration is to add the methods, with the semantics their godoc gives.
 
@@ -81,7 +84,7 @@ These changes break consumer implementations of ports that v0.6.0 offered as opt
 - **`oidcprovider.PendingRequestStore`** gains `CountLive` (the old `oidcprovider.PendingRequestCounter`). `oidcprovider.WithPendingRequestLimit` no longer refuses construction over a store.
 - **`recovery.AuthenticatorKind`** gains `Usable` (the old `recovery.UsableLister`). The "another way back in" check trusts it, where it counted every held authenticator as usable before.
 
-Lockout follows the account, and a rename can reserve the old username. These break consumer code, stores and stored data:
+Lockout follows the account, and a rename can reserve the old username. These break consumer code and stores, and change how new attempt records are keyed (no migration rewrites rows already stored, see the first entry above):
 
 - **`lockout.Policy.RecordFailure` and `Reset` take a `policy.AttemptKey`** (`policy.AccountKey(id)`, or `policy.IdentifierKey(s)` for an identifier that names no user) instead of a username. The administrator's unlock is `Reset(ctx, policy.AccountKey(id))`; a rename needs no reset. A zero key is refused with `lockout.ErrInvalidAttemptKey`, and nothing is written.
 - **The policy's attempt view (`lockout.Policy.Attempts()`) refuses a string that is neither kind of key** with `lockout.ErrInvalidAttemptKey`, before the store is called. A flow of yours that records a bare username through the view now gets that error, where it silently stopped being judged. `policy.Input` gains `Account` and `AttemptKey()`.

@@ -267,6 +267,9 @@ func TestBaselineRefusesPreFoldDatabase(t *testing.T) {
 		// seed inserts one row into table, a table of the frozen chain.
 		seed  string
 		table string
+		// cut is the version the chain is applied up to, the last migration the
+		// release that shipped the set carried, and 0 for the whole chain.
+		cut int64
 	}
 
 	base := []testCase{
@@ -282,9 +285,20 @@ func TestBaselineRefusesPreFoldDatabase(t *testing.T) {
 				VALUES ('00000000-0000-0000-0000-000000000001', 'seeded', '\x', now(), now())`,
 		},
 	}
+	// The previous release stopped each set short of the chain's last migration.
+	released := []testCase{
+		{
+			name: "security-state as released", set: base[0].set, table: base[0].table, seed: base[0].seed,
+			cut: 20261127000000,
+		},
+		{
+			name: "identity as released", set: base[1].set, table: base[1].table, seed: base[1].seed,
+			cut: 20261126000000,
+		},
+	}
 	var cases []testCase
 	for _, image := range []string{postgres15Image, postgres18Image} {
-		for _, tc := range base {
+		for _, tc := range append(slices.Clone(base), released...) {
 			tc.name += " on " + image
 			tc.image = image
 			cases = append(cases, tc)
@@ -297,10 +311,20 @@ func TestBaselineRefusesPreFoldDatabase(t *testing.T) {
 
 			// The chain is recorded under the set's default version table, as a
 			// database that ran the previous release has it.
-			db := RunTestPostgres(t,
-				WithTestPostgresImage(tc.image),
-				WithTestPostgresMigrations(os.DirFS(frozenChainDir), tc.set.Dir, tc.set.VersionTable),
-			).DB
+			var db *sql.DB
+			wantHighest := frozenChainLastVersion
+			if tc.cut == 0 {
+				db = RunTestPostgres(t,
+					WithTestPostgresImage(tc.image),
+					WithTestPostgresMigrations(os.DirFS(frozenChainDir), tc.set.Dir, tc.set.VersionTable),
+				).DB
+			} else {
+				db = RunTestPostgres(t, WithTestPostgresImage(tc.image)).DB
+				chain := provider(t, db, os.DirFS(frozenChainDir), tc.set.Dir, tc.set.VersionTable)
+				_, err := chain.UpTo(t.Context(), tc.cut)
+				require.NoError(t, err, "apply the chain as far as the release carried it")
+				wantHighest = tc.cut
+			}
 			before := catalogOf(t, db)
 			require.NotEmpty(t, before.Columns, "the chain was applied")
 
@@ -318,7 +342,7 @@ func TestBaselineRefusesPreFoldDatabase(t *testing.T) {
 			require.True(t, errors.As(err, &pgErr), "the refusal is the server's own error: %v", err)
 			assert.Equal(t, "42P07", pgErr.Code, "the refusal is duplicate_table: %v", err)
 
-			assert.Equal(t, frozenChainLastVersion, highestAppliedVersion(t, db, tc.set.VersionTable),
+			assert.Equal(t, wantHighest, highestAppliedVersion(t, db, tc.set.VersionTable),
 				"no version above the chain's last is recorded")
 			assert.Zero(t, queryStrings(t, db,
 				`SELECT version_id::text FROM `+tc.set.VersionTable+` WHERE version_id = `+foldedVersion),

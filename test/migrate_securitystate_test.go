@@ -2003,7 +2003,7 @@ func TestSecurityStateBaseline(t *testing.T) {
 					t.Helper()
 					assert.False(t, got.SecondFactorVerified, "%s: no second-factor marker", what)
 					assert.Empty(t, got.ExternalProvider, "%s: no identity provider", what)
-					assert.Empty(t, got.ExternalAMR, "%s: no upstream amr", what)
+					assert.Nil(t, got.ExternalAMR, "%s: no upstream amr", what)
 					assert.Empty(t, got.ExternalACR, "%s: no upstream acr", what)
 					assert.Equal(t, []string{"pwd"}, got.AMR, "%s: the amr is kept", what)
 					assert.Equal(t, "https://idp.example.com", got.ExternalIssuer, "%s: the upstream issuer is kept", what)
@@ -2020,7 +2020,7 @@ func TestSecurityStateBaseline(t *testing.T) {
 				require.NoError(t, gerr)
 				assert.False(t, grant.SecondFactorVerified, "grant: no second-factor marker")
 				assert.Empty(t, grant.ExternalProvider, "grant: no identity provider")
-				assert.Empty(t, grant.ExternalAMR, "grant: no upstream amr")
+				assert.Nil(t, grant.ExternalAMR, "grant: no upstream amr")
 				assert.Empty(t, grant.ExternalACR, "grant: no upstream acr")
 				assert.Equal(t, "https://idp.example.com", grant.ExternalIssuer, "grant: the upstream issuer is kept")
 
