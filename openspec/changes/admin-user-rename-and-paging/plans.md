@@ -111,6 +111,9 @@ Every plan task names the `tasks.md` numbers it carries out. This plan adds no s
 | R2 | 15 (10.2) | `test/mfamethodtest/**` (new), `authenticate/mfa/mfa.go` (godoc only), `CHANGELOG.md` | Sonnet: a conformance suite in the pattern of `test/ratelimittest`, plus godoc and changelog text. |
 | R3 | 16 (10.3) | `internal/pgschema/admin.go`, `store/{sqlstore,pgxstore,gormstore}/admin_users.go`, `test/admin/toystore_test.go`, `test/internal/adminfix/userstore.go` | Sonnet: one stated rule applied in four stores, red first through a conformance case. |
 | R4 | 17 (10.4) | `admin/users.go`, `admin/events_test.go` | Sonnet: one function's input, one pinned scenario. |
+| S1 | 19 (11.1, 11.2) | `admin/users.go`, `admin/users_options.go` (godoc of `WithSessionRevocation`), `admin/importer.go` (godoc of `Import`), `admin/rename_test.go`, `test/sqlstore/rename_sessions_test.go` | Sonnet: it copies the detached, bounded revocation the MFA reset already uses (`authenticate/mfa/reset.go:381`); the import part is a pinned test and godoc. |
+| S2 | 20 (11.3) | `admin/doc.go`, `admin/events_test.go` | Sonnet: documentation text and one pinned scenario. |
+| S3 | 21 (11.4) | godoc only: `ratelimit/limiter.go`, `policy/lockout/attempts.go` (the `Store` streak methods), `oidcprovider/pending.go`, `authenticate/mfa/store.go`, `session/store.go` | Sonnet: godoc text against rows the design already states. |
 
 **Waves.**
 - G lanes run in the main tree. Each H lane runs in its own git worktree, branched from the tip of
@@ -126,6 +129,10 @@ Every plan task names the `tasks.md` numbers it carries out. This plan adds no s
 5. R1, R2, R3 and R4 (worktrees, branched from the tip after Task 13), then Task 18 (10.5). They own
    disjoint files: R2 edits only the godoc of `mfa.Method` in `authenticate/mfa/mfa.go`, which R1
    does not touch.
+6. S1, S2 and S3 in the main tree, launched together: their files are disjoint (S1 alone owns
+   `admin/users_options.go` and `admin/users.go`; S2 owns `admin/doc.go`). Then Task 22 (11.5–11.6).
+   No lane touches `ImportStore`, `UserStore`, `admin/records.go` (`UserChange.Username`) or a
+   `lockout` signature: the change `rename-lockout-and-reservation` (PR #169) edits those.
 
 **Files two lanes of one wave edit.** Rule 4 of `subagent-delegation.md` applies: separate
 worktrees, integrated by the main session. Each lane edits only its named hunks:
@@ -135,7 +142,7 @@ worktrees, integrated by the main session. Each lane edits only its named hunks:
   expectations; H7 (wave 3) owns `challengeStub` (around line 1784).
 - Regenerated mocks shared by lanes: re-run `go generate` after the merge, never hand-merge.
 
-**Reviewers:** Opus for G1, G2, H1, H3, H5, H6, H7 and R1; Sonnet for H2, H4, H8, F, R2, R3 and R4.
+**Reviewers:** Opus for G1, G2, H1, H3, H5, H6, H7 and R1; Sonnet for H2, H4, H8, F, R2, R3, R4, S1, S2 and S3.
 
 ### Scoped verification
 
@@ -849,10 +856,66 @@ re-reads too, and both resets share one sentinel.
 - [ ] **Step 2:** `make check` and `make spec-check` after the last merge; read the output. Expected: both green.
 - [ ] **Step 3:** Tick 10.1–10.5, commit, push, and update the PR checklist.
 
+### Task 19 (tasks 11.1, 11.2): A rename's revocation outlives its caller; an import revokes nothing
+
+**Files:**
+- Modify: `admin/users.go` (the revocation block of `Update`, around line 395), `admin/users_options.go` (godoc of `WithSessionRevocation`), `admin/importer.go` (godoc of `Import`)
+- Test: `admin/rename_test.go` (new `TestUpdate_SessionRevocationDetached`), `test/sqlstore/rename_sessions_test.go` (new `TestImport_RenameEndsNoSession`)
+
+**Interfaces:**
+- Consumes: `detach.Bounded(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)` and `detach.RevocationTimeout` from `internal/detach`.
+- Produces: no new API. `Update`'s results and errors are unchanged.
+
+- [ ] **Step 1: Write the failing test** `TestUpdate_SessionRevocationDetached`, a table (`table-test`) over a mocked `UserStore` and a mocked `SessionRevoker`, each row with an `assert` closure:
+  - "caller hangs up after the commit": the call's context is a `context.WithCancel(t.Context())`; the `UpdateUser` mock's `DoAndReturn` calls `cancel()` and then returns the renamed user with `renamed=true`. The revoker mock records its context and returns `ctx.Err()`. Assert: `err` is nil; the recorded context's `Err()` is nil; it has a deadline no later than `time.Now().Add(detach.RevocationTimeout)`.
+  - "revoker never returns": the revoker records its context, asserts it carries a deadline, and returns `context.DeadlineExceeded`. Assert: the user comes back as `ada.lovelace`; `errors.Is(err, admin.ErrSessionsNotRevoked)` and `errors.Is(err, context.DeadlineExceeded)`; one user-updated event was emitted.
+- [ ] **Step 2: Run it and see it fail** on the first row with `context.Canceled` wrapped in `ErrSessionsNotRevoked`: `go test -run '^TestUpdate_SessionRevocationDetached$' -count=1 ./admin/`.
+- [ ] **Step 3: Implement.** In `Update`, call the revoker on `bc, cancel := detach.Bounded(ctx, detach.RevocationTimeout)`, with `defer cancel()` scoped to that block; the error wrapping is unchanged. State the detached, bounded context in the godoc of `Update` and `WithSessionRevocation`, as `authenticate/mfa` does for its revoker ports.
+- [ ] **Step 4: Run it and see it pass,** together with `TestUpdate_SessionRevocation` and `TestNewUsers_SessionRevocationWiring`.
+- [ ] **Step 5: Write the pinning test** `TestImport_RenameEndsNoSession` beside `TestRename_RevokesSessionsWhenOptedIn`, reusing its setup: `ada` has a live session; a `Users` built with `WithSessionRevocation(sessions)` exists over the same store; an `Importer` over the same store imports `ada`'s identifier with username `ada.lovelace` and her other values. Assert: the outcome is `admin.ImportUpdated` and the session still loads.
+- [ ] **Step 6: Show it notices.** It passes at once. Temporarily insert `sessions.DeleteByUser(ctx, ada.ID)` before the session check, see it fail, then remove the line. Report the failing output.
+- [ ] **Step 7: Godoc.** `Importer.Import` and `WithSessionRevocation` say that an import never revokes sessions, and that a consumer who wants it revokes after an import that changes a username. Do not edit `ImportStore` or `UserChange.Username`.
+- [ ] **Step 8: Verify.** Scoped run (`PKGS=github.com/kartaladev/scrty/admin`), on PostgreSQL 18 and 15 for the `test/` packages; `gofmt -l`.
+- [ ] **Step 9: Commit:** `fix(admin): a rename's session revocation outlives a caller that hangs up`.
+
+### Task 20 (tasks 11.3): The package documentation matches the event rule
+
+**Files:**
+- Modify: `admin/doc.go` (the "Events and audit" section, around line 49)
+- Test: `admin/events_test.go`
+
+- [ ] **Step 1: Write the test.** Add a row to `TestEvents_OneAfterCommit`: a change naming only the current username; the store mock returns `renamed=false` and the user at version+1. Assert one user-updated event whose changed fields are empty (`[]string{}` or nil, whichever `changedUserFields` returns, pinned with `assert.Empty`).
+- [ ] **Step 2: Show it notices.** It passes at once (D3 accepts this behaviour). Temporarily make `Update` skip `u.cfg.report` when the change list is empty, see the row fail, then revert that edit by hand. Report the failing output.
+- [ ] **Step 3: Docs.** Replace "and a call that changed nothing, reports nothing" with: a call that wrote nothing reports nothing, and an update naming only the current username is still a write, reported with no changed field.
+- [ ] **Step 4: Verify.** `go test -count=1 ./admin/`, `go vet ./admin/`, `gofmt -l admin`.
+- [ ] **Step 5: Commit:** `docs(admin): an update naming only the current username is reported with no field`.
+
+### Task 21 (tasks 11.4): Folded methods a guard trusts name their unsafe answer
+
+**Files (godoc only):**
+- Modify: `ratelimit/limiter.go` (`HasRecentFailures`), the `lockout.Store` streak methods in `policy/lockout/attempts.go`, `oidcprovider/pending.go` (`CountLive`), `authenticate/mfa/store.go` (`ChargeEmailCode`, `ProveDevice`, `Complete`), `session/store.go` (`SelectRole`).
+
+- [ ] **Step 1:** For each method, read its godoc (`go doc`). Where it does not already say so, add one or two sentences naming the answer that turns the guard off and the public suite that catches it:
+  - `HasRecentFailures`: `false` for a source with failures means the automation challenge is never asked (`test/ratelimittest`).
+  - Streak methods: an empty streak means a failure-streak cap never holds (the streak suite in `test/storetest`).
+  - `CountLive`: an under-count lifts the pending-request ceiling (`test/storetest` pending suite).
+  - `ChargeEmailCode`, `ProveDevice`, `Complete`: reporting success without charging or checking lifts the emailed-code guess cap or the device proof; reporting false fails safe (the MFA store suite).
+  - `SelectRole`: success without a change keeps the old role while the switch is reported (the session suite's role cases).
+
+  Change no method set or signature. Lockout signature lines are left as they are, because #169 changes them.
+- [ ] **Step 2: Verify.** `go doc` on each method, then `go build ./... && go vet ./...` in the root module and `gofmt -l` on the touched files.
+- [ ] **Step 3: Commit:** `docs: folded methods a guard trusts name the answer that turns it off`.
+
+### Task 22 (tasks 11.5, 11.6): Gate and review of section 11 (main session)
+
+- [ ] **Step 1:** For each lane: verify, then a Sonnet review against the spec requirement "A rename's session revocation outlives its caller", the scenarios "Import that changes the username ends no session" and "Only the current username re-sent", and the failure-mode rows that cite section 11. Fold findings back in a fresh dispatch.
+- [ ] **Step 2:** `make check` and `make spec-check` after the last edit; read the output. Expected: both green.
+- [ ] **Step 3:** Tick 11.1–11.6, commit, push, and update the PR checklist.
+
 ## Workflow follow-up
 
 - `/opsx:archive admin-user-rename-and-paging`. Then check two things:
-  - `security-administration` carries eleven added and three modified requirements;
+  - `security-administration` carries twelve added and three modified requirements;
   - `multi-factor-auth` carries the added suite requirement;
   - each of the other thirteen capabilities carries its modified requirements.
 - Propose `username-case-folding`.
@@ -860,3 +923,4 @@ re-reads too, and both resets share one sentinel.
   (research gathered 2026-11-30), and the opt-in reservation of renamed-away usernames.
 - Propose a follow-up on whether a recovery whose reset fails at a removal still ends the sessions.
 - `/opsx:explore` sharing the three SQL stores' duplicated logic.
+- After `rename-lockout-and-reservation` lands, decide whether an import that renames should end sessions under its own option.

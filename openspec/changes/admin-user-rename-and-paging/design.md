@@ -229,11 +229,20 @@ OWASP describe failure limits per account, not per name.
   and a later rollback by the caller leaves the sessions ended for a rename that never happened.
   The `WithSessionRevocation` godoc says so: a caller that wraps updates in its own transaction
   revokes sessions itself, after its commit, instead of using the option.
-- **Error wrapping, not cancellation-proofing:** the revoker runs on the caller's context. A context
-  cancelled after the store commits makes the revoker fail, which is reported as any revoker
-  failure (`ErrSessionsNotRevoked` wrapping the context's error). Running it detached from
-  cancellation would need its own bound; not done, because the caller can retry with the returned
-  error.
+- **Detached and bounded:** the revoker runs on `detach.Bounded(ctx, detach.RevocationTimeout)`:
+  detached from the caller's cancellation, keeping its values, under its own 10-second bound. A
+  revocation ended by the bound is reported as any revoker failure (`ErrSessionsNotRevoked`
+  wrapping `context.DeadlineExceeded`).
+  - **Why, reversing the first draft:** the first draft ran the revoker on the caller's context,
+    reasoning that the caller can retry with the returned error. The pull-request review of
+    2026-11-30 showed the gap: a caller that hung up gets no error to retry on, so a
+    disconnect just after the commit left the renamed user's sessions alive with nobody told, and a
+    revoker that never returned held `Update` forever. Section 10 already detached the operator
+    MFA reset's revocations for the same reason (task 10.1), and the recovery completion and the
+    OpenID Provider's revocations follow the same rule. Decided by the main session on 2026-11-30,
+    and scheduled into this change by the user.
+  - **Override:** none for the bound, as for the MFA reset; a consumer that needs a longer
+    revocation wraps its revoker and does its own work on a context of its choice.
 - **Wiring:** a nil revoker, typed-nil included, fails `NewUsers` with an error matching
   `ErrConfig`. Every `UserStore` renames (D7), so no store makes the option meaningless.
 - **Not covered:** grants the OpenID Provider issued are not revoked by this option. They are keyed
@@ -506,7 +515,9 @@ CountUsers(ctx context.Context, query UserQuery) (int64, error)
 | Lockout counts left under the old username | Accepted (D5) | The renamed account starts clean. The next holder of the old name inherits its counts until they age out |
 | Lockout hold left under the old username | Accepted (D5) | The next holder of the old name is refused until a password change through the chain or the lockout `Reset`; the godoc tells administrators to call `Reset` on the old username |
 | Session revocation fails after the rename committed | Handled, tested (D6) | The renamed user and `ErrSessionsNotRevoked` wrapping the cause; update committed, event emitted |
-| Context cancelled after the store commits, before revocation | Handled, tested (D6) | `ErrSessionsNotRevoked` wrapping the context's error; update committed |
+| Context cancelled after the store commits, before revocation | Handled, tested (D6, task 11.1) | The revocation still runs, detached from the cancellation and bounded by `detach.RevocationTimeout`, so the sessions end; the call returns the renamed user. Before 11.1 it returned `ErrSessionsNotRevoked` wrapping the context's error and left the sessions alive |
+| The session revoker never returns | Handled, tested (D6, task 11.1) | The revocation's bound ends it; the renamed user and `ErrSessionsNotRevoked` matching `context.DeadlineExceeded`; update committed, event emitted |
+| An import changes an existing user's username | Accepted (task 11.2) | No session ends, even when `Users` has `WithSessionRevocation`: the option is on `Users` only, and `ImportStore.ImportUser` does not report a rename. The godoc of `WithSessionRevocation` and of `Importer.Import` says so and tells a consumer to revoke after an import that changes a username. Any import revocation option is left out of this change, so as not to change `ImportStore` alongside the follow-up change that already changes it for username reservations |
 | Refused rename with a revoker configured | Handled, tested (D6) | Nothing revoked |
 | Nil session revoker | Handled, tested (D6) | `NewUsers` fails with `ErrConfig` |
 | A sign-in races the revocation | Accepted (D6) | A session created after the revocation was made with the new username and survives; one created before is deleted |
@@ -515,7 +526,7 @@ CountUsers(ctx context.Context, query UserQuery) (int64, error)
 | The update runs inside the caller's own transaction, which later rolls back | Accepted (D6) | The revoker ran when the store returned, so sessions are ended for a rename that was rolled back; the godoc tells such callers to revoke after their own commit |
 | A re-sent current username clashes with another live user's email in data that already breaks the rule | Handled, tested (D2) | The save succeeds; the unchanged username is neither locked nor checked again |
 | An update re-sends the current username | Handled, tested (D3) | The event and audit do not list `username`; only the fields that changed are listed |
-| An update names only the current username | Accepted (D2, D3) | It is still a write: the version increases and one user-updated event is emitted, with an empty changed-field list, since every committed write emits one |
+| An update names only the current username | Accepted (D2, D3), tested (task 11.3) | It is still a write: the version increases and one user-updated event is emitted, with an empty changed-field list, since every committed write emits one. The `admin` package documentation says so (task 11.3); before, it said a call that changed nothing reports nothing |
 | Old-username tokens at the `httpsec` bearer (username-subject mode) | Accepted | The next request with them is refused as unauthenticated; the user signs in again |
 | Old-username tokens at the standalone `JWTAuthenticator` (username-subject mode) | Accepted | They keep authenticating under the old name until they expire; once another user takes that name, the principal's username names that other user. The godoc of `UserChange.Username` warns consumers of this mode to keep token lifetimes short or not to reuse released usernames |
 | ID tokens already issued carry the old `preferred_username` | Accepted | Stale until the client next receives an ID token; `sub` is unchanged |
@@ -555,7 +566,7 @@ CountUsers(ctx context.Context, query UserQuery) (int64, error)
 | A consumer implementation of a folded base interface | Accepted (D15) | Compile error naming the missing method; the BREAKING changelog entry gives the migration |
 | A wrapper that embeds a folded base interface (for example `oidcprovider`'s session wrappers) | Handled, tested | The folded methods are promoted and forwarded; a wrapper no longer hides a family read or role selection |
 | A wrapper that overrides one method of a folded base and inherits the folded one | Accepted (D15) | The inherited method bypasses the override, as for any embedding; godoc on each folded method names its siblings |
-| A consumer implementation that stubs a folded method with zero values or no effect | Accepted (D15) | The library trusts it, as it trusts scrty's own; the effect per port is in the rows below. The public conformance suites catch it for a consumer who runs them |
+| A consumer implementation that stubs a folded method with zero values or no effect | Accepted (D15), documented (task 11.4) | The library trusts it, as it trusts scrty's own; the effect per port is in the rows below. The public conformance suites catch it for a consumer who runs them. The godoc of each folded method that a guard trusts names the answer that turns the guard off (task 11.4) |
 | A consumer session store whose family read is wrong | Accepted (D15) | Sign-in state reads answer wrongly; the session store suite's family-read cases, which now always run, fail on such a store |
 | A consumer session store whose `SelectRole` does nothing | Accepted (D15) | A role switch reports success and the session keeps its role; the role cases of the session suite fail on such a store |
 | A consumer link store that cannot really list or remove | Accepted (D15) | The one-link rule and the freshness check act on what it reports; the link store suite, which now always runs its list and remove cases, fails on such a store |

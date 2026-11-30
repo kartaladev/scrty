@@ -62,6 +62,10 @@ A committed rename SHALL emit one user-updated event naming the actor, the targe
 - **WHEN** an administrator updates `ada` with her current username and a new name
 - **THEN** one user-updated event names the field `name` and not `username`
 
+#### Scenario: Only the current username re-sent
+- **WHEN** an administrator updates `ada` naming only her current username
+- **THEN** the version increases and one user-updated event is emitted with no changed field
+
 #### Scenario: Refused rename
 - **WHEN** a rename fails with the already-exists error
 - **THEN** no event is emitted and the error text contains neither username
@@ -72,6 +76,10 @@ Import SHALL keep matching users by identifier and writing the given username, w
 #### Scenario: Import after a rename
 - **WHEN** `ada` is renamed through an update to `ada.lovelace` and her identifier is then imported with the username `ada.lovelace` and every other value equal to what is stored for her
 - **THEN** the import reports unchanged and emits no event
+
+#### Scenario: Import that changes the username ends no session
+- **WHEN** the session service holds a live session for `ada`, and her identifier is imported with the username `ada.lovelace`
+- **THEN** the import reports updated and her session still loads, whether or not the user service is configured with a session revoker
 
 ### Requirement: A rename can end the user's sessions when the consumer opts in
 By default a rename SHALL end no session. With a session revoker configured, a committed update that changed the stored username SHALL then revoke every session of the user; any other update SHALL revoke nothing. A failed revocation SHALL return the updated user with an error matching the sessions-not-revoked error and its cause, the update committed and its event emitted. A nil revoker SHALL fail construction.
@@ -107,6 +115,17 @@ By default a rename SHALL end no session. With a session revoker configured, a c
 #### Scenario: Nil revoker
 - **WHEN** the service is constructed with a nil session revoker
 - **THEN** construction fails with an error matching the configuration error
+
+### Requirement: A rename's session revocation outlives its caller
+With a session revoker configured, the revocation after a committed rename SHALL run detached from the caller's cancellation and under its own bound. A revocation ended by the bound SHALL be reported as a failed revocation.
+
+#### Scenario: Caller hangs up after the commit
+- **WHEN** the service is configured with a session revoker and the caller's context is cancelled after the store commits the rename of `ada`, before the revoker runs
+- **THEN** the revoker runs on a context that is not cancelled and carries a deadline, and none of `ada`'s sessions loads after the call returns
+
+#### Scenario: Revoker never returns
+- **WHEN** the configured session revoker blocks until its context ends, after `ada` is renamed
+- **THEN** the call returns within the revocation bound with `ada` as `ada.lovelace` and an error matching the sessions-not-revoked error and the deadline-exceeded error
 
 ### Requirement: Every user store applies renames
 Every user store SHALL apply a username named in an update, and SHALL report whether the stored username changed, decided under the update's row lock. The store conformance suite SHALL run its rename cases against every store.
@@ -236,7 +255,7 @@ Every administration failure the application can act on SHALL be identifiable by
 - **THEN** the error matches the sessions-not-revoked reason and the revoker's error, and the text contains neither username
 
 ### Requirement: Every administrative change emits an event
-Each change a service makes SHALL emit one event naming the actor, the target and the names of the fields that changed, after the change commits. A refused or failed call, and a call that changed nothing, SHALL emit none. A call whose change committed SHALL emit its event even when a follow-up step after the commit fails, such as an opted-in session revocation after a rename. An event SHALL never carry a password, a hash or an attribute value.
+Each change a service makes SHALL emit one event naming the actor, the target and the names of the fields that changed, after the change commits. A refused or failed call, and a call that wrote nothing, SHALL emit none. A call that wrote only a new version, such as an update naming only the current username, SHALL emit its event with no changed field. A call whose change committed SHALL emit its event even when a follow-up step after the commit fails, such as an opted-in session revocation after a rename. An event SHALL never carry a password, a hash or an attribute value.
 
 #### Scenario: Update event
 - **WHEN** an administrator changes `ada`'s email
