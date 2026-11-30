@@ -3,6 +3,7 @@ package test
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -210,6 +211,125 @@ INSERT INTO scrty_login_attempts (id, username, attempted_at) VALUES
 			FROM scrty_login_failure_streaks`), "the account's row is gone, the identifier's keeps its count and hold")
 	assert.Equal(t, 0, countRows(ctx, t, db, `SELECT count(*) FROM scrty_login_attempts WHERE username LIKE 'user:%'`))
 	assert.Equal(t, 0, countRows(ctx, t, db, `SELECT count(*) FROM scrty_login_failure_streaks WHERE username LIKE 'user:%'`))
+}
+
+// TestAttemptKeysMigration_RollbackAfterMixedRollout pins the rollback of a database an
+// older version also wrote to after the upgrade: a bare key beside its prefixed twin is
+// merged into the bare row (larger count, newer failure, the later hold, a hold kept when
+// only one row has it) before the prefix is stripped, so the rollback does not fail on the
+// unique key, and rows with no twin are only stripped.
+func TestAttemptKeysMigration_RollbackAfterMixedRollout(t *testing.T) {
+	t.Parallel()
+
+	const (
+		earlier = "2030-01-02 03:00:00+00"
+		later   = "2030-01-02 05:00:00+00"
+		holdA   = "2030-01-02 04:00:00+00"
+		holdB   = "2030-01-02 06:00:00+00"
+	)
+
+	type seed struct {
+		key, at string
+		n       int
+		held    string // empty means not held
+	}
+	type testCase struct {
+		name   string
+		seeds  []seed
+		assert func(t *testing.T, rows []string)
+	}
+	cases := []testCase{
+		{
+			name: "the prefixed hold and the bare larger count merge into the bare row",
+			seeds: []seed{
+				{key: "name:nobody", n: 5, at: earlier, held: holdA},
+				{key: "nobody", n: 9, at: later},
+			},
+			assert: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{"nobody|9|2030-01-02 05:00:00+00|2030-01-02 04:00:00+00"}, rows)
+			},
+		},
+		{
+			name: "the bare hold and the prefixed larger count merge into the bare row",
+			seeds: []seed{
+				{key: "name:nobody", n: 9, at: later},
+				{key: "nobody", n: 2, at: earlier, held: holdA},
+			},
+			assert: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{"nobody|9|2030-01-02 05:00:00+00|2030-01-02 04:00:00+00"}, rows)
+			},
+		},
+		{
+			name: "two holds keep the later one",
+			seeds: []seed{
+				{key: "name:nobody", n: 3, at: earlier, held: holdB},
+				{key: "nobody", n: 3, at: later, held: holdA},
+			},
+			assert: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{"nobody|3|2030-01-02 05:00:00+00|2030-01-02 06:00:00+00"}, rows)
+			},
+		},
+		{
+			name: "neither row held leaves the merged row not held",
+			seeds: []seed{
+				{key: "name:nobody", n: 3, at: later},
+				{key: "nobody", n: 1, at: earlier},
+			},
+			assert: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{"nobody|3|2030-01-02 05:00:00+00|none"}, rows)
+			},
+		},
+		{
+			name: "several collisions merge together and rows with no twin are only stripped",
+			seeds: []seed{
+				{key: "name:a", n: 4, at: later, held: holdA},
+				{key: "a", n: 1, at: earlier},
+				{key: "name:b", n: 1, at: earlier},
+				{key: "b", n: 7, at: later, held: holdB},
+				{key: "name:solo", n: 2, at: earlier, held: holdA},
+				{key: "legacy", n: 6, at: earlier},
+				{key: "user:0192f000-0000-7000-8000-0000000000aa", n: 8, at: later, held: holdB},
+			},
+			assert: func(t *testing.T, rows []string) {
+				assert.Equal(t, []string{
+					"a|4|2030-01-02 05:00:00+00|2030-01-02 04:00:00+00",
+					"b|7|2030-01-02 05:00:00+00|2030-01-02 06:00:00+00",
+					"legacy|6|2030-01-02 03:00:00+00|none",
+					"solo|2|2030-01-02 03:00:00+00|2030-01-02 04:00:00+00",
+				}, rows)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			set := migrate.SecurityState()
+			db := RunTestPostgres(t).DB
+			p := provider(t, db, set.FS(), set.Dir, set.VersionTable)
+			rollBackAtCleanup(t, db, p, set.VersionTable)
+			ctx := t.Context()
+
+			_, err := p.UpTo(ctx, versionAttemptKeys)
+			require.NoError(t, err)
+
+			for i, s := range tc.seeds {
+				var held any
+				if s.held != "" {
+					held = s.held
+				}
+				_, err = db.ExecContext(ctx, `INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_at, held_at)
+					VALUES ($1, $2, $3, $4, $5)`, fmt.Sprintf("0192f000-0000-7000-8000-0000000010%02d", i), s.key, s.n, s.at, held)
+				require.NoError(t, err)
+			}
+
+			_, err = p.Down(ctx)
+			require.NoError(t, err, "the rollback merges a bare key with its prefixed twin instead of failing on the unique key")
+
+			tc.assert(t, queryStrings(t, db, `SELECT username || '|' || failures::text || '|' || newest_failure_at::text || '|' ||
+				coalesce(held_at::text, 'none') FROM scrty_login_failure_streaks ORDER BY username`))
+		})
+	}
 }
 
 // TestAttemptKeysMigration_RollbackSkipsTableDroppedOutOfBand pins that the rollback
