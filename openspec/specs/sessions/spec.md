@@ -1016,7 +1016,7 @@ Where an end spares one session, the report SHALL name that session's family as 
 - **THEN** the report names the kept session's family, and no session identifier
 
 ### Requirement: A sign-in's state can be read without presenting anything
-The manager SHALL answer, for a user and a family, the deadlines and authentication time of that family's current session, or that it has no live one. The read SHALL record no presentation, SHALL NOT judge or revoke anything, and SHALL read no sealed field. It SHALL follow the family across renewal and rotation.
+The manager SHALL answer, for a user and a family, the deadlines and authentication time of that family's current session, or that it has no live one. The read SHALL record no presentation, SHALL NOT judge or revoke anything, and SHALL read no sealed field. It SHALL follow the family across renewal and rotation. Every session store SHALL read one family on its own, so the read never depends on decoding the user's other sign-ins.
 
 #### Scenario: After a renewal
 - **WHEN** a family's session has been renewed and the grace window has passed
@@ -1039,12 +1039,12 @@ The manager SHALL answer, for a user and a family, the deadlines and authenticat
 - **THEN** the read answers not found
 
 #### Scenario: A store that can read one family
-- **WHEN** a store offers a read of one family, and another sign-in of the same user holds a row it cannot decode
+- **WHEN** another sign-in of the same user holds a row the store cannot decode
 - **THEN** the read answers for the family it was asked about
 
 #### Scenario: A store that can only list
-- **WHEN** a consumer's store offers no read of one family
-- **THEN** the read answers from the user's listing, as it would otherwise
+- **WHEN** a consumer's session store is supplied
+- **THEN** the read is answered by that store's read of the one family, never from the user's listing
 
 ### Requirement: An observer cannot change an end's outcome
 The observer SHALL be called only after the write succeeded, and a panicking observer SHALL NOT change the outcome of the call that ended the sessions.

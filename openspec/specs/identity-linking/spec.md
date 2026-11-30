@@ -25,7 +25,9 @@ A link SHALL associate one external identity with one internal user. The identit
 A link store SHALL:
 - find a link by provider, issuer and subject, reporting "link not found" when none matches;
 - insert a link, refusing with a "link exists" outcome when a link for the same provider, issuer and subject exists, even when the new link is identical, and leaving the stored link unchanged;
-- delete every link for a user reference, returning how many were removed.
+- delete every link for a user reference, returning how many were removed;
+- list every link that names a user reference;
+- remove one link, identified by its link identifier and its provider, issuer and subject together.
 
 Any failure other than "not found" or "link exists" SHALL be returned as an error distinguishable from both. Refusal errors SHALL NOT contain the subject, email, username or user reference. User references and usernames SHALL be stored and returned byte for byte. The in-memory link store SHALL be the default, and any implementation of the contract SHALL be usable in its place.
 
@@ -44,7 +46,7 @@ Any failure other than "not found" or "link exists" SHALL be returned as an erro
 
 #### Scenario: Consumer link store
 - **WHEN** the broker is configured with a consumer's link store
-- **THEN** every link lookup and insert is served by that store
+- **THEN** every link lookup, insert, listing and removal is served by that store
 
 ### Requirement: A linked identity resolves only to the user it was created for
 When a link exists for a verified identity, the library SHALL load the user by the link's user reference through the user loader, never by the link's username. The login SHALL succeed only when:
@@ -412,7 +414,7 @@ By default, the library SHALL refuse, as an unlinked identity and before the app
 - **THEN** at most one link to `u-7` from that issuer remains, every login whose link was removed fails as an unlinked identity, and no refused login's apply step runs
 
 ### Requirement: A link store can remove one link
-A link store SHALL be able to remove one stored link, identified by its link identifier and its provider, issuer and subject together, as an optional capability beside the link store contract, and report whether it removed one. It SHALL NOT remove any other link. Every link store the library ships SHALL provide it. A hooked provider that refuses several links per user SHALL require it.
+A link store SHALL remove one stored link, identified by its link identifier and its provider, issuer and subject together, and report whether it removed one. It SHALL NOT remove any other link.
 
 #### Scenario: Removing one of a user's links
 - **WHEN** links from `corp` subject `s-1` and `partner` subject `p-1` both name `u-7`, and the `corp` link is removed by its identifier and external identity
@@ -423,7 +425,7 @@ A link store SHALL be able to remove one stored link, identified by its link ide
 - **THEN** nothing is removed and the removal reports none
 
 ### Requirement: A link store can list a user's links
-A link store SHALL be able to list every link that names a user reference, as an optional capability beside the link store contract. Every link store the library ships SHALL provide it, returning the links with their stored fields byte for byte, and an empty list for a user with none.
+A link store SHALL list every link that names a user reference, returning the links with their stored fields byte for byte, and an empty list for a user with none.
 
 #### Scenario: Listing a user's links
 - **WHEN** links from `corp` subjects `s-1` and `s-2` and from `partner` subject `p-1` name `u-7`, and one link names `u-8`
@@ -461,7 +463,7 @@ A decision error that is the unlinked-identity or refused-provisioning outcome S
 - **THEN** neither the returned error's text nor any log record contains either
 
 ### Requirement: Sign-in hook wiring mistakes fail at construction
-Building the broker SHALL fail with a configuration error when a sign-in hook has no function or no provider name, shares its provider with just-in-time provisioning, claim mirroring or role sync (two writers of one user's data), or sits over a link store that cannot list a user's links or remove one link while several links per user are not allowed. A hook naming a provider the login manager does not register SHALL fail the manager's construction.
+Building the broker SHALL fail with a configuration error when a sign-in hook has no function or no provider name, or shares its provider with just-in-time provisioning, claim mirroring or role sync (two writers of one user's data). A hook naming a provider the login manager does not register SHALL fail the manager's construction.
 
 #### Scenario: Hook and provisioning on one provider
 - **WHEN** provider `corp` has a sign-in hook and just-in-time provisioning
@@ -480,8 +482,8 @@ Building the broker SHALL fail with a configuration error when a sign-in hook ha
 - **THEN** the broker is built
 
 #### Scenario: Link store that cannot list
-- **WHEN** provider `corp` has a sign-in hook and the consumer's link store cannot list a user's links
-- **THEN** building the broker fails with a configuration error, and succeeds once several links per user are allowed for `corp`
+- **WHEN** provider `corp` has a sign-in hook over a consumer's link store, and several links per user are not allowed
+- **THEN** the broker is built, and the one-link rule lists and removes links through that store
 
 #### Scenario: Hook for an unregistered provider
 - **WHEN** a sign-in hook names `ghost` and the login manager registers only `corp`

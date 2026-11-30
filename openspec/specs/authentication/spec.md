@@ -107,7 +107,7 @@ For an unknown username and a wrong password the failure SHALL carry no distingu
 - **AND** the record of it is logged at debug level, apart from the error-level records of store outages
 
 ### Requirement: An unknown user costs the same password work as a known one
-When loading the user fails, or the loaded user has no usable password hash, the password provider SHALL still perform exactly one full password verification against a reference hash that the configured password encoder produced at construction, and SHALL discard that verification's result, so a match against the reference never admits anyone. A stored hash is not usable when it is empty, or when the encoder reports that it does not recognise the hash. An encoder that cannot report recognition SHALL be treated as recognising every non-empty hash. Construction SHALL fail if the reference hash cannot be produced. When no encoder is configured, the default password encoder SHALL be used.
+When loading the user fails, or the loaded user has no usable password hash, the password provider SHALL still perform exactly one full password verification against a reference hash that the configured password encoder produced at construction, and SHALL discard that verification's result, so a match against the reference never admits anyone. A stored hash is not usable when it is empty, or when the encoder reports that it does not recognise the hash. Every encoder SHALL report whether it recognises a stored hash. Construction SHALL fail if the reference hash cannot be produced. When no encoder is configured, the default password encoder SHALL be used.
 
 #### Scenario: Default encoder
 - **WHEN** a provider built without an encoder receives an unknown username
@@ -127,6 +127,10 @@ When loading the user fails, or the loaded user has no usable password hash, the
 
 #### Scenario: Stored hash the encoder does not recognise
 - **WHEN** a provider built with the default encoder receives the username of a user whose stored hash is in a format that encoder does not recognise
+- **THEN** one full verification is performed against the reference hash and the authentication fails
+
+#### Scenario: Consumer encoder that does not recognise a hash
+- **WHEN** a provider is built with a consumer's encoder that reports it does not recognise a user's stored hash
 - **THEN** one full verification is performed against the reference hash and the authentication fails
 
 #### Scenario: Reference password presented

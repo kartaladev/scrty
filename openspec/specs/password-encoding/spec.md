@@ -153,7 +153,7 @@ Constructing an encoder with any parameter above its record ceiling SHALL fail w
 - **THEN** construction succeeds, and a password it encodes matches
 
 ### Requirement: An encoder can report that a stored hash needs upgrading
-Each built-in encoder SHALL report, for a stored hash, whether it needs upgrading to the encoder's current output: a hash of the encoder's own algorithm produced with weaker parameters, or a hash of any other algorithm, needs upgrading; a hash produced with the current parameters, or stronger ones, does not. The report SHALL derive no key. The report SHALL be optional for a consumer's own encoder, and an encoder that does not offer it SHALL be treated as never needing an upgrade.
+Every encoder, a consumer's own included, SHALL report, for a stored hash, whether it needs upgrading to the encoder's current output. For each built-in encoder: a hash of the encoder's own algorithm produced with weaker parameters, or a hash of any other algorithm, needs upgrading; a hash produced with the current parameters, or stronger ones, does not. The report SHALL derive no key.
 
 #### Scenario: Raised Argon2id memory
 - **WHEN** an Argon2id encoder at 128 MiB is asked about a stored Argon2id hash at 64 MiB
