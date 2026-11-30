@@ -421,7 +421,7 @@ left under an old username are not here: the change `rename-lockout-and-reservat
 owns them. Nothing in this section changes `ImportStore`, `UserStore`, `UserChange.Username`'s
 godoc or the `lockout` ports' signatures, which that change edits.
 
-- [ ] 11.1 The rename's session revocation runs detached (`admin/users.go`, D6). `Users.Update`
+- [x] 11.1 The rename's session revocation runs detached (`admin/users.go`, D6). `Users.Update`
   calls the revoker on `detach.Bounded(ctx, detach.RevocationTimeout)` instead of the caller's
   context; the event, the returned user and `ErrSessionsNotRevoked` are as before. Red first: spec
   scenario "Caller hangs up after the commit" (a store double that cancels the caller's context
@@ -430,19 +430,19 @@ godoc or the `lockout` ports' signatures, which that change edits.
   `<-ctx.Done()`; the test asserts the revoker's context has a deadline no later than the bound
   rather than waiting 10 seconds). Update the godoc of `WithSessionRevocation` and `Update` to state
   the detached, bounded context.
-- [ ] 11.2 An import that changes a username ends no session, stated (`admin/importer.go`,
+- [x] 11.2 An import that changes a username ends no session, stated (`admin/importer.go`,
   `admin/users_options.go`). Red first: spec scenario "Import that changes the username ends no
   session", in `test/sqlstore` beside `rename_sessions_test.go`, pinning today's behaviour (it passes
   on first run; confirm it notices by temporarily ending the sessions in the test's own setup, and
   say so in the report). The godoc of `Importer.Import` and `WithSessionRevocation` says an import
   never revokes sessions and a consumer that wants it revokes after an import that changes a
   username.
-- [ ] 11.3 The `admin` package documentation matches the event rule (`admin/doc.go`): a call that
+- [x] 11.3 The `admin` package documentation matches the event rule (`admin/doc.go`): a call that
   wrote nothing reports nothing, and an update naming only the current username is a write,
   reported with no changed field. Red first: spec scenario "Only the current username re-sent"
   (one user-updated event, empty changed list, version increased), which pins D3's accepted
   behaviour; confirm it notices by temporarily skipping the report in a local edit.
-- [ ] 11.4 The folded methods a guard trusts name their unsafe answer (godoc only, D15): for each
+- [x] 11.4 The folded methods a guard trusts name their unsafe answer (godoc only, D15): for each
   of `ratelimit.Limiter.HasRecentFailures` (false turns the automation challenge off),
   `lockout.Store`'s streak methods (an empty streak means a cap never holds),
   `oidcprovider`'s pending-request `CountLive` (an under-count lifts the ceiling),
@@ -451,12 +451,12 @@ godoc or the `lockout` ports' signatures, which that change edits.
   role while reporting a switch), the godoc names the answer that turns the guard off and the suite
   that catches it. Add only what is missing; leave the method sets and signatures alone. Verify
   with `go doc` on each and `gofmt -l` on the touched packages.
-- [ ] 11.5 Scoped verification, then review: `admin` and its dependents in `test/` (`test/admin`,
+- [x] 11.5 Scoped verification, then review: `admin` and its dependents in `test/` (`test/admin`,
   `test/sqlstore`, `test/pgxstore`, `test/gormstore`), and for 11.4 `go vet` and `go build ./...` in
   `ratelimit`, `policy/lockout`, `oidcprovider`, `authenticate/mfa`, `session`; read the output.
   A Sonnet reviewer checks 11.1–11.4 against the spec scenarios above and the failure-mode rows
   that cite section 11.
-- [ ] 11.6 Re-run 9.1 after 11.1–11.5 (`make check`, `make spec-check`) and read the output.
+- [x] 11.6 Re-run 9.1 after 11.1–11.5 (`make check`, `make spec-check`) and read the output.
 
 ## Workflow follow-up
 

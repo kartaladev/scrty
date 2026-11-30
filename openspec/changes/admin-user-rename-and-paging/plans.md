@@ -113,7 +113,7 @@ Every plan task names the `tasks.md` numbers it carries out. This plan adds no s
 | R4 | 17 (10.4) | `admin/users.go`, `admin/events_test.go` | Sonnet: one function's input, one pinned scenario. |
 | S1 | 19 (11.1, 11.2) | `admin/users.go`, `admin/users_options.go` (godoc of `WithSessionRevocation`), `admin/importer.go` (godoc of `Import`), `admin/rename_test.go`, `test/sqlstore/rename_sessions_test.go` | Sonnet: it copies the detached, bounded revocation the MFA reset already uses (`authenticate/mfa/reset.go:381`); the import part is a pinned test and godoc. |
 | S2 | 20 (11.3) | `admin/doc.go`, `admin/events_test.go` | Sonnet: documentation text and one pinned scenario. |
-| S3 | 21 (11.4) | godoc only: `ratelimit/limiter.go`, `policy/lockout/attempts.go` (the `Store` streak methods), `oidcprovider/pending.go`, `authenticate/mfa/store.go`, `session/store.go` | Sonnet: godoc text against rows the design already states. |
+| S3 | 21 (11.4) | godoc only: `ratelimit/limiter.go`, `policy/lockout/attempts.go` (the `Store` streak methods), `oidcprovider/store.go`, `authenticate/mfa/store.go`, `session/store.go` | Sonnet: godoc text against rows the design already states. |
 
 **Waves.**
 - G lanes run in the main tree. Each H lane runs in its own git worktree, branched from the tip of
@@ -893,7 +893,7 @@ re-reads too, and both resets share one sentinel.
 ### Task 21 (tasks 11.4): Folded methods a guard trusts name their unsafe answer
 
 **Files (godoc only):**
-- Modify: `ratelimit/limiter.go` (`HasRecentFailures`), the `lockout.Store` streak methods in `policy/lockout/attempts.go`, `oidcprovider/pending.go` (`CountLive`), `authenticate/mfa/store.go` (`ChargeEmailCode`, `ProveDevice`, `Complete`), `session/store.go` (`SelectRole`).
+- Modify: `ratelimit/limiter.go` (`HasRecentFailures`), the `lockout.Store` streak methods in `policy/lockout/attempts.go`, `oidcprovider/store.go` (`PendingRequestStore.CountLive`), `authenticate/mfa/store.go` (`ChargeEmailCode`, `ProveDevice`, `Complete`), `session/store.go` (`SelectRole`).
 
 - [ ] **Step 1:** For each method, read its godoc (`go doc`). Where it does not already say so, add one or two sentences naming the answer that turns the guard off and the public suite that catches it:
   - `HasRecentFailures`: `false` for a source with failures means the automation challenge is never asked (`test/ratelimittest`).
