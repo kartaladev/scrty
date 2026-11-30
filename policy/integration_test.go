@@ -83,8 +83,8 @@ func TestPolicyStoreFailureReasons(t *testing.T) {
 			build: func(t *testing.T, _ *bytes.Buffer) policy.Policy {
 				store := NewMockLockoutStore(gomock.NewController(t))
 				gomock.InOrder(
-					store.EXPECT().FailureCount(gomock.Any(), "alice", mfaNow.Add(-24*time.Hour)).Return(7, nil),
-					store.EXPECT().FailureCount(gomock.Any(), "alice", mfaNow.Add(-120*time.Second)).
+					store.EXPECT().FailureCount(gomock.Any(), policy.IdentifierKey("alice").String(), mfaNow.Add(-24*time.Hour)).Return(7, nil),
+					store.EXPECT().FailureCount(gomock.Any(), policy.IdentifierKey("alice").String(), mfaNow.Add(-120*time.Second)).
 						Return(0, errLeakyStore),
 				)
 

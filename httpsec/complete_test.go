@@ -784,7 +784,7 @@ func TestCompleteLogin_ChallengeStoredBeforeHandOut(t *testing.T) {
 			h.sessions = sessions
 
 			h.expectAuthenticated(testPrincipal())
-			h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+			h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			h.tokens.EXPECT().Generate(gomock.Any(), gomock.Any(), gomock.Any()).
 				DoAndReturn(func(ctx context.Context, sid string, _ *identity.Principal) (string, error) {
 					log.add("Generate")
@@ -1031,7 +1031,7 @@ func TestCompleteLoginMFAMethods(t *testing.T) {
 
 			h := newAuthHarness(t)
 			h.expectAuthenticated(testPrincipal())
-			h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+			h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			if !tc.writesNothing {
 				h.store.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 				h.tokens.EXPECT().Generate(gomock.Any(), gomock.Any(), gomock.Any()).Return("issued-token", nil)

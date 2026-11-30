@@ -35,14 +35,14 @@ type emailReportOutcome struct {
 	f       *emailLoginFixture
 }
 
-// identifiersOf lists the identifiers reports name, in order.
-func identifiersOf(reports []lockout.Report) []string {
-	ids := make([]string, 0, len(reports))
+// reportKeysOf lists the keys reports name, in order.
+func reportKeysOf(reports []lockout.Report) []policy.AttemptKey {
+	keys := make([]policy.AttemptKey, 0, len(reports))
 	for _, r := range reports {
-		ids = append(ids, r.Identifier)
+		keys = append(keys, r.Key)
 	}
 
-	return ids
+	return keys
 }
 
 // TestLogin_EmailReportedOnceUnderAccount pins that one account gives one
@@ -73,7 +73,7 @@ func TestLogin_EmailReportedOnceUnderAccount(t *testing.T) {
 	emailCount := func(t *testing.T, f *emailLoginFixture) int {
 		t.Helper()
 
-		n, err := f.attempts.FailureCount(t.Context(), emailLoginAddress, time.Now().Add(-time.Hour))
+		n, err := f.attempts.FailureCount(t.Context(), identKey(emailLoginAddress), time.Now().Add(-time.Hour))
 		require.NoError(t, err)
 
 		return n
@@ -95,7 +95,7 @@ func TestLogin_EmailReportedOnceUnderAccount(t *testing.T) {
 						"one fail-max event: events %v", namesOf(got.events))
 					assert.Equal(t, 5, emailCount(t, got.f), "the email still carries its failures for the challenge")
 
-					assert.Equal(t, []string{emailLoginUsername}, identifiersOf(got.reports),
+					assert.Equal(t, []policy.AttemptKey{policy.IdentifierKey(emailLoginUsername)}, reportKeysOf(got.reports),
 						"the lock is reported under the account, and not again under the email")
 					require.Len(t, got.reports, 1)
 					assert.Equal(t, lockout.ReportLocked, got.reports[0].Kind)
@@ -110,7 +110,7 @@ func TestLogin_EmailReportedOnceUnderAccount(t *testing.T) {
 					require.NoError(t, ep.present(t, c, emailLoginAddress, emailLoginRight).err)
 				},
 				assert: func(t *testing.T, got emailReportOutcome) {
-					assert.Equal(t, []string{emailLoginUsername}, identifiersOf(got.reports),
+					assert.Equal(t, []policy.AttemptKey{policy.IdentifierKey(emailLoginUsername)}, reportKeysOf(got.reports),
 						"the clearing is reported under the account, and not again under the email")
 					require.Len(t, got.reports, 1)
 					assert.Equal(t, lockout.ReportCleared, got.reports[0].Kind)
@@ -209,7 +209,7 @@ func TestLogin_EmailCountedUnderBothWithPlainStore(t *testing.T) {
 			t.Helper()
 
 			for _, id := range []string{emailLoginUsername, emailLoginAddress} {
-				n, err := attempts.FailureCount(t.Context(), id, time.Now().Add(-time.Hour))
+				n, err := attempts.FailureCount(t.Context(), identKey(id), time.Now().Add(-time.Hour))
 				require.NoError(t, err)
 				assert.Equal(t, want, n, "failures under %s", id)
 			}
@@ -331,10 +331,10 @@ func TestLogin_EmailTypedRecordThroughConsumerPort(t *testing.T) {
 				name: ep.name + ": a failed unreported record is logged, the account's still counts", endpoint: ep,
 				store: &unreportedSpyStore{recordErr: errStoreDown},
 				assert: func(t *testing.T, s *unreportedSpyStore, logs string) {
-					assert.Equal(t, []string{emailLoginAddress, emailLoginAddress}, s.recorded,
+					assert.Equal(t, []string{identKey(emailLoginAddress), identKey(emailLoginAddress)}, s.recorded,
 						"the email is written through the store's unreported record")
-					assert.Equal(t, 2, countOf(t, s, emailLoginUsername), "the account's failures still count")
-					assert.Zero(t, countOf(t, s, emailLoginAddress))
+					assert.Equal(t, 2, countOf(t, s, identKey(emailLoginUsername)), "the account's failures still count")
+					assert.Zero(t, countOf(t, s, identKey(emailLoginAddress)))
 					assert.Contains(t, logs, "httpsec: a failed login attempt could not be recorded")
 					assert.NotContains(t, logs, errStoreDown.Error(), "the store's text stays out of the log")
 				},
@@ -343,10 +343,10 @@ func TestLogin_EmailTypedRecordThroughConsumerPort(t *testing.T) {
 				name: ep.name + ": a failed account write is logged, the typed record still lands", endpoint: ep,
 				store: &unreportedSpyStore{accountRecordErr: errStoreDown},
 				assert: func(t *testing.T, s *unreportedSpyStore, logs string) {
-					assert.Equal(t, []string{emailLoginAddress, emailLoginAddress}, s.recorded,
+					assert.Equal(t, []string{identKey(emailLoginAddress), identKey(emailLoginAddress)}, s.recorded,
 						"the email is still written through the store's unreported record")
-					assert.Equal(t, 2, countOf(t, s, emailLoginAddress), "the typed record lands")
-					assert.Zero(t, countOf(t, s, emailLoginUsername), "the account's write failed")
+					assert.Equal(t, 2, countOf(t, s, identKey(emailLoginAddress)), "the typed record lands")
+					assert.Zero(t, countOf(t, s, identKey(emailLoginUsername)), "the account's write failed")
 					assert.Contains(t, logs, "httpsec: a failed login attempt could not be recorded")
 					assert.NotContains(t, logs, errStoreDown.Error(), "the store's text stays out of the log")
 				},
@@ -355,10 +355,10 @@ func TestLogin_EmailTypedRecordThroughConsumerPort(t *testing.T) {
 				name: ep.name + ": a failed unreported reset is logged, the account's still clears", endpoint: ep,
 				store: &unreportedSpyStore{resetErr: errStoreDown}, success: true,
 				assert: func(t *testing.T, s *unreportedSpyStore, logs string) {
-					assert.Equal(t, []string{emailLoginAddress}, s.cleared,
+					assert.Equal(t, []string{identKey(emailLoginAddress)}, s.cleared,
 						"the email is cleared through the store's unreported reset")
-					assert.Zero(t, countOf(t, s, emailLoginUsername), "the account's failures are cleared")
-					assert.Equal(t, 2, countOf(t, s, emailLoginAddress), "the email's failures outlive the failed reset")
+					assert.Zero(t, countOf(t, s, identKey(emailLoginUsername)), "the account's failures are cleared")
+					assert.Equal(t, 2, countOf(t, s, identKey(emailLoginAddress)), "the email's failures outlive the failed reset")
 					assert.Contains(t, logs, "httpsec: failed login attempts could not be cleared")
 					assert.NotContains(t, logs, errStoreDown.Error(), "the store's text stays out of the log")
 				},

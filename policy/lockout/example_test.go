@@ -36,7 +36,7 @@ func ExampleWithWait_fixedDuration() {
 
 	ctx := context.Background()
 	for range 5 {
-		if err := store.RecordFailure(ctx, "ada", clock.Now()); err != nil {
+		if err := store.RecordFailure(ctx, policy.IdentifierKey("ada").String(), clock.Now()); err != nil {
 			fmt.Println(err)
 
 			return
@@ -63,7 +63,7 @@ func ExampleWithWait_fixedDuration() {
 func ExampleWithObserver() {
 	lockPolicy, err := lockout.New(
 		lockout.WithObserver(func(_ context.Context, r lockout.Report) {
-			fmt.Println(r.Identifier, r.Kind, r.Failures)
+			fmt.Println(r.Key, r.Kind, r.Failures)
 		}),
 	)
 	if err != nil {
@@ -74,13 +74,13 @@ func ExampleWithObserver() {
 
 	ctx := context.Background()
 	for range 5 {
-		_ = lockPolicy.RecordFailure(ctx, "ada")
+		_ = lockPolicy.RecordFailure(ctx, policy.IdentifierKey("ada"))
 	}
-	_ = lockPolicy.Reset(ctx, "ada")
+	_ = lockPolicy.Reset(ctx, policy.IdentifierKey("ada"))
 
 	// Output:
-	// ada locked 5
-	// ada cleared 5
+	// name:ada locked 5
+	// name:ada cleared 5
 }
 
 // A cap at NIST's limit: one hundred consecutive failures hold the identifier,
@@ -101,7 +101,7 @@ func ExampleWithFailureStreakLimit() {
 
 	ctx := context.Background()
 	for range lockout.NISTFailureStreakLimit {
-		if err := lockPolicy.Attempts().RecordFailure(ctx, "ada", clock.Now()); err != nil {
+		if err := lockPolicy.Attempts().RecordFailure(ctx, policy.IdentifierKey("ada").String(), clock.Now()); err != nil {
 			fmt.Println(err)
 
 			return
@@ -112,7 +112,7 @@ func ExampleWithFailureStreakLimit() {
 	decision := lockPolicy.Evaluate(ctx, &policy.Input{Username: "ada"})
 	fmt.Println(decision.Outcome, errors.Is(decision.Reason, lockout.ErrAccountHeld))
 
-	if err := lockPolicy.Reset(ctx, "ada"); err != nil {
+	if err := lockPolicy.Reset(ctx, policy.IdentifierKey("ada")); err != nil {
 		fmt.Println(err)
 
 		return

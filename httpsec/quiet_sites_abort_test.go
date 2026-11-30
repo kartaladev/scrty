@@ -93,7 +93,7 @@ func TestQuietSites_ReportUnderConsumerHandler(t *testing.T) { //nolint:parallel
 
 				h := newAuthHarness(t)
 				h.authn.EXPECT().Authenticate(gomock.Any(), gomock.Any()).Return(nil, fanOut(11)).Times(1)
-				h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).Return(nil).AnyTimes()
+				h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).Return(nil).AnyTimes()
 
 				return []httpsec.Option{httpsec.EnableBasicAuth(h.basicAuthDeps())}
 			},

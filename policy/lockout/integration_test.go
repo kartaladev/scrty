@@ -32,7 +32,7 @@ func failOnce(t *testing.T, p *lockout.Policy, prefix string, n int) {
 	t.Helper()
 
 	for i := range n {
-		if err := p.RecordFailure(t.Context(), fmt.Sprintf("%s-%d", prefix, i)); err != nil {
+		if err := p.RecordFailure(t.Context(), policy.IdentifierKey(fmt.Sprintf("%s-%d", prefix, i))); err != nil {
 			require.NoError(t, err, "failure %d of %d was not recorded", i, n)
 		}
 	}
@@ -58,7 +58,7 @@ func TestDefaultLockoutStore_ReleasesIdentifiersOutsideWindow(t *testing.T) {
 			run: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
 				failOnce(t, p, "spray", 50_000)
 				clk.Advance(24*time.Hour + time.Second)
-				require.NoError(t, p.RecordFailure(t.Context(), "late"))
+				require.NoError(t, p.RecordFailure(t.Context(), policy.IdentifierKey("late")))
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, store *lockout.MemoryAttemptStore, _ *clockwork.FakeClock) {
 				assert.LessOrEqual(t, store.IdentifiersForTest(), 1,
@@ -69,9 +69,9 @@ func TestDefaultLockoutStore_ReleasesIdentifiersOutsideWindow(t *testing.T) {
 			name: "a hold is kept after its retention passes",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
 			run: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
-				failDaily(t, p, clk, "bob", lockout.NISTFailureStreakLimit)
+				failDaily(t, p, clk, policy.IdentifierKey("bob"), lockout.NISTFailureStreakLimit)
 				clk.Advance(defaultCapRetention + 24*time.Hour)
-				require.NoError(t, p.RecordFailure(t.Context(), "late"))
+				require.NoError(t, p.RecordFailure(t.Context(), policy.IdentifierKey("late")))
 			},
 			assert: func(t *testing.T, p *lockout.Policy, store *lockout.MemoryAttemptStore, _ *clockwork.FakeClock) {
 				deniedAsHeld(t, p.Evaluate(t.Context(), lockoutInput("bob")), lockout.NISTFailureStreakLimit)
@@ -82,12 +82,12 @@ func TestDefaultLockoutStore_ReleasesIdentifiersOutsideWindow(t *testing.T) {
 			name: "under a cap a count inside its retention outlives the window",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
 			run: func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock) {
-				failDaily(t, p, clk, "ada", 10)
+				failDaily(t, p, clk, adaKey, 10)
 				clk.Advance(48 * time.Hour)
-				require.NoError(t, p.RecordFailure(t.Context(), "late"))
+				require.NoError(t, p.RecordFailure(t.Context(), policy.IdentifierKey("late")))
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, store *lockout.MemoryAttemptStore, clk *clockwork.FakeClock) {
-				streak, err := store.FailureStreak(t.Context(), "ada", clk.Now().Add(-defaultCapRetention))
+				streak, err := store.FailureStreak(t.Context(), adaStored, clk.Now().Add(-defaultCapRetention))
 				require.NoError(t, err)
 				assert.Equal(t, 10, streak.Failures, "a count the cap still needs was forgotten")
 			},
@@ -97,17 +97,17 @@ func TestDefaultLockoutStore_ReleasesIdentifiersOutsideWindow(t *testing.T) {
 			run: func(t *testing.T, p *lockout.Policy, _ *clockwork.FakeClock) {
 				long := strings.Repeat("a", 1024)
 				for range 3 {
-					require.NoError(t, p.RecordFailure(t.Context(), long+"-one"))
+					require.NoError(t, p.RecordFailure(t.Context(), policy.IdentifierKey(long+"-one")))
 				}
-				require.NoError(t, p.RecordFailure(t.Context(), long+"-two"))
+				require.NoError(t, p.RecordFailure(t.Context(), policy.IdentifierKey(long+"-two")))
 			},
 			assert: func(t *testing.T, _ *lockout.Policy, store *lockout.MemoryAttemptStore, clk *clockwork.FakeClock) {
 				long := strings.Repeat("a", 1024)
 				since := clk.Now().Add(-time.Hour)
 
-				one, err := store.FailureCount(t.Context(), long+"-one", since)
+				one, err := store.FailureCount(t.Context(), policy.IdentifierKey(long+"-one").String(), since)
 				require.NoError(t, err)
-				two, err := store.FailureCount(t.Context(), long+"-two", since)
+				two, err := store.FailureCount(t.Context(), policy.IdentifierKey(long+"-two").String(), since)
 				require.NoError(t, err)
 				assert.Equal(t, 3, one)
 				assert.Equal(t, 1, two)
@@ -149,7 +149,7 @@ func TestDefaultLockoutStore_FullStoreDeniesNewIdentifier(t *testing.T) {
 	failOnce(t, p, "held", capacity)
 	clk.Advance(time.Hour)
 
-	err = p.RecordFailure(t.Context(), "newcomer")
+	err = p.RecordFailure(t.Context(), policy.IdentifierKey("newcomer"))
 	require.ErrorIs(t, err, lockout.ErrAttemptStoreFull, "a full store recorded a new identifier")
 
 	d := p.Evaluate(t.Context(), lockoutInput("newcomer"))
@@ -159,11 +159,11 @@ func TestDefaultLockoutStore_FullStoreDeniesNewIdentifier(t *testing.T) {
 
 	assert.Equal(t, capacity, store.IdentifiersForTest(), "the full store grew")
 
-	require.NoError(t, p.RecordFailure(t.Context(), "held-0"), "an identifier already held stopped being counted")
+	require.NoError(t, p.RecordFailure(t.Context(), policy.IdentifierKey("held-0")), "an identifier already held stopped being counted")
 	assert.Equal(t, policy.Allow, p.Evaluate(t.Context(), lockoutInput("held-0")).Outcome)
 
 	clk.Advance(24 * time.Hour)
-	require.NoError(t, p.RecordFailure(t.Context(), "newcomer"),
+	require.NoError(t, p.RecordFailure(t.Context(), policy.IdentifierKey("newcomer")),
 		"the store stayed full after its failures left the window")
 }
 
@@ -182,8 +182,8 @@ func TestDefaultLockoutStore_PurgesOldFailures(t *testing.T) {
 	seed := func(t *testing.T, s lockout.Store) {
 		t.Helper()
 
-		require.NoError(t, s.RecordFailure(t.Context(), "ada", lockoutNow.Add(-5*time.Minute)))
-		require.NoError(t, s.RecordFailure(t.Context(), "ada", lockoutNow.Add(-20*time.Minute)))
+		require.NoError(t, s.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-5*time.Minute)))
+		require.NoError(t, s.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-20*time.Minute)))
 	}
 
 	cases := []testCase{
@@ -198,7 +198,7 @@ func TestDefaultLockoutStore_PurgesOldFailures(t *testing.T) {
 			assert: func(t *testing.T, s *lockout.MemoryAttemptStore, removed int, err error) {
 				require.NoError(t, err)
 				assert.Equal(t, 1, removed)
-				count, err := s.FailureCount(t.Context(), "ada", lockoutCutoff)
+				count, err := s.FailureCount(t.Context(), adaStored, lockoutCutoff)
 				require.NoError(t, err)
 				assert.Equal(t, 1, count, "the purge took a failure the window still counts")
 			},
@@ -215,7 +215,7 @@ func TestDefaultLockoutStore_PurgesOldFailures(t *testing.T) {
 			assert: func(t *testing.T, s *lockout.MemoryAttemptStore, removed int, err error) {
 				require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)
 				assert.Zero(t, removed)
-				count, err := s.FailureCount(t.Context(), "ada", lockoutNow.Add(-time.Hour))
+				count, err := s.FailureCount(t.Context(), adaStored, lockoutNow.Add(-time.Hour))
 				require.NoError(t, err)
 				assert.Equal(t, 2, count)
 			},
@@ -257,14 +257,14 @@ func TestMemoryAttemptStore_SharedPurgeKeepsLongestRetention(t *testing.T) {
 				require.NoError(t, err)
 
 				for range 100 {
-					require.NoError(t, long.RecordFailure(t.Context(), "ada"))
+					require.NoError(t, long.RecordFailure(t.Context(), adaKey))
 				}
 				clk.Advance(time.Hour)
 				_, err = short.PurgeExpired(t.Context())
 				require.NoError(t, err)
 			},
 			assert: func(t *testing.T, s *lockout.MemoryAttemptStore, clk *clockwork.FakeClock) {
-				n, err := s.FailureCount(t.Context(), "ada", clk.Now().Add(-24*time.Hour))
+				n, err := s.FailureCount(t.Context(), adaStored, clk.Now().Add(-24*time.Hour))
 				require.NoError(t, err)
 				assert.Equal(t, 100, n, "the 24h policy's failures were purged by the 15m policy")
 			},
@@ -279,13 +279,13 @@ func TestMemoryAttemptStore_SharedPurgeKeepsLongestRetention(t *testing.T) {
 					lockout.WithFailureStreakLimit(10))
 				require.NoError(t, err)
 
-				require.NoError(t, long.RecordFailure(t.Context(), "ada"))
+				require.NoError(t, long.RecordFailure(t.Context(), adaKey))
 				clk.Advance(72 * time.Hour)
 				_, err = short.PurgeExpired(t.Context())
 				require.NoError(t, err)
 			},
 			assert: func(t *testing.T, s *lockout.MemoryAttemptStore, clk *clockwork.FakeClock) {
-				st, err := s.FailureStreak(t.Context(), "ada", clk.Now().Add(-30*24*time.Hour))
+				st, err := s.FailureStreak(t.Context(), adaStored, clk.Now().Add(-30*24*time.Hour))
 				require.NoError(t, err)
 				assert.Equal(t, 1, st.Failures, "the 30d policy's count was purged by the 48h policy")
 			},
@@ -325,7 +325,7 @@ func TestLockoutCapBurst(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	failDaily(t, p, clk, "ada", 30, 30, 30)
+	failDaily(t, p, clk, adaKey, 30, 30, 30)
 	now := clk.Now()
 
 	const burst = 20
@@ -334,13 +334,13 @@ func TestLockoutCapBurst(t *testing.T) {
 	for range burst {
 		wg.Go(func() {
 			<-start
-			assert.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", now))
+			assert.NoError(t, p.Attempts().RecordFailure(t.Context(), adaStored, now))
 		})
 	}
 	close(start)
 	wg.Wait()
 
-	streak, err := store.FailureStreak(t.Context(), "ada", now.Add(-defaultCapRetention))
+	streak, err := store.FailureStreak(t.Context(), adaStored, now.Add(-defaultCapRetention))
 	require.NoError(t, err)
 	assert.Equal(t, 110, streak.Failures, "the burst lost failures from the count")
 	assert.True(t, streak.Held(), "the burst passed the cap without a hold")
@@ -352,5 +352,5 @@ func TestLockoutCapBurst(t *testing.T) {
 		}
 	}
 	require.Len(t, held, 1, "the hold was not reported exactly once")
-	assert.Equal(t, lockout.Report{Identifier: "ada", Kind: lockout.ReportHeld, Failures: 100, At: now}, held[0])
+	assert.Equal(t, lockout.Report{Key: adaKey, Kind: lockout.ReportHeld, Failures: 100, At: now}, held[0])
 }

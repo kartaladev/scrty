@@ -472,7 +472,7 @@ func (g *passwordChangeGate) clearFailures(reqCtx context.Context, username stri
 	}
 
 	for _, store := range g.attempts {
-		err := resetBounded(reqCtx, store, username)
+		err := resetBounded(reqCtx, store, policy.IdentifierKey(username))
 		// Only logged, but sanitized so an error that cannot be walked is
 		// recorded as an abort too.
 		if err = porterr.SanitizeTo(reqCtx, g.log, err, porterr.ErrUnwalkable); err != nil {
@@ -674,12 +674,12 @@ func (g *passwordChangeGate) endpoints() []Endpoint {
 	}
 }
 
-// resetBounded clears username in store under a context the caller cannot
+// resetBounded clears key in store under a context the caller cannot
 // cancel and that ends after detach.WriteTimeout, so one store's clearing
 // neither holds the request for ever nor spends the next store's budget.
-func resetBounded(ctx context.Context, store policy.AttemptStore, username string) error {
+func resetBounded(ctx context.Context, store policy.AttemptStore, key policy.AttemptKey) error {
 	bounded, cancel := detach.Bounded(ctx, detach.WriteTimeout)
 	defer cancel()
 
-	return store.Reset(bounded, username)
+	return store.Reset(bounded, key.String())
 }

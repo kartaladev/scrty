@@ -584,7 +584,7 @@ func (g *challengeGate) signals(ctx context.Context, q challengeQuery) Challenge
 	}
 
 	if q.identifier != "" && q.attempts != nil {
-		n, err := q.attempts.FailureCount(ctx, q.identifier, g.now().Add(-g.window))
+		n, err := q.attempts.FailureCount(ctx, policy.IdentifierKey(q.identifier).String(), g.now().Add(-g.window))
 		// The store is the consumer's and its error is only logged here, but
 		// the log path reads it, so it is sanitized first: one whose chain
 		// cannot be walked is recorded once, to the chain's logger, and reads

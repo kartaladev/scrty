@@ -60,7 +60,7 @@ func generatorPortPaths() []generatorPortPath {
 
 				h := newAuthHarness(t)
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil).AnyTimes()
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil).AnyTimes()
 
 				deps := h.formLoginDeps()
 				deps.Tokens = gen
@@ -168,7 +168,7 @@ func generatorPortPaths() []generatorPortPath {
 				t.Helper()
 
 				f := newPwFixture(t) //nolint:contextcheck // the case's ctx is the caller's; fixtures are built on t.Context()
-				f.attempts.EXPECT().Reset(gomock.Any(), mfaUsername).Return(nil).AnyTimes()
+				f.attempts.EXPECT().Reset(gomock.Any(), identKey(mfaUsername)).Return(nil).AnyTimes()
 				f.reauthOpts = append(f.reauthOpts, httpsec.WithReauthenticationTokens(gen))
 				// The fixture's constructor appended its own WithLogger as the
 				// last chain option, and a chain takes one: swap it for the

@@ -152,7 +152,7 @@ func TestPasswordLoginOutageAnswersEveryUsernameAlike(t *testing.T) {
 		t.Helper()
 
 		for range 20 {
-			require.NoError(t, p.Attempts().RecordFailure(t.Context(), "bob", time.Now()))
+			require.NoError(t, p.Attempts().RecordFailure(t.Context(), identKey("bob"), time.Now()))
 		}
 
 		pre := engine.EvaluatePhase(t.Context(), policy.PreAuthentication,

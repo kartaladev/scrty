@@ -136,12 +136,12 @@ func obsSites() []obsSite {
 	record := func(t *testing.T, ctx context.Context, p *lockout.Policy) {
 		t.Helper()
 
-		assert.NoError(t, p.Attempts().RecordFailure(ctx, "ada", lockoutNow))
+		assert.NoError(t, p.Attempts().RecordFailure(ctx, adaStored, lockoutNow))
 	}
 	reset := func(t *testing.T, ctx context.Context, p *lockout.Policy) {
 		t.Helper()
 
-		assert.NoError(t, p.Attempts().Reset(ctx, "ada"))
+		assert.NoError(t, p.Attempts().Reset(ctx, adaStored))
 	}
 
 	return []obsSite{
@@ -150,12 +150,12 @@ func obsSites() []obsSite {
 			msg:  obsMsgEventLost,
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().FailureStreak(gomock.Any(), "ada", gomock.Any()).
+				s.EXPECT().FailureStreak(gomock.Any(), adaStored, gomock.Any()).
 					Return(lockout.FailureStreak{}, fail)
-				s.EXPECT().AddStreakFailure(gomock.Any(), "ada", lockoutNow, gomock.Any(), 8).
+				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8).
 					Return(lockout.FailureStreak{}, false, nil)
-				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
-				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, nil)
+				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
+				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, nil)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithFailureStreakLimit(8),
 					lockout.WithSecurityEvents(obsNoSink), lockout.WithLogger(logger))
@@ -168,9 +168,9 @@ func obsSites() []obsSite {
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) {
 				s := NewMockStore(gomock.NewController(t))
 				gomock.InOrder(
-					s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, fail),
-					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil),
-					s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, nil),
+					s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, fail),
+					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil),
+					s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, nil),
 				)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s),
@@ -186,10 +186,10 @@ func obsSites() []obsSite {
 				gomock.InOrder(
 					// A count between the threshold and the window failure
 					// limit is what makes the policy read recency.
-					s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(4, nil),
-					s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, fail),
-					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil),
-					s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, nil),
+					s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(4, nil),
+					s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, fail),
+					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil),
+					s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, nil),
 				)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s),
@@ -204,8 +204,8 @@ func obsSites() []obsSite {
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) {
 				s := NewMockStore(gomock.NewController(t))
 				gomock.InOrder(
-					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil),
-					s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, fail),
+					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil),
+					s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, fail),
 				)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s),
@@ -219,8 +219,8 @@ func obsSites() []obsSite {
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) {
 				s := NewMockStore(gomock.NewController(t))
 				gomock.InOrder(
-					s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, fail),
-					s.EXPECT().Reset(gomock.Any(), "ada").Return(nil),
+					s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, fail),
+					s.EXPECT().Reset(gomock.Any(), adaStored).Return(nil),
 				)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s),
@@ -233,10 +233,10 @@ func obsSites() []obsSite {
 			msg:  obsMsgClearLost,
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, nil)
-				s.EXPECT().FailureStreak(gomock.Any(), "ada", gomock.Any()).
+				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, nil)
+				s.EXPECT().FailureStreak(gomock.Any(), adaStored, gomock.Any()).
 					Return(lockout.FailureStreak{}, fail)
-				s.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				s.EXPECT().Reset(gomock.Any(), adaStored).Return(nil)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithFailureStreakLimit(8),
 					lockout.WithObserver(func(context.Context, lockout.Report) {}), lockout.WithLogger(logger))
@@ -393,25 +393,25 @@ func obsPassSites() []obsPassSite {
 			name: "RecordLogWrite",
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(fail)
+				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(fail)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithLogger(logger))
 
-				return p.Attempts().RecordFailure(ctx, "ada", lockoutNow)
+				return p.Attempts().RecordFailure(ctx, adaStored, lockoutNow)
 			},
 		},
 		{
 			name: "RecordStreakWrite",
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().AddStreakFailure(gomock.Any(), "ada", lockoutNow, gomock.Any(), 8).
+				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8).
 					Return(lockout.FailureStreak{}, false, fail)
-				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
+				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithFailureStreakLimit(8),
 					lockout.WithLogger(logger))
 
-				return p.Attempts().RecordFailure(ctx, "ada", lockoutNow)
+				return p.Attempts().RecordFailure(ctx, adaStored, lockoutNow)
 			},
 		},
 		{
@@ -419,14 +419,14 @@ func obsPassSites() []obsPassSite {
 			joined: true,
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().AddStreakFailure(gomock.Any(), "ada", lockoutNow, gomock.Any(), 8).
+				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8).
 					Return(lockout.FailureStreak{}, false, fail)
-				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errAttemptStoreDown)
+				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errAttemptStoreDown)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithFailureStreakLimit(8),
 					lockout.WithLogger(logger))
 
-				return p.Attempts().RecordFailure(ctx, "ada", lockoutNow)
+				return p.Attempts().RecordFailure(ctx, adaStored, lockoutNow)
 			},
 		},
 		{
@@ -434,14 +434,14 @@ func obsPassSites() []obsPassSite {
 			joined: true,
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().AddStreakFailure(gomock.Any(), "ada", lockoutNow, gomock.Any(), 8).
+				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8).
 					Return(lockout.FailureStreak{}, false, errAttemptStoreDown)
-				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(fail)
+				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(fail)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithFailureStreakLimit(8),
 					lockout.WithLogger(logger))
 
-				return p.Attempts().RecordFailure(ctx, "ada", lockoutNow)
+				return p.Attempts().RecordFailure(ctx, adaStored, lockoutNow)
 			},
 		},
 		{
@@ -449,25 +449,25 @@ func obsPassSites() []obsPassSite {
 			both: true,
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().AddStreakFailure(gomock.Any(), "ada", lockoutNow, gomock.Any(), 8).
+				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8).
 					Return(lockout.FailureStreak{}, false, fail)
-				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(fail)
+				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(fail)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithFailureStreakLimit(8),
 					lockout.WithLogger(logger))
 
-				return p.Attempts().RecordFailure(ctx, "ada", lockoutNow)
+				return p.Attempts().RecordFailure(ctx, adaStored, lockoutNow)
 			},
 		},
 		{
 			name: "ResetWithoutObserver",
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().Reset(gomock.Any(), "ada").Return(fail)
+				s.EXPECT().Reset(gomock.Any(), adaStored).Return(fail)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithLogger(logger))
 
-				return p.Attempts().Reset(ctx, "ada")
+				return p.Attempts().Reset(ctx, adaStored)
 			},
 		},
 		{
@@ -475,24 +475,24 @@ func obsPassSites() []obsPassSite {
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
 				gomock.InOrder(
-					s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, nil),
-					s.EXPECT().Reset(gomock.Any(), "ada").Return(fail),
+					s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, nil),
+					s.EXPECT().Reset(gomock.Any(), adaStored).Return(fail),
 				)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s),
 					lockout.WithObserver(func(context.Context, lockout.Report) {}), lockout.WithLogger(logger))
 
-				return p.Attempts().Reset(ctx, "ada")
+				return p.Attempts().Reset(ctx, adaStored)
 			},
 		},
 		{
 			name: "FailureCountForwarder",
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, fail)
+				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, fail)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithLogger(logger))
-				_, err := p.Attempts().FailureCount(ctx, "ada", lockoutNow)
+				_, err := p.Attempts().FailureCount(ctx, adaStored, lockoutNow)
 
 				return err
 			},

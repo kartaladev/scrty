@@ -140,7 +140,7 @@ func (i *reauthInterceptor) reprove(ex *Exchange) error {
 		return err
 	}
 
-	l.resetFailures(ctx, username)
+	l.resetFailures(ctx, policy.IdentifierKey(username))
 
 	return i.resolve(ex, s, nil, binding)
 }

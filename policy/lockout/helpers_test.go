@@ -47,26 +47,26 @@ func lockoutInput(username string) *policy.Input {
 	return &policy.Input{Username: username}
 }
 
-// failuresEndingAt records n failures for username, the newest exactly newest
+// failuresEndingAt records n failures under key, the newest exactly newest
 // before lockoutNow and each earlier one a second before the next, so a case
 // pins both the count and the age of the newest failure.
-func failuresEndingAt(username string, n int, newest time.Duration) func(*testing.T, *lockout.MemoryAttemptStore) {
+func failuresEndingAt(key policy.AttemptKey, n int, newest time.Duration) func(*testing.T, *lockout.MemoryAttemptStore) {
 	return func(t *testing.T, store *lockout.MemoryAttemptStore) {
 		t.Helper()
 
 		for i := range n {
-			failuresAt(t, store, username, lockoutNow.Add(-newest-time.Duration(i)*time.Second))
+			failuresAt(t, store, key, lockoutNow.Add(-newest-time.Duration(i)*time.Second))
 		}
 	}
 }
 
 // failuresAt records one failure per instant directly in the store, for the
 // cases that pin a failure to the edge of the window.
-func failuresAt(t *testing.T, store *lockout.MemoryAttemptStore, username string, at ...time.Time) {
+func failuresAt(t *testing.T, store *lockout.MemoryAttemptStore, key policy.AttemptKey, at ...time.Time) {
 	t.Helper()
 
 	for _, instant := range at {
-		require.NoError(t, store.RecordFailure(t.Context(), username, instant))
+		require.NoError(t, store.RecordFailure(t.Context(), key.String(), instant))
 	}
 }
 
@@ -74,12 +74,12 @@ func failuresAt(t *testing.T, store *lockout.MemoryAttemptStore, username string
 // WithFailureStreakRetention is given.
 const defaultCapRetention = 30 * 24 * time.Hour
 
-// failDaily records perDay[d] failures for username through the policy's view
+// failDaily records perDay[d] failures under key through the policy's view
 // on the d-th day after the clock's current instant, a minute apart, advancing
 // the fake clock to each failure so every add takes the cutoff of its own
 // instant. It leaves the clock at the newest failure.
 func failDaily(
-	t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock, username string, perDay ...int,
+	t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock, key policy.AttemptKey, perDay ...int,
 ) {
 	t.Helper()
 
@@ -88,7 +88,7 @@ func failDaily(
 		for i := range n {
 			at := start.Add(time.Duration(d)*24*time.Hour + time.Duration(i)*time.Minute)
 			clk.Advance(at.Sub(clk.Now()))
-			require.NoError(t, p.Attempts().RecordFailure(t.Context(), username, clk.Now()))
+			require.NoError(t, p.Attempts().RecordFailure(t.Context(), key.String(), clk.Now()))
 		}
 	}
 }
@@ -135,3 +135,11 @@ func (l *reportLog) all() []lockout.Report {
 
 	return slices.Clone(l.got)
 }
+
+// adaKey is the key of the identifier "ada", which names no account in these
+// tests: the key most cases record, clear and report under.
+var adaKey = policy.IdentifierKey("ada")
+
+// adaStored is adaKey's text, which the store keeps and every store call
+// receives.
+var adaStored = adaKey.String()

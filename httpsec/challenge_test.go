@@ -987,11 +987,11 @@ func TestChallenge_Signals(t *testing.T) {
 			logins := tc.before + len(tc.beforeFrom) + 1
 
 			h := newAuthHarness(t)
-			h.attempts.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).
+			h.attempts.EXPECT().FailureCount(gomock.Any(), identKey("ada"), gomock.Any()).
 				DoAndReturn(func(_ context.Context, _ string, since time.Time) (int, error) {
 					return tc.failures(since)
 				}).AnyTimes()
-			h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).Return(nil).Times(logins)
+			h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).Return(nil).Times(logins)
 			h.authn.EXPECT().Authenticate(gomock.Any(), gomock.Any()).
 				Return(nil, authenticate.ErrAuthenticationFailed).Times(logins)
 
@@ -1063,7 +1063,7 @@ func TestChallenge_SignalsPerFlow(t *testing.T) {
 			name: "recovery start reports no identifier, whatever login failures the username has",
 			run: func(t *testing.T, v httpsec.ChallengeVerifier) served {
 				h := newRecoveryHarness(t)
-				require.NoError(t, h.attempts.RecordFailure(t.Context(), e2eAddress, time.Now()))
+				require.NoError(t, h.attempts.RecordFailure(t.Context(), identKey(e2eAddress), time.Now()))
 				h.chainOpts = append(h.chainOpts, httpsec.EnableAutomationChallenge(v))
 				h.build(t)
 
@@ -1116,9 +1116,9 @@ func TestChallenge_SignalsPerFlow(t *testing.T) {
 			name: "Basic reports a username with recent failures, over a clean source",
 			run: func(t *testing.T, v httpsec.ChallengeVerifier) served {
 				h := newAuthHarness(t)
-				h.attempts.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(3, nil)
+				h.attempts.EXPECT().FailureCount(gomock.Any(), identKey("ada"), gomock.Any()).Return(3, nil)
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 
 				chain, err := httpsec.New(
 					httpsec.WithLogger(h.logger()),
@@ -1544,7 +1544,7 @@ func TestEnableAutomationChallenge_BasicRequestFromCleanSourceConsultsNothing(t 
 	h := newAuthHarness(t)
 	h.authn.EXPECT().Authenticate(gomock.Any(), gomock.Any()).
 		Return(&authenticate.Authentication{Principal: testPrincipal(), Time: time.Now()}, nil).AnyTimes()
-	h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil).AnyTimes()
+	h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil).AnyTimes()
 	h.attempts.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(func(context.Context, string, time.Time) (int, error) {
 			failureCountCalls.Add(1)
@@ -1598,7 +1598,7 @@ func TestEnableAutomationChallenge_BasicNamedAsksOncePerRequest(t *testing.T) {
 
 	h := newAuthHarness(t)
 	h.attempts.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).Return(0, nil).AnyTimes()
-	h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil).AnyTimes()
+	h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil).AnyTimes()
 
 	var asked, authenticated atomic.Int32
 

@@ -748,7 +748,7 @@ func TestSessionBearerIssuesSessionReferences(t *testing.T) {
 				require.NoError(t, err)
 
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				h.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(storedUser(), nil)
 
 				var got issued

@@ -259,9 +259,10 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 			// automation challenge reads, unreported so one account's lock is
 			// reported once: see the login form's verifyPassword.
 			recordCtx := eventsink.WithFactor(bounded, factor.Basic)
-			logAttemptStoreErr(ctx, b.log, msgAttemptNotRecorded, b.attempts.RecordFailure(recordCtx, key, now))
+			logAttemptStoreErr(ctx, b.log, msgAttemptNotRecorded, b.attempts.RecordFailure(recordCtx, policy.IdentifierKey(key).String(), now))
 			if username != key {
-				logAttemptStoreErr(ctx, b.log, msgAttemptNotRecorded, recordUnreported(recordCtx, b.attempts, username, now))
+				logAttemptStoreErr(ctx, b.log, msgAttemptNotRecorded,
+					recordUnreported(recordCtx, b.attempts, policy.IdentifierKey(username), now))
 			}
 		}
 
@@ -288,9 +289,9 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 	// hitting with the right password.
 	// The identifier as typed is cleared too, when it carries failures of its
 	// own, unreported: the clearing is reported once, under the account.
-	logAttemptStoreErr(ctx, b.log, msgAttemptsNotReset, b.attempts.Reset(ctx, key))
+	logAttemptStoreErr(ctx, b.log, msgAttemptsNotReset, b.attempts.Reset(ctx, policy.IdentifierKey(key).String()))
 	if username != key {
-		logAttemptStoreErr(ctx, b.log, msgAttemptsNotReset, resetUnreported(ctx, b.attempts, username))
+		logAttemptStoreErr(ctx, b.log, msgAttemptsNotReset, resetUnreported(ctx, b.attempts, policy.IdentifierKey(username)))
 	}
 
 	// Stateless: there is no later request in which this caller could answer a

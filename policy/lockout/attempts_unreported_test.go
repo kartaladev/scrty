@@ -36,7 +36,7 @@ type unreportedOutcome struct {
 func TestLockoutViewUnreported(t *testing.T) {
 	t.Parallel()
 
-	const id = "ada@example.com"
+	id := policy.IdentifierKey("ada@example.com").String()
 
 	type testCase struct {
 		name string

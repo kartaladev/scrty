@@ -192,7 +192,7 @@ func TestLogin_Rehash(t *testing.T) {
 				return serve(t, chain, formRequest(t.Context(), httpsec.DefaultLoginPath, "username=ada&password="+pw))
 			},
 			expectSuccess: func(r *rehashRig) {
-				r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				r.h.expectSessionOpened("issued-token")
 			},
 			success: func(t *testing.T, out served) {
@@ -221,7 +221,7 @@ func TestLogin_Rehash(t *testing.T) {
 				return serve(t, chain, basicRequest(t.Context(), "ada", pw))
 			},
 			expectSuccess: func(r *rehashRig) {
-				r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			},
 			success: func(t *testing.T, out served) {
 				t.Helper()
@@ -320,7 +320,7 @@ func TestLogin_Rehash(t *testing.T) {
 				if tc.password == rehashPassword {
 					sf.expectSuccess(r)
 				} else {
-					r.h.attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).Return(nil)
+					r.h.attempts.EXPECT().RecordFailure(gomock.Any(), identKey("ada"), gomock.Any()).Return(nil)
 				}
 
 				out := sf.run(t, r, rec.write, tc.password)
@@ -346,7 +346,7 @@ func TestLogin_Rehash(t *testing.T) {
 
 		r := newRehashRig(t, rehashOldMemory)
 		rec := &rehashRecorder{}
-		r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+		r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 		r.h.expectSessionOpened("issued-token")
 
 		chain, err := httpsec.New(
@@ -390,7 +390,7 @@ func TestLogin_RehashEncodesOnlyForALoginThatIsNotRefused(t *testing.T) {
 		{
 			name: "refused by a post-authentication policy: nothing is encoded and nothing written",
 			expect: func(r *rehashRig) {
-				r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			},
 			engine: func(t *testing.T) []httpsec.Option {
 				return []httpsec.Option{
@@ -408,7 +408,7 @@ func TestLogin_RehashEncodesOnlyForALoginThatIsNotRefused(t *testing.T) {
 		{
 			name: "allowed: the password is encoded once more and written once",
 			expect: func(r *rehashRig) {
-				r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				r.h.expectSessionOpened("issued-token")
 			},
 			engine: func(*testing.T) []httpsec.Option { return nil },
@@ -460,7 +460,7 @@ func TestLogin_RehashRetryAfterARefusal(t *testing.T) {
 	r := newRehashRig(t, rehashOldMemory)
 	rec := &rehashRecorder{}
 
-	r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil).Times(2)
+	r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil).Times(2)
 	r.h.expectSessionOpened("issued-token")
 
 	// Denies the first login after its password verified, then allows.
@@ -543,7 +543,7 @@ func TestLogin_RehashBasicRefusedAfterVerify(t *testing.T) {
 
 			r := newRehashRig(t, rehashOldMemory)
 			rec := &rehashRecorder{}
-			r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+			r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 
 			chain, err := httpsec.New(append([]httpsec.Option{
 				httpsec.WithLogger(r.h.logger()),
@@ -695,7 +695,7 @@ func TestLogin_RehashConditionalWriteKeepsAConcurrentChange(t *testing.T) {
 			t.Parallel()
 
 			r := newRehashRig(t, rehashOldMemory)
-			r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+			r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			r.h.expectSessionOpened("issued-token")
 
 			store := &conditionalStore{stored: bytes.Clone(r.stored)}
@@ -752,7 +752,7 @@ func TestLogin_RehashDiscardsTheHandleWhenTheRequestEnds(t *testing.T) {
 		{
 			name: "refused by a post-authentication policy: the handle is discarded",
 			expect: func(r *rehashRig) {
-				r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 			},
 			engine: func(t *testing.T) []httpsec.Option {
 				return []httpsec.Option{
@@ -770,7 +770,7 @@ func TestLogin_RehashDiscardsTheHandleWhenTheRequestEnds(t *testing.T) {
 		{
 			name: "allowed: the answer the login took is kept",
 			expect: func(r *rehashRig) {
-				r.h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				r.h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 				r.h.expectSessionOpened("issued-token")
 			},
 			engine: func(*testing.T) []httpsec.Option { return nil },

@@ -39,7 +39,7 @@ func heldRefusal(t *testing.T) error {
 	p, err := lockout.New(lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit))
 	require.NoError(t, err)
 	for range lockout.NISTFailureStreakLimit {
-		require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", time.Now()))
+		require.NoError(t, p.Attempts().RecordFailure(t.Context(), policy.IdentifierKey("ada").String(), time.Now()))
 	}
 	d := p.Evaluate(t.Context(), &policy.Input{Username: "ada"})
 	require.Equal(t, policy.Deny, d.Outcome)

@@ -283,7 +283,7 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 			assert: func(t *testing.T, h *recoveryHarness, out served) {
 				require.ErrorIs(t, out.err, recovery.ErrRefused)
 
-				n, err := h.attempts.FailureCount(t.Context(), e2eAddress, time.Now().Add(-time.Hour))
+				n, err := h.attempts.FailureCount(t.Context(), identKey(e2eAddress), time.Now().Add(-time.Hour))
 				require.NoError(t, err)
 				assert.Equal(t, 1, n)
 			},
@@ -308,7 +308,7 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 				assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(out.err),
 					"the outage was not answered as a refused proof is")
 
-				n, err := h.attempts.FailureCount(t.Context(), e2eAddress, time.Now().Add(-time.Hour))
+				n, err := h.attempts.FailureCount(t.Context(), identKey(e2eAddress), time.Now().Add(-time.Hour))
 				require.NoError(t, err)
 				assert.Zero(t, n, "the outage was recorded as a failed attempt against the account")
 
@@ -367,7 +367,7 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 					"the hang-up was not marked as a refusal after a valid code")
 				assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(out.err))
 
-				n, err := h.attempts.FailureCount(t.Context(), e2eAddress, time.Now().Add(-time.Hour))
+				n, err := h.attempts.FailureCount(t.Context(), identKey(e2eAddress), time.Now().Add(-time.Hour))
 				require.NoError(t, err)
 				assert.Zero(t, n,
 					"the hang-up was recorded as a failed attempt, though no password was compared")
@@ -1200,7 +1200,7 @@ func lockRecovery(t *testing.T, h *recoveryHarness) {
 	require.NoError(t, err)
 
 	h.chainOpts = append(h.chainOpts, httpsec.WithPolicyEngine(engineOf(t, lockoutPolicy)))
-	require.NoError(t, h.attempts.RecordFailure(t.Context(), e2eAddress, time.Now()))
+	require.NoError(t, h.attempts.RecordFailure(t.Context(), identKey(e2eAddress), time.Now()))
 }
 
 // lockDecoyAuthenticator is a manager over the password provider whose user

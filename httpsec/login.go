@@ -402,7 +402,7 @@ func (l *formLogin) Intercept(ex *Exchange, next Next) error {
 
 	// Read before the failures are cleared, and only on a request a sink
 	// watches: it decides nothing, and names the success's event.
-	afterFailures := l.hadRecentFailures(ctx, key, now)
+	afterFailures := l.hadRecentFailures(ctx, policy.IdentifierKey(key), now)
 
 	// Only a login that named a principal supersedes the failures: one the
 	// tail is about to refuse for want of one proved no one.
@@ -410,9 +410,9 @@ func (l *formLogin) Intercept(ex *Exchange, next Next) error {
 		// The identifier as typed carries failures of its own when it is not
 		// the account's key (see verifyPassword), cleared with the account's
 		// and, like them, reported once: under the account.
-		l.resetFailures(ctx, key)
+		l.resetFailures(ctx, policy.IdentifierKey(key))
 		if username != key {
-			l.resetTypedFailures(ctx, username)
+			l.resetTypedFailures(ctx, policy.IdentifierKey(username))
 		}
 	}
 
@@ -793,7 +793,7 @@ func (l *formLogin) verifyPassword(
 		return nil, err
 	}
 	if err != nil {
-		l.recordFailure(ctx, key, username, now)
+		l.recordFailure(ctx, policy.IdentifierKey(key), policy.IdentifierKey(username), now)
 
 		return nil, err
 	}
@@ -808,22 +808,22 @@ func (l *formLogin) verifyPassword(
 // second report under typed would report one account twice. A store that
 // offers none records it as any failure; it reports nothing, so it has
 // nothing to report twice.
-func recordUnreported(ctx context.Context, store policy.AttemptStore, typed string, at time.Time) error {
+func recordUnreported(ctx context.Context, store policy.AttemptStore, typed policy.AttemptKey, at time.Time) error {
 	if r, ok := store.(policy.UnreportedAttemptRecorder); ok {
-		return r.RecordFailureUnreported(ctx, typed, at)
+		return r.RecordFailureUnreported(ctx, typed.String(), at)
 	}
 
-	return store.RecordFailure(ctx, typed, at)
+	return store.RecordFailure(ctx, typed.String(), at)
 }
 
 // resetUnreported is recordUnreported's counterpart for a success: it clears
 // typed's failures without reporting the clearing.
-func resetUnreported(ctx context.Context, store policy.AttemptStore, typed string) error {
+func resetUnreported(ctx context.Context, store policy.AttemptStore, typed policy.AttemptKey) error {
 	if r, ok := store.(policy.UnreportedAttemptRecorder); ok {
-		return r.ResetUnreported(ctx, typed)
+		return r.ResetUnreported(ctx, typed.String())
 	}
 
-	return store.Reset(ctx, typed)
+	return store.Reset(ctx, typed.String())
 }
 
 // credentialRefused reports whether err, an authenticator's failure, is a
@@ -964,17 +964,17 @@ func (l *formLogin) bindJSON(r Request, body []byte) (map[string]any, error) {
 	return fields, nil
 }
 
-// hadRecentFailures reports whether username has failed attempts within the
+// hadRecentFailures reports whether key has failed attempts within the
 // lockout's failure window (identifierWindow), so its success is reported as
 // event.AuthnLoginSuccessAfterFail. It reads the attempt store only on a
 // request a sink watches, and a store that cannot answer reads as none: the
 // answer names an event and decides nothing.
-func (l *formLogin) hadRecentFailures(ctx context.Context, username string, now time.Time) bool {
+func (l *formLogin) hadRecentFailures(ctx context.Context, key policy.AttemptKey, now time.Time) bool {
 	if !eventsink.Enabled(ctx) || nilcheck.IsNil(l.attempts) {
 		return false
 	}
 
-	n, err := l.attempts.FailureCount(ctx, username, now.Add(-identifierWindow(l.engine)))
+	n, err := l.attempts.FailureCount(ctx, key.String(), now.Add(-identifierWindow(l.engine)))
 
 	return err == nil && n > 0
 }
@@ -993,7 +993,7 @@ func (l *formLogin) hadRecentFailures(ctx context.Context, username string, now 
 // It records under key, the account's, and, when typed differs from key, under
 // typed too, unreported (recordUnreported). Each write is attempted and logged
 // on its own, so a store that fails one still gets the other.
-func (l *formLogin) recordFailure(ctx context.Context, key, typed string, now time.Time) {
+func (l *formLogin) recordFailure(ctx context.Context, key, typed policy.AttemptKey, now time.Time) {
 	// The client's cancellation is not passed on: a client that hangs up after
 	// sending its guess must still be charged for it, and an attempt store that
 	// honours cancellation would otherwise drop the failure. The context names
@@ -1002,7 +1002,7 @@ func (l *formLogin) recordFailure(ctx context.Context, key, typed string, now ti
 	defer cancel()
 
 	recordCtx := eventsink.WithFactor(bounded, factor.Password)
-	logAttemptStoreErr(ctx, l.log, msgAttemptNotRecorded, l.attempts.RecordFailure(recordCtx, key, now))
+	logAttemptStoreErr(ctx, l.log, msgAttemptNotRecorded, l.attempts.RecordFailure(recordCtx, key.String(), now))
 
 	if typed != key {
 		logAttemptStoreErr(ctx, l.log, msgAttemptNotRecorded, recordUnreported(recordCtx, l.attempts, typed, now))
@@ -1015,15 +1015,15 @@ func (l *formLogin) recordFailure(ctx context.Context, key, typed string, now ti
 //
 // As with recordFailure, the record names the fixed reason and the store's
 // error type, never its text.
-func (l *formLogin) resetFailures(ctx context.Context, username string) {
-	logAttemptStoreErr(ctx, l.log, msgAttemptsNotReset, l.attempts.Reset(ctx, username))
+func (l *formLogin) resetFailures(ctx context.Context, key policy.AttemptKey) {
+	logAttemptStoreErr(ctx, l.log, msgAttemptsNotReset, l.attempts.Reset(ctx, key.String()))
 }
 
 // resetTypedFailures clears the failures recorded under typed, the identifier
 // as presented when it resolved to another account key, without reporting the
 // clearing (resetUnreported): the account's own clearing is reported under its
 // key. A store that could not is logged as resetFailures logs it.
-func (l *formLogin) resetTypedFailures(ctx context.Context, typed string) {
+func (l *formLogin) resetTypedFailures(ctx context.Context, typed policy.AttemptKey) {
 	logAttemptStoreErr(ctx, l.log, msgAttemptsNotReset, resetUnreported(ctx, l.attempts, typed))
 }
 

@@ -1228,7 +1228,7 @@ func TestMiddleware(t *testing.T) {
 
 				h := newAuthHarness(t)
 				h.expectAuthenticated(testPrincipal())
-				h.attempts.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
 
 				chain, err := httpsec.New(
 					httpsec.WithLogger(h.logger()),

@@ -47,6 +47,17 @@ var ErrAttemptStoreFull = errors.New("lockout: the attempt store is full")
 // by a password change through the chain or by the policy's Reset.
 var ErrAccountHeld = errors.New("lockout: account held until its failures are cleared")
 
+// ErrInvalidAttemptKey is returned by the policy's RecordFailure and Reset for
+// the zero key, and by its attempt view (Policy.Attempts) for text that is
+// neither an account key nor an identifier key (policy.ParseAttemptKey): a bare
+// username, the empty string, an unknown prefix, or the account prefix with no
+// user identifier. Nothing is read from or written to the store.
+//
+// It exists so that a flow still recording failures under bare usernames fails
+// loudly, rather than writing failures the policy never judges. Its text names
+// no key.
+var ErrInvalidAttemptKey = errors.New("lockout: not a valid attempt key")
+
 // AttemptReaper is the optional half of Store: a store that can delete
 // the failures it no longer needs to hold.
 //

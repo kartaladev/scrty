@@ -234,7 +234,7 @@ func (e *Effects) ActiveSessions(t *testing.T) int {
 func (e *Effects) RecordedFailures(t *testing.T) int {
 	t.Helper()
 
-	n, err := e.Attempts.FailureCount(t.Context(), Username, time.Time{})
+	n, err := e.Attempts.FailureCount(t.Context(), policy.IdentifierKey(Username).String(), time.Time{})
 	require.NoError(t, err)
 
 	return n
