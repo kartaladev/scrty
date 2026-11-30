@@ -185,6 +185,9 @@ type AttemptPairRecorder interface { // optional, on an AttemptStore
 - [ ] **Step 3 (2.4):** Red: "Re-proof clears the account" and "Known and unknown cost the same"
   (a recording store captures the call sequence for a known and an unknown username, with and without a cap and an observer: equal sequences, each with exactly one `RecordFailures`).
   Record via `RecordFailures(account-or-identifier key, IdentifierKey(typed))`; a success clears both.
+- [ ] **Step 3a (2.4a):** Red: `TestLogin_SuccessByEmailClearsUsernameRecord` (failures typed as `ada`, success by
+  `ada@example.com`, `FailureCount("name:ada")` is 0); clear `IdentifierKey(details.Username)` unreported when it
+  differs from the typed identifier, in form login and Basic.
 - [ ] **Step 4 (2.5):** P1's two scenarios now pass on net/http, gin and fiber; add "Unknown and
   known still look alike" and "Identifier shaped like an account key".
 - [ ] **Step 5 (2.6–2.7):** The password-change gate clears `AccountKey(principal.ID)` and, unreported,

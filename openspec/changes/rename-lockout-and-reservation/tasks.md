@@ -116,6 +116,9 @@ green step runs
   and "Known and unknown cost the same" (a recording store capturing the call sequence for a known
   username and for an unknown one, with and without a streak cap and an observer: the sequences
   are equal, each with exactly one `RecordFailures`).
+- [ ] 2.4a A successful form login or Basic by email also clears, unreported, `IdentifierKey` of the
+  account's username when it differs from the identifier typed (D8). Red first: failures typed as
+  `ada`, then a success by `ada@example.com`: no window failures remain under `name:ada`.
 - [ ] 2.5 Make the two scenarios from 0.1 pass on every adapter, and add "Unknown and known still
   look alike" and "Identifier shaped like an account key" to `test/httpsecconformance`. Verify on
   net/http, gin and fiber.

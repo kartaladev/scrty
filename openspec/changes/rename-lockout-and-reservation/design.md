@@ -253,7 +253,13 @@ What the code does today, as far as reservation goes:
 - **Decision:** the password-change gate clears `AccountKey(principal.ID)` and, unreported,
   `IdentifierKey(principal.Username)`, in every attempt store of the chain. A password re-proof clears
   `AccountKey(session.UserID)` and the typed identifier's record. A successful login and Basic clear
-  the keys they recorded under (D5).
+  the keys they recorded under (D5), and also, unreported, `IdentifierKey` of the account's current
+  username when it differs from the identifier typed: a success by email otherwise leaves the
+  window records of earlier failures typed as the username in place, keeping the automation
+  challenge raised for the user's own username until they age out. Before account keying the key
+  was the username, so a success cleared it; this keeps that. Clearing happens only after a correct
+  password, so it reveals nothing a success does not. Decided by the main session on 2026-11-30,
+  from the implementer's report on tasks 2.1–2.4.
 - **Why:** these clear an account's state; keyed by a username they would miss it after a rename.
 - **Default / override:** unchanged; clearing is the chain's behaviour.
 
@@ -401,6 +407,7 @@ What the code does today, as far as reservation goes:
 | The key-rewrite migration meets a long transaction on the table | Handled (migration bound) | It fails within `lock_timeout` and leaves nothing changed |
 | The new version runs before the key-rewrite migration, or old and new versions run side by side during a rollout | Accepted (D7, decided by the user 2026-11-30) | The set must be applied before the new version runs. Run first, the new version's keys are prefixed a second time and its account state is orphaned, and a bare `x` beside `name:x` in the streak table fails the migration on the unique key, which rolls back and changes nothing. While old and new versions run together, each writes keys the other never reads, so the window is a lockout gap. The rewrite stays exact (no guard on existing prefixes), because a guard would misread a pre-upgrade identifier typed as `name:x`; the CHANGELOG and the migration's comment state the order |
 | The key-rewrite migration meets a large attempt table | Accepted | `lock_timeout` bounds only the wait for the lock; the two table-wide updates then run to completion in one transaction, holding row locks and leaving dead tuples for vacuum. Window rows age out within a day, so the tables stay small in practice |
+| A user who failed typing the username signs in by email | Handled, tested (D8) | The success clears the account key, the typed email and the username's identifier record, so the automation challenge is not left raised for the username |
 | The password-change gate's clearing fails | Handled, tested (existing) | Logged; the consumer's response stands |
 
 ### Username reservation (D9 to D12)
