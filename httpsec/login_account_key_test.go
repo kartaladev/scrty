@@ -613,3 +613,54 @@ func occurrences(calls []string, name string) int {
 
 	return n
 }
+
+// TestLogin_RenamedAccountOldUsernameHoldsNoAccount pins that, once ada is
+// renamed to ada.lovelace, five wrong passwords typed as the old username,
+// which now names no user, lock that identifier as they would any unknown one,
+// while the account under its new username and the right password is let in:
+// the old username's failures never reach the account.
+func TestLogin_RenamedAccountOldUsernameHoldsNoAccount(t *testing.T) {
+	t.Parallel()
+
+	const renamed = "ada.lovelace"
+
+	type testCase struct {
+		name     string
+		endpoint emailLoginEndpoint
+	}
+
+	var cases []testCase
+	for _, ep := range emailLoginEndpoints {
+		cases = append(cases, testCase{name: ep.name, endpoint: ep})
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newEmailLoginFixture(t, lockout.WithSliding(5, time.Hour))
+			f.allowLogin = true
+
+			details := emailLoginAda()
+			details.Username = renamed
+			f.users.EXPECT().LoadByUsername(gomock.Any(), emailLoginUsername).Return(nil, identity.ErrUserNotFound).AnyTimes()
+			f.users.EXPECT().LoadByUsername(gomock.Any(), renamed).Return(details, nil).AnyTimes()
+			c := f.chain(t, false)
+
+			for i := range 5 {
+				out := tc.endpoint.present(t, c, emailLoginUsername, emailLoginWrong)
+				require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed, "failure %d", i+1)
+				require.NotErrorIs(t, out.err, lockout.ErrAccountLocked, "failure %d is within the budget", i+1)
+			}
+
+			out := tc.endpoint.present(t, c, emailLoginUsername, emailLoginRight)
+			require.ErrorIs(t, out.err, lockout.ErrAccountLocked, "the old username is locked as any unknown identifier is")
+			assert.False(t, out.handlerRan)
+
+			assert.Zero(t, failuresUnder(t, f.attempts, acctKey(emailLoginAdaID)), "nothing counted against the account")
+
+			out = tc.endpoint.present(t, c, renamed, emailLoginRight)
+			require.NoError(t, out.err, "the renamed account is not affected")
+		})
+	}
+}
