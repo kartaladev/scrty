@@ -16,7 +16,7 @@ import (
 	"github.com/kartaladev/scrty/pkg/id"
 )
 
-//go:generate mockgen -destination=pending_mock_test.go -package=oidcprovider_test -typed github.com/kartaladev/scrty/oidcprovider PendingRequestStore,PendingRequestCounter,ConsentStore
+//go:generate mockgen -destination=pending_mock_test.go -package=oidcprovider_test -typed github.com/kartaladev/scrty/oidcprovider PendingRequestStore,ConsentStore
 
 // HandleParam is the query parameter that carries a pending request's handle to the
 // consumer's login and consent pages.
@@ -113,7 +113,7 @@ func (p *Provider) parkRequest(ctx context.Context, req *PendingRequest, flowSec
 // Authorize answers it at the redirect URI.
 var errCeilingReached = errors.New("oidcprovider: the parked-request ceiling is reached")
 
-// errNegativeCount is a PendingRequestCounter answering a negative count.
+// errNegativeCount is a PendingRequestStore answering a negative count.
 var errNegativeCount = errors.New("oidcprovider: a store counted fewer than no live requests")
 
 // admitPark refuses req with errCeilingReached when the live requests are at the limit or over.
@@ -123,13 +123,7 @@ func (p *Provider) admitPark(ctx context.Context, req *PendingRequest) error {
 	if p.cfg.pendingCeiling <= 0 || req.DeviceAuthorizationID != id.Nil {
 		return nil
 	}
-	counter, ok := p.stores.pendingRequests.(PendingRequestCounter)
-	if !ok {
-		// New refuses this wiring; refuse here too rather than park.
-		return dependencyFailure(ctx, errNoCounter, "oidcprovider: count the live pending requests")
-	}
-
-	live, err := counter.CountLive(ctx, p.cfg.clock.Now())
+	live, err := p.stores.pendingRequests.CountLive(ctx, p.cfg.clock.Now())
 	err = porterr.SanitizeTo(ctx, p.cfg.logger, err, porterr.ErrUnwalkable)
 	switch {
 	case err != nil:
@@ -142,9 +136,6 @@ func (p *Provider) admitPark(ctx context.Context, req *PendingRequest) error {
 
 	return nil
 }
-
-// errNoCounter is a limit over a store that cannot count, which New refuses.
-var errNoCounter = errors.New("oidcprovider: the pending-request store cannot count")
 
 // parkAt is parkRequest for a request waiting at stage.
 func (p *Provider) parkAt(ctx context.Context, req *PendingRequest, flowSecret string, stage Stage) (string, string, error) {

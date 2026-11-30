@@ -211,13 +211,12 @@ func TestChain_IPv6Aggregate_Throttles(t *testing.T) {
 // TestChain_IPv6Aggregate_FlowLimiter pins that a flow's aggregate is sized
 // from the flow's own limiter when it was given one: four times the limit that
 // limiter reports, over its window, so the default aggregate never tightens a
-// limit the consumer chose. A limiter that cannot report its policy gets no
-// default aggregate and one warning, and an explicit aggregate over it is a
-// configuration error.
+// limit the consumer chose. A consumer's own limiter, one that is not scrty's,
+// gets the same treatment (the "Consumer limiter that reports no policy" and
+// "Explicit aggregate over a limiter that reports no policy" scenarios), and a
+// reported policy that cannot size an aggregate is a configuration error.
 func TestChain_IPv6Aggregate_FlowLimiter(t *testing.T) {
 	t.Parallel()
-
-	const noPolicyWarning = "httpsec: no IPv6 aggregate for a flow whose limiter does not report its limit and window"
 
 	memLimiter := func(t *testing.T, limit int, window time.Duration) ratelimit.Limiter {
 		t.Helper()
@@ -229,20 +228,15 @@ func TestChain_IPv6Aggregate_FlowLimiter(t *testing.T) {
 		return l
 	}
 
-	// noPolicy is a limiter that does not implement ratelimit.PolicyReporter.
-	// Construction must not consult it.
-	noPolicy := func(t *testing.T) ratelimit.Limiter {
-		t.Helper()
-
-		return NewMockLimiter(gomock.NewController(t))
-	}
-
-	// reporting is a limiter that reports a fixed policy, whatever it counts.
-	// Construction must not consult it beyond Policy.
+	// reporting is a consumer's limiter that reports a fixed policy. It is a
+	// strict mock: construction must not consult it beyond Policy.
 	reporting := func(t *testing.T, limit int, window time.Duration) ratelimit.Limiter {
 		t.Helper()
 
-		return fixedPolicyLimiter{Limiter: noPolicy(t), limit: limit, window: window}
+		m := NewMockLimiter(gomock.NewController(t))
+		m.EXPECT().Policy().Return(limit, window).AnyTimes()
+
+		return m
 	}
 
 	// refusedFlowLimiter asserts the chain was refused as a configuration
@@ -317,36 +311,31 @@ func TestChain_IPv6Aggregate_FlowLimiter(t *testing.T) {
 			},
 		},
 		{
-			name: "consumer limiter that reports no policy",
+			name: "default aggregate over a consumer limiter",
 			factory: func(t *testing.T) *MockLimiterFactory {
-				return factoryExpecting(t)
+				return factoryExpecting(t, limiterAsked{"api-key-ipv6-aggregate", 200, time.Minute})
 			},
 			apiKey: func(t *testing.T) []httpsec.APIKeyOption {
-				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(noPolicy(t))}
+				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(reporting(t, 50, time.Minute))}
 			},
 			assert: func(t *testing.T, _ *apiKeyHarness, c *httpsec.Chain, err error, logs *capturingHandler) {
 				require.NoError(t, err)
 				require.NotNil(t, c)
-
-				warnings := apiKeyWarnings(logs)
-				require.Len(t, warnings, 1, "one warning at construction names the flow")
-				assert.Equal(t, noPolicyWarning, warnings[0].Message)
+				assert.Empty(t, apiKeyWarnings(logs), "the flow keeps an aggregate, with nothing to warn about")
 			},
 		},
 		{
-			name: "explicit aggregate over a limiter that reports no policy",
+			name: "explicit aggregate over a consumer limiter",
 			factory: func(t *testing.T) *MockLimiterFactory {
-				return factoryExpecting(t)
+				return factoryExpecting(t, limiterAsked{"api-key-ipv6-aggregate", 100, time.Minute})
 			},
-			opts: []httpsec.Option{httpsec.WithIPv6Aggregate(48, 4)},
+			opts: []httpsec.Option{httpsec.WithIPv6Aggregate(48, 2)},
 			apiKey: func(t *testing.T) []httpsec.APIKeyOption {
-				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(noPolicy(t))}
+				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(reporting(t, 50, time.Minute))}
 			},
 			assert: func(t *testing.T, _ *apiKeyHarness, c *httpsec.Chain, err error, _ *capturingHandler) {
-				require.ErrorIs(t, err, httpsec.ErrConfig)
-				assert.Contains(t, err.Error(), "WithIPv6Aggregate", "the error names the aggregate option")
-				assert.Contains(t, err.Error(), "api-key", "the error names the flow")
-				assert.Nil(t, c)
+				require.NoError(t, err)
+				require.NotNil(t, c)
 			},
 		},
 		{
@@ -380,30 +369,33 @@ func TestChain_IPv6Aggregate_FlowLimiter(t *testing.T) {
 			assert: refusedFlowLimiter("WithoutIPv6Aggregate", "WithIPv6Aggregate"),
 		},
 		{
-			name: "explicit aggregate over a reporting limiter",
-			factory: func(t *testing.T) *MockLimiterFactory {
-				return factoryExpecting(t, limiterAsked{"api-key-ipv6-aggregate", 60, time.Hour})
-			},
-			opts: []httpsec.Option{httpsec.WithIPv6Aggregate(48, 2)},
-			apiKey: func(t *testing.T) []httpsec.APIKeyOption {
-				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(reporting(t, 30, time.Hour))}
-			},
-			assert: func(t *testing.T, _ *apiKeyHarness, _ *httpsec.Chain, err error, _ *capturingHandler) {
-				require.NoError(t, err)
-			},
-		},
-		{
 			name: "no warning when the aggregate is off",
 			factory: func(t *testing.T) *MockLimiterFactory {
 				return factoryExpecting(t)
 			},
 			opts: []httpsec.Option{httpsec.WithoutIPv6Aggregate()},
 			apiKey: func(t *testing.T) []httpsec.APIKeyOption {
-				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(noPolicy(t))}
+				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(reporting(t, 30, time.Hour))}
 			},
 			assert: func(t *testing.T, _ *apiKeyHarness, _ *httpsec.Chain, err error, logs *capturingHandler) {
 				require.NoError(t, err)
 				assert.Empty(t, apiKeyWarnings(logs))
+			},
+		},
+		{
+			// Failure provoked: a consumer limiter reports a policy that cannot
+			// size an aggregate (limit 0, window 0), and nothing sizes one.
+			name: "an unusable policy is accepted when the aggregate is off",
+			factory: func(t *testing.T) *MockLimiterFactory {
+				return factoryExpecting(t)
+			},
+			opts: []httpsec.Option{httpsec.WithoutIPv6Aggregate()},
+			apiKey: func(t *testing.T) []httpsec.APIKeyOption {
+				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(reporting(t, 0, 0))}
+			},
+			assert: func(t *testing.T, _ *apiKeyHarness, c *httpsec.Chain, err error, _ *capturingHandler) {
+				require.NoError(t, err)
+				require.NotNil(t, c)
 			},
 		},
 		{
@@ -413,7 +405,7 @@ func TestChain_IPv6Aggregate_FlowLimiter(t *testing.T) {
 			},
 			opts: []httpsec.Option{httpsec.WithIPv6SourcePrefix(48)},
 			apiKey: func(t *testing.T) []httpsec.APIKeyOption {
-				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(noPolicy(t))}
+				return []httpsec.APIKeyOption{httpsec.WithAPIKeyLimiter(reporting(t, 30, time.Hour))}
 			},
 			assert: func(t *testing.T, _ *apiKeyHarness, _ *httpsec.Chain, err error, logs *capturingHandler) {
 				require.NoError(t, err)
@@ -452,17 +444,6 @@ func TestChain_IPv6Aggregate_FlowLimiter(t *testing.T) {
 		})
 	}
 }
-
-// fixedPolicyLimiter is a limiter that reports a fixed policy through
-// ratelimit.PolicyReporter. The embedded limiter does the counting.
-type fixedPolicyLimiter struct {
-	ratelimit.Limiter
-
-	limit  int
-	window time.Duration
-}
-
-func (l fixedPolicyLimiter) Policy() (int, time.Duration) { return l.limit, l.window }
 
 // TestSourceAddressRefusal pins which client addresses may key a rate-limit
 // bucket. An address that names more than one client, or none, must be refused
@@ -538,7 +519,7 @@ type throttleGuard interface {
 func limiterAllowing(t *testing.T) *MockLimiter {
 	t.Helper()
 
-	m := NewMockLimiter(gomock.NewController(t))
+	m := newMockLimiter(gomock.NewController(t))
 	m.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil)
 
 	return m
@@ -550,7 +531,7 @@ func limiterAllowing(t *testing.T) *MockLimiter {
 func limiterNeverAsked(t *testing.T) *MockLimiter {
 	t.Helper()
 
-	return NewMockLimiter(gomock.NewController(t))
+	return newMockLimiter(gomock.NewController(t))
 }
 
 // TestSourceThrottle pins what the check before the guarded work returns. Every
@@ -631,7 +612,7 @@ func TestSourceThrottle(t *testing.T) {
 			limiter: func(t *testing.T) *MockLimiter {
 				t.Helper()
 
-				m := NewMockLimiter(gomock.NewController(t))
+				m := newMockLimiter(gomock.NewController(t))
 				m.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
 					DoAndReturn(func(ctx context.Context, _ string) (bool, error) {
 						return true, ctx.Err()
@@ -723,7 +704,7 @@ func TestRecordSourceFailureSurvivesDisconnect(t *testing.T) {
 				t.Helper()
 
 				ctrl := gomock.NewController(t)
-				limiter := NewMockLimiter(ctrl)
+				limiter := newMockLimiter(ctrl)
 				limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil)
 
 				g := guardOver(t, limiter)
@@ -1097,7 +1078,7 @@ func TestChain_RateLimiterFactoryCountsFailures(t *testing.T) {
 
 				// The source is checked, and the wrong key recorded, through
 				// the limiter the factory built: once each, under the flow.
-				l := NewMockLimiter(ctrl)
+				l := newMockLimiter(ctrl)
 				l.EXPECT().Exceeded(gomock.Any(), "api-key:"+apiKeySource).Return(false, nil).Times(1)
 				l.EXPECT().RecordFailure(gomock.Any(), "api-key:"+apiKeySource).Return(nil).Times(1)
 

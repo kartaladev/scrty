@@ -155,10 +155,6 @@ func (s *spyStore) Complete(ctx context.Context, user identity.UserID, gen id.ID
 	return s.MemoryEnrolmentStore.Complete(ctx, user, gen, at)
 }
 
-// portlessStore implements EnrolmentStore and nothing else, as a store written
-// before the enrolment path existed does.
-type portlessStore struct{ mfa.EnrolmentStore }
-
 // enrolFixture is one TOTP method over a spy store, with a clock a case moves.
 type enrolFixture struct {
 	store *spyStore
@@ -886,7 +882,7 @@ func TestTOTPEnroller(t *testing.T) {
 
 		// SupportsEnrolmentPath
 		{
-			name: "a store with the device-proof port supports the path",
+			name: "TOTP supports the path: every enrolment store records device proofs",
 			run: func(_ *testing.T, f *enrolFixture) (outcome, error) {
 				return outcome{enrolled: f.m.SupportsEnrolmentPath()}, nil
 			},
@@ -906,37 +902,6 @@ func TestTOTPEnroller(t *testing.T) {
 			tc.assert(t, f, got, err)
 		})
 	}
-}
-
-// A store written against EnrolmentStore alone cannot serve the enrolment
-// path; the method says so, and every path operation refuses rather than
-// panics or pretends.
-// Standalone: it builds TOTP over a store without the device-proof port, which the fixture always has.
-func TestTOTPEnrollerWithoutDeviceProofPort(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 9, 24, 10, 0, 15, 0, time.UTC)
-	store := portlessStore{mfa.NewMemoryEnrolmentStore()}
-	m, err := mfa.NewTOTP(store, "Example", mfa.WithClock(clockwork.NewFakeClockAt(now)))
-	require.NoError(t, err)
-
-	assert.False(t, m.SupportsEnrolmentPath())
-
-	p, gen, err := m.BeginEnrolmentGeneration(t.Context(), "u-1", "alice@example.com")
-	require.NoError(t, err, "begin needs only EnrolmentStore")
-
-	device := codeForSecret(t, p.Secret, now)
-
-	_, err = m.ProveDevice(t.Context(), "u-1", gen, device, true, 10*time.Minute)
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, mfa.ErrInvalidCode, "a wiring gap is not a wrong code")
-
-	require.Error(t, m.CompleteEnrolment(t.Context(), "u-1", gen))
-	require.Error(t, m.RedeemEmailCode(t.Context(), "u-1", gen, "123456"))
-
-	enrolled, err := m.Enrolled(t.Context(), "u-1")
-	require.NoError(t, err)
-	assert.False(t, enrolled)
 }
 
 // TestTOTPEnrollerLogs runs a begin, a device proof and a refused emailed code,

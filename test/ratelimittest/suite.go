@@ -128,6 +128,7 @@ func Run(t *testing.T, harness Harness) {
 		},
 	}
 	cases = append(cases, chargeCases()...)
+	cases = append(cases, recentCases()...)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

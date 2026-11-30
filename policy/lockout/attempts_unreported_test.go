@@ -19,7 +19,7 @@ import (
 type unreportedOutcome struct {
 	err     error
 	policy  *lockout.Policy
-	store   policy.AttemptStore
+	store   lockout.Store
 	reports []lockout.Report
 	events  []event.Event
 	// chainEvents are the events delivered through the request's emitter, as
@@ -41,7 +41,7 @@ func TestLockoutViewUnreported(t *testing.T) {
 	type testCase struct {
 		name string
 		// store, when set, replaces the in-memory store.
-		store  func(t *testing.T) policy.AttemptStore
+		store  func(t *testing.T) lockout.Store
 		run    func(ctx context.Context, r policy.UnreportedAttemptRecorder) error
 		assert func(t *testing.T, got unreportedOutcome)
 	}
@@ -75,9 +75,7 @@ func TestLockoutViewUnreported(t *testing.T) {
 				assert.Empty(t, got.chainEvents, "no event reaches the request's sink")
 
 				// Six reported failures would have held it under the limit of 6.
-				streaks, ok := got.store.(lockout.FailureStreakStore)
-				require.True(t, ok)
-				streak, err := streaks.FailureStreak(t.Context(), id, lockoutNow.Add(-365*24*time.Hour))
+				streak, err := got.store.FailureStreak(t.Context(), id, lockoutNow.Add(-365*24*time.Hour))
 				require.NoError(t, err)
 				assert.Zero(t, streak.Failures, "no streak advanced")
 				assert.False(t, streak.Held(), "no hold set")
@@ -114,8 +112,8 @@ func TestLockoutViewUnreported(t *testing.T) {
 		},
 		{
 			name: "a store that cannot record is returned",
-			store: func(t *testing.T) policy.AttemptStore {
-				s := NewMockAttemptStore(gomock.NewController(t))
+			store: func(t *testing.T) lockout.Store {
+				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().RecordFailure(gomock.Any(), id, lockoutNow).Return(errAttemptStoreDown).Times(1)
 
 				return s
@@ -131,8 +129,8 @@ func TestLockoutViewUnreported(t *testing.T) {
 		},
 		{
 			name: "a store that cannot reset is returned",
-			store: func(t *testing.T) policy.AttemptStore {
-				s := NewMockAttemptStore(gomock.NewController(t))
+			store: func(t *testing.T) lockout.Store {
+				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().Reset(gomock.Any(), id).Return(errAttemptStoreDown).Times(1)
 
 				return s
@@ -163,14 +161,14 @@ func TestLockoutViewUnreported(t *testing.T) {
 				lockout.WithSecurityEvents(events.sink),
 			}
 
-			var store policy.AttemptStore
+			var store lockout.Store
 			if tc.store != nil {
 				store = tc.store(t)
 			} else {
 				mem, err := lockout.NewMemoryAttemptStore()
 				require.NoError(t, err)
 				store = mem
-				// The streak limit needs a store that keeps streaks.
+				// The in-memory store's streaks are read back below.
 				opts = append(opts, lockout.WithFailureStreakLimit(6))
 			}
 			opts = append(opts, lockout.WithAttemptStore(store))

@@ -50,8 +50,8 @@ func lockEvents(at time.Time, kind factor.Kind) []event.Event {
 
 // priorAged records n failures for id into s, the newest newest before
 // lockoutNow and each earlier one a second before the next.
-func priorAged(id string, n int, newest time.Duration) func(*testing.T, policy.AttemptStore) {
-	return func(t *testing.T, s policy.AttemptStore) {
+func priorAged(id string, n int, newest time.Duration) func(*testing.T, lockout.Store) {
+	return func(t *testing.T, s lockout.Store) {
 		for i := range n {
 			require.NoError(t, s.RecordFailure(t.Context(), id, lockoutNow.Add(-newest-time.Duration(i)*time.Second)))
 		}
@@ -61,11 +61,11 @@ func priorAged(id string, n int, newest time.Duration) func(*testing.T, policy.A
 // countingAttemptStore is an attempt store that forwards every call to under,
 // counts the FailureCount calls it answers, and answers the failOn-th of them,
 // when failOn is not zero, with errAttemptStoreDown.
-func countingAttemptStore(t *testing.T, under policy.AttemptStore, failOn int32) (*MockAttemptStore, *atomic.Int32) {
+func countingAttemptStore(t *testing.T, under lockout.Store, failOn int32) (*MockStore, *atomic.Int32) {
 	t.Helper()
 
 	reads := &atomic.Int32{}
-	store := NewMockAttemptStore(gomock.NewController(t))
+	store := NewMockStore(gomock.NewController(t))
 	store.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(under.RecordFailure).AnyTimes()
 	store.EXPECT().Reset(gomock.Any(), gomock.Any()).DoAndReturn(under.Reset).AnyTimes()
 	store.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
@@ -85,8 +85,8 @@ func countingAttemptStore(t *testing.T, under policy.AttemptStore, failOn int32)
 // lockoutNow, so outside the default 24-hour window, then inWindow of them a
 // minute apart with the newest a minute before lockoutNow. Six or more in all
 // set a hold on the sixth, however few the window holds.
-func streakFailures(id string, old, inWindow int) func(*testing.T, policy.AttemptStore) {
-	return func(t *testing.T, s policy.AttemptStore) {
+func streakFailures(id string, old, inWindow int) func(*testing.T, lockout.Store) {
+	return func(t *testing.T, s lockout.Store) {
 		t.Helper()
 
 		seeder := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithFailureStreakLimit(6))
@@ -121,12 +121,12 @@ type readCounts struct {
 // errAttemptStoreDown.
 func countingStreakStore(
 	t *testing.T, under *lockout.MemoryAttemptStore, faults streakStoreFaults,
-) (*streakAttemptStore, *readCounts) {
+) (*MockStore, *readCounts) {
 	t.Helper()
 
 	reads := &readCounts{}
-	store := newStreakAttemptStore(t)
-	store.MockAttemptStore.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
+	store := NewMockStore(gomock.NewController(t))
+	store.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(ctx context.Context, username string, at time.Time) error {
 			if faults.logWrite {
 				return errAttemptStoreDown
@@ -134,17 +134,17 @@ func countingStreakStore(
 
 			return under.RecordFailure(ctx, username, at)
 		})
-	store.MockAttemptStore.EXPECT().Reset(gomock.Any(), gomock.Any()).DoAndReturn(under.Reset).AnyTimes()
-	store.MockAttemptStore.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
+	store.EXPECT().Reset(gomock.Any(), gomock.Any()).DoAndReturn(under.Reset).AnyTimes()
+	store.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(ctx context.Context, username string, since time.Time) (int, error) {
 			reads.window.Add(1)
 
 			return under.FailureCount(ctx, username, since)
 		})
-	store.MockFailureStreakStore.EXPECT().AddStreakFailure(
+	store.EXPECT().AddStreakFailure(
 		gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
 	).DoAndReturn(under.AddStreakFailure).AnyTimes()
-	store.MockFailureStreakStore.EXPECT().FailureStreak(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
+	store.EXPECT().FailureStreak(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(ctx context.Context, username string, since time.Time) (lockout.FailureStreak, error) {
 			reads.streak.Add(1)
 			if faults.streakRead {
@@ -176,7 +176,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		opts []lockout.Option
 
 		// before records into the store the policy counts in.
-		before func(t *testing.T, s policy.AttemptStore)
+		before func(t *testing.T, s lockout.Store)
 
 		// ctx stands for the request: chain is the chain's delivery.
 		ctx func(ctx context.Context, chain eventsink.Emitter) context.Context
@@ -196,8 +196,8 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 		assert func(t *testing.T, own, chain []event.Event, reports []lockout.Report)
 	}
 
-	prior := func(id string, n int) func(*testing.T, policy.AttemptStore) {
-		return func(t *testing.T, s policy.AttemptStore) {
+	prior := func(id string, n int) func(*testing.T, lockout.Store) {
+		return func(t *testing.T, s lockout.Store) {
 			for i := range n {
 				require.NoError(t, s.RecordFailure(t.Context(), id, lockoutNow.Add(-time.Duration(i+1)*time.Second)))
 			}
@@ -494,7 +494,7 @@ func TestSecurityEvents_LockoutReports(t *testing.T) {
 				tc.before(t, store)
 			}
 
-			var counted policy.AttemptStore = store
+			var counted lockout.Store = store
 			if tc.failCount != 0 {
 				counted, _ = countingAttemptStore(t, store, tc.failCount)
 			}
@@ -606,7 +606,7 @@ func TestSecurityEvents_LockoutConfig(t *testing.T) {
 // callers are inside it at once, or until a short wait passes, so every
 // caller that can run concurrently is made to.
 type barrierStore struct {
-	policy.AttemptStore
+	lockout.Store
 
 	arrived chan struct{}
 	release chan struct{}
@@ -620,7 +620,7 @@ func newBarrierStore(t *testing.T, want int) *barrierStore {
 	inner, err := lockout.NewMemoryAttemptStore()
 	require.NoError(t, err)
 
-	b := &barrierStore{AttemptStore: inner, arrived: make(chan struct{}, want), release: make(chan struct{}), want: want}
+	b := &barrierStore{Store: inner, arrived: make(chan struct{}, want), release: make(chan struct{}), want: want}
 
 	go func() {
 		for range want {
@@ -643,7 +643,7 @@ func (b *barrierStore) RecordFailure(ctx context.Context, username string, at ti
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	return b.AttemptStore.RecordFailure(ctx, username, at)
+	return b.Store.RecordFailure(ctx, username, at)
 }
 
 // TestSecurityEvents_LockReportedOnce pins that one lock is reported once:
@@ -658,7 +658,7 @@ func TestSecurityEvents_LockReportedOnce(t *testing.T) {
 
 	store := newBarrierStore(t, concurrent)
 	for i := range 4 {
-		require.NoError(t, store.AttemptStore.RecordFailure(t.Context(), "ada", lockoutNow.Add(-time.Duration(i+1)*time.Second)))
+		require.NoError(t, store.Store.RecordFailure(t.Context(), "ada", lockoutNow.Add(-time.Duration(i+1)*time.Second)))
 	}
 
 	var (
@@ -703,7 +703,7 @@ func TestSecurityEvents_LockoutStoreReads(t *testing.T) {
 		name             string
 		ownSink, observe bool
 		opts             []lockout.Option
-		before           func(t *testing.T, s policy.AttemptStore)
+		before           func(t *testing.T, s lockout.Store)
 		assert           func(t *testing.T, reads int32)
 	}
 
@@ -792,7 +792,7 @@ func TestSecurityEvents_LockoutStreakReads(t *testing.T) {
 		name             string
 		ownSink, observe bool
 		opts             []lockout.Option
-		before           func(t *testing.T, s policy.AttemptStore)
+		before           func(t *testing.T, s lockout.Store)
 		faults           streakStoreFaults
 		assert           func(t *testing.T, reads *readCounts, err error)
 	}
@@ -919,11 +919,11 @@ func TestSecurityEvents_LockoutStreakReads(t *testing.T) {
 // panickingAttemptStore is an attempt store whose first RecordFailure panics,
 // as a consumer's store with a defect might, and whose every other call is
 // forwarded to under.
-func panickingAttemptStore(t *testing.T, under policy.AttemptStore) *MockAttemptStore {
+func panickingAttemptStore(t *testing.T, under lockout.Store) *MockStore {
 	t.Helper()
 
 	var calls atomic.Int32
-	store := NewMockAttemptStore(gomock.NewController(t))
+	store := NewMockStore(gomock.NewController(t))
 	store.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(ctx context.Context, username string, at time.Time) error {
 			if calls.Add(1) == 1 {
@@ -949,7 +949,7 @@ func TestSecurityEvents_LockoutIdentifierLocks(t *testing.T) {
 		name string
 
 		// store wraps the policy's in-memory store.
-		store func(t *testing.T, under policy.AttemptStore) policy.AttemptStore
+		store func(t *testing.T, under lockout.Store) lockout.Store
 
 		// act records the case's failures through p's view.
 		act func(t *testing.T, ctx context.Context, p *lockout.Policy)
@@ -958,7 +958,7 @@ func TestSecurityEvents_LockoutIdentifierLocks(t *testing.T) {
 	cases := []testCase{
 		{
 			name: "a store that panics does not leave the identifier held",
-			store: func(t *testing.T, under policy.AttemptStore) policy.AttemptStore {
+			store: func(t *testing.T, under lockout.Store) lockout.Store {
 				return panickingAttemptStore(t, under)
 			},
 			act: func(t *testing.T, ctx context.Context, p *lockout.Policy) {
@@ -997,7 +997,7 @@ func TestSecurityEvents_LockoutIdentifierLocks(t *testing.T) {
 			under, err := lockout.NewMemoryAttemptStore()
 			require.NoError(t, err)
 
-			var store policy.AttemptStore = under
+			var store lockout.Store = under
 			if tc.store != nil {
 				store = tc.store(t, under)
 			}

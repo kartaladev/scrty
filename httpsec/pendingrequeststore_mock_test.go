@@ -80,6 +80,45 @@ func (c *MockPendingRequestStoreAdvanceCall) DoAndReturn(f func(context.Context,
 	return c
 }
 
+// CountLive mocks base method.
+func (m *MockPendingRequestStore) CountLive(ctx context.Context, now time.Time) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountLive", ctx, now)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountLive indicates an expected call of CountLive.
+func (mr *MockPendingRequestStoreMockRecorder) CountLive(ctx, now any) *MockPendingRequestStoreCountLiveCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountLive", reflect.TypeOf((*MockPendingRequestStore)(nil).CountLive), ctx, now)
+	return &MockPendingRequestStoreCountLiveCall{Call: call}
+}
+
+// MockPendingRequestStoreCountLiveCall wrap *gomock.Call
+type MockPendingRequestStoreCountLiveCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockPendingRequestStoreCountLiveCall) Return(arg0 int, arg1 error) *MockPendingRequestStoreCountLiveCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockPendingRequestStoreCountLiveCall) Do(f func(context.Context, time.Time) (int, error)) *MockPendingRequestStoreCountLiveCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockPendingRequestStoreCountLiveCall) DoAndReturn(f func(context.Context, time.Time) (int, error)) *MockPendingRequestStoreCountLiveCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // Create mocks base method.
 func (m *MockPendingRequestStore) Create(ctx context.Context, request *oidcprovider.PendingRequest) error {
 	m.ctrl.T.Helper()

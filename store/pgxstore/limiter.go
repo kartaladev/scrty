@@ -62,20 +62,11 @@ import (
 // limiters with NewLimiter only builds a factory over the same pool for the
 // prune.
 type Limiter struct {
-	limiter unavailable.Limiter
+	limiter ratelimit.Limiter
 	check   limiterCheck
-
-	// limit and window are the policy NewLimiter was given, kept so Policy
-	// can report them; the wrapped limiter does not expose its own.
-	limit  int
-	window time.Duration
 }
 
-var (
-	_ ratelimit.Limiter               = (*Limiter)(nil)
-	_ ratelimit.PolicyReporter        = (*Limiter)(nil)
-	_ ratelimit.RecentFailureReporter = (*Limiter)(nil)
-)
+var _ ratelimit.Limiter = (*Limiter)(nil)
 
 // NewLimiter returns a Limiter counting up to limit failures per key within
 // window, in namespace, over pool.
@@ -144,8 +135,6 @@ func NewLimiter(pool *pgxpool.Pool, namespace string, limit int, window time.Dur
 	return &Limiter{
 		limiter: wrapped,
 		check:   limiterCheck{runner: r, cfg: cfg.core},
-		limit:   limit,
-		window:  window,
 	}, nil
 }
 
@@ -162,7 +151,7 @@ func (l *Limiter) Exceeded(ctx context.Context, key string) (bool, error) {
 
 // HasRecentFailures reports whether key has at least one failure counted
 // within the window, however far below the limit. It writes nothing and takes
-// no row lock. It implements ratelimit.RecentFailureReporter.
+// no row lock.
 //
 // It cannot decide whenever the check cannot: an ended context answers true
 // with its error before any I/O, and while the database cannot be reached, or
@@ -226,7 +215,7 @@ func (l *Limiter) Refund(ctx context.Context, receipt ratelimit.Receipt) error {
 // (NewLimiter's arguments), the window in the whole microseconds it is
 // counted in. Both are fixed at construction.
 func (l *Limiter) Policy() (limit int, window time.Duration) {
-	return l.limit, l.window
+	return l.limiter.Policy()
 }
 
 // Verify checks the database behind the limiter's pool, as

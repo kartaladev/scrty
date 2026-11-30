@@ -147,6 +147,7 @@ func newPwFixtureOn(t *testing.T, h *reauthHarness) *pwFixture {
 
 		return reauthReferenceHash, nil
 	})
+	enc.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 	enc.EXPECT().Match(gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(input string, encoded []byte) bool {
 			switch {

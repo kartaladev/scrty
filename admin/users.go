@@ -10,6 +10,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/pkg/id"
 )
@@ -46,8 +47,9 @@ type Users struct {
 // NewUsers returns a Users over store. With only a store it works: pages of 50
 // up to 500, the attribute bounds of the Default constants, the default
 // password policy and Argon2id encoder, the system clock, version 7
-// identifiers, no event sink, no audit sink and the routing logger; each
-// option replaces one of those.
+// identifiers, no event sink, no audit sink, no session revocation and the
+// routing logger; each option replaces one of those. A list may name an
+// offset up to DefaultMaxListOffset (WithMaxListOffset).
 //
 // A nil store, or an option that cannot work, fails with an error matching
 // ErrConfig. A nil option is ignored.
@@ -58,7 +60,7 @@ func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 
 	cfg := usersConfig{
 		pageDefault: DefaultPageSize, pageMax: DefaultMaxPageSize,
-		attributeLimits: defaultAttributeLimits(),
+		attributeLimits: defaultAttributeLimits(), offsetMax: DefaultMaxListOffset,
 	}
 
 	for _, opt := range opts {
@@ -113,6 +115,16 @@ func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 // maximum, or below zero, is ErrInvalidInput, as is a search or filter beyond
 // its bound and a cursor that does not decode. Next is set when the page is
 // full and continues the list.
+//
+// A filter may instead name an Offset, to jump to a page. A negative offset,
+// one above the maximum (default DefaultMaxListOffset, WithMaxListOffset) and
+// one together with a Cursor are ErrInvalidInput, decided before the store is
+// called. The offset reaches UserStore.ListUsers as UserQuery.Offset, with no
+// cursor fields. Offset zero is the first page: it lists as above and carries
+// Next, while a page from a non-zero offset has an empty Next. Offset paging
+// can skip or repeat a user when users are created or deleted between two
+// requests; walk a whole list by cursor, which is consistent. A count and a page are
+// separate reads (Count).
 func (u *Users) List(ctx context.Context, filter UserFilter) (UserPage, error) {
 	if filter.Attribute != nil {
 		m := *filter.Attribute
@@ -135,7 +147,9 @@ func (u *Users) List(ctx context.Context, filter UserFilter) (UserPage, error) {
 
 	page := UserPage{Users: users}
 
-	if len(users) == q.Limit {
+	// A page from a non-zero offset has no cursor to continue: the cursor
+	// continues a keyed list, not a position.
+	if q.Offset == 0 && len(users) == q.Limit {
 		next, err := encodeCursor(users[len(users)-1])
 		if err != nil {
 			return UserPage{}, err
@@ -147,6 +161,42 @@ func (u *Users) List(ctx context.Context, filter UserFilter) (UserPage, error) {
 	return page, nil
 }
 
+// Count returns how many live users match the filter's Search, Active, Role
+// and Attribute, validated as List validates them. PageSize, Offset and Cursor
+// describe a page, not a match, so they are ignored and never refuse a count.
+// A store answering below zero is an error matching no administration reason.
+// The count and a page are separate reads: users created or deleted between
+// them make the two disagree, so treat the count as an estimate while a list
+// is being walked. A count scans every matching user, so its cost grows with
+// the number of matches and it is bounded only by the deadline of ctx.
+func (u *Users) Count(ctx context.Context, filter UserFilter) (int64, error) {
+	if filter.Attribute != nil {
+		m := *filter.Attribute
+		filter.Attribute = &m
+	}
+
+	filter.PageSize, filter.Offset, filter.Cursor = 0, 0, ""
+
+	q, err := u.query(filter)
+	if err != nil {
+		return 0, err
+	}
+
+	// A count has no page: the store receives the filters alone.
+	q.Limit = 0
+
+	n, err := u.store.CountUsers(ctx, q)
+	if err != nil {
+		return 0, fmt.Errorf("admin: count users: %w", err)
+	}
+
+	if n < 0 {
+		return 0, errors.New("admin: count users: the user store returned a negative count")
+	}
+
+	return n, nil
+}
+
 // query validates a filter and turns it into the store's query.
 func (u *Users) query(f UserFilter) (UserQuery, error) {
 	limit := f.PageSize
@@ -156,6 +206,15 @@ func (u *Users) query(f UserFilter) (UserQuery, error) {
 		limit = u.cfg.pageDefault
 	case limit < 0 || limit > u.cfg.pageMax:
 		return UserQuery{}, invalid("page size must be between 1 and %d", u.cfg.pageMax)
+	}
+
+	switch {
+	case f.Offset < 0:
+		return UserQuery{}, invalid("offset must not be negative")
+	case f.Offset > u.cfg.offsetMax:
+		return UserQuery{}, invalid("offset must be at most %d", u.cfg.offsetMax)
+	case f.Offset != 0 && f.Cursor != "":
+		return UserQuery{}, invalid("offset and cursor are alternatives; give one")
 	}
 
 	if err := noNUL("search", f.Search, MaxSearchBytes); err != nil {
@@ -176,7 +235,9 @@ func (u *Users) query(f UserFilter) (UserQuery, error) {
 		}
 	}
 
-	q := UserQuery{Search: f.Search, Active: f.Active, Role: f.Role, Attribute: f.Attribute, Limit: limit}
+	q := UserQuery{
+		Search: f.Search, Active: f.Active, Role: f.Role, Attribute: f.Attribute, Limit: limit, Offset: f.Offset,
+	}
 
 	if f.Cursor != "" {
 		after, afterID, err := decodeCursor(f.Cursor)
@@ -275,11 +336,28 @@ func (u *Users) validateNew(nu NewUser) error {
 // current address does not unverify it, and clears it otherwise, so a new or
 // cleared address is unverified until the caller says otherwise. The store
 // makes that comparison under its row lock (see UserStore.UpdateUser). The
-// event lists the fields the change names, and email_verified_at also when a
-// named email leaves the user with no verification time. A verification time
+// event lists the fields the change names, except a username that renamed
+// nothing, and email_verified_at also when a named email leaves the user with no verification time. A verification time
 // named for a user with no email, and an empty change, or a version below one,
 // are ErrInvalidInput; a version that differs from the stored one is
 // ErrStaleUpdate and changes nothing.
+//
+// A change naming a username renames the user (see UserChange.Username); the
+// store writes it under the rules of creation and reports whether the stored
+// username changed. The event lists username, first, only when the store
+// reports that change; re-sending the current username is still a write, and
+// its event lists the other fields named, or none.
+// With WithSessionRevocation, a rename the store reports as a change of the
+// stored username then revokes the user's sessions; when that fails, Update
+// returns the renamed user together with an error matching
+// ErrSessionsNotRevoked. The revocation runs on a context detached from the
+// caller's cancellation and deadline (its values are kept) and bounded to the
+// library's revocation limit (ten seconds, which this text follows when it
+// changes), so a caller that hangs up after the commit still ends the
+// sessions, and a revoker that hangs ends in a deadline error instead of
+// holding the caller. A revoker that ignores its context is not bounded by it:
+// the limit only works through the context. When the limit ended the
+// revocation, the error says so and still matches context.DeadlineExceeded.
 func (u *Users) Update(ctx context.Context, userID identity.UserID, version int64, change UserChange) (User, error) {
 	actor, err := ActorFrom(ctx)
 	if err != nil {
@@ -301,14 +379,14 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 		return User{}, fmt.Errorf("admin: update user: %w", err)
 	}
 
-	updated, err := u.store.UpdateUser(ctx, userID, version, change)
+	updated, renamed, err := u.store.UpdateUser(ctx, userID, version, change)
 	if err != nil {
 		return User{}, fmt.Errorf("admin: update user: %w", err)
 	}
 
 	report := changeReport{
 		actor: actor, name: event.UserUpdated, user: userID, target: string(userID),
-		changed: changedUserFields(change, updated),
+		changed: changedUserFields(change, renamed, updated),
 	}
 	if before != nil {
 		report.before, report.after = *before, cloneUser(updated)
@@ -316,12 +394,41 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 
 	u.cfg.report(ctx, report)
 
+	// The update has committed and been reported; a failed revocation cannot
+	// undo it, so the caller gets the renamed user and an error to retry on.
+	// A store that reports a rename for a change naming no username is wrong,
+	// and ending sessions on its word alone would sign the user out of a
+	// profile edit, so the change must name a username too.
+	if change.Username != nil && renamed && u.cfg.revoker != nil {
+		// The revoker runs on a context the caller's cancellation does not
+		// reach, bounded so a hung revoker cannot hold the caller: a caller
+		// that hangs up after the commit must not leave the old sessions alive.
+		bc, cancel := detach.Bounded(ctx, detach.RevocationTimeout)
+		defer cancel()
+
+		if err := u.cfg.revoker.DeleteByUser(bc, userID); err != nil {
+			// The bound's own failure says so, in fixed text; it still
+			// matches context.DeadlineExceeded through err.
+			if detach.BoundReached(bc) {
+				return updated, fmt.Errorf("%w before its time limit passed: %w", ErrSessionsNotRevoked, err)
+			}
+
+			return updated, fmt.Errorf("%w: %w", ErrSessionsNotRevoked, err)
+		}
+	}
+
 	return updated, nil
 }
 
 func (u *Users) validateChange(c UserChange) error {
-	if c.Name == nil && c.Email == nil && c.EmailVerifiedAt == nil && c.Attributes == nil && c.Organization == nil {
+	if c.Username == nil && c.Name == nil && c.Email == nil && c.EmailVerifiedAt == nil && c.Attributes == nil && c.Organization == nil {
 		return invalid("the change names no field")
+	}
+
+	if c.Username != nil {
+		if err := exactName("username", *c.Username, MaxTextBytes); err != nil {
+			return err
+		}
 	}
 
 	if c.Name != nil {
@@ -566,6 +673,7 @@ func (l *attributeLimits) attributeName(name string) error {
 
 // The field names a user event's Changed lists.
 const (
+	userFieldUsername        = "username"
 	userFieldName            = "name"
 	userFieldEmail           = "email"
 	userFieldEmailVerifiedAt = "email_verified_at"
@@ -575,9 +683,15 @@ const (
 	userFieldPassword        = "password"
 )
 
-// changedUserFields names the fields a change sets, never their values.
-func changedUserFields(c UserChange, updated User) []string {
+// changedUserFields names the fields a change sets, never their values. The
+// username is listed only when the store reports a rename and the change names
+// one: a re-sent current username changes nothing.
+func changedUserFields(c UserChange, renamed bool, updated User) []string {
 	var changed []string
+
+	if renamed && c.Username != nil {
+		changed = append(changed, userFieldUsername)
+	}
 
 	if c.Name != nil {
 		changed = append(changed, userFieldName)

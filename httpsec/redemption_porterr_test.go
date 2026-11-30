@@ -85,7 +85,7 @@ func redeemMagicLinkThrough(
 
 	var charged atomic.Int32
 
-	limiter := NewMockLimiter(gomock.NewController(t))
+	limiter := newMockLimiter(gomock.NewController(t))
 	limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(context.Context, string) error {
@@ -440,7 +440,7 @@ func redeemOIDCHandoffThrough(
 
 	var charged atomic.Int32
 
-	limiter := NewMockLimiter(gomock.NewController(t))
+	limiter := newMockLimiter(gomock.NewController(t))
 	limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(context.Context, string) error {

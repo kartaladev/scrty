@@ -26,7 +26,7 @@ import (
 //
 // Channel is the medium the authenticator's codes travel over, where it has
 // one, such as factor.Email for an MFA method that mails its codes. It is
-// reported by a kind's UsableLister for the way-back check, which does not
+// reported by a kind's Usable for the way-back check, which does not
 // pair an email-channel authenticator with an issued code, since both would
 // arrive in one mailbox. MFAEnrolments fills it from each method's declared
 // channel; it is empty for a password or a passkey. It is not part of the
@@ -68,11 +68,9 @@ func ParseAuthenticatorRef(raw string) (AuthenticatorRef, error) {
 // kind the library provides; a consumer's own authenticators take part in the
 // reset by implementing this interface.
 //
-// The way-back check also reads registered kinds, counting every held
-// authenticator as one the user can sign in with. A kind that can hold
-// authenticators which cannot authenticate now also implements UsableLister,
-// so the check counts only its usable ones while the reset still removes
-// everything Held lists.
+// The way-back check also reads registered kinds, through Usable: it counts
+// only the authenticators the user can sign in with now, while the reset still
+// removes everything Held lists, usable or not.
 type AuthenticatorKind interface {
 	// Kind names this kind. It is constant, not empty, unique among the kinds
 	// registered, and contains neither a colon nor a newline.
@@ -84,29 +82,26 @@ type AuthenticatorKind interface {
 	// valid.
 	Held(ctx context.Context, user identity.UserID) ([]AuthenticatorRef, error)
 
+	// Usable lists the authenticators user holds that can authenticate now,
+	// each with Kind set to this kind and Channel set where the authenticator
+	// has a delivery channel. It leaves out what cannot sign in, such as a
+	// passkey awaiting confirmation or one suspended as a suspected clone; a
+	// kind whose every held authenticator can sign in lists what Held lists.
+	// The way-back check counts what it lists, so an authenticator the user
+	// cannot sign in with is never their way back in, and an email-channel one
+	// is not paired with an issued code. A lookup that fails is an error, never
+	// an empty list, so the check never reports no on a failed lookup.
+	//
+	// A kind that embeds another and overrides Held inherits the embedded
+	// Usable, which lists the embedded kind's authenticators and not the
+	// override's: the way-back check then counts a way back in the user does
+	// not hold, or none for one they do. Such a kind overrides Usable and
+	// Remove too.
+	Usable(ctx context.Context, user identity.UserID) ([]AuthenticatorRef, error)
+
 	// Remove removes user's authenticators named by refs, all of this kind.
 	// A reference to something the user no longer holds is not an error.
 	Remove(ctx context.Context, user identity.UserID, refs []AuthenticatorRef) error
-}
-
-// UsableLister is implemented by an AuthenticatorKind that can hold
-// authenticators which cannot authenticate now, such as a passkey awaiting
-// confirmation or one suspended as a suspected clone, or that reports each
-// usable authenticator's delivery channel in AuthenticatorRef.Channel.
-//
-// The way-back check counts what Usable lists, so an authenticator the user
-// cannot sign in with is never their way back in. The recovery reset keeps
-// using Held, so it still removes every authenticator the user holds, usable
-// or not. A kind that does not implement it has every held authenticator
-// counted as usable, with no channel. MFAEnrolments implements it to report
-// each enrolled method's channel, so an email-channel method is not counted as
-// pairing with an issued code.
-type UsableLister interface {
-	// Usable lists the authenticators user holds that can authenticate now,
-	// each with Kind set to this kind and Channel set where the authenticator
-	// has a delivery channel. A lookup that fails is an error, never an empty
-	// list, so the check never reports no on a failed lookup.
-	Usable(ctx context.Context, user identity.UserID) ([]AuthenticatorRef, error)
 }
 
 const (

@@ -219,6 +219,9 @@ func newRecordingEncoder(t *testing.T, ctrl *gomock.Controller, inner password.E
 		return inner.Match(in, encoded)
 	}).AnyTimes()
 
+	r.EXPECT().Recognizes(gomock.Any()).DoAndReturn(inner.Recognizes).AnyTimes()
+	r.EXPECT().NeedsUpgrade(gomock.Any()).DoAndReturn(inner.NeedsUpgrade).AnyTimes()
+
 	return r
 }
 
@@ -349,6 +352,7 @@ func TestPasswordRefusalRecords(t *testing.T) {
 			enc := NewMockEncoder(ctrl)
 			enc.EXPECT().Encode(gomock.Any()).Return([]byte("$fake$reference"), nil)
 			enc.EXPECT().Match(gomock.Any(), gomock.Any()).Return(tc.matches).AnyTimes()
+			enc.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 
 			buf := &bytes.Buffer{}
 			opts := append([]authenticate.PasswordOption{
@@ -1107,6 +1111,7 @@ func TestRefusalLogRecords(t *testing.T) {
 			enc := NewMockEncoder(ctrl)
 			enc.EXPECT().Encode(gomock.Any()).Return([]byte("$fake$reference"), nil)
 			enc.EXPECT().Match(gomock.Any(), gomock.Any()).Return(tc.matches).AnyTimes()
+			enc.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 
 			buf := &bytes.Buffer{}
 			auth, err := authenticate.NewUsernamePasswordAuthenticator(users,
@@ -1224,9 +1229,9 @@ func refusalRecords(t *testing.T, buf *bytes.Buffer) []map[string]any {
 }
 
 // stubHash is the stored hash of a known user in the tables that verify through
-// a mock encoder. It only has to be non-empty: a mock encoder does not implement
-// password.Recognizer, so the provider trusts it with any non-empty hash, while
-// an empty one would send the user down the no-usable-hash refusal instead.
+// a mock encoder. It only has to be non-empty, and the mock has to be told it
+// recognises it: an empty hash would send the user down the no-usable-hash
+// refusal instead.
 var stubHash = []byte("$fake$stored")
 
 func TestPasswordAuthenticatorSuccess(t *testing.T) {
@@ -1313,25 +1318,12 @@ func authenticatorFor(t *testing.T, enc password.Encoder, opts ...authenticate.P
 // The three tests below share one table runner: each is a table over the same
 // Authenticate call, split by the guarantee it pins so each can be run by name.
 
-// recognizingRecorder is a recordingEncoder that also forwards recognition to
-// the real encoder behind it, as a built-in encoder would offer it.
-type recognizingRecorder struct {
-	*recordingEncoder
-
-	inner password.Recognizer
-}
-
-func (r recognizingRecorder) Recognizes(encoded []byte) bool { return r.inner.Recognizes(encoded) }
-
 type unusableHashCase struct {
 	name string
 	// stored returns the hash the known user "ada" has; inner is the real
 	// encoder behind the recorder.
-	stored func(t *testing.T, inner password.Encoder) []byte
-	// recognizing wires an encoder that implements password.Recognizer; false
-	// wires one that, like a consumer's own encoder, does not.
-	recognizing bool
-	presented   string
+	stored    func(t *testing.T, inner password.Encoder) []byte
+	presented string
 	// reason and level, when set, are the refusal record the case must leave:
 	// its reason, and its slog level name.
 	reason, level string
@@ -1349,13 +1341,6 @@ func runUnusableHashCases(t *testing.T, cases []unusableHashCase) {
 			inner := cheapEncoder(t)
 			rec := newRecordingEncoder(t, ctrl, inner)
 
-			var enc password.Encoder = rec
-			if tc.recognizing {
-				r, ok := inner.(password.Recognizer)
-				require.True(t, ok)
-				enc = recognizingRecorder{recordingEncoder: rec, inner: r}
-			}
-
 			users := NewMockUserLoader(ctrl)
 			users.EXPECT().LoadByUsername(gomock.Any(), "ada").Return(&identity.Details{
 				Username: "ada",
@@ -1364,7 +1349,7 @@ func runUnusableHashCases(t *testing.T, cases []unusableHashCase) {
 			}, nil)
 
 			buf := &bytes.Buffer{}
-			auth, err := authenticate.NewUsernamePasswordAuthenticator(users, authenticate.WithPasswordEncoder(enc), authenticate.WithPasswordLogger(debugLogger(buf)))
+			auth, err := authenticate.NewUsernamePasswordAuthenticator(users, authenticate.WithPasswordEncoder(rec), authenticate.WithPasswordLogger(debugLogger(buf)))
 			require.NoError(t, err)
 
 			presented := tc.presented
@@ -1422,25 +1407,18 @@ func TestPasswordProvider_PasswordlessUserCostsSameAsUnknownUser(t *testing.T) {
 
 	runUnusableHashCases(t, []unusableHashCase{
 		{
-			name:   "a nil hash, through an encoder without recognition",
+			name:   "a nil hash",
 			stored: noHash,
 			reason: "no-password-hash", level: "DEBUG",
 			assert: refusedAfterOneReferenceVerification,
 		},
 		{
-			name: "an empty hash, through an encoder without recognition",
+			name: "an empty hash",
 			stored: func(t *testing.T, _ password.Encoder) []byte {
 				t.Helper()
 
 				return []byte{}
 			},
-			assert: refusedAfterOneReferenceVerification,
-		},
-		{
-			name:        "a nil hash, through an encoder with recognition",
-			stored:      noHash,
-			recognizing: true,
-			reason:      "no-password-hash", level: "DEBUG",
 			assert: refusedAfterOneReferenceVerification,
 		},
 	})
@@ -1451,10 +1429,9 @@ func TestPasswordProvider_UnrecognisedHashCostsOneVerification(t *testing.T) {
 
 	runUnusableHashCases(t, []unusableHashCase{
 		{
-			name:        "a hash in another algorithm's format, through an encoder that recognises its own",
-			stored:      bcryptHash,
-			recognizing: true,
-			reason:      "unrecognised-hash", level: "WARN",
+			name:   "a hash in another algorithm's format, through an encoder that recognises its own",
+			stored: bcryptHash,
+			reason: "unrecognised-hash", level: "WARN",
 			assert: refusedAfterOneReferenceVerification,
 		},
 		{
@@ -1467,7 +1444,6 @@ func TestPasswordProvider_UnrecognisedHashCostsOneVerification(t *testing.T) {
 
 				return h
 			},
-			recognizing: true,
 			assert: func(t *testing.T, err error, enc *recordingEncoder) {
 				t.Helper()
 
@@ -1478,21 +1454,41 @@ func TestPasswordProvider_UnrecognisedHashCostsOneVerification(t *testing.T) {
 				assert.NotEqual(t, enc.reference(t), matchedTo[0])
 			},
 		},
-		{
-			name:   "by default, an encoder without recognition is trusted with any non-empty hash",
-			stored: bcryptHash,
-			assert: func(t *testing.T, err error, enc *recordingEncoder) {
-				t.Helper()
-
-				assert.Equal(t, authenticate.ErrAuthenticationFailed, err)
-
-				matches, matchedTo := enc.calls()
-				require.Equal(t, 1, matches)
-				assert.NotEqual(t, enc.reference(t), matchedTo[0],
-					"an encoder that cannot report recognition was second-guessed")
-			},
-		},
 	})
+}
+
+// recognisesNothing is a consumer encoder that reports every stored hash
+// unrecognised, over a recorder of the Match calls.
+type recognisesNothing struct{ *recordingEncoder }
+
+func (recognisesNothing) Recognizes([]byte) bool { return false }
+
+// TestPassword_ConsumerEncoderThatRecognisesNothing pins the spec scenario
+// "Consumer encoder that does not recognise a hash": every stored hash is
+// unusable, so a login with the right password fails and costs one
+// verification, against the reference hash, as an unknown user does.
+func TestPassword_ConsumerEncoderThatRecognisesNothing(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	inner := cheapEncoder(t)
+	rec := newRecordingEncoder(t, ctrl, inner)
+
+	users := NewMockUserLoader(ctrl)
+	users.EXPECT().LoadByUsername(gomock.Any(), "ada").Return(storedUser(t, inner, true), nil)
+
+	auth, err := authenticate.NewUsernamePasswordAuthenticator(users,
+		authenticate.WithPasswordEncoder(recognisesNothing{rec}))
+	require.NoError(t, err)
+
+	_, err = auth.Authenticate(t.Context(), identity.NewUsernamePassword("ada", []byte(storedPassword)))
+
+	assert.Equal(t, authenticate.ErrAuthenticationFailed, err,
+		"the right password logged in through an encoder that recognises no hash")
+
+	matches, matchedTo := rec.calls()
+	require.Equal(t, 1, matches, "an unrecognised hash must cost one verification, never two")
+	assert.Equal(t, rec.reference(t), matchedTo[0], "the one verification was not against the reference hash")
 }
 
 func TestPasswordProvider_ReferencePasswordNeverAdmits(t *testing.T) {
@@ -1506,11 +1502,10 @@ func TestPasswordProvider_ReferencePasswordNeverAdmits(t *testing.T) {
 			assert:    refusedAfterOneReferenceVerification,
 		},
 		{
-			name:        "a user with an unrecognised hash presents the reference password",
-			stored:      bcryptHash,
-			recognizing: true,
-			presented:   authenticate.ReferencePassword,
-			assert:      refusedAfterOneReferenceVerification,
+			name:      "a user with an unrecognised hash presents the reference password",
+			stored:    bcryptHash,
+			presented: authenticate.ReferencePassword,
+			assert:    refusedAfterOneReferenceVerification,
 		},
 	})
 }

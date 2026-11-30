@@ -172,9 +172,9 @@ type EnrolmentOption func(*enrolmentInterceptor) error
 // it, and the failure is logged by the fixed reason "not-voided" and the
 // error's Go type, never the store's own text.
 //
-// A method can enrol through the path when it implements mfa.Enroller over a
-// store that implements mfa.DeviceProofStore; a store that does not still
-// serves out-of-band enrolment.
+// A method can enrol through the path when it implements mfa.Enroller and
+// reports SupportsEnrolmentPath. mfa.TOTP reports it whatever its store,
+// because every mfa.EnrolmentStore records device proofs.
 //
 // The passkey method is enrolled through the path by passkey registration
 // rather than by the path's own endpoints: when it is among the enrolling

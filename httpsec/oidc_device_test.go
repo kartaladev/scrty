@@ -425,7 +425,7 @@ func TestDeviceAuthorizationEndpoint_Throttle(t *testing.T) {
 	t.Run("WithOIDCDeviceAuthorizationLimiter is the limiter asked", func(t *testing.T) {
 		t.Parallel()
 
-		limiter := NewMockLimiter(gomock.NewController(t))
+		limiter := newMockLimiter(gomock.NewController(t))
 		limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(true, nil).MinTimes(1)
 		limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
@@ -707,7 +707,7 @@ func TestDeviceEntryEndpoint_FailedParkSetsTheCookie(t *testing.T) {
 // throttles for real while the controller checks how it is used. With charged, it must be
 // charged at least once; without it, a charge fails the test.
 func memoryBackedLimiter(ctrl *gomock.Controller, mem *ratelimit.MemoryLimiter, charged bool) *MockLimiter {
-	m := NewMockLimiter(ctrl)
+	m := newMockLimiter(ctrl)
 
 	charge := m.EXPECT().Charge(gomock.Any(), gomock.Any()).DoAndReturn(mem.Charge)
 	if charged {
@@ -968,7 +968,7 @@ func TestDeviceEndpoints_WithoutTheGrant(t *testing.T) {
 				p := f.provider(t)
 
 				return httpsec.New(append(f.wired(t, p), httpsec.EnableOIDCProvider(p,
-					httpsec.WithOIDCDeviceAuthorizationLimiter(NewMockLimiter(gomock.NewController(t)))))...)
+					httpsec.WithOIDCDeviceAuthorizationLimiter(newMockLimiter(gomock.NewController(t)))))...)
 			},
 			assert: func(t *testing.T, _ *httpsec.Chain, err error) {
 				t.Helper()

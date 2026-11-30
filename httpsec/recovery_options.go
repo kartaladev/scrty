@@ -436,11 +436,10 @@ func WithRecoveryCodesPath(path string) RecoveryOption {
 //
 // The flow's IPv6 aggregate (WithIPv6Aggregate) is sized from limiter: the
 // aggregate's multiplier, 4 by default, times the limit limiter reports, over the
-// window limiter reports, read through ratelimit.PolicyReporter, which the in-memory
-// limiter and the shared limiters scrty ships implement. A limiter that does
-// not implement it gets no default aggregate for this flow, and one warning
-// when the chain is built; under an explicit WithIPv6Aggregate it is a
-// configuration error.
+// window limiter reports (its Policy). A reported limit below 1 or window of
+// zero or less is a configuration error when the chain sizes an IPv6 aggregate
+// from it, under the default or an explicit aggregate; with the aggregate off,
+// construction succeeds.
 //
 // A nil limiter, including an interface holding a nil pointer, is refused.
 func WithRecoveryLimiter(limiter ratelimit.Limiter) RecoveryOption {
@@ -468,11 +467,10 @@ func WithRecoveryLimiter(limiter ratelimit.Limiter) RecoveryOption {
 //
 // The flow's IPv6 aggregate (WithIPv6Aggregate) is sized from limiter: the
 // aggregate's multiplier, 4 by default, times the limit limiter reports, over the
-// window limiter reports, read through ratelimit.PolicyReporter, which the in-memory
-// limiter and the shared limiters scrty ships implement. A limiter that does
-// not implement it gets no default aggregate for this flow, and one warning
-// when the chain is built; under an explicit WithIPv6Aggregate it is a
-// configuration error.
+// window limiter reports (its Policy). A reported limit below 1 or window of
+// zero or less is a configuration error when the chain sizes an IPv6 aggregate
+// from it, under the default or an explicit aggregate; with the aggregate off,
+// construction succeeds.
 //
 // A nil limiter, including an interface holding a nil pointer, is refused.
 func WithRecoveryStartLimiter(limiter ratelimit.Limiter) RecoveryOption {

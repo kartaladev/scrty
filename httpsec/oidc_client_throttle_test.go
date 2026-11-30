@@ -21,21 +21,14 @@ const (
 	throttleIntrospectPath = "/oauth2/introspect"
 )
 
-// policyLimiter is a consumer's limiter that also reports its policy, the window a
-// throttled source's Retry-After is read from.
-type policyLimiter struct {
-	*MockLimiter
-
-	window time.Duration
-}
-
-func (l policyLimiter) Policy() (int, time.Duration) { return 10, l.window }
-
-// throttlingLimiter is a mock limiter that holds every source over its limit.
-func throttlingLimiter(t *testing.T) *MockLimiter {
+// throttlingLimiterOver is a mock limiter that holds every source over its
+// limit, reporting a window of window, the one a throttled source's Retry-After
+// is read from.
+func throttlingLimiterOver(t *testing.T, window time.Duration) *MockLimiter {
 	t.Helper()
 
 	m := NewMockLimiter(gomock.NewController(t))
+	m.EXPECT().Policy().Return(10, window).AnyTimes()
 	m.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 	m.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
@@ -88,7 +81,7 @@ func TestClientThrottle429(t *testing.T) {
 		return func(t *testing.T) ratelimit.Limiter {
 			t.Helper()
 
-			return policyLimiter{MockLimiter: throttlingLimiter(t), window: window}
+			return throttlingLimiterOver(t, window)
 		}
 	}
 
@@ -150,15 +143,6 @@ func TestClientThrottle429(t *testing.T) {
 		testCase{
 			name: "the longest window is bounded at a day", endpoint: token,
 			limiter: withWindow(time.Duration(math.MaxInt64)), on: true, assert: throttled("86400"),
-		},
-		testCase{
-			name: "a limiter that reports no window gives 1", endpoint: token,
-			limiter: func(t *testing.T) ratelimit.Limiter {
-				t.Helper()
-
-				return throttlingLimiter(t)
-			},
-			on: true, assert: throttled("1"),
 		},
 		testCase{
 			name: "the chain's own limiter, after ten failures: its 15-minute window", endpoint: token, on: true,

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,6 +30,13 @@ func (csrfDownLimiter) Charge(context.Context, string) (ratelimit.Receipt, bool,
 }
 
 func (csrfDownLimiter) Refund(context.Context, ratelimit.Receipt) error { return nil }
+
+func (csrfDownLimiter) HasRecentFailures(context.Context, string) (bool, error) {
+	return true, assert.AnError
+}
+
+// Policy is a usable one, so the chain can size the flow's aggregate.
+func (csrfDownLimiter) Policy() (int, time.Duration) { return 5, time.Minute }
 
 // csrfServed is what a cross-site request to a provider's chain got.
 type csrfServed struct {

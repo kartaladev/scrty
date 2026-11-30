@@ -1729,7 +1729,7 @@ func TestSessionRenewalThrottle_ConsumerLimiter(t *testing.T) {
 
 			var keys []string
 
-			limiter := NewMockLimiter(gomock.NewController(t))
+			limiter := newMockLimiter(gomock.NewController(t))
 			limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
 				DoAndReturn(func(_ context.Context, key string) (bool, error) {
 					keys = append(keys, key)
@@ -1818,7 +1818,7 @@ func TestSessionRenewalThrottle_RemovedUserIsNotCharged(t *testing.T) {
 		users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(nil, identity.ErrUserNotFound),
 	)
 
-	limiter := NewMockLimiter(ctrl)
+	limiter := newMockLimiter(ctrl)
 	limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Times(0)
 	limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Times(0)
 

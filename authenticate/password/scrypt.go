@@ -25,7 +25,7 @@ const (
 // algorithm name, N, r, p, salt and derived key.
 const scryptFields = 6
 
-// ScryptEncoder is the scrypt Encoder. It also implements Recognizer.
+// ScryptEncoder is the scrypt Encoder.
 //
 // Build it with NewScryptEncoder; the zero value is not usable, because its
 // parameters are set and validated only by the constructor.
@@ -281,8 +281,6 @@ func (e *ScryptEncoder) Recognizes(encoded []byte) bool {
 	return ok
 }
 
-var _ Recognizer = (*ScryptEncoder)(nil)
-
 // NeedsUpgrade reports whether a stored hash should be replaced.
 //
 // A scrypt record needs upgrading when any one of its parameters (N, r, p,
@@ -304,5 +302,3 @@ func (e *ScryptEncoder) NeedsUpgrade(encoded []byte) bool {
 
 	return n < e.n || r < e.r || p < e.p || len(salt) < e.saltLength || len(key) < e.keyLength
 }
-
-var _ Upgrader = (*ScryptEncoder)(nil)

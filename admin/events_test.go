@@ -89,6 +89,9 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 		target  string
 		user    identity.UserID
 		changed []string
+		// noFields marks a write that changed no field: the event must carry
+		// none, whether the list is nil or empty.
+		noFields bool
 	}
 
 	cases := []testCase{
@@ -105,7 +108,7 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 			name: "email changed", event: event.UserUpdated, target: string(eventUser), user: eventUser,
 			changed: []string{"email", "email_verified_at"},
 			call: usersCall(func(s *MockUserStore) {
-				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, nil)
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, false, nil)
 			}, func(ctx context.Context, u *admin.Users) error {
 				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{Email: &mail})
 				return err
@@ -117,7 +120,7 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 			call: usersCall(func(s *MockUserStore) {
 				verified := stored
 				verified.EmailVerifiedAt = testNow
-				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(verified, nil)
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(verified, false, nil)
 			}, func(ctx context.Context, u *admin.Users) error {
 				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{Email: &mail})
 				return err
@@ -127,11 +130,59 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 			name: "name and attributes changed", event: event.UserUpdated, target: string(eventUser), user: eventUser,
 			changed: []string{"name", "attributes"},
 			call: usersCall(func(s *MockUserStore) {
-				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, nil)
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, false, nil)
 			}, func(ctx context.Context, u *admin.Users) error {
 				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{
 					Name: &name, Attributes: map[string]string{"phone": "+62 21 555"},
 				})
+				return err
+			}),
+		},
+		{
+			name: "username re-sent unchanged is not listed", event: event.UserUpdated, target: string(eventUser),
+			user: eventUser, changed: []string{"name"},
+			call: usersCall(func(s *MockUserStore) {
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, false, nil)
+			}, func(ctx context.Context, u *admin.Users) error {
+				current := "ada"
+				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{Username: &current, Name: &name})
+				return err
+			}),
+		},
+		{
+			name: "username renamed is listed first", event: event.UserUpdated, target: string(eventUser),
+			user: eventUser, changed: []string{"username", "name"},
+			call: usersCall(func(s *MockUserStore) {
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, true, nil)
+			}, func(ctx context.Context, u *admin.Users) error {
+				next := "ada2"
+				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{Username: &next, Name: &name})
+				return err
+			}),
+		},
+		{
+			name: "store reporting a rename for no username is not listed", event: event.UserUpdated,
+			target: string(eventUser), user: eventUser, changed: []string{"name"},
+			call: usersCall(func(s *MockUserStore) {
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(stored, true, nil)
+			}, func(ctx context.Context, u *admin.Users) error {
+				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{Name: &name})
+				return err
+			}),
+		},
+		{
+			name: "username only re-sent is still a write with no changed field", event: event.UserUpdated,
+			target: string(eventUser), user: eventUser, noFields: true,
+			call: usersCall(func(s *MockUserStore) {
+				next := stored
+				next.Version = 5
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(next, false, nil)
+			}, func(ctx context.Context, u *admin.Users) error {
+				current := "ada"
+				got, err := u.Update(ctx, eventUser, 4, admin.UserChange{Username: &current})
+				if err == nil && got.Version != 5 {
+					return fmt.Errorf("version %d, want 5", got.Version)
+				}
 				return err
 			}),
 		},
@@ -261,7 +312,11 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 			assert.Equal(t, "admin-1", e.Actor)
 			assert.Equal(t, tc.target, e.Target)
 			assert.Equal(t, tc.user, e.User)
-			assert.Equal(t, tc.changed, e.Changed)
+			if tc.noFields {
+				assert.Empty(t, e.Changed)
+			} else {
+				assert.Equal(t, tc.changed, e.Changed)
+			}
 			assert.False(t, e.At.IsZero())
 
 			dump := fmt.Sprintf("%+v", e)
@@ -310,7 +365,7 @@ func TestEvents_NoneOnRefusalOrNoop(t *testing.T) {
 		{
 			name: "stale update", assert: fails,
 			call: usersCall(func(s *MockUserStore) {
-				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(admin.User{}, admin.ErrStaleUpdate)
+				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any()).Return(admin.User{}, false, admin.ErrStaleUpdate)
 			}, func(ctx context.Context, u *admin.Users) error {
 				_, err := u.Update(ctx, eventUser, 4, admin.UserChange{Email: &mail})
 				return err

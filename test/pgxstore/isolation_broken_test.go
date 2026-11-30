@@ -39,7 +39,7 @@ var isolationBrokenVariants = []storefix.BrokenVariant{
 		Name: "streak-inherits-default",
 		Run: func(t *testing.T) {
 			f, pool := isolationFixture(t)
-			f.Streaks = func(t *testing.T) lockout.FailureStreakStore {
+			f.Streaks = func(t *testing.T) lockout.Store {
 				s, err := pgxstore.NewAttemptStore(pool)
 				require.NoError(t, err)
 				return inheritingStreaks{AttemptStore: s, pool: pool}
@@ -57,7 +57,7 @@ var isolationBrokenVariants = []storefix.BrokenVariant{
 		Name: "streak-inherits-default-one-at-a-time",
 		Run: func(t *testing.T) {
 			f, pool := isolationFixture(t)
-			f.Streaks = func(t *testing.T) lockout.FailureStreakStore {
+			f.Streaks = func(t *testing.T) lockout.Store {
 				s, err := pgxstore.NewAttemptStore(pool)
 				require.NoError(t, err)
 				return &oneAtATimeStreaks{inheritingStreaks: inheritingStreaks{AttemptStore: s, pool: pool}}

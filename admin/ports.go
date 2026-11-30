@@ -38,7 +38,29 @@ type UserStore interface {
 	// from caller input the service only bounds: a store that cannot represent
 	// such a value (scrty's stores hold identifiers as UUIDs) answers an error
 	// matching ErrInvalidInput, never a storage error.
+	//
+	// A non-zero query.Offset skips that many users, in the same order, before
+	// the page: one listing serves the cursor and the offset page, so the two
+	// cannot drift apart. An offset past the last match is an empty result and
+	// no error. The store refuses a negative offset, and a non-zero offset
+	// together with a non-empty AfterUsername or AfterID (an offset and a
+	// cursor are alternatives), with an error matching ErrInvalidInput, before
+	// it queries anything. The service already refuses both; the store checks
+	// again because a direct caller need not have gone through it.
 	ListUsers(ctx context.Context, query UserQuery) ([]User, error)
+
+	// CountUsers returns how many live users match query's Search, Active,
+	// Role and Attribute, by the rules of ListUsers. It ignores query.Limit,
+	// query.Offset and the After fields, which describe a page, not a match. A
+	// soft-deleted user is never counted. The count is a read of its own: it
+	// is not taken in the same snapshot as a page, and the service refuses a
+	// negative count. It scans every matching user, so its cost grows with the
+	// number of matches and it is bounded only by the deadline of ctx.
+	//
+	// A consumer store that embeds a scrty store and overrides ListUsers, for
+	// example to hide users from a tenant, inherits CountUsers unchanged, so
+	// counts bypass that override. Override CountUsers too.
+	CountUsers(ctx context.Context, query UserQuery) (int64, error)
 
 	// GetUser returns the live user with the identifier.
 	GetUser(ctx context.Context, id identity.UserID) (User, error)
@@ -56,7 +78,20 @@ type UserStore interface {
 	// represent is ErrInvalidInput.
 	CreateUser(ctx context.Context, user NewUser) (User, error)
 
-	// UpdateUser applies the named fields and increases the version.
+	// UpdateUser applies the named fields, in one write under the version
+	// check, and increases the version. Either everything the change names is
+	// written, or nothing is.
+	//
+	// A change naming a username (change.Username) also writes it, under the
+	// rules of CreateUser: a username another user holds, deleted or not,
+	// compared exactly, or equal to another live user's email ignoring case, is
+	// an AlreadyExistsError with FieldUsername. The user's own username and
+	// email never clash. renamed reports whether the stored username differed
+	// from the named one, byte for byte, decided under the row lock; a change of
+	// case only is a rename. Re-sending the current username is still a write
+	// (the version increases) with renamed false, and a change naming no
+	// username reports renamed false. Users.Update revokes sessions
+	// (WithSessionRevocation) only when renamed is true.
 	//
 	// The verification time follows these rules, each decided under the row
 	// lock the version comparison takes, never from an earlier read:
@@ -76,7 +111,7 @@ type UserStore interface {
 	// that another live user has, or that equals another live user's
 	// username, ignoring case, is an AlreadyExistsError with FieldEmail,
 	// decided by the write. An Organization.ID the store cannot represent is ErrInvalidInput.
-	UpdateUser(ctx context.Context, id identity.UserID, version int64, change UserChange) (User, error)
+	UpdateUser(ctx context.Context, id identity.UserID, version int64, change UserChange) (updated User, renamed bool, err error)
 
 	// SetActive sets the active flag and increases the version. The bool
 	// reports whether anything changed; a flag already at the requested value
@@ -99,6 +134,21 @@ type UserStore interface {
 	// history: the password policy's reuse rule retires the replaced hash
 	// through its own history port before this is called.
 	SetPassword(ctx context.Context, id identity.UserID, version int64, hash []byte, at time.Time) (User, error)
+}
+
+//go:generate mockgen -destination=sessionrevoker_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin SessionRevoker
+
+// SessionRevoker ends every session of a user. WithSessionRevocation gives
+// one to Users, which calls it after a committed rename. *session.Sessions
+// satisfies it as it is, so this package needs no import of session and no
+// adapter.
+//
+// Default: none; Users revokes no session unless WithSessionRevocation gives
+// a revoker.
+type SessionRevoker interface {
+	// DeleteByUser removes every session of the user. It runs on the context
+	// Users.Update was called with.
+	DeleteByUser(ctx context.Context, user identity.UserID) error
 }
 
 //go:generate mockgen -destination=importstore_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin ImportStore

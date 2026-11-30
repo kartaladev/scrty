@@ -52,9 +52,9 @@ type Importer struct {
 }
 
 // NewImporter returns an Importer over store that accepts the hashes
-// recognizer recognises. Pass the login's encoder (the Argon2id, bcrypt and
-// scrypt encoders are recognisers), or a recogniser of the consumer's own
-// that accepts every encoding its login verifies.
+// recognizer recognises. Pass the login's encoder (every password.Encoder is a
+// password.Recognizer), or a recogniser of the consumer's own that accepts
+// every encoding its login verifies.
 //
 // With only a store and a recogniser it works: the attribute bounds of the
 // Default constants, no event sink, no audit sink and the system clock; each
@@ -105,6 +105,11 @@ func NewImporter(store ImportStore, recognizer password.Recognizer, opts ...Impo
 // UpdatedAt before CreatedAt, when both are given, is ErrInvalidInput. The
 // store's AlreadyExistsError passes through unchanged. Import keeps no
 // reference to the caller's slices and map.
+//
+// Import never revokes sessions, even when it changes a username; sessions are
+// keyed by the user identifier, which an import leaves alone. A consumer who
+// wants them ended revokes after an import that changes a username (see
+// WithSessionRevocation).
 func (im *Importer) Import(ctx context.Context, user ImportedUser) (ImportOutcome, error) {
 	actor, err := ActorFrom(ctx)
 	if err != nil {

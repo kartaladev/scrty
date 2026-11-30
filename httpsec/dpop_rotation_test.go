@@ -173,7 +173,7 @@ func TestDPoP_Rotation(t *testing.T) {
 		return func(t *testing.T) outcome {
 			t.Helper()
 
-			limiter := NewMockLimiter(gomock.NewController(t))
+			limiter := newMockLimiter(gomock.NewController(t))
 			limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 			limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).Times(records)
 

@@ -23,7 +23,6 @@ import (
 	"github.com/kartaladev/scrty/store/gormstore"
 	"github.com/kartaladev/scrty/store/seal"
 	"github.com/kartaladev/scrty/test/internal/storefix"
-	"github.com/kartaladev/scrty/test/storetest"
 	"github.com/kartaladev/scrty/token/onetime"
 	"github.com/kartaladev/scrty/token/signingkey"
 )
@@ -409,7 +408,7 @@ func TestStores_OneStatementPerOperation(t *testing.T) {
 		}, assert: one(`UPDATE "scrty_mfa_enrolments" SET "confirmed_at"=$1,"last_step"=GREATEST(last_step, $2) WHERE user_id = $3 AND generation = $4 AND confirmed_at IS NULL AND device_proven_at IS NULL`)},
 		{name: "MFA confirm of a proven enrolment", run: func(ctx context.Context, t *testing.T, seed, counted storeSet, started func()) error {
 			gen := begunOn(ctx, t, seed, "stmt-mfa-confirm-proven")
-			require.NoError(t, flag(proofs(t, seed).ProveDevice(ctx, "stmt-mfa-confirm-proven", gen, 1000, []byte("314159"), now.Add(10*time.Minute), now)))
+			require.NoError(t, flag(seed.enrolments.ProveDevice(ctx, "stmt-mfa-confirm-proven", gen, 1000, []byte("314159"), now.Add(10*time.Minute), now)))
 			started()
 			return flag(counted.enrolments.Confirm(ctx, "stmt-mfa-confirm-proven", gen, 999, now))
 		}, assert: refused(errNotStored, `UPDATE "scrty_mfa_enrolments" SET "confirmed_at"=$1,"last_step"=GREATEST(last_step, $2) WHERE user_id = $3 AND generation = $4 AND confirmed_at IS NULL AND device_proven_at IS NULL`)},
@@ -428,28 +427,28 @@ func TestStores_OneStatementPerOperation(t *testing.T) {
 		{name: "MFA device proof", run: func(ctx context.Context, t *testing.T, seed, counted storeSet, started func()) error {
 			gen := begunOn(ctx, t, seed, "stmt-mfa-prove")
 			started()
-			return flag(proofs(t, counted).ProveDevice(ctx, "stmt-mfa-prove", gen, 1000, []byte("314159"), now.Add(10*time.Minute), now))
+			return flag(counted.enrolments.ProveDevice(ctx, "stmt-mfa-prove", gen, 1000, []byte("314159"), now.Add(10*time.Minute), now))
 		}, assert: one(proveStmt)},
 		{name: "MFA device proof on another generation", run: func(ctx context.Context, t *testing.T, seed, counted storeSet, started func()) error {
 			begunOn(ctx, t, seed, "stmt-mfa-prove-stale")
 			started()
-			return flag(proofs(t, counted).ProveDevice(ctx, "stmt-mfa-prove-stale", id.MustParse("01926a4e-0000-7000-8000-0000000000ff"), 1000, nil, time.Time{}, now))
+			return flag(counted.enrolments.ProveDevice(ctx, "stmt-mfa-prove-stale", id.MustParse("01926a4e-0000-7000-8000-0000000000ff"), 1000, nil, time.Time{}, now))
 		}, assert: refused(errNotStored, proveStmt)},
 		{name: "MFA completion", run: func(ctx context.Context, t *testing.T, seed, counted storeSet, started func()) error {
 			gen := provenOn(ctx, t, seed, "stmt-mfa-complete", now)
 			started()
-			return flag(proofs(t, counted).Complete(ctx, "stmt-mfa-complete", gen, now))
+			return flag(counted.enrolments.Complete(ctx, "stmt-mfa-complete", gen, now))
 		}, assert: one(`UPDATE "scrty_mfa_enrolments" SET "confirmed_at"=$1,"email_code"=$2 WHERE user_id = $3 AND generation = $4 AND device_proven_at IS NOT NULL AND confirmed_at IS NULL`)},
 		{name: "MFA charge", run: func(ctx context.Context, t *testing.T, seed, counted storeSet, started func()) error {
 			gen := provenOn(ctx, t, seed, "stmt-mfa-charge", now)
 			started()
-			_, ok, err := proofs(t, counted).ChargeEmailCode(ctx, "stmt-mfa-charge", gen, now)
+			_, ok, err := counted.enrolments.ChargeEmailCode(ctx, "stmt-mfa-charge", gen, now)
 			return flag(ok, err)
 		}, assert: one(chargeStmt)},
 		{name: "MFA charge with no code outstanding", run: func(ctx context.Context, t *testing.T, seed, counted storeSet, started func()) error {
 			gen := begunOn(ctx, t, seed, "stmt-mfa-charge-none")
 			started()
-			_, ok, err := proofs(t, counted).ChargeEmailCode(ctx, "stmt-mfa-charge-none", gen, now)
+			_, ok, err := counted.enrolments.ChargeEmailCode(ctx, "stmt-mfa-charge-none", gen, now)
 			return flag(ok, err)
 		}, assert: refused(errNotStored, chargeStmt)},
 		{name: "MFA verification charge", run: func(ctx context.Context, t *testing.T, seed, counted storeSet, started func()) error {
@@ -607,13 +606,6 @@ const (
 	verifyRefundStmt       = `UPDATE scrty_mfa_enrolments SET verify_attempts = verify_attempts - 1 WHERE user_id = $1 AND verify_window_until = $2 AND verify_attempts > 0`
 )
 
-// proofs is s's enrolment store as the enrolment path's port.
-func proofs(t *testing.T, s storeSet) mfa.DeviceProofStore {
-	t.Helper()
-
-	return storetest.RequireDeviceProof(t, s.enrolments)
-}
-
 // begunOn begins user's enrolment through s on a generation of its own, and
 // returns the generation.
 func begunOn(ctx context.Context, t *testing.T, s storeSet, user identity.UserID) id.ID {
@@ -634,7 +626,7 @@ func provenOn(ctx context.Context, t *testing.T, s storeSet, user identity.UserI
 	t.Helper()
 
 	gen := begunOn(ctx, t, s, user)
-	ok, err := proofs(t, s).ProveDevice(ctx, user, gen, 1000, []byte("314159"), now.Add(10*time.Minute), now)
+	ok, err := s.enrolments.ProveDevice(ctx, user, gen, 1000, []byte("314159"), now.Add(10*time.Minute), now)
 	require.NoError(t, err)
 	require.True(t, ok)
 

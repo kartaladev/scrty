@@ -13,6 +13,7 @@ import (
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/internal/storekit"
+	"github.com/kartaladev/scrty/internal/unavailable"
 	"github.com/kartaladev/scrty/pkg/clock"
 	"github.com/kartaladev/scrty/ratelimit"
 )
@@ -78,7 +79,7 @@ type backend struct {
 // clock and the lock timeout of cfg's operation timeout. Its errors start
 // with prefix. The window must already be in whole microseconds, and the
 // policy and cfg already validated (ValidatePolicy, Config.Validate).
-func NewBackend(r Runner, prefix, namespace string, limit int, window time.Duration, cfg Config) ratelimit.Limiter {
+func NewBackend(r Runner, prefix, namespace string, limit int, window time.Duration, cfg Config) unavailable.Backend {
 	return &backend{
 		r:           r,
 		prefix:      prefix,
@@ -105,8 +106,7 @@ func (b *backend) Exceeded(ctx context.Context, key string) (bool, error) {
 // HasRecentFailures reports whether key has at least one failure inside the
 // window, however far below the limit, with the statement Exceeded runs: one
 // primary-key read that records nothing and takes no row lock, so a failure
-// counts here exactly while it counts towards the limit. It implements
-// ratelimit.RecentFailureReporter.
+// counts here exactly while it counts towards the limit.
 //
 // An error, a context that has ended included, answers true, wrapped as
 // "<prefix>: rate-limit recent failures": a caller reading only the bool
@@ -121,7 +121,7 @@ func (b *backend) HasRecentFailures(ctx context.Context, key string) (bool, erro
 	return n > 0, nil
 }
 
-var _ ratelimit.RecentFailureReporter = (*backend)(nil)
+var _ unavailable.Backend = (*backend)(nil)
 
 // RecordFailure counts one failure for key, in a READ COMMITTED transaction
 // of its own: at a stronger default isolation, records racing on one key

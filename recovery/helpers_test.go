@@ -319,8 +319,7 @@ func (g fixedIDs) NewID() (id.ID, error) { return g.rid, nil }
 
 // mfaMethods holds the mocks behind one MFA kind under test, by method name.
 type mfaMethods struct {
-	methods  map[string]*MockMethod
-	removers map[string]*MockEnrolmentRemover
+	methods map[string]*MockMethod
 }
 
 // declaredMethod returns a method mock that passes mfa.LookupsFor's checks
@@ -334,10 +333,9 @@ func declaredMethod(ctrl *gomock.Controller, name string, channel factor.Channel
 	return m
 }
 
-// removableMethods builds TOTP and email-code, both able to remove enrolments,
-// in that configuration order.
-func removableMethods(ctrl *gomock.Controller) (mfaMethods, []mfa.Method) {
-	set := mfaMethods{methods: map[string]*MockMethod{}, removers: map[string]*MockEnrolmentRemover{}}
+// mfaMethodSet builds TOTP and email-code, in that configuration order.
+func mfaMethodSet(ctrl *gomock.Controller) (mfaMethods, []mfa.Method) {
+	set := mfaMethods{methods: map[string]*MockMethod{}}
 	var methods []mfa.Method
 
 	for _, m := range []struct {
@@ -345,8 +343,7 @@ func removableMethods(ctrl *gomock.Controller) (mfaMethods, []mfa.Method) {
 		channel factor.Channel
 	}{{"totp", factor.AuthenticatorApp}, {"email-code", factor.Email}} {
 		set.methods[m.name] = declaredMethod(ctrl, m.name, m.channel)
-		set.removers[m.name] = NewMockEnrolmentRemover(ctrl)
-		methods = append(methods, removableMethod{set.methods[m.name], set.removers[m.name]})
+		methods = append(methods, set.methods[m.name])
 	}
 
 	return set, methods
@@ -846,13 +843,6 @@ func namedKind(ctrl *gomock.Controller, name string) *MockAuthenticatorKind {
 }
 
 const cancelBase = "https://app.example.com/recovery/cancel"
-
-// removableMethod is an MFA method that can remove its enrolments, as TOTP
-// can: a Method and an EnrolmentRemover in one value.
-type removableMethod struct {
-	*MockMethod
-	*MockEnrolmentRemover
-}
 
 // heldSet is what ana holds behind the kind mock: Held lists it and Remove
 // takes from it, so a test sees the reset's effect rather than its calls.

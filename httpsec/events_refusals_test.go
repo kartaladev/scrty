@@ -835,7 +835,7 @@ func TestSecurityEvents_Refusals(t *testing.T) {
 		{
 			name: "an enrolment begin whose limiter could not answer reports nothing",
 			run: enrolmentBegin(func(t *testing.T) *MockLimiter {
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, errLimiterDown)
 
 				return l

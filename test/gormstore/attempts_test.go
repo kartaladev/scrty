@@ -49,15 +49,15 @@ func TestAttemptStore(t *testing.T) {
 }
 
 // The durable login-attempt store keeps consecutive-failure streaks too.
-var _ lockout.FailureStreakStore = (*gormstore.AttemptStore)(nil)
+var _ lockout.Store = (*gormstore.AttemptStore)(nil)
 
-// TestFailureStreakStore runs the streak conformance suite and its race
+// TestAttemptStoreStreaks runs the streak conformance suite and its race
 // against the store, each case on emptied attempt and streak tables.
-func TestFailureStreakStore(t *testing.T) {
+func TestAttemptStoreStreaks(t *testing.T) {
 	t.Parallel()
 
 	d := migratedDB(t)
-	newStore := func(t *testing.T) storetest.StreakStore {
+	newStore := func(t *testing.T) lockout.Store {
 		emptied(t, d, "scrty_login_attempts")
 		return newAttemptStore(t, emptied(t, d, "scrty_login_failure_streaks"))
 	}

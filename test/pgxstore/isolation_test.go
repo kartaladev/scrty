@@ -53,7 +53,7 @@ func isolationFixture(t *testing.T) (storetest.IsolationFixture, *pgxpool.Pool) 
 	pool := openPool(t, db.DSN)
 
 	return storetest.IsolationFixture{
-		Streaks: func(t *testing.T) lockout.FailureStreakStore {
+		Streaks: func(t *testing.T) lockout.Store {
 			s, err := pgxstore.NewAttemptStore(pool)
 			require.NoError(t, err)
 			return s

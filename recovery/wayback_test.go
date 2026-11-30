@@ -190,7 +190,7 @@ func TestWayBackCheck(t *testing.T) {
 				deps.IssuedCodes = true
 				m.codes.EXPECT().Remaining(gomock.Any(), user).Return(0, nil)
 				m.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(withoutPassword, nil)
-				m.kind.EXPECT().Held(gomock.Any(), user).Return([]recovery.AuthenticatorRef{refTOTP}, nil)
+				m.kind.EXPECT().Usable(gomock.Any(), user).Return([]recovery.AuthenticatorRef{refTOTP}, nil)
 			},
 			assert: yes,
 		},
@@ -211,7 +211,7 @@ func TestWayBackCheck(t *testing.T) {
 				deps.Admits = admitsOnly(factor.OIDC)
 				m.codes.EXPECT().Remaining(gomock.Any(), user).Return(0, nil)
 				m.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(withoutPassword, nil)
-				m.kind.EXPECT().Held(gomock.Any(), user).Return(nil, nil)
+				m.kind.EXPECT().Usable(gomock.Any(), user).Return(nil, nil)
 			},
 			assert: yes,
 		},
@@ -251,7 +251,7 @@ func TestWayBackCheck(t *testing.T) {
 				deps.LinkedLogins = linked(factor.OIDC)
 				m.codes.EXPECT().Remaining(gomock.Any(), user).Return(0, nil)
 				m.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(withoutPassword, nil)
-				m.kind.EXPECT().Held(gomock.Any(), user).Return(nil, nil)
+				m.kind.EXPECT().Usable(gomock.Any(), user).Return(nil, nil)
 			},
 			assert: no,
 		},
@@ -302,7 +302,7 @@ func TestWayBackCheck(t *testing.T) {
 				deps.IssuedCodes = true
 				m.codes.EXPECT().Remaining(gomock.Any(), user).Return(0, nil)
 				m.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(withoutPassword, nil)
-				m.kind.EXPECT().Held(gomock.Any(), user).Return(nil, nil)
+				m.kind.EXPECT().Usable(gomock.Any(), user).Return(nil, nil)
 			},
 			assert: no,
 		},
@@ -313,7 +313,7 @@ func TestWayBackCheck(t *testing.T) {
 				deps.LinkedLogins = linked(factor.OIDC)
 				m.codes.EXPECT().Remaining(gomock.Any(), user).Return(0, nil)
 				m.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(withoutPassword, nil)
-				m.kind.EXPECT().Held(gomock.Any(), user).Return(nil, errLookup)
+				m.kind.EXPECT().Usable(gomock.Any(), user).Return(nil, errLookup)
 			},
 			assert: fails(errLookup),
 		},
@@ -600,7 +600,7 @@ func TestHasWayBack_IssuedCodePairing(t *testing.T) {
 			t.Parallel()
 
 			ctrl := gomock.NewController(t)
-			set, methods := removableMethods(ctrl)
+			set, methods := mfaMethodSet(ctrl)
 			users := NewMockUserLoader(ctrl)
 			codes := NewMockCodeStore(ctrl)
 			codes.EXPECT().Remaining(gomock.Any(), user).Return(0, nil)
@@ -623,25 +623,9 @@ func TestHasWayBack_IssuedCodePairing(t *testing.T) {
 	}
 }
 
-// usableKind is a kind that also reports which of its authenticators can
-// authenticate now, as a passkey kind holding pending or suspended
-// credentials does.
-type usableKind struct {
-	*MockAuthenticatorKind
-	*MockUsableLister
-}
-
-var (
-	_ recovery.AuthenticatorKind = usableKind{}
-	_ recovery.UsableLister      = usableKind{}
-)
-
-// TestWayBack_Usable pins that a kind which can tell usable authenticators
-// from held ones is counted by what is usable: a user whose only authenticator
-// is suspended has no way back through it. A kind that cannot tell is counted
-// by what it holds.
-// It stands apart from TestWayBackCheck because some cases wrap the kind in a
-// UsableLister.
+// TestWayBack_Usable pins that a kind is counted by what its Usable lists, not
+// by what it holds: a user whose only authenticator is suspended has no way
+// back through it, and a failed listing is an error, never no.
 func TestWayBack_Usable(t *testing.T) {
 	t.Parallel()
 
@@ -653,9 +637,8 @@ func TestWayBack_Usable(t *testing.T) {
 
 	type testCase struct {
 		name string
-		// usable wires the kind's Usable; nil means the kind is not a
-		// UsableLister at all.
-		usable func(u *MockUsableLister)
+		// usable wires the kind's Usable.
+		usable func(k *MockAuthenticatorKind)
 		ctx    func(ctx context.Context) context.Context
 		assert func(t *testing.T, ok bool, err error)
 	}
@@ -663,8 +646,8 @@ func TestWayBack_Usable(t *testing.T) {
 	cases := []testCase{
 		{
 			name: "usable empty",
-			usable: func(u *MockUsableLister) {
-				u.EXPECT().Usable(gomock.Any(), user).Return(nil, nil)
+			usable: func(k *MockAuthenticatorKind) {
+				k.EXPECT().Usable(gomock.Any(), user).Return(nil, nil)
 			},
 			assert: func(t *testing.T, ok bool, err error) {
 				require.NoError(t, err)
@@ -673,8 +656,8 @@ func TestWayBack_Usable(t *testing.T) {
 		},
 		{
 			name: "usable one",
-			usable: func(u *MockUsableLister) {
-				u.EXPECT().Usable(gomock.Any(), user).Return(held, nil)
+			usable: func(k *MockAuthenticatorKind) {
+				k.EXPECT().Usable(gomock.Any(), user).Return(held, nil)
 			},
 			assert: func(t *testing.T, ok bool, err error) {
 				require.NoError(t, err)
@@ -683,8 +666,8 @@ func TestWayBack_Usable(t *testing.T) {
 		},
 		{
 			name: "usable error",
-			usable: func(u *MockUsableLister) {
-				u.EXPECT().Usable(gomock.Any(), user).Return(nil, errUsable)
+			usable: func(k *MockAuthenticatorKind) {
+				k.EXPECT().Usable(gomock.Any(), user).Return(nil, errUsable)
 			},
 			assert: func(t *testing.T, ok bool, err error) {
 				require.ErrorIs(t, err, errUsable, "a failed lookup is an error, never no")
@@ -693,8 +676,8 @@ func TestWayBack_Usable(t *testing.T) {
 		},
 		{
 			name: "usable canceled context",
-			usable: func(u *MockUsableLister) {
-				u.EXPECT().Usable(gomock.Any(), user).
+			usable: func(k *MockAuthenticatorKind) {
+				k.EXPECT().Usable(gomock.Any(), user).
 					DoAndReturn(func(ctx context.Context, _ identity.UserID) ([]recovery.AuthenticatorRef, error) {
 						return nil, ctx.Err()
 					})
@@ -710,13 +693,6 @@ func TestWayBack_Usable(t *testing.T) {
 				assert.False(t, ok)
 			},
 		},
-		{
-			name: "no UsableLister",
-			assert: func(t *testing.T, ok bool, err error) {
-				require.NoError(t, err)
-				assert.True(t, ok, "every held authenticator counts")
-			},
-		},
 	}
 
 	for _, tc := range cases {
@@ -728,21 +704,14 @@ func TestWayBack_Usable(t *testing.T) {
 			m.codes.EXPECT().Remaining(gomock.Any(), user).Return(0, nil)
 			m.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(withoutPassword, nil)
 
-			var kind recovery.AuthenticatorKind = m.kind
-			if tc.usable != nil {
-				u := NewMockUsableLister(ctrl)
-				tc.usable(u)
-				kind = usableKind{MockAuthenticatorKind: m.kind, MockUsableLister: u}
-				// The reset lists Held; the way-back check must not.
-				m.kind.EXPECT().Held(gomock.Any(), user).Return(held, nil).AnyTimes()
-			} else {
-				m.kind.EXPECT().Held(gomock.Any(), user).Return(held, nil)
-			}
+			// The reset lists Held; the way-back check must not, so the kind
+			// mock holds no Held expectation.
+			tc.usable(m.kind)
 
 			c, err := recovery.NewWayBackCheck(recovery.WayBackDeps{
 				Users:       m.users,
 				Codes:       newCodes(t, recovery.WithCodesStore(m.codes)),
-				Kinds:       []recovery.AuthenticatorKind{kind},
+				Kinds:       []recovery.AuthenticatorKind{m.kind},
 				IssuedCodes: true,
 			})
 			require.NoError(t, err)
@@ -756,4 +725,38 @@ func TestWayBack_Usable(t *testing.T) {
 			tc.assert(t, ok, err)
 		})
 	}
+}
+
+// TestAnotherWayBack_ConsumerKindWithOnlySuspended pins the spec scenario
+// "Consumer kind reports only usable authenticators": an authenticator a
+// consumer's kind holds but reports unusable, such as a suspended passkey, is
+// never the user's way back in.
+func TestAnotherWayBack_ConsumerKindWithOnlySuspended(t *testing.T) {
+	t.Parallel()
+
+	const user = identity.UserID("u-1")
+
+	ctrl := gomock.NewController(t)
+	m := newWayBackMocks(ctrl)
+	m.codes.EXPECT().Remaining(gomock.Any(), user).Return(0, nil)
+	m.users.EXPECT().LoadByUserID(gomock.Any(), user).
+		Return(&identity.Details{ID: user, Username: "alice", Active: true}, nil)
+
+	// The consumer's kind holds one passkey, suspended, and reports none usable.
+	kind := namedKind(ctrl, "passkey")
+	kind.EXPECT().Held(gomock.Any(), user).
+		Return([]recovery.AuthenticatorRef{{Kind: "passkey", ID: "pk-suspended"}}, nil).AnyTimes()
+	kind.EXPECT().Usable(gomock.Any(), user).Return(nil, nil)
+
+	c, err := recovery.NewWayBackCheck(recovery.WayBackDeps{
+		Users:       m.users,
+		Codes:       newCodes(t, recovery.WithCodesStore(m.codes)),
+		Kinds:       []recovery.AuthenticatorKind{kind},
+		IssuedCodes: true,
+	})
+	require.NoError(t, err)
+
+	ok, err := c.HasWayBack(t.Context(), user)
+	require.NoError(t, err)
+	assert.False(t, ok, "a held authenticator the kind reports unusable is no way back")
 }

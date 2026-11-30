@@ -488,7 +488,7 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 
 			var charged atomic.Int32
 
-			limiter := NewMockLimiter(ctrl)
+			limiter := newMockLimiter(ctrl)
 			limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 			// A charge on a context that has ended is dropped, as a limiter
 			// that honours cancellation drops it, so a charge the client's

@@ -115,3 +115,79 @@ func (c *MockEncoderMatchCall) DoAndReturn(f func(string, []byte) bool) *MockEnc
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
+
+// NeedsUpgrade mocks base method.
+func (m *MockEncoder) NeedsUpgrade(encoded []byte) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NeedsUpgrade", encoded)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// NeedsUpgrade indicates an expected call of NeedsUpgrade.
+func (mr *MockEncoderMockRecorder) NeedsUpgrade(encoded any) *MockEncoderNeedsUpgradeCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NeedsUpgrade", reflect.TypeOf((*MockEncoder)(nil).NeedsUpgrade), encoded)
+	return &MockEncoderNeedsUpgradeCall{Call: call}
+}
+
+// MockEncoderNeedsUpgradeCall wrap *gomock.Call
+type MockEncoderNeedsUpgradeCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockEncoderNeedsUpgradeCall) Return(arg0 bool) *MockEncoderNeedsUpgradeCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockEncoderNeedsUpgradeCall) Do(f func([]byte) bool) *MockEncoderNeedsUpgradeCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockEncoderNeedsUpgradeCall) DoAndReturn(f func([]byte) bool) *MockEncoderNeedsUpgradeCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// Recognizes mocks base method.
+func (m *MockEncoder) Recognizes(encoded []byte) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Recognizes", encoded)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// Recognizes indicates an expected call of Recognizes.
+func (mr *MockEncoderMockRecorder) Recognizes(encoded any) *MockEncoderRecognizesCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Recognizes", reflect.TypeOf((*MockEncoder)(nil).Recognizes), encoded)
+	return &MockEncoderRecognizesCall{Call: call}
+}
+
+// MockEncoderRecognizesCall wrap *gomock.Call
+type MockEncoderRecognizesCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockEncoderRecognizesCall) Return(arg0 bool) *MockEncoderRecognizesCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockEncoderRecognizesCall) Do(f func([]byte) bool) *MockEncoderRecognizesCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockEncoderRecognizesCall) DoAndReturn(f func([]byte) bool) *MockEncoderRecognizesCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}

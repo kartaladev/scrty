@@ -28,8 +28,8 @@ const (
 )
 
 // MFAMethod is the passkey as a second factor: an mfa.ChallengeMethod named
-// MethodName on the factor.PublicKey channel, which also implements
-// mfa.EnrolmentRemover for the operator reset. Build it with
+// MethodName on the factor.PublicKey channel, whose RemoveEnrolment serves the
+// operator reset. Build it with
 // (*Passkeys).MFAMethod; the zero value is not usable.
 //
 // A user is enrolled on it while they hold at least one active passkey; a
@@ -48,10 +48,7 @@ type MFAMethod struct {
 	m *Passkeys
 }
 
-var (
-	_ mfa.ChallengeMethod  = (*MFAMethod)(nil)
-	_ mfa.EnrolmentRemover = (*MFAMethod)(nil)
-)
+var _ mfa.ChallengeMethod = (*MFAMethod)(nil)
 
 // MFAMethod returns the manager's passkeys as an MFA method, verified with the
 // manager's verifier, user-verification requirement, login check and clone

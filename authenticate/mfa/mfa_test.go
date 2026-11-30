@@ -56,6 +56,8 @@ func (s *stubMethod) Response() mfa.ResponseFormat {
 
 func (s *stubMethod) Verify(context.Context, identity.UserID, []byte) error { return s.err }
 
+func (s *stubMethod) RemoveEnrolment(context.Context, identity.UserID) error { return s.err }
+
 func TestMethodSatisfiesLookup(t *testing.T) {
 	t.Parallel()
 
@@ -392,19 +394,11 @@ func TestUsernameAsAddress(t *testing.T) {
 	}
 }
 
-// pathStore is an enrolment store that also serves the enrolment path, built
-// from the two generated doubles.
-type pathStore struct {
-	*MockEnrolmentStore
-	*MockDeviceProofStore
-}
-
 // returnedErrorsDeps is what one row of TestMFAReturnedErrors works through.
 type returnedErrorsDeps struct {
 	store      *MockEnrolmentStore
-	proofs     *MockDeviceProofStore
 	method     *mfa.TOTP
-	enrolments *MockEnrolmentRemover
+	enrolments *MockMethod
 	sessions   *MockSessionRevoker
 	users      *MockUserLoader
 	sender     *MockSender
@@ -433,7 +427,7 @@ func (d *returnedErrorsDeps) code(t *testing.T) string {
 
 func (d *returnedErrorsDeps) reset(contact mfa.ContactResolver) mfa.ResetDeps {
 	return mfa.ResetDeps{
-		Enrolments: []mfa.EnrolmentRemover{d.enrolments},
+		Enrolments: []mfa.Method{d.enrolments},
 		Sessions:   d.sessions,
 		Users:      d.users,
 		Sender:     d.sender,
@@ -646,10 +640,10 @@ func TestMFAReturnedErrors(t *testing.T) {
 			assert: assertRedacted,
 		},
 		{
-			name: "prove device: the device-proof store cannot record the proof",
+			name: "prove device: the enrolment store cannot record the proof",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.store.EXPECT().Get(gomock.Any(), user).Return(pending(d), true, nil)
-				d.proofs.EXPECT().
+				d.store.EXPECT().
 					ProveDevice(gomock.Any(), user, d.gen, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 					Return(false, errMFAFixture)
 			},
@@ -672,10 +666,10 @@ func TestMFAReturnedErrors(t *testing.T) {
 			assert: assertRedacted,
 		},
 		{
-			name: "complete: the device-proof store cannot complete",
+			name: "complete: the enrolment store cannot complete",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.store.EXPECT().Get(gomock.Any(), user).Return(proven(d), true, nil)
-				d.proofs.EXPECT().Complete(gomock.Any(), user, d.gen, gomock.Any()).Return(false, errMFAFixture)
+				d.store.EXPECT().Complete(gomock.Any(), user, d.gen, gomock.Any()).Return(false, errMFAFixture)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
 				return d.method.CompleteEnrolment(ctx, user, d.gen)
@@ -684,9 +678,9 @@ func TestMFAReturnedErrors(t *testing.T) {
 		},
 		// TOTP.RedeemEmailCode
 		{
-			name: "redeem: the device-proof store cannot charge the attempt",
+			name: "redeem: the enrolment store cannot charge the attempt",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
-				d.proofs.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(0, false, errMFAFixture)
+				d.store.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(0, false, errMFAFixture)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
 				return d.method.RedeemEmailCode(ctx, user, d.gen, "123456")
@@ -696,7 +690,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 		{
 			name: "redeem: the enrolment store cannot read",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
-				d.proofs.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(1, true, nil)
+				d.store.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(1, true, nil)
 				d.store.EXPECT().Get(gomock.Any(), user).Return(mfa.Enrolment{}, false, errMFAFixture)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
@@ -705,14 +699,14 @@ func TestMFAReturnedErrors(t *testing.T) {
 			assert: assertRedacted,
 		},
 		{
-			name: "redeem: the device-proof store cannot complete",
+			name: "redeem: the enrolment store cannot complete",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				e := proven(d)
 				e.EmailCode, e.EmailCodeUntil = []byte("123456"), d.now.Add(time.Minute)
 
-				d.proofs.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(1, true, nil)
+				d.store.EXPECT().ChargeEmailCode(gomock.Any(), user, d.gen, gomock.Any()).Return(1, true, nil)
 				d.store.EXPECT().Get(gomock.Any(), user).Return(e, true, nil)
-				d.proofs.EXPECT().Complete(gomock.Any(), user, d.gen, gomock.Any()).Return(false, errMFAFixture)
+				d.store.EXPECT().Complete(gomock.Any(), user, d.gen, gomock.Any()).Return(false, errMFAFixture)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
 				return d.method.RedeemEmailCode(ctx, user, d.gen, "123456")
@@ -721,9 +715,11 @@ func TestMFAReturnedErrors(t *testing.T) {
 		},
 		// ResetEnrolment
 		{
-			name: "reset: the enrolment remover fails",
+			name: "reset: the enrolment removal fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(errMFAFixture)
+				// A failed removal still ends the user's sessions.
+				d.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
 				return mfa.ResetEnrolment(ctx, user, d.reset(nil))
@@ -734,6 +730,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "reset: the session revoker fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				d.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				d.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(errMFAFixture)
 			},
 			act: func(_ *testing.T, ctx context.Context, d *returnedErrorsDeps) error {
@@ -745,6 +742,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "reset: the user loader fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				d.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				d.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 				d.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(nil, errMFAFixture)
 			},
@@ -757,6 +755,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "reset: the contact resolver fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				d.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				d.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 				d.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(ada, nil)
 			},
@@ -770,6 +769,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 			name: "reset: the sender fails",
 			arrange: func(_ *testing.T, d *returnedErrorsDeps) {
 				d.enrolments.EXPECT().RemoveEnrolment(gomock.Any(), user).Return(nil)
+				d.enrolments.EXPECT().Enrolled(gomock.Any(), user).Return(false, nil)
 				d.sessions.EXPECT().DeleteByUser(gomock.Any(), user).Return(nil)
 				d.users.EXPECT().LoadByUserID(gomock.Any(), user).Return(ada, nil)
 				d.sender.EXPECT().Send(gomock.Any(), gomock.Any()).Return(errMFAFixture)
@@ -808,8 +808,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 
 			d := &returnedErrorsDeps{
 				store:      NewMockEnrolmentStore(ctrl),
-				proofs:     NewMockDeviceProofStore(ctrl),
-				enrolments: NewMockEnrolmentRemover(ctrl),
+				enrolments: NewMockMethod(ctrl),
 				sessions:   NewMockSessionRevoker(ctrl),
 				users:      NewMockUserLoader(ctrl),
 				sender:     NewMockSender(ctrl),
@@ -818,7 +817,7 @@ func TestMFAReturnedErrors(t *testing.T) {
 				now:        time.Date(2026, 9, 24, 10, 0, 15, 0, time.UTC),
 			}
 
-			d.method, err = mfa.NewTOTP(pathStore{d.store, d.proofs}, "Example",
+			d.method, err = mfa.NewTOTP(d.store, "Example",
 				mfa.WithClock(clockwork.NewFakeClockAt(d.now)))
 			require.NoError(t, err)
 

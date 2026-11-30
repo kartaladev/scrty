@@ -90,6 +90,8 @@ func (passkeyLookalike) Verify(context.Context, identity.UserID, []byte) error {
 	return mfa.ErrInvalidCode
 }
 
+func (passkeyLookalike) RemoveEnrolment(context.Context, identity.UserID) error { return nil }
+
 // TestPasskeyGates pins which passkey endpoints a confined session reaches:
 // the four registration POSTs, through the recovery gate when passkeys are
 // enabled with the passkey method on the MFA slot, and through the enrolment gate when passkey registration serves
@@ -429,7 +431,7 @@ func TestPasskeyEnrolmentSharedSettings(t *testing.T) {
 		{
 			name: "the path's confirmation limiter is asked, under the shared key",
 			setup: func(t *testing.T, h *passkeyHarness) {
-				limiter := NewMockLimiter(gomock.NewController(t))
+				limiter := newMockLimiter(gomock.NewController(t))
 				limiter.EXPECT().Exceeded(gomock.Any(), passkey.EmailConfirmThrottleKey(testMFAUser)).Return(true, nil)
 				h.enrolOpts = append(h.enrolOpts, httpsec.WithEnrolmentConfirmLimiter(limiter))
 			},

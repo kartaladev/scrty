@@ -180,7 +180,7 @@ const (
 // enrolmentRaceVariant races completions or charges through storefix's race
 // inputs against a store newStore makes, shared by both instances. An empty
 // failsCase is a conforming run, which the race must pass.
-func enrolmentRaceVariant[S storetest.DeviceProofEnrolmentStore](
+func enrolmentRaceVariant[S mfa.EnrolmentStore](
 	name string, race enrolmentRace, newStore func() S, failsCase, failsWith string,
 ) brokenVariant {
 	return brokenVariant{

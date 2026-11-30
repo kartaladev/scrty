@@ -31,7 +31,7 @@ type WayBackDeps struct {
 
 	// Kinds are the authenticator kinds registered with the recovery reset,
 	// such as MFAEnrolments. A user holding a usable authenticator of any of
-	// them can pair it with an issued code; see UsableLister. None is allowed:
+	// them, as its Usable lists, can pair it with an issued code. None is allowed:
 	// then only a password counts for pairing.
 	Kinds []AuthenticatorKind
 
@@ -137,9 +137,8 @@ func NewWayBackCheck(deps WayBackDeps, opts ...WayBackOption) (*WayBackCheck, er
 //   - the user holds at least one unspent saved code;
 //   - issued codes are enabled, and the user has a password or holds a usable
 //     authenticator of a registered kind, either of which pairs with an issued
-//     code. A kind implementing UsableLister is counted by what Usable lists,
-//     so a pending or suspended authenticator does not count; any other kind
-//     is counted by what Held lists. An authenticator whose Channel is
+//     code. A kind is counted by what its Usable lists, so a pending or
+//     suspended authenticator does not count. An authenticator whose Channel is
 //     factor.Email does not count, since a recovery refuses to pair it with
 //     an issued code, which arrives by email too;
 //   - a linked login would be admitted without a local second factor, as
@@ -218,7 +217,8 @@ func (c *WayBackCheck) pairsWithIssuedCode(ctx context.Context, user identity.Us
 	}
 
 	for _, k := range c.kinds {
-		refs, err := usable(ctx, k, user)
+		refs, err := k.Usable(ctx, user)
+		err = porterr.SanitizeTo(ctx, nil, err, porterr.ErrUnwalkable)
 		if err != nil {
 			return false, diag.Wrap(err, errTextResetListing)
 		}
@@ -230,19 +230,4 @@ func (c *WayBackCheck) pairsWithIssuedCode(ctx context.Context, user identity.Us
 	}
 
 	return false, nil
-}
-
-// usable lists the authenticators of kind k that user can authenticate with
-// now: what k's UsableLister reports when k implements it, and everything k
-// holds otherwise.
-func usable(ctx context.Context, k AuthenticatorKind, user identity.UserID) ([]AuthenticatorRef, error) {
-	if u, ok := k.(UsableLister); ok {
-		refs, err := u.Usable(ctx, user)
-
-		return refs, porterr.SanitizeTo(ctx, nil, err, porterr.ErrUnwalkable)
-	}
-
-	refs, err := k.Held(ctx, user)
-
-	return refs, porterr.SanitizeTo(ctx, nil, err, porterr.ErrUnwalkable)
 }

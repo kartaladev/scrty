@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/kartaladev/scrty/authenticate/factor"
+	"github.com/kartaladev/scrty/authenticate/mfa"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/recovery"
@@ -25,6 +27,7 @@ func TestRecoverer_Complete(t *testing.T) {
 
 	errRemove := errors.New("enrolment store unreachable")
 	errInsert := errors.New("record store unreachable")
+	grantCalls := &atomic.Int32{}
 
 	type testCase struct {
 		name  string
@@ -431,6 +434,44 @@ func TestRecoverer_Complete(t *testing.T) {
 				assert.Equal(t, 2, n, "no recovery session was created")
 
 				assert.True(t, e.savedUsable(t.Context(), t, e.saved[1]), "the set is not replaced after a failed reset")
+				assert.Empty(t, e.out.messages(), "no notice")
+			},
+		},
+		{
+			// Failure provoked: a consumer's MFA method reports its enrolment
+			// removed, and still reports the user enrolled.
+			name: "an enrolment the MFA method reports removed but still holds fails the reset, with no session, no second grant revocation and no notice",
+			opts: func(e *completeEnv) []recovery.Option {
+				m := declaredMethod(e.ctrl, "sms", factor.Channel("phone"))
+				m.EXPECT().Enrolled(gomock.Any(), anaID).Return(true, nil).AnyTimes()
+				m.EXPECT().RemoveEnrolment(gomock.Any(), anaID).Return(nil).Times(1)
+				kind, err := recovery.MFAEnrolments(m)
+				require.NoError(t, err)
+
+				grants := NewMockGrantRevoker(e.ctrl)
+				grants.EXPECT().RevokeUserGrants(gomock.Any(), anaID, "recovery").DoAndReturn(
+					func(context.Context, identity.UserID, string) error {
+						grantCalls.Add(1)
+						return nil
+					}).AnyTimes()
+
+				return []recovery.Option{recovery.WithAuthenticatorKinds(kind), recovery.WithGrantRevoker(grants)}
+			},
+			setup: func(t *testing.T, e *completeEnv) { e.prior = e.priorSessions(t, 2) },
+			req:   savedAndIssuedReq,
+			assert: func(t *testing.T, e *completeEnv, res *recovery.Result, err error) {
+				require.ErrorIs(t, err, mfa.ErrEnrolmentNotRemoved)
+				assert.Nil(t, res)
+
+				for _, sid := range e.prior {
+					assert.True(t, e.loads(t, sid), "an earlier session still loads")
+				}
+				n, err := e.sessions.CountActiveByUser(t.Context(), anaID)
+				require.NoError(t, err)
+				assert.Equal(t, 2, n, "no recovery session was created")
+
+				assert.Equal(t, int32(1), grantCalls.Load(),
+					"only the revocation before anything is spent ran, none after the reset")
 				assert.Empty(t, e.out.messages(), "no notice")
 			},
 		},

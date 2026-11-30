@@ -523,10 +523,7 @@ func TestRecognizer_BuiltInEncodersRecognizeOnlyWhatTheyWouldVerify(t *testing.T
 			enc, err := encoders[tc.encoder]()
 			require.NoError(t, err)
 
-			rec, ok := enc.(password.Recognizer)
-			require.True(t, ok, "the built-in %s encoder does not implement Recognizer", tc.encoder)
-
-			tc.assert(t, rec.Recognizes(tc.encoded))
+			tc.assert(t, enc.Recognizes(tc.encoded))
 		})
 	}
 }

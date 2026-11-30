@@ -58,11 +58,11 @@
 // begin on a new generation, prove the device, and complete — by default only
 // after a code emailed to the user's contact address has proven the mailbox.
 // Each step after the begin names the begin's generation, and the store decides
-// it by a conditional write on DeviceProofStore, so a proof made against one
+// it by a conditional write on its EnrolmentStore, so a proof made against one
 // provisioned secret can never confirm another. An emailed code is charged an
 // attempt before it is compared, so however many requests race, no more than
 // MaxEmailCodeAttempts presented codes are ever compared against one. TOTP
-// implements Enroller; MemoryEnrolmentStore implements DeviceProofStore.
+// implements Enroller, over any EnrolmentStore.
 // ContactResolver and LabelResolver default to UsernameAsAddress.
 //
 // ResetEnrolment is the operator's reset: remove the enrolment, end the user's

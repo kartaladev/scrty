@@ -315,6 +315,44 @@ func (c *MockEnrollerRedeemEmailCodeCall) DoAndReturn(f func(context.Context, id
 	return c
 }
 
+// RemoveEnrolment mocks base method.
+func (m *MockEnroller) RemoveEnrolment(ctx context.Context, user identity.UserID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RemoveEnrolment", ctx, user)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RemoveEnrolment indicates an expected call of RemoveEnrolment.
+func (mr *MockEnrollerMockRecorder) RemoveEnrolment(ctx, user any) *MockEnrollerRemoveEnrolmentCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoveEnrolment", reflect.TypeOf((*MockEnroller)(nil).RemoveEnrolment), ctx, user)
+	return &MockEnrollerRemoveEnrolmentCall{Call: call}
+}
+
+// MockEnrollerRemoveEnrolmentCall wrap *gomock.Call
+type MockEnrollerRemoveEnrolmentCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockEnrollerRemoveEnrolmentCall) Return(arg0 error) *MockEnrollerRemoveEnrolmentCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockEnrollerRemoveEnrolmentCall) Do(f func(context.Context, identity.UserID) error) *MockEnrollerRemoveEnrolmentCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockEnrollerRemoveEnrolmentCall) DoAndReturn(f func(context.Context, identity.UserID) error) *MockEnrollerRemoveEnrolmentCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // Response mocks base method.
 func (m *MockEnroller) Response() mfa.ResponseFormat {
 	m.ctrl.T.Helper()

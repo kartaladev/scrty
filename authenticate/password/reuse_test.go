@@ -166,6 +166,12 @@ func (plainEncoder) Match(input string, encoded []byte) bool {
 	return string(encoded) == "plain:"+input
 }
 
+func (plainEncoder) Recognizes(encoded []byte) bool {
+	return strings.HasPrefix(string(encoded), "plain:")
+}
+
+func (plainEncoder) NeedsUpgrade([]byte) bool { return false }
+
 func TestPolicy_NoReuse_Check(t *testing.T) {
 	t.Parallel()
 

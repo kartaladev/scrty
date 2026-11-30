@@ -29,6 +29,7 @@ import (
 
 //go:generate mockgen -destination=authenticator_mock_test.go -package=httpsec_test -typed github.com/kartaladev/scrty/authenticate Authenticator
 //go:generate mockgen -destination=attemptstore_mock_test.go -package=httpsec_test -typed github.com/kartaladev/scrty/policy AttemptStore
+//go:generate mockgen -destination=lockoutstore_mock_test.go -package=httpsec_test -typed -mock_names=Store=MockLockoutStore github.com/kartaladev/scrty/policy/lockout Store
 //go:generate mockgen -destination=encoder_mock_test.go -package=httpsec_test -typed github.com/kartaladev/scrty/authenticate/password Encoder
 
 // The conventions form login follows when the consumer names none. They are

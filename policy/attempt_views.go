@@ -28,8 +28,6 @@ import (
 // which records it under the account and under the identifier as typed, relies on this. A store
 // that folds case is outside this contract, and counts such a failure twice whenever the two
 // identifiers differ only in case, so it locks sooner than configured.
-//
-//go:generate mockgen -source=attempt_views.go -package=policy_test -destination=attempt_views_mock_test.go -typed -exclude_interfaces=AttemptViewRequirer,UnreportedAttemptRecorder
 type AttemptStore interface {
 	// RecordFailure records one failed attempt for username at the instant at,
 	// which is the caller's clock rather than the store's: the same instant the

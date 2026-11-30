@@ -47,17 +47,16 @@ var ErrAttemptStoreFull = errors.New("lockout: the attempt store is full")
 // by a password change through the chain or by the policy's Reset.
 var ErrAccountHeld = errors.New("lockout: account held until its failures are cleared")
 
-// AttemptReaper is the optional half of policy.AttemptStore: a store that can delete
+// AttemptReaper is the optional half of Store: a store that can delete
 // the failures it no longer needs to hold.
 //
 // It is separate because purging is a capability, not an obligation. A store
 // whose rows are swept by a database job, or which keeps every failure for
-// audit, implements policy.AttemptStore and stops there; PurgeExpired over it reports
+// audit, implements Store and stops there; PurgeExpired over it reports
 // ErrReapUnsupported rather than pretending to have swept. MemoryAttemptStore
 // implements it.
 //
 //go:generate mockgen -source=attempts.go -package=lockout_test -destination=attempts_mock_test.go -typed
-//go:generate mockgen -source=../attempt_views.go -package=lockout_test -destination=attempt_views_mock_test.go -typed -exclude_interfaces=AttemptViewRequirer,UnreportedAttemptRecorder
 type AttemptReaper interface {
 	// DeleteAttemptsBefore removes the failures recorded strictly before
 	// retainSince, whatever identifier they belong to, and reports how many
@@ -93,15 +92,20 @@ type FailureStreak struct {
 // Held reports whether the streak has reached a failure-streak limit and is held.
 func (s FailureStreak) Held() bool { return !s.HeldAt.IsZero() }
 
-// FailureStreakStore is the optional half of policy.AttemptStore that keeps each
-// identifier's consecutive failures, for a policy configured with
-// WithFailureStreakLimit.
+// Store is where a lockout policy counts failures: the windowed failure log of
+// policy.AttemptStore, plus each identifier's consecutive failures, for a
+// policy configured with WithFailureStreakLimit. It is what WithAttemptStore
+// takes. The in-memory store and the library's durable stores implement it.
 //
-// A store that implements it must clear the streak, hold included, in Reset,
-// atomically with the failures Reset already clears: one transaction for a SQL
-// store. No reader may ever see the failure log cleared and the hold kept, or
-// the reverse, so that every path that clears an identifier's failures also
-// lifts its hold.
+// Every Store keeps streaks, even one whose policy sets no failure-streak
+// limit: the policy calls the streak methods only when a limit is set, never
+// because of the store's type, so a store given to a policy without a limit
+// never sees a streak call.
+//
+// A store must clear the streak, hold included, in Reset, atomically with the
+// failures Reset already clears: one transaction for a SQL store. No reader
+// may ever see the failure log cleared and the hold kept, or the reverse, so
+// that every path that clears an identifier's failures also lifts its hold.
 //
 // Identifiers are matched exactly, as policy.AttemptStore matches them. Every instant
 // is the caller's, never the store's clock.
@@ -117,9 +121,25 @@ func (s FailureStreak) Held() bool { return !s.HeldAt.IsZero() }
 // of the failure, and a limit of at least 2. A store need not validate them,
 // and its behaviour outside them is unspecified.
 //
+// A store whose streak methods do nothing is trusted as it is: under a
+// failure-streak limit, such a store never holds anyone. The store
+// conformance suite's streak cases catch it.
+//
 // An implementation is called on the request path, once per failed login, so
-// it must be safe for concurrent use.
-type FailureStreakStore interface {
+// it must be safe for concurrent use. Purging failures is the separate,
+// optional AttemptReaper; purging streaks, DeleteStreaksBefore, is part of
+// Store, because a failure-streak limit's retention depends on it.
+//
+// A store that embeds another Store and overrides the attempt methods of
+// policy.AttemptStore inherits AddStreakFailure, FailureStreak and
+// DeleteStreaksBefore, which act on the embedded store's streaks and not the
+// override's: a failure-streak limit then holds, or releases, a user by
+// records the override never wrote. Such a store overrides the three streak
+// methods too, and overrides them as a set, since a streak written through
+// one and read through another is read from two places.
+type Store interface {
+	policy.AttemptStore
+
 	// AddStreakFailure adds one failure at at to username's streak, in one
 	// atomic write, and returns the streak after it.
 	//
@@ -154,6 +174,13 @@ type FailureStreakStore interface {
 	//
 	// The caller passes a non-zero since. A store need not validate it, and its
 	// behaviour for a zero since is unspecified.
+	//
+	// The policy trusts this read and AddStreakFailure to hold a cap on
+	// consecutive failures. A store whose FailureStreak always reads the zero
+	// streak, or whose AddStreakFailure records nothing, never reaches the cap
+	// and never holds an identifier, with no error to show for it. The
+	// "advances by one per add" case of RunFailureStreakSuite, in package
+	// storetest, fails on such a store.
 	FailureStreak(ctx context.Context, username string, since time.Time) (FailureStreak, error)
 
 	// DeleteStreaksBefore removes every streak that is not held and whose
@@ -574,7 +601,7 @@ var _ AttemptReaper = (*MemoryAttemptStore)(nil)
 
 // AddStreakFailure adds one failure at at to username's streak and returns
 // the streak after it, under the store's lock, so concurrent adds each see the
-// previous one's result. It follows FailureStreakStore's contract: an inactive
+// previous one's result. It follows Store's contract: an inactive
 // streak that is not held restarts at one with Newest at at, the add that
 // brings the count to limit or above sets the hold and is the only one to
 // report it, and on a continuing streak Newest never moves backwards.
@@ -663,4 +690,4 @@ func (s *MemoryAttemptStore) DeleteStreaksBefore(_ context.Context, retainSince 
 	return n, nil
 }
 
-var _ FailureStreakStore = (*MemoryAttemptStore)(nil)
+var _ Store = (*MemoryAttemptStore)(nil)

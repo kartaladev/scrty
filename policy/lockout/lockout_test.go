@@ -80,11 +80,6 @@ func TestNewAccountLockoutPolicy(t *testing.T) {
 		}
 	}
 
-	// streaklessStore is an attempt store that keeps no consecutive failures:
-	// it implements policy.AttemptStore and nothing else. No call is expected on it,
-	// since a cap over it must be refused before any traffic.
-	streaklessStore := NewMockAttemptStore(gomock.NewController(t))
-
 	cases := []testCase{
 		{
 			name: "no cap by default",
@@ -137,7 +132,7 @@ func TestNewAccountLockoutPolicy(t *testing.T) {
 			assert: refusedNaming("WithFailureStreakRetention"),
 		},
 		{
-			name: "a store that keeps streaks given after the cap is accepted",
+			name: "a store given after the cap is accepted",
 			opts: []lockout.Option{
 				lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit),
 				lockout.WithAttemptStore(must.Must(lockout.NewMemoryAttemptStore())),
@@ -147,14 +142,6 @@ func TestNewAccountLockoutPolicy(t *testing.T) {
 				require.NotNil(t, p)
 				assert.Equal(t, 100, p.FailureStreakLimit())
 			},
-		},
-		{
-			name: "a store that keeps no streaks given after the cap is refused",
-			opts: []lockout.Option{
-				lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit),
-				lockout.WithAttemptStore(streaklessStore),
-			},
-			assert: refusedNaming("WithFailureStreakLimit needs"),
 		},
 		{
 			// NIST's 100 is an upper bound; a higher cap is the consumer's
@@ -178,15 +165,6 @@ func TestNewAccountLockoutPolicy(t *testing.T) {
 				require.NotNil(t, p)
 				assert.Equal(t, 4, p.FailureStreakLimit())
 			},
-		},
-		{
-			// Spec: "Store without consecutive counts".
-			name: "a cap with a store that keeps no streaks is refused",
-			opts: []lockout.Option{
-				lockout.WithAttemptStore(streaklessStore),
-				lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit),
-			},
-			assert: refusedNaming("WithFailureStreakLimit needs"),
 		},
 		{
 			// Spec: "Cap at the threshold": the first lock would already be a
@@ -1037,7 +1015,7 @@ func TestAccountLockoutPolicyRecordsAndResetsThroughTheStore(t *testing.T) {
 	t.Run("a failure is recorded at the policy's own instant", func(t *testing.T) {
 		t.Parallel()
 
-		store := NewMockAttemptStore(gomock.NewController(t))
+		store := NewMockStore(gomock.NewController(t))
 		store.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
@@ -1047,7 +1025,7 @@ func TestAccountLockoutPolicyRecordsAndResetsThroughTheStore(t *testing.T) {
 	t.Run("a store that cannot record says so", func(t *testing.T) {
 		t.Parallel()
 
-		store := NewMockAttemptStore(gomock.NewController(t))
+		store := NewMockStore(gomock.NewController(t))
 		store.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).Return(errAttemptStoreDown)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
@@ -1058,7 +1036,7 @@ func TestAccountLockoutPolicyRecordsAndResetsThroughTheStore(t *testing.T) {
 	t.Run("a store that cannot reset says so", func(t *testing.T) {
 		t.Parallel()
 
-		store := NewMockAttemptStore(gomock.NewController(t))
+		store := NewMockStore(gomock.NewController(t))
 		store.EXPECT().Reset(gomock.Any(), "ada").Return(errAttemptStoreDown)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
@@ -1102,14 +1080,14 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 	type testCase struct {
 		name   string
 		ctx    func(ctx context.Context) context.Context // nil means t.Context() unchanged
-		expect func(store *MockAttemptStore)
+		expect func(store *MockStore)
 		assert func(t *testing.T, d policy.Decision)
 	}
 
 	cases := []testCase{
 		{
 			name: "a store that cannot count refuses the request rather than letting it through",
-			expect: func(store *MockAttemptStore) {
+			expect: func(store *MockStore) {
 				store.EXPECT().
 					FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).
 					Return(0, errAttemptStoreDown)
@@ -1126,7 +1104,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 		},
 		{
 			name: "a count the store could not stand behind is not counted as below the threshold",
-			expect: func(store *MockAttemptStore) {
+			expect: func(store *MockStore) {
 				store.EXPECT().
 					FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).
 					Return(0, errAttemptStoreDown)
@@ -1148,7 +1126,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 
 				return ended
 			},
-			expect: func(store *MockAttemptStore) {
+			expect: func(store *MockStore) {
 				store.EXPECT().
 					FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).
 					DoAndReturn(func(ctx context.Context, _ string, _ time.Time) (int, error) {
@@ -1167,7 +1145,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 			// spend a second query finding out: the strict mock fails the case
 			// on any further call.
 			name: "below the threshold the window is the only query",
-			expect: func(store *MockAttemptStore) {
+			expect: func(store *MockStore) {
 				store.EXPECT().
 					FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).
 					Return(4, nil)
@@ -1178,7 +1156,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 		},
 		{
 			name: "at the threshold the second query asks about the first wait exactly",
-			expect: func(store *MockAttemptStore) {
+			expect: func(store *MockStore) {
 				gomock.InOrder(
 					store.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(5, nil),
 					store.EXPECT().FailureCount(gomock.Any(), "ada", lockoutNow.Add(-30*time.Second)).Return(0, nil),
@@ -1192,7 +1170,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 			// The ceiling is reached on the window's count alone, so no wait is
 			// asked about.
 			name: "at the ceiling the window is the only query",
-			expect: func(store *MockAttemptStore) {
+			expect: func(store *MockStore) {
 				store.EXPECT().
 					FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).
 					Return(100, nil)
@@ -1206,7 +1184,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 			// The window says a wait is owed; a store that then cannot say
 			// whether it has been served must not be read as "served".
 			name: "a store that cannot count the wait refuses rather than letting it through",
-			expect: func(store *MockAttemptStore) {
+			expect: func(store *MockStore) {
 				gomock.InOrder(
 					store.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(7, nil),
 					store.EXPECT().
@@ -1230,7 +1208,7 @@ func TestAccountLockoutPolicyDeniesWhenTheStoreCannotAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			store := NewMockAttemptStore(gomock.NewController(t))
+			store := NewMockStore(gomock.NewController(t))
 			tc.expect(store)
 
 			ctx := t.Context()
@@ -1335,6 +1313,25 @@ func (s *sweepingAttemptStore) DeleteAttemptsBefore(_ context.Context, retainSin
 	return removed, nil
 }
 
+// errSweepingStoreKeepsNoStreaks is what sweepingAttemptStore's streak methods
+// report: its tests set no failure-streak limit, so a policy that calls one
+// has lost its cap gate, and the call fails the request it was made for.
+var errSweepingStoreKeepsNoStreaks = errors.New("sweepingAttemptStore keeps no streaks: a streak method was called without a cap")
+
+func (s *sweepingAttemptStore) AddStreakFailure(
+	context.Context, string, time.Time, time.Time, int,
+) (lockout.FailureStreak, bool, error) {
+	return lockout.FailureStreak{}, false, errSweepingStoreKeepsNoStreaks
+}
+
+func (s *sweepingAttemptStore) FailureStreak(context.Context, string, time.Time) (lockout.FailureStreak, error) {
+	return lockout.FailureStreak{}, errSweepingStoreKeepsNoStreaks
+}
+
+func (s *sweepingAttemptStore) DeleteStreaksBefore(context.Context, time.Time) (int, error) {
+	return 0, errSweepingStoreKeepsNoStreaks
+}
+
 // held reports how many failures the store still holds for username, whatever
 // their age, so a test can tell "not counted" from "deleted".
 func (s *sweepingAttemptStore) held(username string) int {
@@ -1428,7 +1425,7 @@ func TestAccountLockoutPolicyPurgeExpired(t *testing.T) {
 		t.Parallel()
 
 		// The mock expects no call: a store without AttemptReaper is never asked.
-		p := lockoutWith(t, lockout.WithAttemptStore(NewMockAttemptStore(gomock.NewController(t))))
+		p := lockoutWith(t, lockout.WithAttemptStore(NewMockStore(gomock.NewController(t))))
 
 		removed, err := p.PurgeExpired(t.Context())
 		require.ErrorIs(t, err, lockout.ErrReapUnsupported,
@@ -1480,10 +1477,10 @@ var leakedValues = []string{"alice@example.com", "u-123"}
 func TestLockoutReturnedErrors(t *testing.T) {
 	t.Parallel()
 
-	failingAttemptStore := func(t *testing.T) *MockAttemptStore {
+	failingAttemptStore := func(t *testing.T) *MockStore {
 		t.Helper()
 
-		store := NewMockAttemptStore(gomock.NewController(t))
+		store := NewMockStore(gomock.NewController(t))
 		store.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).Return(errLeakyStore).AnyTimes()
 		store.EXPECT().Reset(gomock.Any(), gomock.Any()).Return(errLeakyStore).AnyTimes()
 
@@ -1601,9 +1598,9 @@ func TestLockoutCapView(t *testing.T) {
 	type testCase struct {
 		name   string
 		opts   []lockout.Option
-		expect func(s *streakAttemptStore)
+		expect func(s *MockStore)
 		act    func(t *testing.T, p *lockout.Policy) error
-		assert func(t *testing.T, p *lockout.Policy, s *streakAttemptStore, err error)
+		assert func(t *testing.T, p *lockout.Policy, s *MockStore, err error)
 	}
 
 	recordAda := func(t *testing.T, p *lockout.Policy) error {
@@ -1615,11 +1612,11 @@ func TestLockoutCapView(t *testing.T) {
 	cases := []testCase{
 		{
 			name: "without a cap the view only records, and never touches the streak",
-			expect: func(s *streakAttemptStore) {
-				s.MockAttemptStore.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
+			expect: func(s *MockStore) {
+				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
 			},
 			act: recordAda,
-			assert: func(t *testing.T, p *lockout.Policy, _ *streakAttemptStore, err error) {
+			assert: func(t *testing.T, p *lockout.Policy, _ *MockStore, err error) {
 				require.NoError(t, err)
 				assert.Same(t, p.Attempts(), p.Attempts(), "the view is one value")
 			},
@@ -1627,16 +1624,16 @@ func TestLockoutCapView(t *testing.T) {
 		{
 			name: "with a cap the streak is written before the log",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			expect: func(s *streakAttemptStore) {
+			expect: func(s *MockStore) {
 				gomock.InOrder(
-					s.MockFailureStreakStore.EXPECT().
+					s.EXPECT().
 						AddStreakFailure(gomock.Any(), "ada", lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
 						Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
-					s.MockAttemptStore.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil),
+					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil),
 				)
 			},
 			act: recordAda,
-			assert: func(t *testing.T, _ *lockout.Policy, _ *streakAttemptStore, err error) {
+			assert: func(t *testing.T, _ *lockout.Policy, _ *MockStore, err error) {
 				require.NoError(t, err)
 			},
 		},
@@ -1649,13 +1646,13 @@ func TestLockoutCapView(t *testing.T) {
 				lockout.WithFailureStreakLimit(20),
 				lockout.WithFailureStreakRetention(7 * 24 * time.Hour),
 			},
-			expect: func(s *streakAttemptStore) {
+			expect: func(s *MockStore) {
 				at := lockoutNow.Add(-time.Hour)
 				gomock.InOrder(
-					s.MockFailureStreakStore.EXPECT().
+					s.EXPECT().
 						AddStreakFailure(gomock.Any(), "ada", at, at.Add(-7*24*time.Hour), 20).
 						Return(lockout.FailureStreak{Failures: 1, Newest: at}, false, nil),
-					s.MockAttemptStore.EXPECT().RecordFailure(gomock.Any(), "ada", at).Return(nil),
+					s.EXPECT().RecordFailure(gomock.Any(), "ada", at).Return(nil),
 				)
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
@@ -1663,7 +1660,7 @@ func TestLockoutCapView(t *testing.T) {
 
 				return p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow.Add(-time.Hour))
 			},
-			assert: func(t *testing.T, _ *lockout.Policy, _ *streakAttemptStore, err error) {
+			assert: func(t *testing.T, _ *lockout.Policy, _ *MockStore, err error) {
 				require.NoError(t, err)
 			},
 		},
@@ -1673,16 +1670,16 @@ func TestLockoutCapView(t *testing.T) {
 			// windowed lock counting while the streak store is failing.
 			name: "a failed streak write is returned and the log is still written",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			expect: func(s *streakAttemptStore) {
+			expect: func(s *MockStore) {
 				gomock.InOrder(
-					s.MockFailureStreakStore.EXPECT().
+					s.EXPECT().
 						AddStreakFailure(gomock.Any(), "ada", lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
 						Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.MockAttemptStore.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil),
+					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil),
 				)
 			},
 			act: recordAda,
-			assert: func(t *testing.T, _ *lockout.Policy, _ *streakAttemptStore, err error) {
+			assert: func(t *testing.T, _ *lockout.Policy, _ *MockStore, err error) {
 				require.ErrorIs(t, err, errAttemptStoreDown)
 				assert.NotContains(t, err.Error(), errAttemptStoreDown.Error(),
 					"the store's own text reached the caller")
@@ -1691,16 +1688,16 @@ func TestLockoutCapView(t *testing.T) {
 		{
 			name: "when both writes fail both errors are returned",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			expect: func(s *streakAttemptStore) {
+			expect: func(s *MockStore) {
 				gomock.InOrder(
-					s.MockFailureStreakStore.EXPECT().
+					s.EXPECT().
 						AddStreakFailure(gomock.Any(), "ada", lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
 						Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.MockAttemptStore.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errLogDown),
+					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errLogDown),
 				)
 			},
 			act: recordAda,
-			assert: func(t *testing.T, _ *lockout.Policy, _ *streakAttemptStore, err error) {
+			assert: func(t *testing.T, _ *lockout.Policy, _ *MockStore, err error) {
 				require.ErrorIs(t, err, errAttemptStoreDown)
 				require.ErrorIs(t, err, errLogDown)
 			},
@@ -1708,16 +1705,16 @@ func TestLockoutCapView(t *testing.T) {
 		{
 			name: "a failed log write after the streak is returned",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			expect: func(s *streakAttemptStore) {
+			expect: func(s *MockStore) {
 				gomock.InOrder(
-					s.MockFailureStreakStore.EXPECT().
+					s.EXPECT().
 						AddStreakFailure(gomock.Any(), "ada", lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
 						Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
-					s.MockAttemptStore.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errAttemptStoreDown),
+					s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errAttemptStoreDown),
 				)
 			},
 			act: recordAda,
-			assert: func(t *testing.T, _ *lockout.Policy, _ *streakAttemptStore, err error) {
+			assert: func(t *testing.T, _ *lockout.Policy, _ *MockStore, err error) {
 				require.ErrorIs(t, err, errAttemptStoreDown)
 			},
 		},
@@ -1726,15 +1723,15 @@ func TestLockoutCapView(t *testing.T) {
 			// reset is the store's Reset, which clears the streak with the log.
 			name: "with a cap and no observer a reset only clears through the store",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			expect: func(s *streakAttemptStore) {
-				s.MockAttemptStore.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+			expect: func(s *MockStore) {
+				s.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
 				t.Helper()
 
 				return p.Reset(t.Context(), "ada")
 			},
-			assert: func(t *testing.T, _ *lockout.Policy, _ *streakAttemptStore, err error) {
+			assert: func(t *testing.T, _ *lockout.Policy, _ *MockStore, err error) {
 				require.NoError(t, err)
 			},
 		},
@@ -1744,7 +1741,7 @@ func TestLockoutCapView(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := newStreakAttemptStore(t)
+			s := NewMockStore(gomock.NewController(t))
 			tc.expect(s)
 
 			p, err := lockout.New(append([]lockout.Option{
@@ -1768,7 +1765,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 		name string
 		opts []lockout.Option
 		// store builds the attempt store; nil means a fresh in-memory one.
-		store func(t *testing.T) policy.AttemptStore
+		store func(t *testing.T) lockout.Store
 		// seed records failures through the policy and moves the clock to
 		// the instant pre-authentication runs at.
 		seed   func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock)
@@ -1903,11 +1900,11 @@ func TestLockoutCapEvaluate(t *testing.T) {
 			// know enough to allow it.
 			name: "a streak that cannot be read denies, wrapping the store's error",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			store: func(t *testing.T) policy.AttemptStore {
+			store: func(t *testing.T) lockout.Store {
 				t.Helper()
 
-				s := newStreakAttemptStore(t)
-				s.MockFailureStreakStore.EXPECT().
+				s := NewMockStore(gomock.NewController(t))
+				s.EXPECT().
 					FailureStreak(gomock.Any(), "ada", lockoutNow.Add(-defaultCapRetention)).
 					Return(lockout.FailureStreak{}, errAttemptStoreDown)
 
@@ -1945,12 +1942,12 @@ func TestLockoutCapEvaluate(t *testing.T) {
 			// mock expects the two reads and nothing else.
 			name: "pre-authentication refuses a held identifier and leaves it held",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			store: func(t *testing.T) policy.AttemptStore {
+			store: func(t *testing.T) lockout.Store {
 				t.Helper()
 
 				heldAt := lockoutNow.Add(-time.Hour)
-				s := newStreakAttemptStore(t)
-				s.MockFailureStreakStore.EXPECT().
+				s := NewMockStore(gomock.NewController(t))
+				s.EXPECT().
 					FailureStreak(gomock.Any(), "ada", lockoutNow.Add(-defaultCapRetention)).
 					Return(lockout.FailureStreak{Failures: 100, Newest: heldAt, HeldAt: heldAt}, nil).
 					Times(2)
@@ -1968,7 +1965,7 @@ func TestLockoutCapEvaluate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var store policy.AttemptStore = must.Must(lockout.NewMemoryAttemptStore())
+			var store lockout.Store = must.Must(lockout.NewMemoryAttemptStore())
 			if tc.store != nil {
 				store = tc.store(t)
 			}
@@ -2001,13 +1998,13 @@ func TestLockoutCapRetention(t *testing.T) {
 		// seed records failures through the policy and moves the clock to
 		// the instant pre-authentication runs at.
 		seed   func(t *testing.T, p *lockout.Policy, clk *clockwork.FakeClock)
-		assert func(t *testing.T, store lockout.FailureStreakStore, now time.Time, d policy.Decision)
+		assert func(t *testing.T, store lockout.Store, now time.Time, d policy.Decision)
 	}
 
 	// streakOf reads ada's streak straight from the store, with the cutoff
 	// the policy would use at now under retention.
 	streakOf := func(
-		t *testing.T, store lockout.FailureStreakStore, now time.Time, retention time.Duration,
+		t *testing.T, store lockout.Store, now time.Time, retention time.Duration,
 	) lockout.FailureStreak {
 		t.Helper()
 
@@ -2029,7 +2026,7 @@ func TestLockoutCapRetention(t *testing.T) {
 				clk.Advance(31 * 24 * time.Hour)
 				require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", clk.Now()))
 			},
-			assert: func(t *testing.T, store lockout.FailureStreakStore, now time.Time, d policy.Decision) {
+			assert: func(t *testing.T, store lockout.Store, now time.Time, d policy.Decision) {
 				assert.Equal(t, policy.Allow, d.Outcome, "a restarted count refused: %v", d.Reason)
 
 				s := streakOf(t, store, now, defaultCapRetention)
@@ -2051,7 +2048,7 @@ func TestLockoutCapRetention(t *testing.T) {
 				clk.Advance(8 * 24 * time.Hour)
 				require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", clk.Now()))
 			},
-			assert: func(t *testing.T, store lockout.FailureStreakStore, now time.Time, d policy.Decision) {
+			assert: func(t *testing.T, store lockout.Store, now time.Time, d policy.Decision) {
 				assert.Equal(t, policy.Allow, d.Outcome, "a restarted count refused: %v", d.Reason)
 				assert.Equal(t, 1, streakOf(t, store, now, 7*24*time.Hour).Failures,
 					"the count did not restart after the consumer's retention")
@@ -2073,7 +2070,7 @@ func TestLockoutCapRetention(t *testing.T) {
 				require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", clk.Now()))
 				clk.Advance(2 * time.Hour)
 			},
-			assert: func(t *testing.T, _ lockout.FailureStreakStore, _ time.Time, d policy.Decision) {
+			assert: func(t *testing.T, _ lockout.Store, _ time.Time, d policy.Decision) {
 				deniedAsHeld(t, d, 100)
 			},
 		},
@@ -2087,7 +2084,7 @@ func TestLockoutCapRetention(t *testing.T) {
 				failDaily(t, p, clk, "ada", 100)
 				clk.Advance(31 * 24 * time.Hour)
 			},
-			assert: func(t *testing.T, _ lockout.FailureStreakStore, _ time.Time, d policy.Decision) {
+			assert: func(t *testing.T, _ lockout.Store, _ time.Time, d policy.Decision) {
 				deniedAsHeld(t, d, 100)
 			},
 		},
@@ -2106,7 +2103,7 @@ func TestLockoutCapRetention(t *testing.T) {
 
 				require.NoError(t, p.Reset(t.Context(), "ada"))
 			},
-			assert: func(t *testing.T, store lockout.FailureStreakStore, now time.Time, d policy.Decision) {
+			assert: func(t *testing.T, store lockout.Store, now time.Time, d policy.Decision) {
 				assert.Equal(t, policy.Allow, d.Outcome, "a reset left ada refused: %v", d.Reason)
 				assert.Zero(t, streakOf(t, store, now, defaultCapRetention), "a reset left a streak behind")
 			},
@@ -2133,12 +2130,10 @@ func TestLockoutCapRetention(t *testing.T) {
 	}
 }
 
-// streakReaperStore is an attempt store that keeps consecutive failures and
-// can purge its log, as the durable stores can, built from the three
-// generated mocks on one controller.
+// streakReaperStore is an attempt store that can purge its log, as the
+// durable stores can, built from the two generated mocks on one controller.
 type streakReaperStore struct {
-	*MockAttemptStore
-	*MockFailureStreakStore
+	*MockStore
 	*MockAttemptReaper
 }
 
@@ -2148,15 +2143,14 @@ func newStreakReaperStore(t *testing.T) *streakReaperStore {
 	ctrl := gomock.NewController(t)
 
 	return &streakReaperStore{
-		MockAttemptStore:       NewMockAttemptStore(ctrl),
-		MockFailureStreakStore: NewMockFailureStreakStore(ctrl),
-		MockAttemptReaper:      NewMockAttemptReaper(ctrl),
+		MockStore:         NewMockStore(ctrl),
+		MockAttemptReaper: NewMockAttemptReaper(ctrl),
 	}
 }
 
 var (
-	_ lockout.FailureStreakStore = (*streakReaperStore)(nil)
-	_ lockout.AttemptReaper      = (*streakReaperStore)(nil)
+	_ lockout.Store         = (*streakReaperStore)(nil)
+	_ lockout.AttemptReaper = (*streakReaperStore)(nil)
 )
 
 // TestLockoutCapPurge pins what a purge removes under a cap: the inactive
@@ -2168,7 +2162,7 @@ func TestLockoutCapPurge(t *testing.T) {
 	type testCase struct {
 		name   string
 		opts   []lockout.Option
-		store  func(t *testing.T) policy.AttemptStore
+		store  func(t *testing.T) lockout.Store
 		assert func(t *testing.T, removed int, err error)
 	}
 
@@ -2178,11 +2172,11 @@ func TestLockoutCapPurge(t *testing.T) {
 		{
 			name: "with a cap the inactive streaks behind the retention are purged too",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			store: func(t *testing.T) policy.AttemptStore {
+			store: func(t *testing.T) lockout.Store {
 				s := newStreakReaperStore(t)
 				gomock.InOrder(
 					s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), windowCutoff).Return(3, nil),
-					s.MockFailureStreakStore.EXPECT().
+					s.MockStore.EXPECT().
 						DeleteStreaksBefore(gomock.Any(), lockoutNow.Add(-defaultCapRetention)).Return(2, nil),
 				)
 
@@ -2199,10 +2193,10 @@ func TestLockoutCapPurge(t *testing.T) {
 				lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit),
 				lockout.WithFailureStreakRetention(7 * 24 * time.Hour),
 			},
-			store: func(t *testing.T) policy.AttemptStore {
+			store: func(t *testing.T) lockout.Store {
 				s := newStreakReaperStore(t)
 				s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), windowCutoff).Return(0, nil)
-				s.MockFailureStreakStore.EXPECT().
+				s.MockStore.EXPECT().
 					DeleteStreaksBefore(gomock.Any(), lockoutNow.Add(-7*24*time.Hour)).Return(4, nil)
 
 				return s
@@ -2215,7 +2209,7 @@ func TestLockoutCapPurge(t *testing.T) {
 		{
 			// The mock expects no streak call: one would fail the case.
 			name: "without a cap the streaks are never touched",
-			store: func(t *testing.T) policy.AttemptStore {
+			store: func(t *testing.T) lockout.Store {
 				s := newStreakReaperStore(t)
 				s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), windowCutoff).Return(3, nil)
 
@@ -2229,10 +2223,10 @@ func TestLockoutCapPurge(t *testing.T) {
 		{
 			name: "a streak purge that failed is returned behind the library's text",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			store: func(t *testing.T) policy.AttemptStore {
+			store: func(t *testing.T) lockout.Store {
 				s := newStreakReaperStore(t)
 				s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), windowCutoff).Return(3, nil)
-				s.MockFailureStreakStore.EXPECT().
+				s.MockStore.EXPECT().
 					DeleteStreaksBefore(gomock.Any(), gomock.Any()).Return(0, errAttemptStoreDown)
 
 				return s
@@ -2246,7 +2240,7 @@ func TestLockoutCapPurge(t *testing.T) {
 		{
 			name: "a failed attempt purge leaves the streaks alone",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			store: func(t *testing.T) policy.AttemptStore {
+			store: func(t *testing.T) lockout.Store {
 				s := newStreakReaperStore(t)
 				s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), windowCutoff).Return(0, errAttemptStoreDown)
 
@@ -2261,7 +2255,7 @@ func TestLockoutCapPurge(t *testing.T) {
 			// nothing recorded, the purge succeeds and removes nothing.
 			name: "with a cap the in-memory store purges",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
-			store: func(*testing.T) policy.AttemptStore {
+			store: func(*testing.T) lockout.Store {
 				return must.Must(lockout.NewMemoryAttemptStore())
 			},
 			assert: func(t *testing.T, removed int, err error) {
@@ -2437,7 +2431,7 @@ func TestLockoutExpiryTask(t *testing.T) {
 				p, err := lockout.New(
 					lockout.WithClock(clockwork.NewFakeClockAt(lockoutNow)),
 					lockout.WithFailureWindow(15*time.Minute),
-					lockout.WithAttemptStore(NewMockAttemptStore(gomock.NewController(t))),
+					lockout.WithAttemptStore(NewMockStore(gomock.NewController(t))),
 				)
 				require.NoError(t, err)
 
@@ -2499,4 +2493,58 @@ func TestLockoutExpiryTask(t *testing.T) {
 			after(t)
 		})
 	}
+}
+
+// TestLockout_NoCapCallsNoStreakMethod guards the cap gate: a policy without a
+// failure-streak limit records failures, checks and resets over a store that
+// keeps streaks without ever calling a streak method. The store holds no
+// streak expectations, so any streak call fails the test. A security-event
+// sink and an observer are given so the paths that read the lock state before
+// and after a write run too.
+//
+// Standalone: its setup (every path watched, no streak expectations) is shared
+// by no other case in this file.
+func TestLockout_NoCapCallsNoStreakMethod(t *testing.T) {
+	t.Parallel()
+
+	store := NewMockStore(gomock.NewController(t))
+	store.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).Return(nil).Times(3)
+	store.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(3, nil).AnyTimes()
+	store.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+
+	var own eventLog
+	got := &reportLog{}
+	p := lockoutWith(t, lockout.WithAttemptStore(store),
+		lockout.WithSecurityEvents(own.sink), lockout.WithObserver(got.observe))
+
+	require.NoError(t, p.RecordFailure(t.Context(), "ada"))
+	require.NoError(t, p.Attempts().RecordFailure(t.Context(), "ada", lockoutNow))
+	require.NoError(t, p.RecordFailure(t.Context(), "ada"))
+
+	d := p.Evaluate(t.Context(), lockoutInput("ada"))
+	assert.Equal(t, policy.Allow, d.Outcome, "three failures under the threshold were refused: %v", d.Reason)
+
+	require.NoError(t, p.Reset(t.Context(), "ada"))
+}
+
+// TestLockout_CapOverConsumerStore pins the spec scenario "Store without
+// consecutive counts": a cap over a consumer's attempt store builds, and is
+// enforced from the streaks that store keeps.
+//
+// Standalone: the one case that holds an identifier from a consumer store's
+// own streak rather than from failures the policy recorded.
+func TestLockout_CapOverConsumerStore(t *testing.T) {
+	t.Parallel()
+
+	const capLimit = 10
+
+	store := NewMockStore(gomock.NewController(t))
+	store.EXPECT().FailureStreak(gomock.Any(), "ada", gomock.Any()).
+		Return(lockout.FailureStreak{Failures: capLimit, Newest: lockoutNow.Add(-time.Hour), HeldAt: lockoutNow.Add(-time.Hour)}, nil)
+
+	p, err := lockout.New(lockout.WithClock(clockwork.NewFakeClockAt(lockoutNow)),
+		lockout.WithAttemptStore(store), lockout.WithFailureStreakLimit(capLimit))
+	require.NoError(t, err, "a cap over a consumer's store was refused")
+
+	deniedAsHeld(t, p.Evaluate(t.Context(), lockoutInput("ada")), capLimit)
 }

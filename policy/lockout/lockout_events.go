@@ -82,8 +82,8 @@ type lockState struct {
 // one that has run out, so the recency costs a second read, and only for a
 // count between the two.
 func (p *Policy) lockedAt(ctx context.Context, username string, at time.Time) lockState {
-	if p.streaks != nil {
-		streak, err := p.streaks.FailureStreak(ctx, username, at.Add(-p.capRetention))
+	if p.capLimit > 0 {
+		streak, err := p.store.FailureStreak(ctx, username, at.Add(-p.capRetention))
 		err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
 		if err != nil {
 			return lockState{err: err}

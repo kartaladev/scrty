@@ -910,7 +910,7 @@ func runRehash(ctx context.Context, t *testing.T, p *deadlineProbe, fail error) 
 func runGuardRecord(ctx context.Context, t *testing.T, p *deadlineProbe, _ error) detachedOutcome {
 	t.Helper()
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(ctx context.Context, _ string) error {
@@ -931,7 +931,7 @@ func runGuardRecord(ctx context.Context, t *testing.T, p *deadlineProbe, _ error
 func runRenewalCharge(ctx context.Context, t *testing.T, p *deadlineProbe, _ error) detachedOutcome {
 	t.Helper()
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, _ string) error {
@@ -953,7 +953,7 @@ func runEnrolmentRecord(ctx context.Context, t *testing.T, p *deadlineProbe, _ e
 
 	h := newEnrolHarness(t)
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(ctx context.Context, _ string) error {

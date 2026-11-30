@@ -50,7 +50,7 @@ func isolationFixture(t *testing.T) storetest.IsolationFixture {
 	require.NoError(t, err)
 
 	return storetest.IsolationFixture{
-		Streaks: func(t *testing.T) lockout.FailureStreakStore {
+		Streaks: func(t *testing.T) lockout.Store {
 			s, err := gormstore.NewAttemptStore(db)
 			require.NoError(t, err)
 			return s

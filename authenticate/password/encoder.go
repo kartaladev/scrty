@@ -86,6 +86,21 @@ var ErrNoRandomSource = errors.New("password: salt source is nil")
 var ErrTooLong = errors.New("password: password exceeds the algorithm's maximum length")
 
 // Encoder hashes passwords and checks them against a stored hash.
+//
+// It also says whether it recognises a stored hash ([Recognizer]) and whether
+// one needs replacing ([Upgrader]). An encoder written for scrty answers both,
+// and the provider relies on the answers: a hash the encoder does not
+// recognise costs a login one verification against a reference hash and
+// fails, like an unknown user's. An encoder whose NeedsUpgrade is always true
+// has every successful login re-encode the password, when the caller asks for
+// the upgrade.
+//
+// An encoder that embeds another Encoder and overrides Match or Encode
+// inherits the embedded Recognizes and NeedsUpgrade, which judge a hash by the
+// embedded encoder's format and parameters, not the override's: the login path
+// then treats a hash the override verifies as unrecognised and spends a
+// reference verification instead, or never upgrades a hash the override
+// considers weak. Such an encoder overrides Recognizes and NeedsUpgrade too.
 type Encoder interface {
 	// Encode hashes input with a freshly read random salt.
 	Encode(input string) ([]byte, error)
@@ -99,24 +114,23 @@ type Encoder interface {
 	// to do with the difference, and treating it as an error invites a branch
 	// that accidentally admits the user.
 	Match(input string, encoded []byte) bool
+
+	Recognizer
+	Upgrader
 }
 
-// Recognizer is implemented by an encoder that can tell whether a stored hash
-// is one its Match would actually verify: in its own format, well formed, and
-// within the limits on the work a record may demand. A record whose parameters
-// are above an encoder's ceilings is not recognised.
+// Recognizer tells whether a stored hash is one an encoder's Match would
+// actually verify: in its own format, well formed, and within the limits on the
+// work a record may demand. A record whose parameters are above an encoder's
+// ceilings is not recognised.
 //
-// It is optional and checked by type assertion. The Argon2id, bcrypt and scrypt
-// encoders all implement it. Its consumer is a login path that must spend the
-// same work whether or not a user's stored hash is usable: Match reports no
-// match for a hash it does not recognise without deriving anything, so a caller
-// that learns in advance the hash is unusable can spend a full verification
-// against a hash of its own instead, and keep the two refusals equally slow.
-//
-// An encoder that does not implement it is treated by scrty as recognising every
-// non-empty hash. That is the default for a consumer's own encoder; implementing
-// Recognizer is how such an encoder extends the equal-cost guarantee to the
-// hashes it would reject without work.
+// [Encoder] embeds it, so every encoder answers. Its consumer is a login path
+// that must spend the same work whether or not a user's stored hash is usable:
+// Match reports no match for a hash it does not recognise without deriving
+// anything, so a caller that learns in advance the hash is unusable can spend a
+// full verification against a hash of its own instead, and keep the two
+// refusals equally slow. It stays a named interface for the callers that need
+// only this question, such as the importer.
 type Recognizer interface {
 	// Recognizes reports whether Match would derive a key from encoded, rather
 	// than refuse it unread. It derives nothing itself and never reports on any
@@ -168,13 +182,11 @@ func isNilReader(r io.Reader) bool {
 // to confuse the '$' field split.
 var b64 = base64.RawStdEncoding
 
-// Upgrader is implemented by an encoder that can tell whether a stored hash was
-// produced with weaker parameters than the encoder's own, so a login that has
-// just verified the password can replace it with a fresh hash.
+// Upgrader tells whether a stored hash was produced with weaker parameters
+// than the encoder's own, so a login that has just verified the password can
+// replace it with a fresh hash.
 //
-// It is optional and checked by type assertion, as [Recognizer] is. The
-// Argon2id, bcrypt and scrypt encoders all implement it. An encoder that does
-// not implement it never upgrades.
+// [Encoder] embeds it, so every encoder answers.
 //
 // NeedsUpgrade reports true only for a hash the encoder recognises and whose
 // recorded parameters are below its own current ones, or that belongs to

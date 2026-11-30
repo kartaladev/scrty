@@ -68,6 +68,10 @@ func (stubStore) ListUsers(context.Context, admin.UserQuery) ([]admin.User, erro
 	return nil, admin.ErrNotFound
 }
 
+func (stubStore) CountUsers(context.Context, admin.UserQuery) (int64, error) {
+	return 0, admin.ErrNotFound
+}
+
 func (stubStore) GetUser(context.Context, identity.UserID) (admin.User, error) {
 	return admin.User{}, admin.ErrNotFound
 }
@@ -76,8 +80,8 @@ func (stubStore) CreateUser(context.Context, admin.NewUser) (admin.User, error) 
 	return admin.User{}, admin.ErrNotFound
 }
 
-func (stubStore) UpdateUser(context.Context, identity.UserID, int64, admin.UserChange) (admin.User, error) {
-	return admin.User{}, admin.ErrNotFound
+func (stubStore) UpdateUser(context.Context, identity.UserID, int64, admin.UserChange) (admin.User, bool, error) {
+	return admin.User{}, false, admin.ErrNotFound
 }
 
 func (stubStore) SetActive(context.Context, identity.UserID, int64, bool) (admin.User, bool, error) {

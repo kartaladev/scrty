@@ -149,7 +149,7 @@ func TestResetEnrolment_KeepingGrantsEndsOnlineGrantsWithTheirSignIn(t *testing.
 	totp := must.Must(mfa.NewTOTP(mfa.NewMemoryEnrolmentStore(), "Example"))
 
 	require.NoError(t, mfa.ResetEnrolment(t.Context(), "u-1", mfa.ResetDeps{
-		Enrolments: []mfa.EnrolmentRemover{totp},
+		Enrolments: []mfa.Method{totp},
 		Sessions:   w.sessions,
 		Grants:     w.p,
 	}, mfa.WithoutResetGrantRevocation(), mfa.WithoutResetNotification()))

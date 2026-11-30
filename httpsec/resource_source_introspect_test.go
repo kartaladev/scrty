@@ -564,6 +564,12 @@ func (failingLimiter) Charge(context.Context, string) (ratelimit.Receipt, bool, 
 func (failingLimiter) Refund(context.Context, ratelimit.Receipt) error {
 	return errors.New("limiter store down")
 }
+func (failingLimiter) HasRecentFailures(context.Context, string) (bool, error) {
+	return true, errors.New("limiter store down")
+}
+
+// Policy is a usable one, so the chain can size the flow's aggregate.
+func (failingLimiter) Policy() (int, time.Duration) { return 5, time.Minute }
 
 // TestResourceServer_ExternalCallerAssurance pins how an external token's local caller meets the MFA
 // requirement, and that a caller naming no local user is not judged.

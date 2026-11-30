@@ -156,3 +156,42 @@ func (c *MockAuthenticatorKindRemoveCall) DoAndReturn(f func(context.Context, id
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
+
+// Usable mocks base method.
+func (m *MockAuthenticatorKind) Usable(ctx context.Context, user identity.UserID) ([]recovery.AuthenticatorRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Usable", ctx, user)
+	ret0, _ := ret[0].([]recovery.AuthenticatorRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Usable indicates an expected call of Usable.
+func (mr *MockAuthenticatorKindMockRecorder) Usable(ctx, user any) *MockAuthenticatorKindUsableCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Usable", reflect.TypeOf((*MockAuthenticatorKind)(nil).Usable), ctx, user)
+	return &MockAuthenticatorKindUsableCall{Call: call}
+}
+
+// MockAuthenticatorKindUsableCall wrap *gomock.Call
+type MockAuthenticatorKindUsableCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockAuthenticatorKindUsableCall) Return(arg0 []recovery.AuthenticatorRef, arg1 error) *MockAuthenticatorKindUsableCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockAuthenticatorKindUsableCall) Do(f func(context.Context, identity.UserID) ([]recovery.AuthenticatorRef, error)) *MockAuthenticatorKindUsableCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockAuthenticatorKindUsableCall) DoAndReturn(f func(context.Context, identity.UserID) ([]recovery.AuthenticatorRef, error)) *MockAuthenticatorKindUsableCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}

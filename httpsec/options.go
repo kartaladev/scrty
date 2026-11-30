@@ -418,12 +418,12 @@ func WithoutPrivilegeMemo() Option {
 // removed, ended or not yet started since it was selected makes the primary
 // grant active again on the next request, never another grant.
 //
-// Every session manager the chain is wired with, whichever option brought it,
-// must record a selection (session.Sessions.SelectsRoles), or New refuses the
-// chain with a configuration error; so is a chain with no session manager at
-// all, which could record nothing. The check runs once every option has been
-// applied, so the option's position among the others does not matter. Giving
-// it twice is the same as giving it once.
+// The selection is recorded through the session manager's store
+// (session.Store.SelectRole). A chain with no session manager at all, which
+// could record nothing, is refused by New with a configuration error. The
+// check runs once every option has been applied, so the option's position
+// among the others does not matter. Giving it twice is the same as giving it
+// once.
 //
 // Default: off. Chain.SwitchActiveRole returns ErrRoleSwitchingDisabled, and a
 // selection a session recorded while switching was on is ignored: the primary
@@ -442,13 +442,6 @@ func WithSwitchableRoles() Option {
 			if len(c.sessionManagers) == 0 {
 				return newConfigError("%s needs a session manager to record the selected role in: "+
 					"enable a session-bound authenticator such as EnableSessionBearer", option)
-			}
-
-			for _, m := range c.sessionManagers {
-				if !m.SelectsRoles() {
-					return newConfigError("%s needs every session manager the chain is wired with to "+
-						"record a selected role, and one's store does not offer session.RoleSelector", option)
-				}
 			}
 
 			return nil
@@ -1195,14 +1188,11 @@ func (c *config) validateAggregate() error {
 // closes that, at the price of throttling every /56 inside the /48 together.
 //
 // When a flow was given a limiter of its own (WithAPIKeyLimiter and the like),
-// "the flow's limit" and "the flow's window" are that limiter's, read through
-// ratelimit.PolicyReporter, so the aggregate never tightens a limit the
-// consumer chose. A limiter that does not implement it gets no default
-// aggregate for that flow, and one warning when the chain is built; under an
-// explicit WithIPv6Aggregate it is a configuration error naming the flow, since
-// the chain cannot size the aggregate that was asked for. A limiter that
-// reports a limit below 1 or a non-positive window is refused the same way,
-// under the default or an explicit aggregate, before the factory is asked. So
+// "the flow's limit" and "the flow's window" are the ones that limiter reports
+// (its Policy), so the aggregate never tightens a limit the consumer chose. A
+// limiter that reports a limit below 1 or a non-positive window is refused with
+// a configuration error naming the flow, under the default or an explicit
+// aggregate, before the factory is asked. So
 // is a flow whose limit times the multiplier overflows an int; for the default
 // aggregate that means an effectively unbounded consumer limiter, and the
 // error points to WithoutIPv6Aggregate or an explicit WithIPv6Aggregate.

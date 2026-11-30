@@ -346,8 +346,8 @@ func (o *observedAttempts) record(ctx context.Context, username string, at time.
 		setHold   bool
 		streakErr error
 	)
-	if p.streaks != nil {
-		streak, setHold, streakErr = p.streaks.AddStreakFailure(ctx, username, at, at.Add(-p.capRetention), p.capLimit)
+	if p.capLimit > 0 {
+		streak, setHold, streakErr = p.store.AddStreakFailure(ctx, username, at, at.Add(-p.capRetention), p.capLimit)
 		streakErr = porterr.SanitizeTo(ctx, p.logger, streakErr, porterr.ErrUnwalkable)
 	}
 	logErr := p.store.RecordFailure(ctx, username, at)
@@ -468,8 +468,8 @@ func (o *observedAttempts) Reset(ctx context.Context, username string) error {
 		streak    FailureStreak
 		streakErr error
 	)
-	if p.streaks != nil {
-		streak, streakErr = p.streaks.FailureStreak(ctx, username, now.Add(-p.capRetention))
+	if p.capLimit > 0 {
+		streak, streakErr = p.store.FailureStreak(ctx, username, now.Add(-p.capRetention))
 		streakErr = porterr.SanitizeTo(ctx, p.logger, streakErr, porterr.ErrUnwalkable)
 	}
 

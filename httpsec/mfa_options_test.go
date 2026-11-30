@@ -158,7 +158,7 @@ func TestEnableMFA(t *testing.T) {
 			methods: authenticator,
 			opts: []httpsec.MFAOption{
 				httpsec.WithMFAVerifyPrefix("/auth/second-factor"),
-				httpsec.WithMFAVerifyLimiter(NewMockLimiter(gomock.NewController(t))),
+				httpsec.WithMFAVerifyLimiter(newMockLimiter(gomock.NewController(t))),
 				httpsec.WithMFALogInterval(5 * time.Minute),
 			},
 			assert: built,

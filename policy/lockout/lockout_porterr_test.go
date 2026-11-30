@@ -309,7 +309,7 @@ type lockoutPortSite struct {
 
 // lockoutPortPolicy builds a policy over store at the tests' fixed instant,
 // logging to logger.
-func lockoutPortPolicy(t *testing.T, store policy.AttemptStore, logger *slog.Logger, opts ...lockout.Option) *lockout.Policy {
+func lockoutPortPolicy(t *testing.T, store lockout.Store, logger *slog.Logger, opts ...lockout.Option) *lockout.Policy {
 	t.Helper()
 
 	all := append([]lockout.Option{
@@ -365,8 +365,8 @@ func lockoutPortSites() []lockoutPortSite {
 		{
 			name: "Evaluate, FailureStreak",
 			run: func(t *testing.T, ctx context.Context, storeErr error, logger *slog.Logger) lockoutPortVerdict {
-				s := newStreakAttemptStore(t)
-				s.MockFailureStreakStore.EXPECT().
+				s := NewMockStore(gomock.NewController(t))
+				s.EXPECT().
 					FailureStreak(gomock.Any(), "ada", lockoutNow.Add(-defaultCapRetention)).
 					Return(lockout.FailureStreak{Failures: lockout.NISTFailureStreakLimit}, storeErr)
 
@@ -376,7 +376,7 @@ func lockoutPortSites() []lockoutPortSite {
 		{
 			name: "Evaluate, FailureCount in the window",
 			run: func(t *testing.T, ctx context.Context, storeErr error, logger *slog.Logger) lockoutPortVerdict {
-				s := NewMockAttemptStore(gomock.NewController(t))
+				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(100, storeErr)
 
 				return lockoutPortEvaluate(ctx, t, lockoutPortPolicy(t, s, logger))
@@ -385,7 +385,7 @@ func lockoutPortSites() []lockoutPortSite {
 		{
 			name: "Evaluate, FailureCount inside the wait",
 			run: func(t *testing.T, ctx context.Context, storeErr error, logger *slog.Logger) lockoutPortVerdict {
-				s := NewMockAttemptStore(gomock.NewController(t))
+				s := NewMockStore(gomock.NewController(t))
 				gomock.InOrder(
 					s.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(5, nil),
 					s.EXPECT().FailureCount(gomock.Any(), "ada", lockoutNow.Add(-30*time.Second)).Return(1, storeErr),
@@ -409,7 +409,7 @@ func lockoutPortSites() []lockoutPortSite {
 				s := newStreakReaperStore(t)
 				gomock.InOrder(
 					s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), lockoutDefaultCutoff).Return(3, nil),
-					s.MockFailureStreakStore.EXPECT().
+					s.MockStore.EXPECT().
 						DeleteStreaksBefore(gomock.Any(), lockoutNow.Add(-defaultCapRetention)).Return(2, storeErr),
 				)
 
@@ -535,7 +535,7 @@ func TestLockoutPortErrorsMatchUnwalkable(t *testing.T) { //nolint:paralleltest 
 		t.Run(tc.name, func(t *testing.T) {
 			lockoutPortSwapDefault(t)
 
-			s := NewMockAttemptStore(gomock.NewController(t))
+			s := NewMockStore(gomock.NewController(t))
 			s.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(0, tc.err)
 
 			p := lockoutPortPolicy(t, s, slog.New(&lockoutPortLogs{}))
@@ -576,7 +576,7 @@ func TestLockoutPortErrors_DefaultLogger(t *testing.T) { //nolint:paralleltest /
 		t.Run(tc.name, func(t *testing.T) {
 			defaults := lockoutPortSwapDefault(t)
 
-			s := NewMockAttemptStore(gomock.NewController(t))
+			s := NewMockStore(gomock.NewController(t))
 			s.EXPECT().FailureCount(gomock.Any(), "ada", lockoutDefaultCutoff).Return(0, &lockoutPortCycleOne{})
 
 			p, err := lockout.New(append([]lockout.Option{

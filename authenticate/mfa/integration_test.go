@@ -185,7 +185,7 @@ func TestResetEnrolmentEndToEnd(t *testing.T) {
 		DoAndReturn(func(_ context.Context, msg notify.Message) error { sent <- msg; return nil })
 
 	require.NoError(t, mfa.ResetEnrolment(ctx, "u-1", mfa.ResetDeps{
-		Enrolments: []mfa.EnrolmentRemover{m}, Sessions: sessions, Users: users, Sender: sender,
+		Enrolments: []mfa.Method{m}, Sessions: sessions, Users: users, Sender: sender,
 	}))
 
 	enrolled, err := m.Enrolled(ctx, "u-1")

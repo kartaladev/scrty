@@ -3,7 +3,7 @@
 // often, before its password is checked.
 //
 // Policy implements policy.Policy and runs in the pre-authentication phase.
-// The store it counts failures in is the port policy.AttemptStore. The default
+// The store it counts failures in is Store, which embeds the port policy.AttemptStore. The default
 // is NewMemoryAttemptStore, which counts within one replica, and
 // WithAttemptStore replaces it. A wiring mistake is refused by New with an
 // error wrapping policy.ErrConfig.

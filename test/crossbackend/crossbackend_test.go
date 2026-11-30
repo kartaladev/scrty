@@ -26,7 +26,7 @@ import (
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/pkg/clock"
 	"github.com/kartaladev/scrty/pkg/id"
-	"github.com/kartaladev/scrty/policy"
+	"github.com/kartaladev/scrty/policy/lockout"
 	"github.com/kartaladev/scrty/recovery"
 	"github.com/kartaladev/scrty/session"
 	"github.com/kartaladev/scrty/store/gormstore"
@@ -312,7 +312,7 @@ func (b backends) signingKeyStore(t *testing.T, name string) signingkey.KeyStore
 }
 
 // attemptStore builds the login-attempt store of the named backend.
-func (b backends) attemptStore(t *testing.T, name string) policy.AttemptStore {
+func (b backends) attemptStore(t *testing.T, name string) lockout.Store {
 	t.Helper()
 
 	switch name {
@@ -755,9 +755,7 @@ func testEnrolmentFieldsShared(t *testing.T, b backends) {
 				require.NoError(t, w.PutPending(ctx, mfa.Enrolment{
 					User: user, Secret: []byte("TOTP-SECRET"), CreatedAt: begun, Generation: gen,
 				}))
-				proofs, ok := w.(mfa.DeviceProofStore)
-				require.True(t, ok, "the %s enrolment store must implement mfa.DeviceProofStore", writer)
-				proven, err := proofs.ProveDevice(ctx, user, gen, 1000, []byte("314159"), begun.Add(10*time.Minute), begun)
+				proven, err := w.ProveDevice(ctx, user, gen, 1000, []byte("314159"), begun.Add(10*time.Minute), begun)
 				require.NoError(t, err)
 				require.True(t, proven)
 
@@ -770,9 +768,7 @@ func testEnrolmentFieldsShared(t *testing.T, b backends) {
 				assertInstant(t, "DeviceProvenAt", begun, e.DeviceProvenAt)
 				assertInstant(t, "EmailCodeUntil", begun.Add(10*time.Minute), e.EmailCodeUntil)
 
-				charges, ok := r.(mfa.DeviceProofStore)
-				require.True(t, ok, "the %s enrolment store must implement mfa.DeviceProofStore", reader)
-				count, charged, err := charges.ChargeEmailCode(ctx, user, gen, begun.Add(time.Minute))
+				count, charged, err := r.ChargeEmailCode(ctx, user, gen, begun.Add(time.Minute))
 				require.NoError(t, err)
 				assert.True(t, charged, "a code proven through %s must be charged through %s", writer, reader)
 				assert.Equal(t, 1, count)

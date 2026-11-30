@@ -15,7 +15,6 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/kartaladev/scrty/internal/must"
-	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 )
 
@@ -25,7 +24,7 @@ func TestLockoutObserverDefaults(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
-	store := NewMockAttemptStore(ctrl)
+	store := NewMockStore(ctrl)
 	store.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil).Times(1)
 
 	p := lockoutWith(t, lockout.WithAttemptStore(store))
@@ -64,8 +63,8 @@ func countKind(r []lockout.Report, k lockout.ReportKind) int {
 // before lockoutNow, through the view of a policy with a cap of limit over the
 // store and no observer, so they reach the log and the streak and are not
 // reported.
-func cappedFailures(id string, limit, n int) func(*testing.T, policy.AttemptStore) {
-	return func(t *testing.T, s policy.AttemptStore) {
+func cappedFailures(id string, limit, n int) func(*testing.T, lockout.Store) {
+	return func(t *testing.T, s lockout.Store) {
 		t.Helper()
 
 		seeder := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithFailureStreakLimit(limit))
@@ -78,15 +77,13 @@ func cappedFailures(id string, limit, n int) func(*testing.T, policy.AttemptStor
 // heldStreak holds id with n consecutive failures written straight to the
 // store's streak, which leaves its failure log empty: a hold whose failures
 // have all left the window.
-func heldStreak(id string, n int) func(*testing.T, policy.AttemptStore) {
-	return func(t *testing.T, s policy.AttemptStore) {
+func heldStreak(id string, n int) func(*testing.T, lockout.Store) {
+	return func(t *testing.T, s lockout.Store) {
 		t.Helper()
 
-		streaks, ok := s.(lockout.FailureStreakStore)
-		require.True(t, ok, "the store keeps no streaks")
 		for i := range n {
 			at := lockoutNow.Add(-time.Duration(n-i) * time.Hour)
-			_, _, err := streaks.AddStreakFailure(t.Context(), id, at, at.Add(-defaultCapRetention), n)
+			_, _, err := s.AddStreakFailure(t.Context(), id, at, at.Add(-defaultCapRetention), n)
 			require.NoError(t, err)
 		}
 	}
@@ -98,8 +95,8 @@ func TestLockoutObserver(t *testing.T) {
 	type testCase struct {
 		name   string
 		opts   []lockout.Option
-		store  func(t *testing.T) policy.AttemptStore // nil: a fresh in-memory store
-		before func(t *testing.T, store policy.AttemptStore)
+		store  func(t *testing.T) lockout.Store // nil: a fresh in-memory store
+		before func(t *testing.T, store lockout.Store)
 		act    func(t *testing.T, p *lockout.Policy) error
 		assert func(t *testing.T, reports []lockout.Report, err error, logs string)
 	}
@@ -109,8 +106,8 @@ func TestLockoutObserver(t *testing.T) {
 			return p.Attempts().RecordFailure(t.Context(), id, lockoutNow)
 		}
 	}
-	prior := func(id string, n int) func(*testing.T, policy.AttemptStore) {
-		return func(t *testing.T, s policy.AttemptStore) {
+	prior := func(id string, n int) func(*testing.T, lockout.Store) {
+		return func(t *testing.T, s lockout.Store) {
 			for i := range n {
 				require.NoError(t, s.RecordFailure(t.Context(), id, lockoutNow.Add(-time.Duration(i+1)*time.Second)))
 			}
@@ -175,7 +172,7 @@ func TestLockoutObserver(t *testing.T) {
 		{
 			name: "under a sliding lock failures older than its window do not count",
 			opts: []lockout.Option{lockout.WithSliding(3, 15*time.Minute)},
-			before: func(t *testing.T, s policy.AttemptStore) {
+			before: func(t *testing.T, s lockout.Store) {
 				for i := range 3 {
 					require.NoError(t, s.RecordFailure(t.Context(), "ada", lockoutNow.Add(-20*time.Minute-time.Duration(i)*time.Second)))
 				}
@@ -188,7 +185,7 @@ func TestLockoutObserver(t *testing.T) {
 		},
 		{
 			name:   "an unknown identifier is reported exactly like a known one",
-			before: func(t *testing.T, s policy.AttemptStore) { prior("ada", 4)(t, s); prior("nobody", 4)(t, s) },
+			before: func(t *testing.T, s lockout.Store) { prior("ada", 4)(t, s); prior("nobody", 4)(t, s) },
 			act: func(t *testing.T, p *lockout.Policy) error {
 				return errors.Join(record("ada")(t, p), record("nobody")(t, p))
 			},
@@ -201,8 +198,8 @@ func TestLockoutObserver(t *testing.T) {
 		},
 		{
 			name: "a failure the store could not record is not reported",
-			store: func(t *testing.T) policy.AttemptStore {
-				s := NewMockAttemptStore(gomock.NewController(t))
+			store: func(t *testing.T) lockout.Store {
+				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errAttemptStoreDown)
 
 				return s
@@ -253,7 +250,7 @@ func TestLockoutObserver(t *testing.T) {
 			// Only failures the window still counts are reported: one older
 			// than the window is not what a lock was holding.
 			name: "clearing only failures outside the window is not reported",
-			before: func(t *testing.T, s policy.AttemptStore) {
+			before: func(t *testing.T, s lockout.Store) {
 				require.NoError(t, s.RecordFailure(t.Context(), "ada", lockoutNow.Add(-25*time.Hour)))
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
@@ -266,8 +263,8 @@ func TestLockoutObserver(t *testing.T) {
 		},
 		{
 			name: "a reset the store refused is not reported",
-			store: func(t *testing.T) policy.AttemptStore {
-				s := NewMockAttemptStore(gomock.NewController(t))
+			store: func(t *testing.T) lockout.Store {
+				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(2, nil)
 				s.EXPECT().Reset(gomock.Any(), "ada").Return(errAttemptStoreDown)
 
@@ -283,8 +280,8 @@ func TestLockoutObserver(t *testing.T) {
 		},
 		{
 			name: "a reset whose failures could not be counted loses only its report",
-			store: func(t *testing.T) policy.AttemptStore {
-				s := NewMockAttemptStore(gomock.NewController(t))
+			store: func(t *testing.T) lockout.Store {
+				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, errAttemptStoreDown)
 				s.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
 
@@ -302,8 +299,8 @@ func TestLockoutObserver(t *testing.T) {
 		},
 		{
 			name: "a reset the store refused after an uncountable read logs nothing",
-			store: func(t *testing.T) policy.AttemptStore {
-				s := NewMockAttemptStore(gomock.NewController(t))
+			store: func(t *testing.T) lockout.Store {
+				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, errAttemptStoreDown)
 				s.EXPECT().Reset(gomock.Any(), "ada").Return(errAttemptStoreDown)
 
@@ -322,8 +319,8 @@ func TestLockoutObserver(t *testing.T) {
 			// Only the report is lost: recording the failure is what the caller
 			// asked for, and a count that cannot be read must not undo it.
 			name: "a failure recorded but not countable loses only its report",
-			store: func(t *testing.T) policy.AttemptStore {
-				s := NewMockAttemptStore(gomock.NewController(t))
+			store: func(t *testing.T) lockout.Store {
+				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
 				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, errAttemptStoreDown)
 
@@ -395,12 +392,12 @@ func TestLockoutObserver(t *testing.T) {
 			// later write sets it again.
 			name: "a hold set while the log could not record is still reported",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(20)},
-			store: func(t *testing.T) policy.AttemptStore {
-				s := newStreakAttemptStore(t)
-				s.MockFailureStreakStore.EXPECT().
+			store: func(t *testing.T) lockout.Store {
+				s := NewMockStore(gomock.NewController(t))
+				s.EXPECT().
 					AddStreakFailure(gomock.Any(), "ada", lockoutNow, gomock.Any(), 20).
 					Return(lockout.FailureStreak{Failures: 20, Newest: lockoutNow, HeldAt: lockoutNow}, true, nil)
-				s.MockAttemptStore.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errAttemptStoreDown)
+				s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(errAttemptStoreDown)
 
 				return s
 			},
@@ -471,13 +468,13 @@ func TestLockoutObserver(t *testing.T) {
 			// clearing, so it reports neither rather than the wrong one.
 			name: "a reset whose streak could not be read loses only its report",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(20)},
-			store: func(t *testing.T) policy.AttemptStore {
-				s := newStreakAttemptStore(t)
-				s.MockAttemptStore.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(3, nil)
-				s.MockFailureStreakStore.EXPECT().
+			store: func(t *testing.T) lockout.Store {
+				s := NewMockStore(gomock.NewController(t))
+				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(3, nil)
+				s.EXPECT().
 					FailureStreak(gomock.Any(), "ada", lockoutNow.Add(-defaultCapRetention)).
 					Return(lockout.FailureStreak{}, errAttemptStoreDown)
-				s.MockAttemptStore.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
+				s.EXPECT().Reset(gomock.Any(), "ada").Return(nil)
 
 				return s
 			},
@@ -494,13 +491,13 @@ func TestLockoutObserver(t *testing.T) {
 		{
 			name: "a reset of a held identifier the store refused is not reported",
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(20)},
-			store: func(t *testing.T) policy.AttemptStore {
-				s := newStreakAttemptStore(t)
-				s.MockAttemptStore.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(20, nil)
-				s.MockFailureStreakStore.EXPECT().
+			store: func(t *testing.T) lockout.Store {
+				s := NewMockStore(gomock.NewController(t))
+				s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(20, nil)
+				s.EXPECT().
 					FailureStreak(gomock.Any(), "ada", gomock.Any()).
 					Return(lockout.FailureStreak{Failures: 20, Newest: lockoutNow, HeldAt: lockoutNow}, nil)
-				s.MockAttemptStore.EXPECT().Reset(gomock.Any(), "ada").Return(errAttemptStoreDown)
+				s.EXPECT().Reset(gomock.Any(), "ada").Return(errAttemptStoreDown)
 
 				return s
 			},
@@ -518,7 +515,7 @@ func TestLockoutObserver(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var store policy.AttemptStore = must.Must(lockout.NewMemoryAttemptStore())
+			var store lockout.Store = must.Must(lockout.NewMemoryAttemptStore())
 			if tc.store != nil {
 				store = tc.store(t)
 			}
@@ -577,7 +574,7 @@ func TestLockoutObserverDefaultLoggerIsSlogDefault(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	s := NewMockAttemptStore(gomock.NewController(t))
+	s := NewMockStore(gomock.NewController(t))
 	s.EXPECT().RecordFailure(gomock.Any(), "ada", lockoutNow).Return(nil)
 	s.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(0, errAttemptStoreDown)
 

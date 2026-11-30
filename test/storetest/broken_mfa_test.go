@@ -137,7 +137,7 @@ type mfaStore struct {
 	proofs map[identity.UserID]chan struct{}
 }
 
-var _ storetest.DeviceProofEnrolmentStore = (*mfaStore)(nil)
+var _ mfa.EnrolmentStore = (*mfaStore)(nil)
 
 func newMFAStore(defect mfaDefect) *mfaStore {
 	return &mfaStore{defect: defect, enrolments: make(map[identity.UserID]mfa.Enrolment)}
@@ -455,60 +455,39 @@ const (
 )
 
 // enrolmentPathVariants are the variants of the enrolment path's suite
-// extension: the device-proof suite, the enrolment suite's device-proof cases
-// and the session suite's enrolment fields.
+// extension: the enrolment suite's device-proof cases and the session suite's
+// enrolment fields.
 var enrolmentPathVariants = []brokenVariant{
-	deviceProofVariant(mfaConforming, "", ""),
-	deviceProofVariant(mfaGenerationBlindComplete,
+	mfaTextVariant(mfaGenerationBlindComplete,
 		"a completion naming an earlier generation of a proven enrolment is refused",
 		"a completion naming an earlier generation: Complete must report false"),
-	deviceProofVariant(mfaChargeWithoutCap,
+	mfaTextVariant(mfaChargeWithoutCap,
 		"charges against one code count up to the cap and are then refused, the code kept",
 		"a charge past the cap: ChargeEmailCode must report false"),
-	deviceProofVariant(mfaChargeIgnoresExpiry, "Expired code is not charged",
+	mfaTextVariant(mfaChargeIgnoresExpiry, "Expired code is not charged",
 		"Expired code is not charged: ChargeEmailCode must report false"),
-	deviceProofVariant(mfaCompleteClearsExpiry,
+	mfaTextVariant(mfaCompleteClearsExpiry,
 		"a completion on the proven generation confirms it once, clears the code and keeps its expiry",
 		"EmailCodeUntil is"),
-	deviceProofVariant(mfaNilGenerationMatches, "nil generation",
+	mfaTextVariant(mfaNilGenerationMatches, "nil generation",
 		"nil generation: ProveDevice must report false"),
 	mfaVariant(mfaGenerationBlindConfirm, "confirm naming a replaced generation is refused"),
 	mfaVariant(mfaGenerationBlindAccept, "accept naming a removed generation is refused"),
-	mfaVariant(mfaConfirmIgnoresProof, confirmKeepsStepCase),
-	deviceProofVariant(mfaConfirmIgnoresProof, confirmKeepsStepCase, "Confirm must report false"),
+	mfaTextVariant(mfaConfirmIgnoresProof, confirmKeepsStepCase, "Confirm must report false"),
 	mfaVariant(mfaConfirmHonoursOnlyLiveCode, confirmRefusedDeadCase),
-	deviceProofVariant(mfaConfirmHonoursOnlyLiveCode, confirmKeepsStepCase, "Confirm must report false"),
+	mfaTextVariant(mfaConfirmHonoursOnlyLiveCode, confirmKeepsStepCase, "Confirm must report false"),
 	mfaVariant(mfaConfirmHonoursOnlyUnspentCode, confirmRefusedDeadCase),
 	mfaVariant(mfaConfirmHonoursOnlyIssuedCode, confirmRefusedNoCodeCase),
 	mfaVariant(mfaProofOnConfirmed, proofOnConfirmedCase),
-	// RunDeviceProofSuite holds a store to these three on its own, so a store
-	// behind it cannot pass them by being run only through that suite.
-	deviceProofVariant(mfaConfirmHonoursOnlyIssuedCode, confirmRefusedNoCodeCase, "Confirm must report false"),
-	deviceProofVariant(mfaConfirmHonoursOnlyUnspentCode, confirmRefusedDeadCase, "Confirm must report false"),
-	deviceProofVariant(mfaProofOnConfirmed, proofOnConfirmedCase, "ProveDevice must report false"),
-	mfaVariant(mfaConfirmRefusalWrites, confirmKeepsStepCase),
-	deviceProofVariant(mfaConfirmRefusalWrites, confirmKeepsStepCase, "EmailCode"),
-	deviceProofVariant(mfaConfirmRefusalWrites, confirmRefusedDeadCase, "EmailCode"),
+	mfaTextVariant(mfaConfirmRefusalWrites, confirmKeepsStepCase, "EmailCode"),
+	mfaTextVariant(mfaConfirmRefusalWrites, confirmRefusedDeadCase, "EmailCode"),
 	// The sequential suites pass a confirmation that reads and then writes, as
 	// the calls never overlap there, which is what the race below is for.
 	mfaVariant(mfaConfirmReadThenWrite, ""),
-	deviceProofVariant(mfaConfirmReadThenWrite, "", ""),
 	confirmProofVariant("race-confirm-proof-memory", mfa.NewMemoryEnrolmentStore, "", ""),
 	confirmProofVariant("race-confirm-proof-conforming", mfaRaceStore(mfaConforming), "", ""),
 	confirmProofVariant("race-confirm-proof-read-then-write", newHeldConfirmStore, confirmProofCase,
 		"more than one successful confirmation or device proof: 2 of 2 racers won"),
-	{
-		// A store written against mfa.EnrolmentStore alone has no device
-		// proofs, so a Confirm with no proof condition conforms: the cases
-		// that would seed a proof are logged as not run, not failed.
-		name: "mfa-enrolment-only-store-with-no-proof-condition",
-		run: func(t *testing.T) {
-			storetest.RunEnrolmentStoreSuite(t, func(t *testing.T) mfa.EnrolmentStore {
-				t.Helper()
-				return enrolmentOnlyStore{newMFAStore(mfaConfirmIgnoresProof)}
-			})
-		},
-	},
 	mfaVariant(mfaPutPendingKeepsProof, newGenerationCase),
 	mfaVariant(mfaVerifyChargeWithoutCap, "The window ends at its end instant"),
 	mfaVariant(mfaVerifyWindowNeverEnds, "The window ends at its end instant"),
@@ -519,27 +498,7 @@ var enrolmentPathVariants = []brokenVariant{
 	mfaVariant(mfaVerifyRefundZeroesCount, "Give-back in the window it was charged in"),
 	mfaVariant(mfaVerifyWindowEndUntruncated, "The window end a charge returns is the one a give-back matches"),
 	mfaVariant(mfaPutPendingKeepsGivenVerifyAttempts, "A new begin clears the count"),
-	// The device-proof suite requires the port, so it runs the begin's
-	// device-proof case where the enrolment suite may only log it as not
-	// run.
-	deviceProofVariant(mfaPutPendingKeepsAttempts, newGenerationCase, "EmailCodeAttempts"),
-	{
-		// The shipped memory store implements the port, so the port is
-		// hidden here as a store written against mfa.EnrolmentStore alone
-		// would lack it. The check runs before any case, so the run is
-		// wrapped in a subtest for the guard to find the failure by name.
-		name: "mfa-device-proof-port-missing",
-		run: func(t *testing.T) {
-			t.Run("missing port", func(t *testing.T) {
-				storetest.RunDeviceProofSuite(t, func(t *testing.T) storetest.DeviceProofEnrolmentStore {
-					t.Helper()
-					return storetest.RequireDeviceProof(t, enrolmentOnlyStore{mfa.NewMemoryEnrolmentStore()})
-				})
-			})
-		},
-		failsCase: "missing port",
-		failsWith: "does not implement mfa.DeviceProofStore",
-	},
+	mfaTextVariant(mfaPutPendingKeepsAttempts, newGenerationCase, "EmailCodeAttempts"),
 	sessionVariant(sessionSaveDropsEnrolmentDeadline, "Enrolment-only session round trip"),
 	sessionVariant(sessionSaveKeepsEnrolmentMarker, "Marker cleared on upgrade"),
 	sessionVariant(sessionLoadDropsEnrolmentGeneration, "Enrolment-only session round trip"),
@@ -551,11 +510,13 @@ var enrolmentPathVariants = []brokenVariant{
 	sessionVariant(sessionSaveClearsPersistentMark, "a save keeps the stored persistent cookie mark"),
 }
 
-func deviceProofVariant(d mfaDefect, failsCase, failsWith string) brokenVariant {
+// mfaTextVariant runs the enrolment suite on a store carrying d, as
+// mfaVariant does, and also names the text the failing case must report.
+func mfaTextVariant(d mfaDefect, failsCase, failsWith string) brokenVariant {
 	return brokenVariant{
-		name: "deviceproof-" + string(d),
+		name: "mfa-text-" + string(d),
 		run: func(t *testing.T) {
-			storetest.RunDeviceProofSuite(t, func(t *testing.T) storetest.DeviceProofEnrolmentStore {
+			storetest.RunEnrolmentStoreSuite(t, func(t *testing.T) mfa.EnrolmentStore {
 				t.Helper()
 				return newMFAStore(d)
 			})
@@ -569,7 +530,7 @@ func deviceProofVariant(d mfaDefect, failsCase, failsWith string) brokenVariant 
 // storefix's race inputs on a store newStore makes, shared by both instances,
 // with a pool only as wide as the race's default of 2 racers. An empty
 // failsCase is a conforming run, which the race must pass.
-func confirmProofVariant[S storetest.DeviceProofEnrolmentStore](
+func confirmProofVariant[S mfa.EnrolmentStore](
 	name string, newStore func() S, failsCase, failsWith string,
 ) brokenVariant {
 	return brokenVariant{
@@ -583,6 +544,3 @@ func confirmProofVariant[S storetest.DeviceProofEnrolmentStore](
 		failsWith: failsWith,
 	}
 }
-
-// enrolmentOnlyStore is an enrolment store without the device-proof port.
-type enrolmentOnlyStore struct{ mfa.EnrolmentStore }

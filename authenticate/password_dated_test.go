@@ -76,6 +76,7 @@ func TestPassword_DatedPrincipal(t *testing.T) {
 			enc := NewMockEncoder(ctrl)
 			enc.EXPECT().Encode(gomock.Any()).Return([]byte("$fake$reference"), nil)
 			enc.EXPECT().Match(gomock.Any(), stubHash).Return(true).Times(1)
+			enc.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 
 			auth, err := authenticate.NewUsernamePasswordAuthenticator(users, authenticate.WithPasswordEncoder(enc))
 			require.NoError(t, err)

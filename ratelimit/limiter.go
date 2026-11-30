@@ -9,7 +9,7 @@ import (
 	"github.com/kartaladev/scrty/expiry"
 )
 
-//go:generate mockgen -source=limiter.go -package=ratelimit_test -destination=limiter_mock_test.go -exclude_interfaces=LimiterFactory,Verifier,PolicyReporter,Pruner -typed
+//go:generate mockgen -source=limiter.go -package=ratelimit_test -destination=limiter_mock_test.go -exclude_interfaces=LimiterFactory,Verifier,Pruner -typed
 
 // Limiter counts failures per key and reports whether a key is over its limit.
 //
@@ -59,6 +59,47 @@ type Limiter interface {
 	// An error is an outage, not a judgement about the attempt: a guard logs
 	// it and returns nothing to the flow that failed.
 	RecordFailure(ctx context.Context, key string) error
+
+	// HasRecentFailures reports whether key has at least one failure counted
+	// in the limiter's window, however far below its limit. SourceGuard asks
+	// it to tell an automation challenge which sources look suspicious.
+	//
+	// Like Exceeded, it records nothing, and an implementation that cannot
+	// decide returns an error, with true: a caller reading only the bool then
+	// treats the key as one that has failures rather than as a clean one. A
+	// guard reports a key whose answer failed as one that has failures, so an
+	// implementation that answers false when it has failures only lets those
+	// requests skip the challenge; it never lifts the limit. A stub that
+	// always answers false leaves SourceHasFailures false for every source
+	// (and the guard's aggregate signal false too), so a verifier that
+	// challenges only suspicious sources never challenges, silently. The case
+	// "one failure below the limit is a recent failure" of ratelimittest.Run
+	// fails on such a limiter, for a consumer who runs it.
+	//
+	// A limiter that embeds another and overrides RecordFailure or Exceeded
+	// inherits the embedded HasRecentFailures, which reads the embedded
+	// limiter's failures and not the override's: the challenge then sees a key
+	// as clean while the override holds failures for it. Such a limiter
+	// overrides HasRecentFailures too.
+	HasRecentFailures(ctx context.Context, key string) (bool, error)
+
+	// Policy returns the number of failures a key may accumulate, and the
+	// window they are counted over. The httpsec chain reads it to size a
+	// flow's IPv6 aggregate and its Retry-After. It refuses a limit below 1 or
+	// a window of zero or less at construction when it sizes an aggregate from
+	// the policy, under the default or an explicit aggregate; with the
+	// aggregate off, construction succeeds.
+	//
+	// A limiter's policy is fixed when it is built, so Policy reports the same
+	// pair on every call, also while a shared limiter's backend is
+	// unavailable, and a caller may read it once. It does no I/O.
+	//
+	// A limiter that embeds another and overrides Exceeded or Charge to apply
+	// a different limit or window inherits the embedded Policy, which still
+	// reports the embedded pair: the chain then sizes the IPv6 aggregate and
+	// Retry-After from numbers the limiter does not enforce. Such a limiter
+	// overrides Policy too.
+	Policy() (limit int, window time.Duration)
 }
 
 // ErrConfig is wrapped by every error this package's constructors return for a
@@ -83,42 +124,6 @@ type LimiterFactory interface {
 // check, such as the in-memory default, does not implement it.
 type Verifier interface {
 	Verify(ctx context.Context) error
-}
-
-// PolicyReporter is implemented by a Limiter that can say the limit and window
-// it counts with.
-//
-// It is optional. A component that needs a limiter's policy, such as the
-// httpsec chain sizing a flow's IPv6 aggregate, asks for it with a type
-// assertion, and treats a limiter without it as one whose policy is unknown
-// rather than guessing one. MemoryLimiter and the shared limiters scrty ships
-// implement it; a consumer's own Limiter may, to get the same treatment.
-//
-// A limiter's policy is fixed when it is built, so Policy reports the same
-// pair on every call, and a caller may read it once.
-type PolicyReporter interface {
-	// Policy returns the number of failures a key may accumulate, and the
-	// window they are counted over.
-	Policy() (limit int, window time.Duration)
-}
-
-// RecentFailureReporter is implemented by a Limiter that can say whether a key
-// has any failure counted in its window, however far below its limit.
-//
-// It is optional, like PolicyReporter. A caller that wants the answer, such as
-// SourceGuard.HasRecentFailures telling an automation challenge which sources
-// look suspicious, asks for it with a type assertion, and treats a limiter
-// without it as one that cannot say, which it reports as a key that has
-// failures. MemoryLimiter implements it; a consumer's own Limiter may, to have
-// its clean keys reported clean.
-//
-// Like Exceeded, it records nothing, and an implementation that cannot decide
-// returns an error, with true: a caller reading only the bool then treats the
-// key as one that has failures rather than as a clean one.
-type RecentFailureReporter interface {
-	// HasRecentFailures reports whether key has at least one failure counted
-	// in the limiter's window.
-	HasRecentFailures(ctx context.Context, key string) (bool, error)
 }
 
 // Pruner removes the keys a limiter no longer counts, by the window recorded for

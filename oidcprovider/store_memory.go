@@ -203,7 +203,7 @@ func clonePending(r *PendingRequest) *PendingRequest {
 // errPendingHeld is fixed text, so it can carry no digest.
 var errPendingHeld = errors.New("oidcprovider: a pending request with this handle is already stored")
 
-// MemoryPendingRequestStore is the default PendingRequestStore, and a PendingRequestCounter,
+// MemoryPendingRequestStore is the default PendingRequestStore,
 // safe for concurrent use. It holds its own copies of records, on the way in and on the way out.
 //
 // It is per process and not durable, so a parked request does not survive a restart, and a
@@ -284,7 +284,7 @@ func (m *MemoryPendingRequestStore) Advance(_ context.Context, handleDigest []by
 	return nil
 }
 
-// CountLive implements PendingRequestCounter.
+// CountLive implements PendingRequestStore.
 func (m *MemoryPendingRequestStore) CountLive(_ context.Context, now time.Time) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

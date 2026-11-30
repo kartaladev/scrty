@@ -32,20 +32,11 @@ const maxRawKeyLen = 512
 // so a flow that charges first holds its limit under any concurrency
 // (Charge). It is safe for concurrent use.
 type Limiter struct {
-	limiter unavailable.Limiter
+	limiter ratelimit.Limiter
 	check   serverCheck
-
-	// limit and window are the policy NewLimiter was given, kept so Policy can
-	// report them; the wrapped limiter does not expose its own.
-	limit  int
-	window time.Duration
 }
 
-var (
-	_ ratelimit.Limiter               = (*Limiter)(nil)
-	_ ratelimit.PolicyReporter        = (*Limiter)(nil)
-	_ ratelimit.RecentFailureReporter = (*Limiter)(nil)
-)
+var _ ratelimit.Limiter = (*Limiter)(nil)
 
 // NewLimiter returns a Limiter counting up to limit failures per key within
 // window, in namespace, over client.
@@ -103,7 +94,9 @@ func NewLimiter(client redis.UniversalClient, namespace string, limit int, windo
 		windowUS: strconv.FormatInt(window.Microseconds(), 10),
 		clock:    cfg.clock,
 	}
-	wrapped, err := unavailable.Wrap(b, namespace, limit, window, cfg.unavailable)
+	// The decorator is given the window as it is counted, in whole
+	// microseconds, so the policy it reports is the one the server applies.
+	wrapped, err := unavailable.Wrap(b, namespace, limit, window.Truncate(time.Microsecond), cfg.unavailable)
 	if err != nil {
 		return nil, err
 	}
@@ -111,8 +104,6 @@ func NewLimiter(client redis.UniversalClient, namespace string, limit int, windo
 	return &Limiter{
 		limiter: wrapped,
 		check:   newServerCheck(client, cfg),
-		limit:   limit,
-		window:  window.Truncate(time.Microsecond),
 	}, nil
 }
 
@@ -204,8 +195,7 @@ func (l *Limiter) Exceeded(ctx context.Context, key string) (bool, error) {
 
 // HasRecentFailures reports whether key has at least one failure counted
 // within the window, however far below the limit. It writes nothing, and
-// leaves the key's lifetime as it is. It implements
-// ratelimit.RecentFailureReporter.
+// leaves the key's lifetime as it is.
 //
 // It cannot decide whenever the check cannot: an ended context answers true
 // with its error before any I/O, and while the server cannot be reached,
@@ -268,7 +258,7 @@ func (l *Limiter) Refund(ctx context.Context, receipt ratelimit.Receipt) error {
 // (NewLimiter's arguments), the window in the whole microseconds it is counted
 // in. Both are fixed at construction.
 func (l *Limiter) Policy() (limit int, window time.Duration) {
-	return l.limit, l.window
+	return l.limiter.Policy()
 }
 
 // backend talks to the server; the decorator from internal/unavailable wraps

@@ -283,17 +283,14 @@ func (c *config) validate() error {
 	return c.bounds.resolve()
 }
 
-// validateCeiling refuses a ceiling that is not positive, and one over a store given that cannot
-// count. The default store can. It runs after the store is known not to be nil.
+// validateCeiling refuses a ceiling that is not positive. It runs after the store is known not to
+// be nil.
 func (c *config) validateCeiling() error {
 	if !c.pendingCeilingSet {
 		return nil
 	}
 	if c.pendingCeiling <= 0 {
 		return fmt.Errorf("%w: WithPendingRequestLimit: must be positive, got %d", ErrConfig, c.pendingCeiling)
-	}
-	if _, ok := c.pendingRequests.(PendingRequestCounter); c.pendingRequestsSet && !ok {
-		return fmt.Errorf("%w: WithPendingRequestLimit: the pending-request store %T cannot count its live requests: it must implement PendingRequestCounter", ErrConfig, c.pendingRequests)
 	}
 
 	return nil
@@ -416,8 +413,7 @@ func WithPendingRequestGrace(grace time.Duration) Option {
 // availability: a flood that reaches it refuses genuine users too. Count and insert are not
 // atomic, so concurrent parks can overshoot limit.
 //
-// The pending-request store must implement PendingRequestCounter, or New fails matching
-// ErrConfig. MemoryPendingRequestStore and the SQL adapters' stores do.
+// The limit trusts the pending-request store's CountLive.
 func WithPendingRequestLimit(limit int) Option {
 	return func(c *config) { c.pendingCeiling, c.pendingCeilingSet = limit, true }
 }

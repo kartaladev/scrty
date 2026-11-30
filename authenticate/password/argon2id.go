@@ -25,7 +25,7 @@ const (
 // the algorithm name, memory, iterations, threads, salt and derived key.
 const argon2idFields = 6
 
-// Argon2idEncoder is the Argon2id Encoder. It also implements Recognizer.
+// Argon2idEncoder is the Argon2id Encoder.
 //
 // Build it with NewArgon2idEncoder; the zero value is not usable, because its
 // parameters are set and validated only by the constructor.
@@ -329,8 +329,6 @@ func (e *Argon2idEncoder) Recognizes(encoded []byte) bool {
 	return ok
 }
 
-var _ Recognizer = (*Argon2idEncoder)(nil)
-
 // NeedsUpgrade reports whether a stored hash should be replaced.
 //
 // An Argon2id record needs upgrading when any one of its parameters (memory,
@@ -353,8 +351,6 @@ func (e *Argon2idEncoder) NeedsUpgrade(encoded []byte) bool {
 	return memory < e.memory || iterations < e.iterations || threads < e.threads ||
 		len(salt) < e.saltLength || len(key) < int(e.keyLength)
 }
-
-var _ Upgrader = (*Argon2idEncoder)(nil)
 
 // recognisedElsewhere reports whether encoded is a well formed record of a
 // built-in algorithm other than own. Such a hash is older than, or foreign to,

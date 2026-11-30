@@ -41,16 +41,12 @@ func (u *upgradingEncoder) NeedsUpgrade(encoded []byte) bool {
 	return u.needs
 }
 
-// plainEncoder hides the Upgrader the encoder behind it may implement.
-type plainEncoder struct{ password.Encoder }
-
 func TestPasswordProvider_Upgrade(t *testing.T) {
 	t.Parallel()
 
 	type testCase struct {
 		name      string
 		needs     bool
-		plain     bool // a consumer encoder that is not an Upgrader
 		inactive  bool // the stored account is disabled
 		fail      error
 		requested bool
@@ -125,17 +121,6 @@ func TestPasswordProvider_Upgrade(t *testing.T) {
 			},
 		},
 		{
-			name:  "an encoder that is not an Upgrader never upgrades",
-			plain: true, requested: true, presented: storedPassword,
-			assert: func(t *testing.T, u *authenticate.PasswordUpgrade, _ *upgradingEncoder, _ []byte, err error, _ func() string) {
-				t.Helper()
-
-				require.NoError(t, err)
-				_, _, _, ok := u.Result()
-				assert.False(t, ok)
-			},
-		},
-		{
 			name:  "an encoder that fails to encode leaves the login successful and logs without the hash",
 			needs: true, requested: true, presented: storedPassword, fail: errors.New("entropy exhausted"),
 			assert: func(t *testing.T, u *authenticate.PasswordUpgrade, _ *upgradingEncoder, stored []byte, err error, logs func() string) {
@@ -158,11 +143,6 @@ func TestPasswordProvider_Upgrade(t *testing.T) {
 			inner := cheapEncoder(t)
 			enc := &upgradingEncoder{Encoder: inner, needs: tc.needs, encodeFail: tc.fail}
 
-			var used password.Encoder = enc
-			if tc.plain {
-				used = plainEncoder{inner}
-			}
-
 			stored := storedUser(t, inner, !tc.inactive)
 			ctrl := gomock.NewController(t)
 			users := NewMockUserLoader(ctrl)
@@ -170,7 +150,7 @@ func TestPasswordProvider_Upgrade(t *testing.T) {
 
 			buf := &bytes.Buffer{}
 			auth, err := authenticate.NewUsernamePasswordAuthenticator(users,
-				authenticate.WithPasswordEncoder(used), authenticate.WithPasswordLogger(debugLogger(buf)))
+				authenticate.WithPasswordEncoder(enc), authenticate.WithPasswordLogger(debugLogger(buf)))
 			require.NoError(t, err)
 
 			ctx := t.Context()

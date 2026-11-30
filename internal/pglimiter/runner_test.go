@@ -469,10 +469,7 @@ func TestBackend_HasRecentFailures(t *testing.T) {
 			tc.script(ctrl, r, tc.key)
 			b := pglimiter.NewBackend(r, tc.prefix, backendNamespace, backendLimit, backendWindow,
 				withClock(pglimiter.DefaultConfig()))
-			reporter, ok := b.(ratelimit.RecentFailureReporter)
-			require.True(t, ok, "the backend does not implement ratelimit.RecentFailureReporter")
-
-			got, err := reporter.HasRecentFailures(ctx, tc.key)
+			got, err := b.HasRecentFailures(ctx, tc.key)
 			tc.assert(t, got, err)
 		})
 	}

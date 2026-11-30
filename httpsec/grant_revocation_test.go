@@ -798,7 +798,7 @@ func TestResetEnrolment_RawStoreRevokesGrants(t *testing.T) {
 			totp := must.Must(mfa.NewTOTP(mfa.NewMemoryEnrolmentStore(), "Example"))
 
 			require.NoError(t, mfa.ResetEnrolment(t.Context(), "u-1", mfa.ResetDeps{
-				Enrolments: []mfa.EnrolmentRemover{totp},
+				Enrolments: []mfa.Method{totp},
 				Sessions:   store,
 				Grants:     w.p,
 			}, append(tc.opts, mfa.WithoutResetNotification())...))

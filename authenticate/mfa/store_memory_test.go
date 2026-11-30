@@ -502,7 +502,7 @@ func stored(t *testing.T, s *mfa.MemoryEnrolmentStore, user identity.UserID) mfa
 	return e
 }
 
-func TestDeviceProofPort(t *testing.T) {
+func TestMemoryEnrolmentStore_DeviceProof(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC)
@@ -831,12 +831,6 @@ func TestCompleteRace(t *testing.T) {
 	assert.Equal(t, int64(1), completed.Load(), "one generation, one completion")
 }
 
-// enrolmentPathStore is a store the enrolment path can run on.
-type enrolmentPathStore interface {
-	mfa.EnrolmentStore
-	mfa.DeviceProofStore
-}
-
 // blindStore is a deliberately broken store whose Complete ignores the
 // generation it is given and completes whichever generation is current. It
 // exists to show the two-session race test fails against such a store.
@@ -867,7 +861,7 @@ type raceOutcome struct {
 // proof": session B begins and proves its device; session A begins again for
 // the same user and proves its own device; then session B completes on the
 // generation it recorded.
-func runTwoSessionRace(t *testing.T, s enrolmentPathStore) raceOutcome {
+func runTwoSessionRace(t *testing.T, s mfa.EnrolmentStore) raceOutcome {
 	t.Helper()
 
 	ctx := t.Context()
@@ -908,14 +902,14 @@ func TestNewerBeginInvalidatesEarlierProof(t *testing.T) {
 
 	type testCase struct {
 		name   string
-		store  func() enrolmentPathStore
+		store  func() mfa.EnrolmentStore
 		assert func(t *testing.T, got raceOutcome)
 	}
 
 	cases := []testCase{
 		{
 			name:  "the memory store refuses the earlier generation",
-			store: func() enrolmentPathStore { return mfa.NewMemoryEnrolmentStore() },
+			store: func() mfa.EnrolmentStore { return mfa.NewMemoryEnrolmentStore() },
 			assert: func(t *testing.T, got raceOutcome) {
 				assert.False(t, got.completed, "completion on B's generation must fail")
 				assert.False(t, got.enrolled, "u-1 must not be enrolled")
@@ -927,7 +921,7 @@ func TestNewerBeginInvalidatesEarlierProof(t *testing.T) {
 			// The scenario is load-bearing: against a store whose completion
 			// ignores the generation, B's emailed code confirms A's secret.
 			name:  "broken variant is caught",
-			store: func() enrolmentPathStore { return blindStore{mfa.NewMemoryEnrolmentStore()} },
+			store: func() mfa.EnrolmentStore { return blindStore{mfa.NewMemoryEnrolmentStore()} },
 			assert: func(t *testing.T, got raceOutcome) {
 				assert.True(t, got.completed)
 				assert.True(t, got.enrolled)

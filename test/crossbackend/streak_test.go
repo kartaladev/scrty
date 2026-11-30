@@ -7,26 +7,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 )
 
-// streakStore is a login-attempt store that keeps consecutive-failure streaks,
-// as every durable backend's is.
-type streakStore interface {
-	policy.AttemptStore
-	lockout.FailureStreakStore
-}
-
 // streakStoreOf builds the named backend's login-attempt store, as a streak
 // store.
-func (b backends) streakStoreOf(t *testing.T, name string) streakStore {
+func (b backends) streakStoreOf(t *testing.T, name string) lockout.Store {
 	t.Helper()
 
-	s, ok := b.attemptStore(t, name).(streakStore)
-	require.True(t, ok, "the %s login-attempt store keeps no streaks", name)
-
-	return s
+	return b.attemptStore(t, name)
 }
 
 // TestCrossBackendFailureStreak proves every ordered pair of backends agrees on

@@ -312,7 +312,7 @@ func observeSession(f *completionFlow) httpsec.Option {
 func resumeChargeCounter(t *testing.T, charged *atomic.Int64) *MockLimiter {
 	t.Helper()
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(context.Context, string) error {
@@ -781,7 +781,7 @@ func TestOIDCCompletion_PreChecksHandle(t *testing.T) {
 
 				// No failure is expected to be recorded: the source is turned away
 				// before the request is looked up.
-				l := NewMockLimiter(gomock.NewController(t))
+				l := newMockLimiter(gomock.NewController(t))
 				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 
 				return completionSetup{limiter: l}

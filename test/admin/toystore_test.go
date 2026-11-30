@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/kartaladev/scrty/admin"
@@ -19,6 +20,8 @@ import (
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/ascii"
 	admintest "github.com/kartaladev/scrty/test/admin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // defect is one deliberate flaw the toy store carries, so a guard test can
@@ -105,6 +108,32 @@ const (
 	// A role update changing the super-role flag copies it onto the holders'
 	// grants without increasing their versions.
 	defectSuperRoleKeepsVersions defect = "super-role-keeps-versions"
+	// UpdateUser applies every other field but leaves the username as it
+	// was, while still reporting the rename.
+	defectRenameIgnored defect = "rename-ignored"
+	// UpdateUser skips the username clash checks.
+	defectRenameUnchecked defect = "rename-unchecked"
+	// UpdateUser writes the username before the email part of the same
+	// change is refused, so a refused change leaves the rename behind.
+	defectRenameBeforeEmailCheck defect = "rename-before-email-check"
+	// UpdateUser always reports renamed as false.
+	defectRenamedFalse defect = "renamed-false"
+	// UpdateUser always reports renamed as true, even for a change naming no
+	// username or re-sending the current one.
+	defectRenamedTrue defect = "renamed-true"
+	// ListUsers skips twice the offset it is given.
+	defectOffsetTwice defect = "offset-twice"
+	// CountUsers counts soft-deleted users too.
+	defectCountDeleted defect = "count-deleted"
+	// ListUsers orders an offset page by identifier only, not by the cursor
+	// listing's (lower(username), id).
+	defectOffsetOrder defect = "offset-order"
+	// ListUsers skips its refusal of a negative offset.
+	defectOffsetUnchecked defect = "offset-unchecked"
+	// ListUsers applies a cursor only on a listing from a non-zero offset, as
+	// a store that merged the two listing modes badly would: a cursor given
+	// with offset zero is ignored and the first page comes back.
+	defectCursorNeedsOffset defect = "cursor-needs-offset"
 )
 
 // defectDeletedWritable is the defect under which one operation, named after
@@ -352,7 +381,7 @@ func (s *toyStore) usernameTaken(name string, self identity.UserID) bool {
 			continue
 		}
 
-		if fold(u.username) == fold(name) || (!u.deleted && u.email != "" && fold(u.email) == fold(name)) {
+		if u.username == name || (!u.deleted && u.email != "" && fold(u.email) == fold(name)) {
 			return true
 		}
 	}
@@ -450,18 +479,13 @@ func listKey(u *toyUser, d defect) string {
 	return fold(u.username)
 }
 
-func (s *toyStore) ListUsers(_ context.Context, q admin.UserQuery) ([]admin.User, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if q.Limit < 1 {
-		return nil, admin.ErrInvalidInput
-	}
-
+// matching returns the users q's filters match, live ones only unless
+// deletedToo, in list order.
+func (s *toyStore) matching(q admin.UserQuery, deletedToo bool) []*toyUser {
 	var picked []*toyUser
 
 	for _, u := range s.users {
-		if u.deleted {
+		if u.deleted && !deletedToo {
 			continue
 		}
 
@@ -494,7 +518,25 @@ func (s *toyStore) ListUsers(_ context.Context, q admin.UserQuery) ([]admin.User
 		return cmp.Or(strings.Compare(listKey(a, s.d), listKey(b, s.d)), strings.Compare(string(a.id), string(b.id)))
 	})
 
-	honourCursor := q.AfterUsername != "" &&
+	return picked
+}
+
+func (s *toyStore) ListUsers(_ context.Context, q admin.UserQuery) ([]admin.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if q.Limit < 1 || (q.Offset < 0 && s.d != defectOffsetUnchecked) ||
+		(q.Offset != 0 && (q.AfterUsername != "" || q.AfterID != "")) {
+		return nil, admin.ErrInvalidInput
+	}
+
+	picked := s.matching(q, false)
+
+	if q.Offset > 0 {
+		return s.listFrom(picked, q.Limit, q.Offset), nil
+	}
+
+	honourCursor := q.AfterUsername != "" && s.d != defectCursorNeedsOffset &&
 		!(s.d == defectIgnoresForgedCursor && !isCanonicalUUID(string(q.AfterID)))
 
 	afterKey := fold(q.AfterUsername)
@@ -519,6 +561,39 @@ func (s *toyStore) ListUsers(_ context.Context, q admin.UserQuery) ([]admin.User
 	}
 
 	return out, nil
+}
+
+// listFrom is ListUsers's offset page: picked, in list order, from offset on,
+// up to limit users. Call it holding s.mu.
+func (s *toyStore) listFrom(picked []*toyUser, limit, offset int) []admin.User {
+	if s.d == defectOffsetOrder {
+		slices.SortFunc(picked, func(a, b *toyUser) int { return strings.Compare(string(a.id), string(b.id)) })
+	}
+
+	if s.d == defectOffsetTwice {
+		offset *= 2
+	}
+
+	if offset >= len(picked) {
+		return []admin.User{}
+	}
+
+	picked = picked[offset:]
+	out := make([]admin.User, 0, min(limit, len(picked)))
+
+	for _, u := range picked[:min(limit, len(picked))] {
+		out = append(out, s.record(u))
+	}
+
+	return out
+}
+
+// CountUsers implements admin.UserStore.
+func (s *toyStore) CountUsers(_ context.Context, q admin.UserQuery) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return int64(len(s.matching(q, s.d == defectCountDeleted))), nil
 }
 
 func (s *toyStore) GetUser(_ context.Context, id identity.UserID) (admin.User, error) {
@@ -567,20 +642,11 @@ func (s *toyStore) CreateUser(_ context.Context, in admin.NewUser) (admin.User, 
 	return s.record(u), nil
 }
 
-func (s *toyStore) UpdateUser(_ context.Context, id identity.UserID, version int64, c admin.UserChange) (admin.User, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	u, err := s.liveVersioned("UpdateUser", id, version)
-	if s.d == defectIgnoresVersionOnUpdate {
-		u, err = s.live("UpdateUser", id)
-	}
-	if err != nil {
-		return admin.User{}, err
-	}
-
-	if c.Email != nil && s.emailTaken(*c.Email, id) {
-		return admin.User{}, admin.AlreadyExistsError{Field: admin.FieldEmail}
+// applyChange applies every field of c but the username to u, the locked live
+// user, and increases the version. It refuses before writing anything.
+func (s *toyStore) applyChange(u *toyUser, c admin.UserChange) error {
+	if c.Email != nil && s.emailTaken(*c.Email, u.id) {
+		return admin.AlreadyExistsError{Field: admin.FieldEmail}
 	}
 
 	emailLeft := u.email
@@ -589,7 +655,7 @@ func (s *toyStore) UpdateUser(_ context.Context, id identity.UserID, version int
 	}
 
 	if c.EmailVerifiedAt != nil && !c.EmailVerifiedAt.IsZero() && emailLeft == "" && s.d != defectVerifiesNoEmail {
-		return admin.User{}, admin.ErrInvalidInput
+		return admin.ErrInvalidInput
 	}
 
 	if c.Name != nil {
@@ -631,7 +697,75 @@ func (s *toyStore) UpdateUser(_ context.Context, id identity.UserID, version int
 	u.version++
 	u.updated = now()
 
-	return s.record(u), nil
+	return nil
+}
+
+// UpdateUser implements admin.UserStore. Under the one lock, it checks the
+// version and, when the change names one, the username, applies the other
+// fields, and writes the username last, so a refusal writes nothing. A change
+// naming no username reports no rename. A username re-sent unchanged, byte
+// for byte, is not checked again.
+func (s *toyStore) UpdateUser(
+	_ context.Context, id identity.UserID, version int64, c admin.UserChange,
+) (admin.User, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	u, err := s.liveVersioned("UpdateUser", id, version)
+	if s.d == defectIgnoresVersionOnUpdate {
+		u, err = s.live("UpdateUser", id)
+	}
+	if err != nil {
+		return admin.User{}, false, err
+	}
+
+	if c.Username != nil && *c.Username != u.username && s.d != defectRenameUnchecked && s.renameTaken(*c.Username, id) {
+		return admin.User{}, false, admin.AlreadyExistsError{Field: admin.FieldUsername}
+	}
+
+	was := u.username
+	if s.d == defectRenameBeforeEmailCheck && c.Username != nil {
+		u.username = *c.Username
+	}
+
+	if err := s.applyChange(u, c); err != nil {
+		return admin.User{}, false, err
+	}
+
+	renamed := false
+	if c.Username != nil {
+		renamed = was != *c.Username
+		if s.d != defectRenameIgnored {
+			u.username = *c.Username
+		}
+	}
+
+	if s.d == defectRenamedFalse {
+		renamed = false
+	}
+
+	if s.d == defectRenamedTrue {
+		renamed = true
+	}
+
+	return s.record(u), renamed, nil
+}
+
+// renameTaken reports a username another user holds, deleted or not,
+// compared exactly, or another live user's email, ignoring case: the rule of
+// a rename (D4).
+func (s *toyStore) renameTaken(name string, self identity.UserID) bool {
+	for _, u := range s.users {
+		if u.id == self {
+			continue
+		}
+
+		if u.username == name || (!u.deleted && u.email != "" && fold(u.email) == fold(name)) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (s *toyStore) SetActive(_ context.Context, id identity.UserID, version int64, active bool) (admin.User, bool, error) {
@@ -1322,4 +1456,62 @@ func (s *toyStore) Update(_ context.Context, username string, opts ...identity.U
 	u.updated = now()
 
 	return s.details(u), nil
+}
+
+// TestToyStore_ResentUsernameIsNotChecked pins the rule of a re-sent username:
+// the toy store checks a username only when it differs, byte for byte, from the
+// stored one. The clash is seeded straight in the map, as data from before the
+// rule.
+func TestToyStore_ResentUsernameIsNotChecked(t *testing.T) {
+	str := func(v string) *string { return &v }
+
+	tests := []struct {
+		name    string
+		change  admin.UserChange
+		version int64
+		assert  func(t *testing.T, renamed bool, err error)
+	}{
+		{
+			name: "re-sent username over clashing data is accepted", change: admin.UserChange{Username: str("ada@example.com"), Name: str("Ada Lovelace")}, version: 1,
+			assert: func(t *testing.T, renamed bool, err error) {
+				require.NoError(t, err)
+				assert.False(t, renamed)
+			},
+		},
+		{
+			name: "case-only rename is still checked", change: admin.UserChange{Username: str("ADA@example.com")}, version: 1,
+			assert: func(t *testing.T, renamed bool, err error) {
+				assert.ErrorIs(t, err, admin.AlreadyExistsError{Field: admin.FieldUsername})
+				assert.False(t, renamed)
+			},
+		},
+		{
+			name: "re-sent username still checks a changed email", change: admin.UserChange{Username: str("ada@example.com"), Email: str("BOB@example.com")}, version: 1,
+			assert: func(t *testing.T, renamed bool, err error) {
+				var ae admin.AlreadyExistsError
+				require.True(t, errors.As(err, &ae))
+				assert.Equal(t, admin.FieldEmail, ae.Field)
+				assert.False(t, renamed)
+			},
+		},
+		{
+			name: "stale version is refused before anything", change: admin.UserChange{Username: str("ada@example.com")}, version: 7,
+			assert: func(t *testing.T, renamed bool, err error) {
+				assert.ErrorIs(t, err, admin.ErrStaleUpdate)
+				assert.False(t, renamed)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newToyFixture(defectNone).s
+			s.users["ada"] = &toyUser{id: "ada", username: "ada@example.com", active: true, version: 1}
+			s.users["bob"] = &toyUser{id: "bob", username: "bob", email: "ADA@example.com", active: true, version: 1}
+			s.users["cy"] = &toyUser{id: "cy", username: "cy", email: "bob@example.com", active: true, version: 1}
+
+			_, renamed, err := s.UpdateUser(t.Context(), "ada", tt.version, tt.change)
+			tt.assert(t, renamed, err)
+		})
+	}
 }

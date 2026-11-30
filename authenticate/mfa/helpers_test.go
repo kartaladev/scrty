@@ -163,6 +163,20 @@ func (s failingEnrolmentStore) RefundVerifyAttempt(
 	return false, s.err
 }
 
+func (s failingEnrolmentStore) ProveDevice(
+	context.Context, identity.UserID, id.ID, int64, []byte, time.Time, time.Time,
+) (bool, error) {
+	return false, s.err
+}
+
+func (s failingEnrolmentStore) Complete(context.Context, identity.UserID, id.ID, time.Time) (bool, error) {
+	return false, s.err
+}
+
+func (s failingEnrolmentStore) ChargeEmailCode(context.Context, identity.UserID, id.ID, time.Time) (int, bool, error) {
+	return 0, false, s.err
+}
+
 // ownEvents is a security-event sink that keeps what it receives.
 type ownEvents struct {
 	mu     sync.Mutex

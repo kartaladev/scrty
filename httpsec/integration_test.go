@@ -1377,7 +1377,7 @@ func TestHTTPSecFailureRecords(t *testing.T) {
 
 				var log capturingHandler
 
-				limiter := NewMockLimiter(gomock.NewController(t))
+				limiter := newMockLimiter(gomock.NewController(t))
 				limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
 					Return(true, errFixtureFailure)
 
@@ -1405,7 +1405,7 @@ func TestHTTPSecFailureRecords(t *testing.T) {
 
 				wrapped := fmt.Errorf("%w: %s", context.Canceled, errFixtureFailure.Error())
 
-				limiter := NewMockLimiter(gomock.NewController(t))
+				limiter := newMockLimiter(gomock.NewController(t))
 				limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).
 					DoAndReturn(func(context.Context, string) (bool, error) {
 						return true, wrapped
@@ -2091,7 +2091,7 @@ func TestEnrolmentPathEndToEnd(t *testing.T) {
 		held := challengedFor(t, d.login(t), policy.ChallengeMFA)
 
 		require.NoError(t, mfa.ResetEnrolment(t.Context(), e2eUser, mfa.ResetDeps{
-			Enrolments: []mfa.EnrolmentRemover{d.totp}, Sessions: d.sessions, Users: d.users, Sender: d.sender,
+			Enrolments: []mfa.Method{d.totp}, Sessions: d.sessions, Users: d.users, Sender: d.sender,
 		}))
 
 		stale := d.invoices(t, held)
@@ -2195,7 +2195,7 @@ func (d *pwlDeployment) mfaVerify(t *testing.T, tok, body string) served {
 func limiterCounting(t *testing.T, failures int) *MockLimiter {
 	t.Helper()
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).Times(failures)
 
@@ -2726,7 +2726,7 @@ func carrying(s *session.Session) httpsec.Option {
 func allowingVerifyLimiter(t *testing.T) *MockLimiter {
 	t.Helper()
 
-	l := NewMockLimiter(gomock.NewController(t))
+	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
@@ -3059,10 +3059,11 @@ func TestReturnedErrorsCarryFixedText(t *testing.T) {
 			name: "login: denied because the lockout policy's attempt store could not be consulted",
 			act: func(t *testing.T) *errorSink {
 				h := newAuthHarness(t)
-				h.attempts.EXPECT().FailureCount(gomock.Any(), "carol", gomock.Any()).
+				attempts := NewMockLockoutStore(gomock.NewController(t))
+				attempts.EXPECT().FailureCount(gomock.Any(), "carol", gomock.Any()).
 					Return(0, errFixtureFailure)
 
-				lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(h.attempts))
+				lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(attempts))
 				require.NoError(t, err)
 
 				return refusedBy(t, loginRequest(t),

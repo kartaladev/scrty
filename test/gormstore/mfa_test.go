@@ -43,23 +43,18 @@ func TestEnrolmentStore(t *testing.T) {
 			return newEnrolmentStore(t, emptied(t, d, "scrty_mfa_enrolments"), c)
 		})
 	})
-	t.Run("gorm device proofs", func(t *testing.T) {
-		storetest.RunDeviceProofSuite(t, func(t *testing.T) storetest.DeviceProofEnrolmentStore {
-			return storetest.RequireDeviceProof(t, newEnrolmentStore(t, emptied(t, d, "scrty_mfa_enrolments"), c))
-		})
-	})
 }
 
-// provingHarness is the durable harness over the enrolment store as the
-// enrolment path's races need it: with its device-proof port.
-func provingHarness(t *testing.T) storetest.DurableHarness[storetest.DeviceProofEnrolmentStore] {
+// provingHarness is the durable harness over the enrolment store that the
+// enrolment path's races run on.
+func provingHarness(t *testing.T) storetest.DurableHarness[mfa.EnrolmentStore] {
 	t.Helper()
 
 	c := storefix.TestCipher(t)
 
 	return durableHarness(migratedDB(t),
-		func(t *testing.T, db *gormdb.DB, opts ...gormstore.Option) storetest.DeviceProofEnrolmentStore {
-			return storetest.RequireDeviceProof(t, newEnrolmentStore(t, db, c, opts...))
+		func(t *testing.T, db *gormdb.DB, opts ...gormstore.Option) mfa.EnrolmentStore {
+			return newEnrolmentStore(t, db, c, opts...)
 		})
 }
 
@@ -95,7 +90,7 @@ func TestEnrolmentStore_CompleteRace(t *testing.T) {
 	h := provingHarness(t)
 
 	t.Run("gorm", func(t *testing.T) {
-		storetest.RunCompleteRace(t, h, storefix.CompleteRace[storetest.DeviceProofEnrolmentStore]())
+		storetest.RunCompleteRace(t, h, storefix.CompleteRace[mfa.EnrolmentStore]())
 	})
 }
 
@@ -105,7 +100,7 @@ func TestEnrolmentStore_ConfirmProofRace(t *testing.T) {
 	h := provingHarness(t)
 
 	t.Run("gormstore", func(t *testing.T) {
-		storetest.RunConfirmProofRace(t, h, storefix.ConfirmProofRace[storetest.DeviceProofEnrolmentStore]())
+		storetest.RunConfirmProofRace(t, h, storefix.ConfirmProofRace[mfa.EnrolmentStore]())
 	})
 }
 
@@ -115,7 +110,7 @@ func TestEnrolmentStore_ChargeRace(t *testing.T) {
 	h := provingHarness(t)
 
 	t.Run("gorm", func(t *testing.T) {
-		storetest.RunChargeRace(t, h, storefix.ChargeRace[storetest.DeviceProofEnrolmentStore]())
+		storetest.RunChargeRace(t, h, storefix.ChargeRace[mfa.EnrolmentStore]())
 	})
 }
 
@@ -182,16 +177,6 @@ func TestNewEnrolmentStore(t *testing.T) {
 			cipher: c,
 			opts:   []gormstore.Option{gormstore.WithClock(clock.System())},
 			assert: accepted,
-		},
-		{
-			name:   "the store offers the enrolment path",
-			db:     db,
-			cipher: c,
-			assert: func(t *testing.T, s mfa.EnrolmentStore, err error) {
-				require.NoError(t, err)
-				_, proves := s.(mfa.DeviceProofStore)
-				assert.True(t, proves, "the durable store must implement mfa.DeviceProofStore")
-			},
 		},
 	}
 
@@ -470,7 +455,7 @@ func TestEnrolmentStore_Durable(t *testing.T) {
 		{
 			name: "a charge on a database that cannot answer is an error, never a refusal",
 			assert: func(t *testing.T, ctx context.Context, _ database, keys storefix.Keys) {
-				p := storetest.RequireDeviceProof(t, newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t)))
+				p := newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t))
 				count, charged, err := p.ChargeEmailCode(ctx, "unreachable-charge", id.Nil, time.Now())
 				require.Error(t, err)
 				assert.False(t, charged, "a failed charge must not read as refused")
@@ -480,7 +465,7 @@ func TestEnrolmentStore_Durable(t *testing.T) {
 		{
 			name: "a device proof on a database that cannot answer is an error, never a refusal",
 			assert: func(t *testing.T, ctx context.Context, _ database, keys storefix.Keys) {
-				p := storetest.RequireDeviceProof(t, newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t)))
+				p := newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t))
 				proven, err := p.ProveDevice(ctx, "unreachable-prove", id.Nil, 1000, []byte("314159"), time.Now().Add(10*time.Minute), time.Now())
 				require.Error(t, err)
 				assert.False(t, proven, "a failed device proof must not read as refused")
@@ -489,7 +474,7 @@ func TestEnrolmentStore_Durable(t *testing.T) {
 		{
 			name: "a completion on a database that cannot answer is an error, never a refusal",
 			assert: func(t *testing.T, ctx context.Context, _ database, keys storefix.Keys) {
-				p := storetest.RequireDeviceProof(t, newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t)))
+				p := newEnrolmentStore(t, unreachableDB(t), keys.Rotated(t))
 				completed, err := p.Complete(ctx, "unreachable-complete", id.Nil, time.Now())
 				require.Error(t, err)
 				assert.False(t, completed, "a failed completion must not read as refused")
@@ -594,7 +579,6 @@ func assertOutOfBandChargeRefused(
 	t.Helper()
 
 	s := newEnrolmentStore(t, d.db, keys.Rotated(t))
-	p := storetest.RequireDeviceProof(t, s)
 	g, err := id.NewV7Generator().NewID()
 	require.NoError(t, err)
 
@@ -604,7 +588,7 @@ func assertOutOfBandChargeRefused(
 
 	provenAt := storefix.EnrolmentBegun.Add(time.Minute)
 	until := storefix.EnrolmentBegun.Add(11 * time.Minute)
-	proven, err := p.ProveDevice(ctx, user, g, 1000, []byte("314159"), until, provenAt)
+	proven, err := s.ProveDevice(ctx, user, g, 1000, []byte("314159"), until, provenAt)
 	require.NoError(t, err)
 	require.True(t, proven)
 
@@ -612,7 +596,7 @@ func assertOutOfBandChargeRefused(
 	require.NoError(t, err)
 	before := enrolmentRow(ctx, t, d.conn.DB, user)
 
-	count, charged, err := p.ChargeEmailCode(ctx, user, g, provenAt.Add(time.Minute))
+	count, charged, err := s.ChargeEmailCode(ctx, user, g, provenAt.Add(time.Minute))
 	require.NoError(t, err)
 	assert.False(t, charged, why)
 	assert.Zero(t, count)
@@ -629,10 +613,9 @@ func assertNilGenerationRefused(
 ) {
 	t.Helper()
 
-	p := storetest.RequireDeviceProof(t, s)
 	at := storefix.EnrolmentBegun.Add(time.Minute)
 
-	proven, err := p.ProveDevice(ctx, user, id.Nil, 1000, []byte("314159"), at.Add(10*time.Minute), at)
+	proven, err := s.ProveDevice(ctx, user, id.Nil, 1000, []byte("314159"), at.Add(10*time.Minute), at)
 	require.NoError(t, err)
 	assert.False(t, proven, "a proof naming the nil generation matched an enrolment without one")
 
@@ -642,11 +625,11 @@ SET device_proven_at = $2, email_code = 'b3V0LW9mLWJhbmQ', email_code_until = $3
 	require.NoError(t, err)
 	before := enrolmentRow(ctx, t, db, user)
 
-	completed, err := p.Complete(ctx, user, id.Nil, at)
+	completed, err := s.Complete(ctx, user, id.Nil, at)
 	require.NoError(t, err)
 	assert.False(t, completed, "a completion naming the nil generation matched an enrolment without one")
 
-	count, charged, err := p.ChargeEmailCode(ctx, user, id.Nil, at)
+	count, charged, err := s.ChargeEmailCode(ctx, user, id.Nil, at)
 	require.NoError(t, err)
 	assert.False(t, charged, "a charge naming the nil generation matched an enrolment without one")
 	assert.Zero(t, count)
@@ -683,7 +666,7 @@ func proveUnderK1(
 	s := newEnrolmentStore(t, db, keys.UnderK1(t))
 	require.NoError(t, s.PutPending(ctx, e))
 	until = until.UTC().Truncate(time.Microsecond)
-	proven, err := storetest.RequireDeviceProof(t, s).
+	proven, err := s.
 		ProveDevice(ctx, user, g, 1000, []byte("314159"), until, until.Add(-10*time.Minute))
 	require.NoError(t, err)
 	require.True(t, proven)

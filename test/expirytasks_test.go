@@ -44,7 +44,7 @@ import (
 type expiryStores struct {
 	sessions   session.Store
 	oneTime    onetime.Store
-	attempts   policy.AttemptStore
+	attempts   lockout.Store
 	apiKeys    apikey.Store
 	links      oidc.LinkStore
 	enrolments mfa.EnrolmentStore
@@ -324,7 +324,7 @@ func TestExpiryLockoutStreaks(t *testing.T) {
 	type env struct {
 		db      *sql.DB
 		lockout *lockout.Policy
-		streaks lockout.FailureStreakStore
+		streaks lockout.Store
 		clk     *clockwork.FakeClock
 	}
 

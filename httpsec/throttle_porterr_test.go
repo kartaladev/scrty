@@ -107,7 +107,7 @@ func basicThrottledThrough(ctx context.Context, t *testing.T, l throttleLimiters
 	attempts.EXPECT().Reset(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 	limiter := func(exceededErr error) ratelimit.Limiter {
-		lim := NewMockLimiter(ctrl)
+		lim := newMockLimiter(ctrl)
 		lim.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, exceededErr).AnyTimes()
 		lim.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).
 			DoAndReturn(func(context.Context, string) error {

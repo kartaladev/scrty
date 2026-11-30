@@ -29,8 +29,7 @@ import (
 // replacement that changes nothing is not an error.
 //
 //go:generate mockgen -source=mfa.go -package=seal_test -destination=mfa_mock_test.go -typed
-//go:generate mockgen -source=../../authenticate/mfa/store.go -package=seal_test -destination=enrolmentstore_mock_test.go -typed -exclude_interfaces=DeviceProofStore
-//go:generate mockgen -source=../../authenticate/mfa/store.go -package=seal_test -destination=deviceproofstore_mock_test.go -typed -exclude_interfaces=EnrolmentStore
+//go:generate mockgen -source=../../authenticate/mfa/store.go -package=seal_test -destination=enrolmentstore_mock_test.go -typed
 type EnrolmentResealer interface {
 	// ResealEnrolmentSecret replaces the secret stored for user with resealed,
 	// only if the stored value still equals old.
@@ -44,14 +43,6 @@ type enrolmentStore struct {
 	resealer EnrolmentResealer
 	cipher   Cipher
 	opts     options
-}
-
-// provingEnrolmentStore is an enrolmentStore over an inner store that also
-// implements mfa.DeviceProofStore, which it passes through.
-type provingEnrolmentStore struct {
-	*enrolmentStore
-
-	proofs mfa.DeviceProofStore
 }
 
 // NewEnrolmentStore wraps inner so an MFA secret, and the code emailed on the
@@ -100,8 +91,8 @@ type provingEnrolmentStore struct {
 // matching ErrUnavailable, and one record is written, with the call's context, to the logger of the
 // chain handling the request, else slog.Default() when the record is written: it is answered as an
 // outage of cipher, never as ErrDecryptionFailed or ErrUnknownKeyID. A cipher error dropped by a
-// re-seal on read (ActiveKeyID or Seal) is never walked. An error of the device-proof calls
-// ProveDevice, Complete and ChargeEmailCode of inner that cannot be walked is replaced the same
+// re-seal on read (ActiveKeyID or Seal) is never walked. An error of the enrolment path's
+// calls ProveDevice, Complete and ChargeEmailCode of inner that cannot be walked is replaced the same
 // way: it is answered as a failure of inner, never as mfa.ErrAlreadyEnrolled, so a write or a
 // charge that claims success beside it is still refused.
 //
@@ -116,10 +107,10 @@ type provingEnrolmentStore struct {
 // new begin replaces it; wait out the code lifetime after retiring a key
 // before removing it.
 //
-// When inner also implements mfa.DeviceProofStore, so does the returned store,
-// sealing ProveDevice's code and passing the rest through, so the enrolment
-// path stays available. A cipher failure sealing the code records no proof.
-// When inner does not, neither does the returned store.
+// ProveDevice seals the emailed code it records before inner sees it, and
+// Complete and ChargeEmailCode pass through, so the enrolment path is
+// available over every inner store. A cipher failure sealing the code records
+// no proof.
 //
 // A nil inner store or a nil cipher, typed nil included, or a nil option is a
 // configuration error matching ErrConfig, and so is a nil resealer
@@ -140,12 +131,7 @@ func NewEnrolmentStore(
 		return nil, err
 	}
 
-	s := &enrolmentStore{inner: inner, resealer: resealer, cipher: cipher, opts: o}
-	if proofs, ok := inner.(mfa.DeviceProofStore); ok {
-		return provingEnrolmentStore{enrolmentStore: s, proofs: proofs}, nil
-	}
-
-	return s, nil
+	return &enrolmentStore{inner: inner, resealer: resealer, cipher: cipher, opts: o}, nil
 }
 
 // Get reads the user's enrolment and opens its secret and its unexpired
@@ -277,9 +263,9 @@ func (s *enrolmentStore) RefundVerifyAttempt(ctx context.Context, user identity.
 }
 
 // ProveDevice seals the emailed code, when there is one, against the
-// generation and the user, and passes the proof to the inner store's device
-// proofs. Nothing is stored when sealing fails.
-func (s provingEnrolmentStore) ProveDevice(
+// generation and the user, and passes the proof to the inner store. Nothing
+// is stored when sealing fails.
+func (s *enrolmentStore) ProveDevice(
 	ctx context.Context, user identity.UserID, gen id.ID,
 	step int64, code []byte, codeUntil, at time.Time,
 ) (bool, error) {
@@ -293,25 +279,25 @@ func (s provingEnrolmentStore) ProveDevice(
 		code = sealed
 	}
 
-	ok, err := s.proofs.ProveDevice(ctx, user, gen, step, code, codeUntil, at)
+	ok, err := s.inner.ProveDevice(ctx, user, gen, step, code, codeUntil, at)
 	err = porterr.SanitizeTo(ctx, nil, err, porterr.ErrUnwalkable)
 
 	return ok, enrolmentFailed(err, "seal: the inner store could not record the device proof")
 }
 
-// Complete passes through to the inner store's device proofs.
-func (s provingEnrolmentStore) Complete(ctx context.Context, user identity.UserID, gen id.ID, at time.Time) (bool, error) {
-	ok, err := s.proofs.Complete(ctx, user, gen, at)
+// Complete passes through to inner.
+func (s *enrolmentStore) Complete(ctx context.Context, user identity.UserID, gen id.ID, at time.Time) (bool, error) {
+	ok, err := s.inner.Complete(ctx, user, gen, at)
 	err = porterr.SanitizeTo(ctx, nil, err, porterr.ErrUnwalkable)
 
 	return ok, enrolmentFailed(err, "seal: the inner store could not complete the MFA enrolment")
 }
 
-// ChargeEmailCode passes through to the inner store's device proofs.
-func (s provingEnrolmentStore) ChargeEmailCode(
+// ChargeEmailCode passes through to inner.
+func (s *enrolmentStore) ChargeEmailCode(
 	ctx context.Context, user identity.UserID, gen id.ID, at time.Time,
 ) (int, bool, error) {
-	n, ok, err := s.proofs.ChargeEmailCode(ctx, user, gen, at)
+	n, ok, err := s.inner.ChargeEmailCode(ctx, user, gen, at)
 	err = porterr.SanitizeTo(ctx, nil, err, porterr.ErrUnwalkable)
 
 	return n, ok, enrolmentFailed(err, "seal: the inner store could not charge the emailed code")
@@ -328,7 +314,4 @@ func enrolmentFailed(err error, text string) error {
 	return diag.Wrap(err, text)
 }
 
-var (
-	_ mfa.EnrolmentStore   = (*enrolmentStore)(nil)
-	_ mfa.DeviceProofStore = provingEnrolmentStore{}
-)
+var _ mfa.EnrolmentStore = (*enrolmentStore)(nil)

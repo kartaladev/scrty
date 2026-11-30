@@ -78,7 +78,9 @@ func lockoutPortLoginThrough(t *testing.T, in lockoutPortLogin) lockoutPortOutco
 			return nil, authenticate.ErrAuthenticationFailed
 		}).AnyTimes()
 
-	attempts := NewMockAttemptStore(ctrl)
+	// One store for the policy and the chain; with no cap the policy never
+	// calls its streak methods, so none is expected.
+	attempts := NewMockLockoutStore(ctrl)
 	attempts.EXPECT().FailureCount(gomock.Any(), "ada", gomock.Any()).Return(in.count, in.countErr).AnyTimes()
 	attempts.EXPECT().RecordFailure(gomock.Any(), "ada", gomock.Any()).
 		DoAndReturn(func(context.Context, string, time.Time) error {

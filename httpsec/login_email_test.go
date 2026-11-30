@@ -104,6 +104,7 @@ func newEmailLoginFixture(t *testing.T, lockOpts ...lockout.Option) *emailLoginF
 	}
 
 	f.enc.EXPECT().Encode(gomock.Any()).Return(emailLoginReference, nil).Times(1)
+	f.enc.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 	f.enc.EXPECT().Match(gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(input string, encoded []byte) bool {
 			if bytes.Equal(encoded, emailLoginReference) {

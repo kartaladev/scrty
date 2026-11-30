@@ -121,6 +121,84 @@ func (c *MockLimiterExceededCall) DoAndReturn(f func(context.Context, string) (b
 	return c
 }
 
+// HasRecentFailures mocks base method.
+func (m *MockLimiter) HasRecentFailures(ctx context.Context, key string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HasRecentFailures", ctx, key)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HasRecentFailures indicates an expected call of HasRecentFailures.
+func (mr *MockLimiterMockRecorder) HasRecentFailures(ctx, key any) *MockLimiterHasRecentFailuresCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HasRecentFailures", reflect.TypeOf((*MockLimiter)(nil).HasRecentFailures), ctx, key)
+	return &MockLimiterHasRecentFailuresCall{Call: call}
+}
+
+// MockLimiterHasRecentFailuresCall wrap *gomock.Call
+type MockLimiterHasRecentFailuresCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockLimiterHasRecentFailuresCall) Return(arg0 bool, arg1 error) *MockLimiterHasRecentFailuresCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockLimiterHasRecentFailuresCall) Do(f func(context.Context, string) (bool, error)) *MockLimiterHasRecentFailuresCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockLimiterHasRecentFailuresCall) DoAndReturn(f func(context.Context, string) (bool, error)) *MockLimiterHasRecentFailuresCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// Policy mocks base method.
+func (m *MockLimiter) Policy() (int, time.Duration) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Policy")
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(time.Duration)
+	return ret0, ret1
+}
+
+// Policy indicates an expected call of Policy.
+func (mr *MockLimiterMockRecorder) Policy() *MockLimiterPolicyCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Policy", reflect.TypeOf((*MockLimiter)(nil).Policy))
+	return &MockLimiterPolicyCall{Call: call}
+}
+
+// MockLimiterPolicyCall wrap *gomock.Call
+type MockLimiterPolicyCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockLimiterPolicyCall) Return(limit int, window time.Duration) *MockLimiterPolicyCall {
+	c.Call = c.Call.Return(limit, window)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockLimiterPolicyCall) Do(f func() (int, time.Duration)) *MockLimiterPolicyCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockLimiterPolicyCall) DoAndReturn(f func() (int, time.Duration)) *MockLimiterPolicyCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // RecordFailure mocks base method.
 func (m *MockLimiter) RecordFailure(ctx context.Context, key string) error {
 	m.ctrl.T.Helper()

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -309,18 +308,13 @@ SET email_code = (SELECT email_code FROM scrty_mfa_enrolments WHERE user_id = $1
 // beginAndProve begins user's enrolment on gen, with a secret of its own, and
 // proves its device issuing code.
 func beginAndProve(ctx context.Context, s mfa.EnrolmentStore, user identity.UserID, gen id.ID, code []byte) error {
-	p, ok := s.(mfa.DeviceProofStore)
-	if !ok {
-		return fmt.Errorf("storefix: store %T does not implement mfa.DeviceProofStore", s)
-	}
-
 	e := mfa.Enrolment{User: user, Secret: []byte("TOTP-" + string(user)), CreatedAt: EnrolmentBegun, Generation: gen}
 	if err := s.PutPending(ctx, e); err != nil {
 		return err
 	}
 
 	at := EnrolmentBegun.Add(time.Minute)
-	proven, err := p.ProveDevice(ctx, user, gen, 1, code, at.Add(10*time.Minute), at)
+	proven, err := s.ProveDevice(ctx, user, gen, 1, code, at.Add(10*time.Minute), at)
 	if err != nil {
 		return err
 	}

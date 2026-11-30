@@ -1070,6 +1070,21 @@ func (l *pgRawLimiter) Exceeded(ctx context.Context, key string) (bool, error) {
 	return n >= l.limit, nil
 }
 
+func (l *pgRawLimiter) HasRecentFailures(ctx context.Context, key string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, l.timeout)
+	defer cancel()
+
+	var n int
+	if err := l.db.QueryRowContext(ctx, l.check, l.ns, pgStoredKey(key), l.windowUS, nil).Scan(&n); err != nil {
+		return true, err
+	}
+	return n > 0, nil
+}
+
+func (l *pgRawLimiter) Policy() (int, time.Duration) {
+	return l.limit, time.Duration(l.windowUS) * time.Microsecond
+}
+
 func (l *pgRawLimiter) RecordFailure(ctx context.Context, key string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.timeout)
 	defer cancel()

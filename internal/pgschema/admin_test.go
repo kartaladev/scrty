@@ -2,6 +2,7 @@ package pgschema_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -113,4 +114,81 @@ func TestLockImportIdentifierUsesTwoKeyForm(t *testing.T) {
 
 	want := fmt.Sprintf("pg_advisory_xact_lock(%d::int4, hashtext($1::text))", pgschema.ImportLockClass)
 	assert.Contains(t, pgschema.LockImportIdentifier, want)
+}
+
+// TestListAdminUsersBindsCursorAndOffset pins the one listing statement that
+// serves both the cursor and the offset page: the filters on $1 to $5, the
+// cursor comparison on $6 and $7, the order, the limit $8 and the offset $9.
+// A cursor listing binds offset zero, so its rows are those it had before the
+// offset joined the statement.
+func TestListAdminUsersBindsCursorAndOffset(t *testing.T) {
+	t.Parallel()
+
+	const want = `SELECT id, username, name, email, email_verified_at, active, organization_id, version,
+  created_at, updated_at
+FROM scrty_users u
+WHERE u.deleted_at IS NULL
+  AND ($1::text = '' OR u.username ILIKE $1 OR u.name ILIKE $1 OR u.email ILIKE $1)
+  AND ($2::boolean IS NULL OR u.active = $2::boolean)
+  AND ($3::text = '' OR EXISTS (SELECT 1 FROM scrty_assigned_roles r
+       WHERE r.user_id = u.id AND r.role_name = $3::text))
+  AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM scrty_user_attributes a
+       WHERE a.user_id = u.id AND a.name = $4::text AND a.value = $5::text))
+  AND ($6::text = '' OR (lower(u.username), u.id) > (lower($6::text), $7::uuid))
+ORDER BY lower(u.username), u.id
+LIMIT $8 OFFSET $9`
+
+	assert.Equal(t, want, pgschema.ListAdminUsers)
+}
+
+// TestAdminUserListingStatements checks that the listing and the count apply
+// exactly the same filters, $1 to $5, so the two cannot drift apart: the
+// listing adds the cursor, the order, the limit and the offset, and the count
+// has none of them.
+func TestAdminUserListingStatements(t *testing.T) {
+	t.Parallel()
+
+	const (
+		filters = `WHERE u.deleted_at IS NULL
+  AND ($1::text = '' OR u.username ILIKE $1 OR u.name ILIKE $1 OR u.email ILIKE $1)
+  AND ($2::boolean IS NULL OR u.active = $2::boolean)
+  AND ($3::text = '' OR EXISTS (SELECT 1 FROM scrty_assigned_roles r
+       WHERE r.user_id = u.id AND r.role_name = $3::text))
+  AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM scrty_user_attributes a
+       WHERE a.user_id = u.id AND a.name = $4::text AND a.value = $5::text))`
+		cursor = `(lower(u.username), u.id) >`
+		order  = `ORDER BY lower(u.username), u.id`
+	)
+
+	type testCase struct {
+		name   string
+		stmt   string
+		assert func(t *testing.T, stmt string)
+	}
+
+	cases := []testCase{
+		{
+			name: "the listing",
+			stmt: pgschema.ListAdminUsers,
+			assert: func(t *testing.T, stmt string) {
+				assert.Contains(t, stmt, filters+"\n  AND ($6::text = '' OR "+cursor)
+				assert.True(t, strings.HasSuffix(stmt, order+"\nLIMIT $8 OFFSET $9"), stmt)
+			},
+		},
+		{
+			name: "the count",
+			stmt: pgschema.CountAdminUsers,
+			assert: func(t *testing.T, stmt string) {
+				assert.Equal(t, "SELECT count(*) FROM scrty_users u\n"+filters, stmt)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t, tc.stmt)
+		})
+	}
 }

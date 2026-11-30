@@ -1464,6 +1464,7 @@ func TestUnknownUsernameLockRealAuthenticator(t *testing.T) {
 
 			enc := NewMockEncoder(ctrl)
 			enc.EXPECT().Encode(gomock.Any()).Return([]byte("reference"), nil).AnyTimes()
+			enc.EXPECT().Recognizes(gomock.Any()).Return(true).AnyTimes()
 			enc.EXPECT().Match(gomock.Any(), gomock.Any()).Return(false).AnyTimes()
 
 			authn, err := authenticate.NewUsernamePasswordAuthenticator(loader, authenticate.WithPasswordEncoder(enc))
@@ -1523,7 +1524,7 @@ func TestLockoutCapWiring(t *testing.T) {
 		assert func(t *testing.T, err error)
 	}
 
-	capped := func(t *testing.T, store policy.AttemptStore) *lockout.Policy {
+	capped := func(t *testing.T, store lockout.Store) *lockout.Policy {
 		t.Helper()
 
 		p, err := lockout.New(lockout.WithAttemptStore(store), lockout.WithFailureStreakLimit(20))
