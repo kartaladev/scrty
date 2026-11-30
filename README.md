@@ -2926,6 +2926,7 @@ wiring guide, and a helper that gathers the tasks, are later work.
 - `(*httpsec.Chain).ExpiryTasks()`: `mfa-challenges:<method>`, `reauth-challenges:<method>` and the
   account-recovery tasks `recovery-issued-codes`, `recovery-finish-tokens` and `recovery-cancel-tokens`.
 - `session.ExpiryTask`: `sessions`.
+- `admin.UsernameReservationExpiryTask`: `username-reservations`.
 - `lockout.ExpiryTask`: `login-attempts`.
 - `ratelimit.ExpiryTask`: `ratelimit`, for a limiter store that needs pruning.
 - `oidc.FlowExpiryTask`: `oidc-flows`. `oidc.HandoffExpiryTask`: `oidc-handoffs`.
@@ -4375,6 +4376,27 @@ ada, err = users.Update(ctx, ada.ID, ada.Version, admin.UserChange{Name: &name})
   `List`. A caller who edits one only moves where a list starts, in a list it may already read in
   full, so a cursor needs no protection; it is not an access token and grants nothing.
 
+### Renaming a user and reserving the old username
+
+`Users.Update` with `UserChange.Username` renames a user. Sessions and lockout state stay with the
+user identifier, so a rename needs no reset of the old username. A stateless token that carries the
+username as its subject (the standalone `authenticate.JWTAuthenticator` in username-subject mode)
+keeps naming the old username until it expires, and names whoever takes that username next. The user
+identifier as the subject, the default, is the real fix.
+
+For a consumer that keeps the username subject, `admin.WithUsernameReservation(d)` makes a rename
+reserve the old username for `d`, in the rename's own transaction. While the reservation is live,
+creating a user, renaming onto it, importing it under another identifier and provisioning it
+through the default identity store are refused, except by the user who released it. Set `d` to at
+least the longest lifetime of any token you issue in username-subject mode; a token that outlives it
+is not protected. `admin.WithImportUsernameReservation(d)` does the same for an import that renames.
+Give the service and the store one clock, and schedule `admin.UsernameReservationExpiryTask` to
+delete ended reservations (an ended one refuses nothing).
+
+| Behaviour | Default | Override |
+|---|---|---|
+| Reserving a renamed-away username | off: the old username is free at once | `admin.WithUsernameReservation`, `admin.WithImportUsernameReservation` |
+
 ### Events and audit
 
 Each committed change is reported to the event sink given with `admin.WithEventSink`, under the
@@ -4524,6 +4546,54 @@ report its privileges (one that does not implement `authorize.PrivilegeInspector
 members are asked in order and one that is not an inspector stops the walk with the same error; a
 consumer authorizer joins by implementing the inspector, even only to decline.
 
+## Account lockout
+
+The chain wires no lockout by default: with no policy engine, it rests on authentication alone. When
+you register a lockout policy, the password logins (form login, HTTP Basic, the password re-proof and
+account recovery's password proof) count failures under it:
+
+```go
+lockoutPolicy, err := lockout.New()
+if err != nil {
+    return err
+}
+engine, err := policy.NewEngine(lockoutPolicy)
+if err != nil {
+    return err
+}
+// httpsec.New(..., httpsec.WithPolicyEngine(engine))
+```
+
+What a failure is counted against is an attempt key (`policy.AttemptKey`):
+
+- **An account**, `policy.AccountKey(id)`, stored as `user:<id>`, when the identifier typed (a
+  username, or an email with login by email) resolves to a user. The key is the user identifier,
+  which a rename does not change, so a renamed account keeps its counts and any hold, and whoever
+  takes the old username next starts clean.
+- **An identifier**, `policy.IdentifierKey(s)`, stored as `name:<s>`, when it resolves to no user.
+  An unknown identifier is counted, locked and held exactly as an account is, with the same refusals
+  and password work, so the lockout does not tell a client which usernames exist.
+
+Every password login therefore loads the user before the lockout is consulted, once per attempt.
+`authenticate.FirstOf` resolves through its first `UsernamePasswordAuthenticator` member when no member
+logs in by email, so order the member that decides first, or give your own member no resolver: otherwise
+the lockout keys the attempt under scrty's account for that username. An authenticator of your own that exposes no `authenticate.IdentifierResolver` cannot be resolved first
+and keeps identifier keys.
+
+To unlock an account, reset its key; for an identifier that names no user, reset the identifier's:
+
+```go
+err := lockoutPolicy.Reset(ctx, policy.AccountKey(userID))
+```
+
+`RecordFailure` and `Reset` take a key, and the policy's view of the attempt store refuses a string
+that is neither kind with `lockout.ErrInvalidAttemptKey`. A raw attempt store is key-agnostic: read
+it by the key string (`policy.AccountKey(id).String()`), never by a bare username. An observer's
+`lockout.Report` carries the key, so it can tell an account from an unknown identifier: do not expose
+reports outside the server. A store you write implements `lockout.Store`, including `RecordFailures`,
+and `policy.AttemptPairRecorder` through it; a wrapper that overrides `RecordFailure` overrides
+`RecordFailures` too.
+
 ## Login by email
 
 `authenticate.WithEmailLogin()` lets a user sign in with their email in place of their username.
@@ -4546,11 +4616,12 @@ auth, err := authenticate.NewUsernamePasswordAuthenticator(users,
 - If the identifier is one user's username and also another live user's verified email, the login is
   refused uniformly and `scrty_identifier_conflict` is emitted. scrty's stores make this unreachable
   by refusing a username that is another live user's email.
-- The chain's login and basic endpoints resolve the identifier before lockout, so lockout counts
-  attempts against the account whichever identifier was typed. `FirstOf` forwards the resolver to its
-  single member with email login on; more than one is a configuration error. A wrapper of your own
-  around the provider must forward `ResolveIdentifier` and `EmailLogin`, or lockout keys on the
-  identifier as typed.
+- The chain's login and basic endpoints resolve the identifier before lockout, with or without email
+  login, so lockout counts attempts against the account whichever identifier was typed (see [Account
+  lockout](#account-lockout)). `FirstOf` forwards the resolver to its single member with email login
+  on, or, when none has it, to its first username-and-password member; more than one with email login
+  is a configuration error. A wrapper of your own around the provider must forward
+  `ResolveIdentifier` and `EmailLogin`, or lockout keys on the identifier as typed.
 - A failed login by email is also recorded under the email as typed, so the automation challenge
   treats a registered email exactly as an unknown one. Lockout reports and events it only once, under
   the account. Your attempt store must match identifiers exactly, without folding case.
@@ -4617,7 +4688,7 @@ another.
 | Set | Tables (each prefixed `scrty_`) | Version table |
 |---|---|---|
 | `migrate.SecurityState()` | `account_recoveries`, `api_keys`, `login_attempts`, `login_failure_streaks`, `mfa_enrolments`, `oidc_flows`, `oidc_handoffs`, `oidc_links`, `one_time_tokens`, `op_access_tokens`, `op_authorization_codes`, `op_browser_sessions`, `op_client_assertions`, `op_clients`, `op_consents`, `op_device_authorizations`, `op_grants`, `op_pending_requests`, `op_refresh_tokens`, `passkey_credentials`, `passkey_user_handles`, `rate_limit_buckets`, `recovery_codes`, `sessions`, `signing_keys` | `scrty_state_migrate` |
-| `migrate.Identity()` | `assigned_roles`, `groups`, `organizations`, `password_history`, `resource_privileges`, `roles`, `user_attributes`, `users` | `scrty_identity_migrate` |
+| `migrate.Identity()` | `assigned_roles`, `groups`, `organizations`, `password_history`, `resource_privileges`, `roles`, `user_attributes`, `username_reservations`, `users` | `scrty_identity_migrate` |
 
 The default version tables are `migrate.SecurityStateVersionTable` and
 `migrate.IdentityVersionTable`; pass `goose.WithTableName` to use another. Each baseline runs in one
@@ -4630,6 +4701,14 @@ relation, with nothing applied, and succeeds on retry.
 release. A binary against a database that was not migrated is refused when the rate-limiter factory
 is verified (`Verify` returns an error wrapping `ratelimit.ErrConfig` that names
 `scrty_rate_limit_buckets`), instead of failing at its first request.
+
+**Upgrading from a release that keyed lockout by username.** `20261130000000_attempt_keys` moves every
+attempt and streak key into the `name:` namespace, so holds and counts recorded under an existing
+account's username stop applying to that account; an unknown identifier's survive. List held keys
+first (`SELECT username, held_at FROM scrty_login_failure_streaks WHERE held_at IS NOT NULL`), apply
+the security-state set before any instance runs the new version, and finish the rollout promptly:
+old and new versions side by side write keys the other never reads. The identity set gains
+`20261130000000_username_reservations`. See [CHANGELOG.md](CHANGELOG.md).
 
 **Earlier databases are not upgraded.** The baselines do not look for an earlier history. A database
 migrated by an earlier release must be dropped and recreated: against `scrty_` relations from v0.3.0
