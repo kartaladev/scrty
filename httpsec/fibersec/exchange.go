@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -265,19 +266,39 @@ func (r request) ClientIP() string {
 
 // DelHeaders removes every header whose name match reports true from the
 // request fiber hands to the handlers after the chain. The chain calls it to
-// remove the forwarded headers it consumed (httpsec.EnableTrustedProxies).
-// The names are collected before any is removed, because fasthttp's header
-// iteration must not see the headers change under it.
+// remove the forwarded headers it consumed (httpsec.EnableTrustedProxies). A
+// match that selects Cookie removes every Cookie line.
 //
-// Listing the headers makes fasthttp parse the cookies and rebuild the Cookie
-// header from the parse. That is why HeaderValues reads the Cookie lines from
-// the header block as received, and not from the header this lists.
+// Only the selected headers are removed. Every other header's values are left
+// exactly as received: no cookie is parsed, merged, unquoted or dropped. The
+// order of repeated lines of another header is not promised, because
+// fasthttp's removal deletes by swapping the match with the last entry, so
+// removing a header that sits before repeated lines of another can reverse
+// them.
+//
+// fasthttp lists a request's headers only by parsing its cookies and
+// rebuilding the Cookie header from the parse: quotes stripped, lines merged,
+// pairs it cannot keep dropped. So the names are listed from a scratch copy of
+// the header, whose parse the request never sees, and only the names match
+// selected are removed from the request itself. Removing a header by name
+// parses no cookie. The names are collected before any is removed, because
+// fasthttp's header iteration must not see the headers change under it.
 func (r request) DelHeaders(match func(name string) bool) {
 	h := &r.c.Request().Header
 
+	scratch, _ := scratchHeaders.Get().(*fasthttp.RequestHeader)
+
+	// The reset is defensive: CopyTo resets its destination too.
+	defer func() {
+		scratch.Reset()
+		scratchHeaders.Put(scratch)
+	}()
+
+	h.CopyTo(scratch)
+
 	var names []string
 
-	for k := range h.All() {
+	for k := range scratch.All() {
 		if name := string(k); match(name) {
 			names = append(names, name)
 		}
@@ -287,6 +308,11 @@ func (r request) DelHeaders(match func(name string) bool) {
 		h.Del(name)
 	}
 }
+
+// scratchHeaders holds the header copies DelHeaders lists names from, so that a
+// request through a chain that removes headers does not allocate a header of
+// its own each time.
+var scratchHeaders = sync.Pool{New: func() any { return new(fasthttp.RequestHeader) }}
 
 // HeaderValues returns every line of the header, in the order received, so the
 // chain's trusted-proxy resolution joins repeated forwarded headers rather
