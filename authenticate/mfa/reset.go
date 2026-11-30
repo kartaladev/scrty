@@ -13,6 +13,7 @@ import (
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/ctxlog"
+	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/eventsink"
 	"github.com/kartaladev/scrty/internal/nilcheck"
@@ -242,16 +243,24 @@ func defaultResetMessage(at time.Time) (subject, body string) {
 // were reset would be false while one remains. The removal's failure is
 // returned, joined (errors.Join) with the failure of either of those steps, so
 // errors.Is and errors.As match each of them; with neither failing it is
-// returned on its own. Both steps are given the caller's context: once it is
-// cancelled, a session store or revoker that honours cancellation fails, and
-// that failure is in the returned error.
+// returned on its own.
+//
+// Ending the sessions and revoking the grants run, on the failure path and the
+// success path alike, each on a context of its own that keeps the caller's
+// values but not its cancellation, bounded by 10 seconds: a caller that hangs
+// up mid-reset still has the user's access ended, and a store or revoker that
+// never answers ends with an error whose text says the time limit passed and
+// that matches context.DeadlineExceeded. The removals, the event, the user
+// load and the notification run on the caller's context.
 //
 // Once every removal is done, any failure after them — deleting sessions,
 // revoking grants, loading the user, resolving the address or sending the
-// message — is returned, never swallowed, and the steps after the failing one
-// are not run. Either way the caller retries the reset, which removes an
-// absent enrolment without error. The user's MFA requirement is
-// untouched: with the enrolment path on, their next login enters the
+// message — is returned, never swallowed. A failure to end the sessions does
+// not stop the grants being revoked, and the two failures are joined; either
+// one means no notification is sent. A failure loading the user or resolving
+// the address stops the steps after it. Either way the caller retries the
+// reset, which removes an absent enrolment without error. The user's MFA
+// requirement is untouched: with the enrolment path on, their next login enters the
 // enrolment-only state, and with it off they are refused until enrolled out of
 // band.
 //
@@ -296,18 +305,11 @@ func ResetEnrolment(ctx context.Context, user identity.UserID, deps ResetDeps, o
 		Name: event.MFARemoved, At: c.clock.Now(), Outcome: event.OutcomeSuccess, User: user,
 	}, ctxlog.Routing())
 
-	if c.revokeSessions {
-		err := porterr.SanitizeTo(ctx, nil, deps.Sessions.DeleteByUser(ctx, user), porterr.ErrUnwalkable)
-		if err != nil {
-			return diag.Wrap(err, "mfa: reset removed the enrolment but could not end the sessions")
-		}
-	}
-
-	if deps.Grants != nil && !c.keepGrants {
-		err := porterr.SanitizeTo(ctx, nil, deps.Grants.RevokeUserGrants(ctx, user, resetGrantCause), porterr.ErrUnwalkable)
-		if err != nil {
-			return diag.Wrap(err, "mfa: reset removed the enrolment but could not revoke the grants")
-		}
+	// Both steps are attempted; a failure of either means no notification.
+	if errs := deps.endAccess(ctx, user, c, "mfa: reset removed the enrolment but"); len(errs) == 1 {
+		return errs[0]
+	} else if len(errs) > 1 {
+		return errors.Join(errs...)
 	}
 
 	if !c.notify {
@@ -318,31 +320,72 @@ func ResetEnrolment(ctx context.Context, user identity.UserID, deps ResetDeps, o
 }
 
 // lockDown ends user's sessions and revokes their grants, as configured, after
-// removalErr stopped the reset. Both steps run whatever the other returns, and
-// each failure is joined to removalErr, so errors.Is matches every one of them.
-// With nothing else failing, removalErr is returned as it is.
+// removalErr stopped the reset. Each failure is joined to removalErr, so
+// errors.Is matches every one of them. With nothing else failing, removalErr is
+// returned as it is.
 func (d ResetDeps) lockDown(ctx context.Context, user identity.UserID, c resetConfig, removalErr error) error {
-	errs := []error{removalErr}
+	errs := d.endAccess(ctx, user, c, "mfa: reset failed at a removal and")
+	if len(errs) == 0 {
+		return removalErr
+	}
+
+	return errors.Join(append([]error{removalErr}, errs...)...)
+}
+
+// endAccess ends user's sessions (unless WithoutResetSessionRevocation) and
+// revokes their grants (when Grants is given and not kept), and returns what
+// failed, each behind fixed text that starts with prefix. Each step is
+// attempted whatever the other returns.
+//
+// Each step runs on a context of its own, detached from the caller's
+// cancellation and bounded by detach.RevocationTimeout: a caller that hangs up
+// mid-reset must not leave a session running, a store that never answers must
+// not hold the reset, and one step that uses up its bound must not leave the
+// other none. The caller's values still flow. A step that fails because its
+// bound passed says so in its text and still matches
+// context.DeadlineExceeded. Errors are sanitised under the caller's ctx, which
+// only tags the abort record.
+func (d ResetDeps) endAccess(ctx context.Context, user identity.UserID, c resetConfig, prefix string) []error {
+	var errs []error
 
 	if c.revokeSessions {
-		err := porterr.SanitizeTo(ctx, nil, d.Sessions.DeleteByUser(ctx, user), porterr.ErrUnwalkable)
+		err := endStep(ctx, prefix+" could not end the sessions", func(bc context.Context) error {
+			return d.Sessions.DeleteByUser(bc, user)
+		})
 		if err != nil {
-			errs = append(errs, diag.Wrap(err, "mfa: reset failed at a removal and could not end the sessions"))
+			errs = append(errs, err)
 		}
 	}
 
 	if d.Grants != nil && !c.keepGrants {
-		err := porterr.SanitizeTo(ctx, nil, d.Grants.RevokeUserGrants(ctx, user, resetGrantCause), porterr.ErrUnwalkable)
+		err := endStep(ctx, prefix+" could not revoke the grants", func(bc context.Context) error {
+			return d.Grants.RevokeUserGrants(bc, user, resetGrantCause)
+		})
 		if err != nil {
-			errs = append(errs, diag.Wrap(err, "mfa: reset failed at a removal and could not revoke the grants"))
+			errs = append(errs, err)
 		}
 	}
 
-	if len(errs) == 1 {
-		return removalErr
+	return errs
+}
+
+// endStep runs step on a context detached from ctx's cancellation and bounded
+// by detach.RevocationTimeout, and returns its sanitised failure behind text,
+// which gains a note when the bound is what ended it.
+func endStep(ctx context.Context, text string, step func(context.Context) error) error {
+	bc, cancel := detach.Bounded(ctx, detach.RevocationTimeout)
+	defer cancel()
+
+	err := porterr.SanitizeTo(ctx, nil, step(bc), porterr.ErrUnwalkable)
+	if err == nil {
+		return nil
 	}
 
-	return errors.Join(errs...)
+	if detach.BoundReached(bc) {
+		text += " before its time limit passed"
+	}
+
+	return diag.Wrap(err, text)
 }
 
 // removeConfirmed removes user's enrolment through m, then reads m's Enrolled

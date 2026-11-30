@@ -143,17 +143,15 @@ func TestResetEnrolment_FailsWhenMethodDoesNotRemove(t *testing.T) {
 					m.first.EXPECT().Enrolled(gomock.Any(), user).
 						DoAndReturn(func(ctx context.Context, _ identity.UserID) (bool, error) { return false, ctx.Err() }),
 				)
-				// The cancelled context is what the later steps are given; a
-				// revoker that honours it fails, and its failure is joined.
+				// The later steps run detached from the caller's cancellation:
+				// a revoker that honours cancellation still revokes.
 				m.grants.EXPECT().RevokeUserGrants(gomock.Any(), user, "mfa_reset").
 					DoAndReturn(func(ctx context.Context, _ identity.UserID, _ string) error { return ctx.Err() })
 			},
 			assert: func(t *testing.T, got resetFailure) {
 				require.ErrorIs(t, got.err, context.Canceled, "an unconfirmed removal is an error")
-				assert.ErrorContains(t, got.err, "could not revoke the grants",
-					"the revoker's failure on the cancelled context is joined, not swallowed")
-				// The memory session store does not read the context, so the
-				// sessions still end.
+				assert.NotContains(t, got.err.Error(), "could not revoke the grants",
+					"the revoker is not handed the caller's cancellation")
 				lockedDown(t, got)
 			},
 		},

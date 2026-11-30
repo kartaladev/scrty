@@ -200,7 +200,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 			assert: func(t *testing.T, err error) { t.Helper(); require.ErrorIs(t, err, mfa.ErrConfig) },
 		},
 		{
-			name: "a request that ended is passed on with its context, and its failure returned",
+			name: "a request that ended still has its grants revoked, on a context the caller cannot cancel",
 			opts: silent,
 			ctx: func(ctx context.Context) context.Context {
 				ctx, cancel := context.WithCancel(ctx)
@@ -215,7 +215,7 @@ func TestResetEnrolment_RevokesGrants(t *testing.T) {
 				m.grants.EXPECT().RevokeUserGrants(gomock.Any(), user, "mfa_reset").DoAndReturn(
 					func(ctx context.Context, _ identity.UserID, _ string) error { return ctx.Err() })
 			},
-			assert: func(t *testing.T, err error) { t.Helper(); require.ErrorIs(t, err, context.Canceled) },
+			assert: succeeds,
 		},
 	}
 
