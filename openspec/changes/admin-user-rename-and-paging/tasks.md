@@ -381,7 +381,7 @@ dependents in every workspace module (`test-scope.md`).
 
 ## 10. Pull-request review fixes
 
-- [ ] 10.1 Operator reset locks the account down when a removal fails (`authenticate/mfa/reset.go`).
+- [x] 10.1 Operator reset locks the account down when a removal fails (`authenticate/mfa/reset.go`).
   A removal failure (an error, a failed re-read, or `ErrEnrolmentNotRemoved`) stops further
   removals, then the reset still ends the user's sessions (unless `WithoutResetSessionRevocation`)
   and revokes the grants (unless kept), reports no `MFARemoved` and sends no notice, and returns the
@@ -394,7 +394,7 @@ dependents in every workspace module (`test-scope.md`).
   `detach.RevocationTimeout`, on both paths, and each is attempted whatever the other returns. Red
   first for the detachment: a removal cancelled mid-reset and a session revoker that returns
   `ctx.Err()`; the sessions still end. Update the godoc of `ResetEnrolment` to state the new order.
-- [ ] 10.2 Public MFA method suite (`test/mfamethodtest`): a consumer runs it against their own
+- [x] 10.2 Public MFA method suite (`test/mfamethodtest`): a consumer runs it against their own
   method, given a way to enrol a user. Cases: a removal leaves `Enrolled` false; removing a user who
   is not enrolled succeeds; removing one user leaves another enrolled. Run it against the TOTP method
   over the memory store (load-bearing), and a guard shows a double with each defect fails its named
@@ -402,16 +402,16 @@ dependents in every workspace module (`test-scope.md`).
   enrolled"). The godoc of `mfa.Method.RemoveEnrolment` states the cost of a method that keeps the
   enrolment: each recovery fails after its proofs are spent. CHANGELOG: the suite under Added, and
   10.1's changed reset order under BREAKING.
-- [ ] 10.3 A re-sent username is not checked again, in every user store (`store/pgxstore`,
+- [x] 10.3 A re-sent username is not checked again, in every user store (`store/pgxstore`,
   `store/sqlstore`, `store/gormstore`, the toy admin store): the row lock reads the stored username,
   and the username is locked and checked only when the named one differs, byte for byte. Red first:
   a conformance case `Rename/ResentUsernameOverClashingData` (spec scenario "Re-sent username over
   existing clashing data"), seen red on every SQL store; the clashing data is written directly, as
   data from before the rule would be.
-- [ ] 10.4 The event lists `username` only for a real rename (`admin/users.go`):
+- [x] 10.4 The event lists `username` only for a real rename (`admin/users.go`):
   `changedUserFields` takes the store's `renamed`. Red first: spec scenario "Re-sent username" (the
   event names `name`, not `username`).
-- [ ] 10.5 Re-run 9.1 after 10.1–10.4, and review section 10 against the spec scenarios and the
+- [x] 10.5 Re-run 9.1 after 10.1–10.4, and review section 10 against the spec scenarios and the
   failure-mode rows it changed (an Opus reviewer for 10.1, a Sonnet reviewer for 10.2–10.4).
 
 ## Workflow follow-up
