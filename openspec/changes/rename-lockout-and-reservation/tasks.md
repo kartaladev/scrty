@@ -79,11 +79,11 @@ green step runs
   (identifier keying); the test-module callers (`test/httpsecconformance/hold_scenarios.go`,
   `recovery_scenarios.go`, `httpsec/login_email_report_test.go`, and any other) pass keys. Verify the
   existing `httpsec` and `test/httpsecconformance` suites pass unchanged in outcome.
-- [ ] 1.9 Documentation in the package docs and godoc of `policy` and `policy/lockout`: keys, the
+- [x] 1.9 Documentation in the package docs and godoc of `policy` and `policy/lockout`: keys, the
   administrator's unlock, the observer's account-revealing reports, the line for a consumer
   authenticator without a resolver. Update `example_test.go` files to keys. Verify with
   `go test ./policy/... -count=1`, `go vet ./policy/...`, `gofmt -l policy`.
-- [ ] 1.10 `lockout.Store.RecordFailures(ctx, key, typed string, at time.Time) error` (D5): one
+- [x] 1.10 `lockout.Store.RecordFailures(ctx, key, typed string, at time.Time) error` (D5): one
   atomic write (one statement in each SQL store, one critical section in the memory store),
   recording a failure under `key` and a window-only failure under `typed` in the failure log, once
   when they are equal; neither streak is touched, since the policy advances `key`'s streak through
@@ -93,7 +93,7 @@ green step runs
   refusing text that is no key before the store (red: a mock store expecting no call), making one
   store call, and reporting the key's transitions but never the typed record's (red: an observer
   told of the key's lock only). Callers of the store's two separate writes move to it with 2.4.
-- [ ] 1.11 Scoped verification: `policy`, `policy/lockout` and every package that imports them, in
+- [x] 1.11 Scoped verification: `policy`, `policy/lockout` and every package that imports them, in
   this module and in `test/` (`httpsec` and its adapters included); read the output. Then an Opus reviewer checks the diff against D2, D4,
   D6 and the `security-policy` requirements, enumerating failure modes first.
 
