@@ -47,7 +47,9 @@ written by the store inside the rename's transaction and honoured by every usern
 4. **A creation racing the rename that releases its name must be refused in every interleaving.**
    Task P5's barrier race tests it on every SQL store.
 5. **The upgrade must keep unknown identifiers' holds.** Task P4 tests it against a populated
-   database, and the CHANGELOG (P7) gives the query to list held keys before upgrading.
+   database, and the CHANGELOG (P7) gives the query to list held keys before upgrading. An
+   identifier that itself begins with `name:` must survive Up and Down distinct from its suffix
+   (P10, task 9.5).
 
 ---
 
@@ -301,49 +303,82 @@ func UsernameReservationExpiryTask(u *Users) expiry.Task // name "username-reser
   every failure-mode row; findings to a fresh dispatch of their lane, then Step 1 again.
 - [ ] **Step 3:** Tick, commit, push, update the PR checklist.
 
-### Task P10 (tasks 9.1–9.6): Review findings
+### Task P10 (tasks 9.1–9.9): Review findings
 
 Found after the final gate by `/code-review high`; `/security-review` reported nothing (design.md,
-"Security review notes"). Each is UNREPRODUCED until its red step.
+"Security review notes"). The review of 9.1–9.4 found 9.5–9.7 (two REPRODUCED in a scratch copy,
+two gaps the user decided on 2026-11-30).
 
 | Lane | Tasks | Owns | Model (reason) |
 |---|---|---|---|
-| F1 | 9.1 | `policy/lockout/{attempts,lockout_observer}.go` and tests, `internal/pgschema/attempts.go`, `store/{sqlstore,pgxstore,gormstore}/attempts.go`, `test/storetest/streak_suite.go`, store attempt tests in `test/{sqlstore,pgxstore,gormstore}`, one chain test in `httpsec/login_account_key_test.go` | Opus: lockout-bypass fix in a store contract |
-| F2 | 9.2, 9.3 | `httpsec/{password_change,reauth_password,basic}.go` and tests, `CHANGELOG.md` | Opus: reporting on a security path |
-| F3 | 9.4 | `store/migrate/securitystate/20261130000000_attempt_keys.sql`, `test/migrate_attempt_keys_test.go`, the CHANGELOG rollback line (handed to F2 as text) | Sonnet: one stated SQL fix |
+| F1 | 9.1 (done) | `policy/lockout`, `internal/pgschema/attempts.go`, the three stores' `attempts.go`, `test/storetest/streak_suite.go`, store attempt tests, one test in `httpsec/login_account_key_test.go` | Opus: lockout-bypass fix in a store contract |
+| F2 | 9.2, 9.3 (done) | `httpsec/{password_change,reauth_password,basic,login}.go` and tests, `CHANGELOG.md` | Opus: reporting on a security path |
+| F3 | 9.4, 9.5 | `store/migrate/securitystate/20261130000000_attempt_keys.sql`, `test/migrate_attempt_keys_test.go`, the CHANGELOG's migration "Order" note | Sonnet: the fix is stated and was proven in a scratch copy |
+| F4 | 9.6, 9.7 | `httpsec/reauth_password.go`, `httpsec/login.go`, `httpsec/reauth_password_test.go`, `httpsec/login_account_key_test.go` | Sonnet: applies the gate's existing per-store judged-key pattern and one log branch |
 
-F1, F2 and F3 run in parallel in their own worktrees; F1's `login_account_key_test.go` addition is
-the only `httpsec` file it touches, and F2 does not touch it.
+F3 and F4 run in parallel in their own worktrees, branched from `feat/rename-lockout-and-reservation`.
 
-**Interfaces (produces):**
+**Interfaces (produces, 9.1):**
 ```go
 package lockout
 // ErrTypedRecordNotStored: RecordFailures wrote key but not typed; wraps the reason
 // (ErrAttemptStoreFull, or the store's unstorable-text error).
 var ErrTypedRecordNotStored error
 ```
+**Interfaces (consumes, 9.6):** `passwordAttemptStores` and `identifierResolverOf(authn)` in
+`httpsec` (9.2): the per-store set of judged keys the password-change gate already uses.
 
-- [ ] **Step 1 (9.1):** Red: `TestMemoryAttemptStore_ConsumerCapacity` case "a full store holding
-  the key counts it and drops a new typed identifier" (`errors.Is(err, ErrTypedRecordNotStored)`,
-  `errors.Is(err, ErrAttemptStoreFull)`, the key's `FailureCount` grew by one); streak-suite case
-  `RecordFailuresKeyWrittenTypedUnstorable` on every store (`typed` = `"caf\xe9"`, the key counted,
-  the typed not); `TestLogin_FullStoreStillLocksTheAccount` (memory store sized to fill, five
-  wrong passwords typed `Ada@x.com`, `aDa@x.com`, … → `ErrAccountLocked` on the sixth). Implement
-  per D14; the view's `RecordFailures` treats `ErrTypedRecordNotStored` as recorded; godoc. The
-  equal-calls tests stay green.
-- [ ] **Step 2 (9.2):** Red: `TestChangePasswordEndpointReportsReleaseWithoutResolver` (no resolver,
-  `ada` held under `name:ada`, observer → one `ReportReleased` keyed `IdentifierKey("ada")`) and the
-  re-proof counterpart in `httpsec/reauth_password_test.go`. Implement: the gate and the re-proof
-  decide the judged key from whether the chain's authenticator exposes an `IdentifierResolver`;
-  clear it reported, the other unreported. `TestChangePasswordEndpointReportsOneClearing` stays green.
-- [ ] **Step 3 (9.3):** CHANGELOG BREAKING (behaviour) entry for the empty-identifier refusal;
-  `BasicAuthDeps` godoc corrected; `go doc` check.
-- [ ] **Step 4 (9.4):** Red: `TestAttemptKeysMigration_RollbackAfterMixedRollout` (Down fails today on
-  the unique key); implement the merge in Down, one statement per line; CHANGELOG rollback text.
-- [ ] **Step 5 (9.5):** Scoped verification per lane (`PKGS` as in "Scoped verification" above for
-  `policy/lockout`, the stores, `httpsec`, `authenticate`, `store/migrate`); Opus review of the
-  group-9 diff against D7, D8, D14 and the three new scenarios.
-- [ ] **Step 6 (9.6):** `make check` and `make spec-check` by the main session; push; update PR #169.
+- [x] **Step 1 (9.1):** `TestMemoryAttemptStore_ConsumerCapacity` new cases, streak-suite
+  `RecordFailuresKeyWrittenTypedUnstorable` on every store, `TestLogin_FullStoreStillLocksTheAccount`;
+  implemented per D14.
+- [x] **Step 2 (9.2):** `TestChangePasswordEndpointReportsReleaseWithoutResolver`,
+  `TestReauthPasswordReportsReleaseWithoutResolver`,
+  `TestChangePasswordEndpointReportsEachJudgedKeyOfASharedStore`; implemented per D8.
+- [x] **Step 3 (9.3):** CHANGELOG BREAKING (behaviour) entry; `BasicAuthDeps` godoc; `go doc` check.
+- [x] **Step 4 (9.4):** `TestAttemptKeysMigration_RollbackAfterMixedRollout` (five cases); Down
+  merges a bare `x` with `name:x`. Ticked in tasks.md only with 9.5, which fixes its merge defect.
+- [ ] **Step 5 (9.5), red:** in `test/migrate_attempt_keys_test.go`, add
+  `TestAttemptKeysMigration_LiteralPrefixedIdentifier` (table, `assert` closure), seeding streak rows
+  before the upgrade:
+  - "x inserted first beside name:x": `x` (1 failure) then `name:x` (9 failures, held) → Up succeeds;
+    after Up, rows `name:x` (1) and `name:name:x` (9, held); after Down, `x` (1, not held) and
+    `name:x` (9, held). Today: Up fails with SQLSTATE 23505 on
+    `scrty_login_failure_streaks_username_key`.
+  - "name:x inserted first beside x": same rows, reverse order → same assertions. Today: Down merges
+    into `x` (9, held) and `name:x` is gone.
+  - "three levels": `x`, `name:x`, `name:name:x` → each restored unchanged after Up then Down.
+  Run `cd test && go test -run 'TestAttemptKeysMigration_LiteralPrefixedIdentifier' -count=1 .`;
+  expected FAIL as above, each case for its stated reason.
+- [ ] **Step 6 (9.5), green:** Up's streak statement becomes one-line `DO` block looping
+  `FOR r IN SELECT id FROM scrty_login_failure_streaks ORDER BY octet_length(username) DESC` updating
+  by id; Down's merge statements gain `AND left(b.username, 5) <> 'name:'` and its strip loops
+  `ORDER BY octet_length(username) ASC`. The attempts table keeps its set-based statements (no unique
+  key). Correct Up's comment. Each statement on one line. `TestAttemptKeysMigration*` all pass.
+  Update the CHANGELOG "Order" note: Up completes when a key the new version wrote exists (it is
+  prefixed again and orphaned), and Down's merge touches only an unprefixed twin. Commit.
+- [ ] **Step 7 (9.6), red:** `TestReauthPasswordReportsEachJudgedKeyOfASharedStore` in
+  `httpsec/reauth_password_test.go`: form login with `consumerResolvingAuthenticator`, Basic with a
+  non-resolving authenticator, one shared memory store wrapped by a lockout with an observer; `ada`
+  held under `IdentifierKey("ada")` by Basic failures; a successful re-proof → reports contain one
+  `ReportReleased` for `IdentifierKey("ada")` and one clearing for `AccountKey("u-1")`
+  (`len == 2`). Today: only the account key is reported. Run
+  `go test -run 'TestReauthPassword' -count=1 ./httpsec/`; expected FAIL "should have 2 item(s), but has 1".
+- [ ] **Step 8 (9.6), green:** the re-proof clears through the same per-store judged-key set as the
+  gate (`passwordAttemptStores`); `TestReauthPasswordReportsReleaseWithoutResolver` stays green.
+- [ ] **Step 9 (9.7), red:** in `httpsec/login_account_key_test.go`, with a captured slog handler,
+  the full-store case logs a WARN record with the new message constant
+  `msgTypedRecordNotStored` (text: "a failed login was counted; its record under the identifier as typed was dropped")
+  and no record with `msgAttemptNotRecorded`; a store refusing the key (unstorable key text) still
+  logs `msgAttemptNotRecorded` at ERROR. No record carries the identifier. Expected FAIL: the ERROR
+  record found.
+- [ ] **Step 10 (9.7), green:** in `httpsec/login.go`, where `RecordFailures`'s error is logged,
+  branch on `errors.Is(err, lockout.ErrTypedRecordNotStored)`; a joined streak error alongside it is
+  still logged at ERROR. Commit.
+- [ ] **Step 11 (9.8):** Scoped verification (`PKGS` as in "Scoped verification" above for
+  `policy/lockout`, the stores, `httpsec` and its adapters, `authenticate`, `store/migrate`, and
+  their `test/` dependents); Opus review of the group-9 diff against D7, D8, D14 and the new
+  scenarios, enumerating failure modes first.
+- [ ] **Step 12 (9.9):** `make check` and `make spec-check` by the main session; push; update PR #169.
 
 ## Workflow follow-up
 

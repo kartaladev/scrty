@@ -260,9 +260,11 @@ Found after 8.1 and 8.2 by `/code-review high`; `/security-review` found nothing
 `test/storetest`; 9.2 and 9.3 own `httpsec` and `authenticate`; 9.4 owns the security-state
 migration and `test/migrate_attempt_keys_test.go`. They do not share files and may run in parallel;
 9.3's CHANGELOG lines go with 9.2's dispatch. 9.1 and 9.2 are security logic (Opus); 9.3 and 9.4
-are stated fixes (Sonnet).
+are stated fixes (Sonnet). 9.5–9.7 come from the review of 9.1–9.4 (2026-11-30): 9.5 owns the
+migration, its test and the CHANGELOG's migration notes; 9.6 and 9.7 own `httpsec/reauth_password.go`,
+`httpsec/login.go` and their tests. Both are stated fixes (Sonnet) and may run in parallel.
 
-- [ ] 9.1 The judged key is always counted (D14). `RecordFailures` writes `key` whenever it can be
+- [x] 9.1 The judged key is always counted (D14). `RecordFailures` writes `key` whenever it can be
   stored, drops only an unwritable `typed`, and returns `lockout.ErrTypedRecordNotStored` (wrapping
   the reason) when it does; nothing is written only when `key` itself cannot be. The lockout's view
   treats `ErrTypedRecordNotStored` as a recorded failure for `key` (reports its transitions, returns
@@ -279,7 +281,7 @@ are stated fixes (Sonnet).
   Update the `RecordFailures` godoc, `policy.AttemptPairRecorder`'s, the existing all-or-nothing
   suite cases (`RecordFailuresAllOrNothing` becomes "the key is written, the typed record dropped")
   and the memory-store capacity cases.
-- [ ] 9.2 The key the chain judges is cleared reported (D8). The password-change gate and the
+- [x] 9.2 The key the chain judges is cleared reported (D8). The password-change gate and the
   re-proof clear, through the reporting `Reset`, the key the chain judges for the principal
   (`AccountKey(principal.ID)` when its authenticator exposes an `IdentifierResolver`, else
   `IdentifierKey(principal.Username)`), and the other unreported. Red first: the spec scenario
@@ -287,7 +289,7 @@ are stated fixes (Sonnet).
   `name:ada`, an observer; a successful password change → `ReportReleased` for `name:ada`), and the
   same for a password re-proof; the existing one-clearing test with a resolver
   (`TestChangePasswordEndpointReportsOneClearing`) stays green.
-- [ ] 9.3 Record the refusal of an account with an empty user identifier at every login (scrty's
+- [x] 9.3 Record the refusal of an account with an empty user identifier at every login (scrty's
   provider, Basic included): a CHANGELOG BREAKING (behaviour) entry, and the `BasicAuthDeps` godoc
   (`httpsec/basic.go` ~:355 and ~:422) no longer says a principal with no user identifier is
   allowed, but that scrty's provider refuses such a record as unknown. Verify with `go doc`.
@@ -298,11 +300,35 @@ are stated fixes (Sonnet).
   (`nobody` held under `name:nobody`, a bare `nobody` row with a larger count, Down → succeeds,
   `nobody` held with the larger count); today Down fails on the unique key. Update the CHANGELOG's
   rollback note.
-- [ ] 9.5 Scoped verification of 9.1–9.4 (`policy/lockout`, the three stores, `httpsec` and its
+- [ ] 9.5 The key rewrite is exact in both directions (D7). Found by the group-9 review; both REPRODUCED
+  in a scratch copy. Up prefixes row by row, longest key first, so a pre-upgrade `x` beside a
+  pre-upgrade identifier typed as `name:x` cannot collide (today Up fails on the unique key, the
+  outcome depending on row order); correct Up's comment, which says no collision is possible. Down
+  merges a `name:x` row only into an unprefixed `x` (never into a row that is itself `name:`
+  prefixed), and strips row by row, shortest key first, so `name:name:x` and `name:x` restore to the
+  distinct `name:x` and `x` (today, after 9.4, they merge into `x` and a hold is lifted). Red first,
+  both in `test/migrate_attempt_keys_test.go`: `name:x` (held) and `x` seeded before the upgrade, Up
+  then Down → both rows back unchanged; and the Up collision with the `x` row inserted first → Up
+  succeeds, `x` and `name:x` read back under `name:x` and `name:name:x`. The mixed-rollout cases of
+  9.4 stay green. Update the CHANGELOG's order and rollback notes. Each statement stays on one line.
+- [ ] 9.6 The re-proof reports every key its store's logins judge (D8). As the password-change gate
+  does, the password re-proof clears through the reporting `Reset` each key the attempt store is
+  judged under by the chain's logins (the account key for a login whose authenticator exposes an
+  `IdentifierResolver`, the identifier key for one that exposes none), and the rest unreported. Red
+  first: form login with a resolver and Basic without one share one store with an observer; `ada` is
+  held under `name:ada` by Basic failures; a successful re-proof → `ReportReleased` for `name:ada`
+  (today none). `TestReauthPasswordReportsReleaseWithoutResolver` stays green.
+- [ ] 9.7 A dropped typed record is logged as such (D14). When `RecordFailures` returns
+  `lockout.ErrTypedRecordNotStored`, the chain logs its own message at WARN, saying the failure was
+  counted under the judged key and only the record under the identifier as typed was dropped, in place
+  of the ERROR "could not be recorded". The message names no identifier. Red first: in
+  `TestLogin_FullStoreStillLocksTheAccount` (or beside it), the log carries the new WARN message and
+  not the "not recorded" one; a store that refuses the key still logs the ERROR.
+- [ ] 9.8 Scoped verification of 9.1–9.7 (`policy/lockout`, the three stores, `httpsec` and its
   adapters, `authenticate`, `store/migrate`, and their `test/` dependents); then an Opus reviewer
   checks the group-9 diff against D7, D8, D14, the three new spec scenarios and the failure-modes
   rows they changed, enumerating failure modes first.
-- [ ] 9.6 Final gate again: `make check` and `make spec-check`, run by the main session after the last
+- [ ] 9.9 Final gate again: `make check` and `make spec-check`, run by the main session after the last
   code edit; read the output. Push, and update PR #169's description (group 9).
 
 ## Workflow follow-up
