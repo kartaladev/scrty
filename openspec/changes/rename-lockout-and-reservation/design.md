@@ -351,6 +351,11 @@ What the code does today, as far as reservation goes:
   same clock; a skew between them lengthens or shortens every reservation by that skew.
 - **Default / override:** no sweep runs unless the consumer schedules the task (as for every expiry
   task); the consumer may rename the task or run the purge from their own job.
+- **No expiry task deletes an identity record.** The only expiry delete in the identity set is the
+  reservations purge; every other built-in task deletes rows of its own security-state table. The
+  sweep test runs the reservation task with every built-in task that can be built over the same
+  store (sessions, one-time tokens, login attempts, rate-limit buckets); the provider, OIDC, passkey
+  and recovery tasks are covered by statement inspection, since each deletes only its own tables.
 
 ### D13: Conformance and tests prove both halves on every backend
 
