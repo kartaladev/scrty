@@ -223,10 +223,10 @@ green step runs
 
 ## 6. Documentation shared by both halves
 
-- [ ] 6.1 `UserChange.Username` godoc (`admin/records.go`): lockout state stays with the account,
+- [x] 6.1 `UserChange.Username` godoc (`admin/records.go`): lockout state stays with the account,
   no `Reset` after a rename; the reservation option for username-subject tokens. Verify by reading
   the rendered `go doc admin.UserChange`.
-- [ ] 6.2 CHANGELOG: BREAKING entries for the lockout API (`RecordFailure`, `Reset`, the view's
+- [x] 6.2 CHANGELOG: BREAKING entries for the lockout API (`RecordFailure`, `Reset`, the view's
   refusal), `Report.Key`, the upgrade's effect on stored lockout state with the query to list held
   keys, and the `UserStore` change; Added entries for the option and the task. README: the lockout
   key and the reservation option. Verify that every exported name the entries cite exists
@@ -234,7 +234,7 @@ green step runs
 
 ## 7. Integration
 
-- [ ] 7.1 A cross-package test in `test/`: a chain over the pgx store with a failure-streak cap and
+- [x] 7.1 A cross-package test in `test/`: a chain over the pgx store with a failure-streak cap and
   the admin service with a one-hour reservation; hold `ada`, rename her to `ada.lovelace` through
   `Users.Update`, then: a login as `ada.lovelace` is refused as held; creating a user `ada` is
   refused as taken; after the reservation's end by the shared controlled clock (given to the
