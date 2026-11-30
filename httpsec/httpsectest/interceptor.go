@@ -10,6 +10,7 @@ import (
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/pkg/id"
+	"github.com/kartaladev/scrty/session"
 )
 
 // Option returns the chain option that signs the realm's users in. Append it
@@ -38,18 +39,25 @@ import (
 //     removes the header, so the route never reads it, and signs the selected
 //     user in, or leaves the request anonymous.
 //
-// A user is signed in with no session through httpsec.Exchange.PublishSession,
-// as the built-in first factors publish theirs, so the guards, logout and the
-// audit events see the caller.
+// A user is signed in through httpsec.Exchange.PublishSession, as the built-in
+// first factors publish theirs, so the guards, logout and the audit events see
+// the caller. By default it carries no session. A user declared with
+// SignedInAgo, PendingSecondFactor or PendingPasswordChange carries a fresh
+// session per request, created through the realm's session manager
+// (WithSessions), so the chain's gates and the recency guards judge it as a
+// stored session; a session store failure is answered as the chain answers any
+// failing port.
 //
 // The published authentication carries the user's principal, a fresh
-// identifier and the realm clock's time (WithClock).
+// identifier and a time: the realm clock's (WithClock) with no session, the
+// session's AuthenticatedAt with one.
 //
 // Order matters in one place: Option must come before
 // httpsec.EnableRecoveryCooldown when the chain has one. The cool-down shares
 // the slot and judges only a request that already carries a session when it
 // runs, so a realm given after it publishes behind it and the cool-down never
-// judges a realm user. The realm cannot see the chain's registrations, so it
+// judges a realm user, even one with a session (SignedInAgo), and a route the
+// cool-down marks is served. The realm cannot see the chain's registrations, so it
 // cannot detect the mistake. The order of every other option is irrelevant.
 //
 // The realm judges only the requests that reach its slot. An endpoint the chain
@@ -160,16 +168,32 @@ func (r *Realm) unmarked(ex *httpsec.Exchange, next httpsec.Next) error {
 	return next(ex)
 }
 
-// publish signs u in on the exchange, with no session, as a built-in first
-// factor publishes a caller it authenticated: the result is set on the
-// exchange and, with the principal, on its context.
+// publish signs u in on the exchange, as a built-in first factor publishes a
+// caller it authenticated: the result is set on the exchange and, with the
+// principal, on its context.
+//
+// A user with no session option is published with no session. A user with one
+// gets a fresh session per request, created and loaded back through the
+// realm's session manager. The published authentication time is the realm
+// clock's now on every request, as the chain publishes it for a stored session;
+// recency reads the session's own AuthenticatedAt. A store failure is returned,
+// so the chain answers it as it answers any failing port.
 func (r *Realm) publish(ex *httpsec.Exchange, u *declaredUser) error {
 	auth, err := r.authentication(u)
 	if err != nil {
 		return err
 	}
 
-	if err := ex.PublishSession(auth, nil); err != nil {
+	var sess *session.Session
+
+	if u.session.declared {
+		sess, err = r.openSession(ex.Context(), u)
+		if err != nil {
+			return err
+		}
+	}
+
+	if err := ex.PublishSession(auth, sess); err != nil {
 		return fmt.Errorf("httpsectest: publishing the realm user: %w", err)
 	}
 

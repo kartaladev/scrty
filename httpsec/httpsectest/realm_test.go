@@ -2,6 +2,7 @@ package httpsectest
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 
@@ -108,11 +109,7 @@ func TestNewRealm_ReturnsNilAfterFailure(t *testing.T) {
 // constructionCases are the mistakes that must end the consumer's test. They
 // run in a child process (see TestChild_NewRealm), because a real FailNow
 // stops the goroutine and a fake testing.TB cannot show that.
-var constructionCases = []struct {
-	name    string
-	build   func(t *testing.T)
-	message []string
-}{
+var constructionCases = []constructionCase{
 	{
 		name:    "duplicate_user",
 		build:   func(t *testing.T) { NewRealm(t, User("u"), User("u")) },
@@ -260,14 +257,30 @@ var constructionCases = []struct {
 func TestNewRealm_ConstructionFailures(t *testing.T) {
 	t.Parallel()
 
+	runConstructionCases(t, constructionCases)
+}
+
+// constructionCase is one construction mistake, built in a child process by
+// TestChild_NewRealm, and the texts the failure must name.
+type constructionCase = struct {
+	name    string
+	build   func(t *testing.T)
+	message []string
+}
+
+// runConstructionCases runs each case in a child process through
+// TestChild_NewRealm and asserts the building test failed naming its texts.
+func runConstructionCases(t *testing.T, ccs []constructionCase) {
+	t.Helper()
+
 	type testCase struct {
 		name   string
 		assert func(t *testing.T, output string, failed bool)
 	}
 
-	cases := make([]testCase, 0, len(constructionCases))
+	cases := make([]testCase, 0, len(ccs))
 
-	for _, cc := range constructionCases {
+	for _, cc := range ccs {
 		cases = append(cases, testCase{
 			name: cc.name,
 			assert: func(t *testing.T, output string, failed bool) {
@@ -290,12 +303,13 @@ func TestNewRealm_ConstructionFailures(t *testing.T) {
 	}
 }
 
-// TestChild_NewRealm is run by TestNewRealm_ConstructionFailures, once per
-// case, each in a process of its own.
+// TestChild_NewRealm is run by TestNewRealm_ConstructionFailures and
+// TestNewRealm_SessionOptionFailures, once per case, each in a process of its
+// own.
 func TestChild_NewRealm(t *testing.T) {
 	childOnly(t)
 
-	for _, cc := range constructionCases {
+	for _, cc := range slices.Concat(constructionCases, sessionConstructionCases) {
 		t.Run(cc.name, func(t *testing.T) {
 			cc.build(t)
 			t.Log("the build returned: Fatalf did not stop this test")

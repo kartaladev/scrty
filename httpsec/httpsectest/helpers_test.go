@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,9 +16,11 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/kartaladev/scrty/authenticate"
+	"github.com/kartaladev/scrty/authenticate/mfa"
 	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/pkg/clock"
 	"github.com/kartaladev/scrty/session"
 	"github.com/kartaladev/scrty/token"
 	"github.com/kartaladev/scrty/token/signingkey"
@@ -101,6 +104,7 @@ type routeProbe struct {
 	runs      int
 	principal *identity.Principal
 	auth      *authenticate.Authentication
+	session   *session.Session
 	headers   http.Header
 	err       error
 }
@@ -115,11 +119,13 @@ const callerHeader = "X-Route-Caller"
 func (p *routeProbe) route(w http.ResponseWriter, r *http.Request) {
 	principal, _ := identity.PrincipalFromContext(r.Context())
 	auth, _ := authenticate.AuthenticationFromContext(r.Context())
+	sess, _ := httpsec.SessionFromContext(r.Context())
 
 	p.mu.Lock()
 	p.runs++
 	p.principal = principal
 	p.auth = auth
+	p.session = sess
 	p.headers = r.Header.Clone()
 	p.mu.Unlock()
 
@@ -154,6 +160,15 @@ func (p *routeProbe) caller() (*identity.Principal, *authenticate.Authentication
 	defer p.mu.Unlock()
 
 	return p.principal, p.auth
+}
+
+// seenSession returns the session the last route run read from its request,
+// nil when it read none or no route ran.
+func (p *routeProbe) seenSession() *session.Session {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.session
 }
 
 // seenHeaders returns the request headers the last route run saw, nil when no
@@ -245,3 +260,76 @@ func bearerFor(t *testing.T, caller *identity.Principal) (httpsec.Option, string
 type interceptorFunc func(ex *httpsec.Exchange, next httpsec.Next) error
 
 func (f interceptorFunc) Intercept(ex *httpsec.Exchange, next httpsec.Next) error { return f(ex, next) }
+
+// The session router's routes, besides mePath.
+const (
+	// recentPath requires an authenticated caller who signed in recently.
+	recentPath = "/recent"
+	// sensitivePath requires an authenticated caller; a test marks it for the
+	// recovery cool-down.
+	sensitivePath = "/sensitive"
+)
+
+// newSessionManager returns a session manager over the default in-memory
+// store, which reads the same clock as the manager.
+func newSessionManager(t *testing.T, clk clock.Timed) *session.Sessions {
+	t.Helper()
+
+	sessions, err := session.New(session.WithClock(clk))
+	require.NoError(t, err)
+
+	return sessions
+}
+
+// sessionGateOptions enables the second-factor gate, over a TOTP method whose
+// enrolment store is in memory and a real token generator, and the
+// password-change gate over sessions.
+func sessionGateOptions(t *testing.T, sessions *session.Sessions) []httpsec.Option {
+	t.Helper()
+
+	totp, err := mfa.NewTOTP(mfa.NewMemoryEnrolmentStore(), "Example")
+	require.NoError(t, err)
+
+	keys, err := signingkey.New(t.Context(), signingkey.WithKeyStore(signingkey.NewMemoryKeyStore()))
+	require.NoError(t, err)
+
+	tokens, err := token.NewGenerator(keys, token.WithoutIssuer(), token.WithoutAudience())
+	require.NoError(t, err)
+
+	return []httpsec.Option{
+		httpsec.EnableMFA([]mfa.Method{totp}, httpsec.WithMFATokens(tokens)),
+		httpsec.EnablePasswordChangeGate(sessions),
+	}
+}
+
+// newSessionRouter wires a consumer-shaped router for session tests. The chain
+// is built from chainOpts, which carry realm.Option() wherever the test puts
+// it, plus authorization over the realm and the probe's error handler. The
+// routes are mePath, recentPath and sensitivePath, behind guards built with
+// guardOpts.
+func newSessionRouter(t *testing.T, realm *Realm, chainOpts []httpsec.Option, guardOpts ...httpsec.GuardOption) (http.Handler, *routeProbe) {
+	t.Helper()
+
+	probe := &routeProbe{}
+
+	az, err := authorize.NewPrivilegeAuthorizer(realm)
+	require.NoError(t, err)
+
+	chain, err := httpsec.New(append(slices.Clone(chainOpts),
+		httpsec.EnableAuthorization(az),
+		httpsec.WithErrorHandler(probe.refuse),
+	)...)
+	require.NoError(t, err)
+
+	guards, err := httpsec.NewGuards(az, append([]httpsec.GuardOption{httpsec.WithGuardErrorHandler(probe.refuse)}, guardOpts...)...)
+	require.NoError(t, err)
+
+	route := http.HandlerFunc(probe.route)
+
+	mux := http.NewServeMux()
+	mux.Handle(mePath, guards.RequireAuthenticated()(route))
+	mux.Handle(recentPath, guards.RequireAuthenticated()(guards.RequireRecentAuthentication()(route)))
+	mux.Handle(sensitivePath, guards.RequireAuthenticated()(route))
+
+	return chain.Middleware()(mux), probe
+}

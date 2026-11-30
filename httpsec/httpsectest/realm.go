@@ -9,6 +9,7 @@ import (
 
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/pkg/clock"
+	"github.com/kartaladev/scrty/session"
 )
 
 // Realm is a set of declared users and roles, built by NewRealm.
@@ -24,6 +25,7 @@ type Realm struct {
 	defaultKey string                   // empty when the realm has no default user
 	clock      clock.Clock              // the realm's time source; clock.System() unless a realm entry sets it
 	header     string                   // the canonical selection header name; DefaultHeader unless WithHeader sets it
+	sessions   *session.Sessions        // the manager realm sessions are created through; nil unless WithSessions sets it
 
 	// The selection tokens, issued once by NewRealm and read-only afterwards.
 	// They are never logged and never part of an error.
@@ -58,14 +60,16 @@ func (f entryFunc) applyRealm(c *realmConfig) error { return f(c) }
 
 // realmConfig collects the entries before they are validated and resolved.
 type realmConfig struct {
-	users      []*userConfig
-	roles      []*roleConfig
-	defaultKey string
-	defaultSet bool
-	clock      clock.Clock
-	clockSet   bool
-	header     string
-	headerSet  bool
+	users       []*userConfig
+	roles       []*roleConfig
+	defaultKey  string
+	defaultSet  bool
+	clock       clock.Clock
+	clockSet    bool
+	header      string
+	headerSet   bool
+	sessions    *session.Sessions
+	sessionsSet bool
 }
 
 // NewRealm builds a realm from the declared entries.
@@ -81,8 +85,10 @@ type realmConfig struct {
 // grants nothing. The mistakes are a duplicate user key or role name, a role
 // name starting with "httpsectest:", a Roles entry naming an undeclared role,
 // an ActiveRole the user does not hold, a DefaultUser that is not declared, an
-// empty key, name or grant, a nil entry or option, and a single-valued option
-// given twice.
+// empty key, name or grant, a nil entry or option, a single-valued option
+// given twice, a nil WithSessions, a session option (SignedInAgo,
+// PendingSecondFactor, PendingPasswordChange) on a realm with no session
+// manager, both pending states on one user, and a negative SignedInAgo.
 //
 // A realm of roles only, with no user, is valid: it has no default user, so it
 // serves as a role source.
@@ -152,10 +158,11 @@ func DefaultUser(key string) Entry {
 // realm is meaningless when errors come back.
 func (cfg *realmConfig) build() (*Realm, []error) {
 	r := &Realm{
-		users:  make(map[string]*declaredUser, len(cfg.users)),
-		roles:  make(map[string]*declaredRole, len(cfg.roles)+len(cfg.users)),
-		clock:  cfg.clock,
-		header: cfg.header,
+		users:    make(map[string]*declaredUser, len(cfg.users)),
+		roles:    make(map[string]*declaredRole, len(cfg.roles)+len(cfg.users)),
+		clock:    cfg.clock,
+		header:   cfg.header,
+		sessions: cfg.sessions,
 	}
 
 	var errs []error
@@ -227,6 +234,11 @@ func (r *Realm) declare(uc *userConfig, shared map[string]bool) (*declaredUser, 
 		kind:         identity.KindUser,
 		scopes:       cloneStrings(uc.scopes),
 		superRole:    uc.super,
+		session:      uc.session,
+	}
+
+	for _, err := range uc.session.check(r.sessions != nil) {
+		errs = append(errs, fmt.Errorf("user %q: %w", uc.key, err))
 	}
 
 	if uc.id != "" {

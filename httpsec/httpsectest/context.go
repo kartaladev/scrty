@@ -14,6 +14,10 @@ import (
 // The Authentication it carries has an ID from the default id generator, the
 // user's principal, and the realm's clock time (see WithClock).
 //
+// A user declared with a session option gets no session on the context, since
+// httpsec offers no public way to put one there; the authentication time is
+// the realm clock's now, as it is on a request.
+//
 // An undeclared key, a nil realm, a realm whose test has ended or a failure to
 // number the authentication fails the calling test through t.Fatalf, naming the cause, and Context then
 // returns ctx unchanged, with no caller published, even when the Fatalf did not

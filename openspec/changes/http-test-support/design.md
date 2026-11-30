@@ -370,8 +370,9 @@ and use-case tests.
 **Override.** `WithClock(clock.Clock)` on the realm.
 
 **What the realm clock governs.** The realm clock governs only the `Authentication.Time` the realm
-publishes, through `Context` and on a sessionless request. Three other clocks decide what a test
-sees:
+publishes, on every request and through `Context`. That includes a request carrying a realm session:
+when the chain resumes a stored session it also publishes its own "now", not the session's
+authentication time. Three other clocks decide what a test sees:
 - the session manager's clock (`session.WithClock`) sets a realm session's times;
 - the chain's clock (`httpsec.WithClock`) drives its interceptors and gates;
 - the guards' clock (`WithGuardClock`) judges recency.
@@ -484,7 +485,11 @@ because the conformance suite sends one request per scenario.
 | A `testing.TB` whose `Fatalf` does not stop the goroutine | Handled, tested | `NewRealm` returns nil after the failure, and a nil realm's option is refused by `httpsec.New` with `ErrConfig`; a selection returns the request unchanged |
 | Two users or two roles with one key; a user's active role not among its roles | Handled, tested | `NewRealm` fails the test naming the duplicate |
 | Session option declared without `WithSessions`; a session option twice; both pending states; a negative `SignedInAgo` | Handled, tested | `NewRealm` fails the test naming the cause |
-| `WithSessions` given a different manager from the chain's | Accepted: the realm cannot see the chain's manager | The session touch or gate finds no stored session, and the request fails with the chain's own session error. The godoc states the rule |
+| `WithSessions` given a different manager from the chain's | Accepted: the realm cannot see the chain's manager | Not refused. The gates judge the published session in memory, so the request is served or challenged as usual, and the chain's failed write-back is logged at debug only. The mistake shows later, when a store read (second-factor verification, re-authentication, logout) acts on the wrong store. The godoc states the rule |
+| The session store's `Load` returns a session other than the one just created | Handled, tested | The request is refused as a port failure (500), and the error names neither session nor user |
+| `Create` or `Load` returns a nil session with no error | Accepted: unreachable through `*session.Sessions` | `Load` maps a missing session to its not-found error, and `Create` returns the session it wrote. The guard stays and would refuse the request |
+| Each request of a session user leaves a stored session | Accepted: sessions exist only to reach a gate (non-goal: multi-step flows) | One live session per request until the manager's absolute timeout. A route or store that counts a user's sessions sees one per request. The godoc says so |
+| `realm.Context` for a user that declares a session state | Accepted: httpsec offers no public way to put a session on a context | The context carries the caller and the realm clock's time, but no session. The godoc says so |
 | Session store fails on `Create`/`Load` | Handled, tested | The store's error, propagated as the chain propagates any port error (500) |
 | `realm.Option()` given after `EnableRecoveryCooldown` | Accepted: the realm cannot see the chain's registrations | A realm user with a session is not judged by the cool-down, and a marked route is served. The godoc states the order, and a test pins both orders |
 | Second-factor gate cannot look up the realm user's MFA methods (the consumer's enrolment lookup fails or is not wired) | Accepted: the lookup is the consumer's port | 500 behind the gate's fixed text, not the challenge. The godoc says the gate looks the realm user up by its identifier |

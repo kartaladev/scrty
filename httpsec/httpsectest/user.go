@@ -20,7 +20,8 @@ const reservedPrefix = "httpsectest:"
 
 // UserOption configures one declared user. The package's options are Grants,
 // Roles, ActiveRole, ID, DisplayName, Username, Organization, SuperRole,
-// Service and Scopes.
+// Service and Scopes, and the session options SignedInAgo,
+// PendingSecondFactor and PendingPasswordChange.
 type UserOption interface {
 	applyUser(*userConfig) error
 }
@@ -57,6 +58,7 @@ type userConfig struct {
 	service     bool
 	scopes      []string
 	grants      []grant
+	session     sessionState
 
 	// seen records the single-valued options already applied, so an option
 	// given twice is a wiring mistake and not a silent last-wins.
@@ -401,6 +403,7 @@ type declaredUser struct {
 	roles        []string // held role names, in order
 	active       string   // one of roles
 	superRole    bool
+	session      sessionState // no session unless a session option declared one
 }
 
 // principal returns the identity the user signs in as. Each call builds a new

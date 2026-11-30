@@ -81,13 +81,13 @@
 // other option's order is irrelevant.
 //
 // Time has four readers. The realm's clock ([WithClock]) governs only the
-// authentication time the realm publishes, through [Realm.Context] and on a
-// request with no session. The session manager's clock decides the times of a
-// session the realm creates, so a [SignedInAgo] distance is measured on it. The
-// chain's clock drives its interceptors and gates, and the guards' clock
-// (httpsec.WithGuardClock) judges recency. A test that controls time gives all
-// four the same fake clock. The realm and the chain must also share one session
-// manager: pass the manager the chain is wired with to [WithSessions].
+// authentication time the realm publishes, through [Realm.Context] and on every
+// request, with a session or without. The session manager's clock decides the
+// times of a session the realm creates, so a [SignedInAgo] distance is measured
+// on it, and recency reads the session's time. The chain's clock drives its
+// interceptors and gates, and the guards' clock (httpsec.WithGuardClock) judges
+// recency. A test that controls time gives all four the same fake clock. The
+// realm and the chain must also share one session manager: pass the manager the chain is wired with to [WithSessions].
 //
 // The realm judges only the requests that reach its slot. An endpoint the chain
 // answers at an earlier slot (sign-in, OIDC, passkey login, the
@@ -127,9 +127,11 @@
 //     the realm user up by identifier through the consumer's own enrolment
 //     lookups, and a failing or missing lookup answers 500 behind the gate's
 //     fixed text, not the challenge.
-//   - A different session manager from the chain's given to WithSessions: the
-//     session touch or gate finds no stored session and the request fails with
-//     the chain's own session error.
+//   - A different session manager from the chain's given to WithSessions: not
+//     refused. The gates judge the published session in memory, so the request
+//     is served or challenged as usual, and the mistake stays silent until a
+//     later store read (an MFA verification, a re-authentication, a logout)
+//     acts on the wrong store. Give the realm the chain's own manager.
 //   - Use in production: NewRealm panics, naming that it is test-only.
 //
 // # Migrating from a per-chain mock-user option

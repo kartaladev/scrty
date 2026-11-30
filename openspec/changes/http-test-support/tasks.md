@@ -162,28 +162,28 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   - a renamed-header realm that selects through the custom header and ignores the default;
   - a request wrapper lacking `DelHeaders` that gets the 500.
   (specs: "The selection is removed before the route", "The selection header name is replaceable")
-- [ ] 3.7 Selecting an undeclared key with `As`, `SelectionHeader` or `Context` fails the calling
+- [x] 3.7 Selecting an undeclared key with `As`, `SelectionHeader` or `Context` fails the calling
   test, not its parent, naming the key. Verify with a child test process whose subtest makes the
   bad selection, asserting the subtest fails with the key in its output. (spec: "Selecting an
   undeclared user fails the calling test")
-- [ ] 3.8 Concurrent selections. Verify with a `-race` test sending many concurrent requests with
+- [x] 3.8 Concurrent selections. Verify with a `-race` test sending many concurrent requests with
   different marks to one chain, each route invocation asserting the caller its request selected.
   (scenario "Concurrent selections do not leak")
-- [ ] 3.9 Refusal logging. Verify with a test capturing the chain's logger on each realm refusal
+- [x] 3.9 Refusal logging. Verify with a test capturing the chain's logger on each realm refusal
   (unknown selection, conflict, closed realm), asserting that neither the mark value nor a user key
   appears.
-- [ ] 3.10 Add an `Example` of a table test selecting a user per case on one router. Verify with
+- [x] 3.10 Add an `Example` of a table test selecting a user per case on one router. Verify with
   `go test -run Example ./httpsec/httpsectest`.
 
-- [ ] 3.11 Add `Example_anyClient`. A real `httptest.Server` with an `http.Client` carries
+- [x] 3.11 Add `Example_anyClient`. A real `httptest.Server` with an `http.Client` carries
   `req.Header.Set(realm.SelectionHeader(t, key))` and `realm.AnonymousHeader(t)`, and the example
   prints the statuses. Verify with `go test -run Example_anyClient ./httpsec/httpsectest`.
-- [ ] 3.12 Add `Example_realCredential`. A valid bearer token wins over the default user, and a
+- [x] 3.12 Add `Example_realCredential`. A valid bearer token wins over the default user, and a
   token sent together with `As` is refused with `ErrIdentityConflict`. Verify with
   `go test -run Example_realCredential ./httpsec/httpsectest`.
 ## 4. Opt-in session states
 
-- [ ] 4.1 Add `WithSessions(*session.Sessions)` and the user options `SignedInAgo(d)`,
+- [x] 4.1 Add `WithSessions(*session.Sessions)` and the user options `SignedInAgo(d)`,
   `PendingSecondFactor()` and `PendingPasswordChange()` (D7). Construction fails the test when:
   - a session option is declared without a session manager;
   - both pending states are declared on one user;
@@ -191,7 +191,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   - `SignedInAgo` is given a negative duration.
   Verify with child-process cases as in 1.5. (spec: "Realm configuration mistakes fail at
   construction", scenario "Session state without a session manager")
-- [ ] 4.2 Per request, create the session through `Sessions.Create` with one `session.CreateOption`.
+- [x] 4.2 Per request, create the session through `Sessions.Create` with one `session.CreateOption`.
   It sets the pending state and moves `AuthenticatedAt` back by the `SignedInAgo` duration. The
   realm then `Load`s the session and publishes it with `Exchange.PublishSession`. Verify with:
   - a second-factor gate refusing with its challenge;
@@ -201,7 +201,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   - a stored session whose `AuthenticatedAt` is the manager clock's now less the declared duration.
   Each runs on a `session.MemoryStore`. (specs: "A realm user has no session by default", "A realm
   user can opt into a session state")
-- [ ] 4.3 Recency through `SignedInAgo`. Verify with a table test on one chain whose session
+- [x] 4.3 Recency through `SignedInAgo`. Verify with a table test on one chain whose session
   manager, chain and guards share one fixed test clock, with a 15-minute recency window:
   - `SignedInAgo(time.Minute)` reaches the route;
   - `SignedInAgo(time.Hour)` is refused with `*httpsec.ReauthenticationRequiredError` and the
@@ -210,23 +210,23 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   Repeat the one-minute user's request after advancing the clock past the window, and assert it is
   still served. That pins that each request makes a fresh session at the declared distance.
   (spec: "A realm user can be declared signed in a given time ago", both scenarios)
-- [ ] 4.4 Recovery cool-down order (D3). Verify with a table test using
+- [x] 4.4 Recovery cool-down order (D3). Verify with a table test using
   `recovery.NewMemoryRecordStore`, a recovery completion recorded for the realm user just now, and
   `EnableRecoveryCooldown` on the route, for a `SignedInAgo(0)` user:
   - `realm.Option()` given before the cool-down's option: 403 matching `recovery.ErrCooldown`;
   - given after it: the route is served.
   The second case pins the documented limit. Document the order on `Option`. (spec: "The recovery
   cool-down judges a realm session when the realm is given first")
-- [ ] 4.5 Propagate a session store failure. Verify with a mockgen `session.Store` (`use-mockgen`
+- [x] 4.5 Propagate a session store failure. Verify with a mockgen `session.Store` (`use-mockgen`
   skill) failing on create and on load: the request is refused as the chain refuses a failing port,
   and the route does not run. (scenario "Session store failure")
-- [ ] 4.6 Add `Example_recency`. Two users are declared with `SignedInAgo(time.Minute)` and
+- [x] 4.6 Add `Example_recency`. Two users are declared with `SignedInAgo(time.Minute)` and
   `SignedInAgo(time.Hour)`. The session manager, chain and guards share one clock. The first user
   is served and the second is refused by the recency guard. Document the D8 clock rule on
   `WithClock` and `SignedInAgo`, and the shared-manager rule on `WithSessions`. Verify with
   `go test -run Example_recency ./httpsec/httpsectest` and `go doc`.
 
-- [ ] 4.7 Add `Example_sessionGates`. With `WithSessions`, users with a pending second factor and a
+- [x] 4.7 Add `Example_sessionGates`. With `WithSessions`, users with a pending second factor and a
   pending password change each get their gate's challenge, and a plain user is served. Verify
   with `go test -run Example_sessionGates ./httpsec/httpsectest`.
 ## 5. Context helper
