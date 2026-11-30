@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/detach"
@@ -34,7 +35,9 @@ import (
 // principal's account, which is where logins by an authenticator that exposes
 // an authenticate.IdentifierResolver are judged whatever the username has
 // become, and under the principal's username exactly as stored, where one that
-// exposes none is. Guesses at the old password protect nothing once it has
+// exposes none is. The key a store's logins judge is cleared reported, so the
+// lockout's observer and security events see the hold or window it lifts; the
+// other is cleared without a report. Guesses at the old password protect nothing once it has
 // changed. Failures recorded under another spelling of the username stay until
 // they leave the lockout window. A refused change clears nothing, and a store
 // that cannot clear is logged without changing the response. A consumer who
@@ -88,10 +91,11 @@ type passwordChangeGate struct {
 	logoutPath string
 
 	// attempts are the stores the chain's password logins record failures
-	// into, each once, handed over at assembly. A successful change clears the
-	// caller's username in each. It is empty on a chain with no password
-	// login, which has no password lockout to clear.
-	attempts []policy.AttemptStore
+	// into, each once, with the keys those logins judge in it, handed over at
+	// assembly. A successful change clears the caller's account and username
+	// in each. It is empty on a chain with no password login, which has no
+	// password lockout to clear.
+	attempts []passwordAttemptStore
 
 	// log is the chain's logger, handed over at assembly, which a store that
 	// cannot clear is reported through.
@@ -131,33 +135,52 @@ func (c *config) wirePasswordChange() {
 	})
 }
 
+// passwordAttemptStore is an attempt store a password login records failures
+// into, with the keys the logins recording into it judge a user under.
+type passwordAttemptStore struct {
+	store policy.AttemptStore
+
+	// byAccount is set when a login recording into store has an authenticator
+	// that exposes an authenticate.IdentifierResolver, which judges a user
+	// under their account key; byIdentifier when one exposes none, which
+	// judges them under the identifier as typed. A store two such logins
+	// share has both.
+	byAccount, byIdentifier bool
+}
+
 // passwordAttemptStores is every attempt store the chain's password logins
 // record failures into, each once: form login's and Basic's, which a consumer
-// usually wires to the same store.
-func (c *config) passwordAttemptStores() []policy.AttemptStore {
-	var stores []policy.AttemptStore
+// usually wires to the same store. Each carries the keys the logins recording
+// into it judge, decided as those logins decide it (identifierResolverOf).
+func (c *config) passwordAttemptStores() []passwordAttemptStore {
+	var stores []passwordAttemptStore
 
-	add := func(s policy.AttemptStore) {
+	add := func(s policy.AttemptStore, authn authenticate.Authenticator) {
 		if nilcheck.IsNil(s) {
 			return
 		}
 
-		for _, have := range stores {
-			if sameStore(have, s) {
+		_, resolves := identifierResolverOf(authn)
+
+		for i := range stores {
+			if sameStore(stores[i].store, s) {
+				stores[i].byAccount = stores[i].byAccount || resolves
+				stores[i].byIdentifier = stores[i].byIdentifier || !resolves
+
 				return
 			}
 		}
 
-		stores = append(stores, s)
+		stores = append(stores, passwordAttemptStore{store: s, byAccount: resolves, byIdentifier: !resolves})
 	}
 
 	_ = eachInterceptor(c, func(l *formLogin) error {
-		add(l.attempts)
+		add(l.attempts, l.authn)
 
 		return nil
 	})
 	_ = eachInterceptor(c, func(b *basicAuth) error {
-		add(b.attempts)
+		add(b.attempts, b.authn)
 
 		return nil
 	})
@@ -460,13 +483,17 @@ const msgFailuresNotCleared = "httpsec: lockout failures could not be cleared af
 // Two keys are cleared. The account's (policy.AccountKey of the principal's
 // user identifier) is where the password logins judge, count and hold a user
 // whose authenticator resolves identifiers, so it survives a rename of the
-// username. The principal's username, exactly as stored, is cleared too, and
-// without being reported: it carries what a chain whose authenticator exposes
-// no resolver recorded, and what the automation challenge counted. Only that
-// exact string is cleared; failures recorded under another spelling stay until
-// they leave the window, as they do after a successful login. A key with
-// nothing to name it, an empty user identifier or username, is never cleared:
-// the zero key names nothing.
+// username. The principal's username, exactly as stored, is where a login
+// whose authenticator exposes no resolver judges them, and what the
+// automation challenge counted. In each store, the key its logins judge is
+// cleared through the store's reporting Reset, so a lifted hold or cleared
+// window reaches the lockout's observer and security events; the other is
+// cleared unreported, so one clearing is reported once. A store shared by a
+// login of each kind judges both, and reports both. Only the username's exact
+// string is cleared; failures recorded under another spelling stay until they
+// leave the window, as they do after a successful login. A key with nothing to
+// name it, an empty user identifier or username, is never cleared: the zero
+// key names nothing, and the empty username's key is every empty login's.
 //
 // The client's cancellation is not passed on: a client that hangs up after
 // changing its password must still be cleared, and a store that honours
@@ -485,15 +512,15 @@ func (g *passwordChangeGate) clearFailures(reqCtx context.Context, who clearable
 		identifier = policy.IdentifierKey(who.username)
 	}
 
-	for _, store := range g.attempts {
+	for _, target := range g.attempts {
 		var failed []error
 
 		if !account.IsZero() {
-			failed = appendErr(failed, resetBounded(reqCtx, store, account, false))
+			failed = appendErr(failed, resetBounded(reqCtx, target.store, account, !target.byAccount))
 		}
 
 		if !identifier.IsZero() {
-			failed = appendErr(failed, resetBounded(reqCtx, store, identifier, true))
+			failed = appendErr(failed, resetBounded(reqCtx, target.store, identifier, !target.byIdentifier))
 		}
 
 		// One record per store. A single failure is logged as it is, so the

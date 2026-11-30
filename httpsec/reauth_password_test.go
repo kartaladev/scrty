@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1157,4 +1158,67 @@ func TestReauthPassword(t *testing.T) {
 			tc.assert(t, f, s, serve(t, c, tc.request(t.Context(), t, tok)))
 		})
 	}
+}
+
+// resolverlessAuthenticator is a consumer's authenticator wrapping scrty's
+// password provider without forwarding its identifier resolver, so the chain
+// keys the lockout on the identifier as typed.
+type resolverlessAuthenticator struct {
+	authenticate.Authenticator
+}
+
+// TestReauthPasswordReportsReleaseWithoutResolver pins the spec scenario
+// "Without an account resolver" for a password re-proof: on a chain whose
+// authenticator exposes no identifier resolver, the lockout judges ada under
+// her username, so the hold a successful re-proof lifts there reaches the
+// observer, as one ReportReleased keyed by the identifier, and nothing else is
+// reported.
+func TestReauthPasswordReportsReleaseWithoutResolver(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu      sync.Mutex
+		reports []lockout.Report
+	)
+
+	lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(must.Must(lockout.NewMemoryAttemptStore())),
+		lockout.WithFailureStreakLimit(6),
+		lockout.WithObserver(func(_ context.Context, r lockout.Report) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			reports = append(reports, r)
+		}))
+	require.NoError(t, err)
+
+	identifier := policy.IdentifierKey(mfaUsername)
+	for range 6 {
+		require.NoError(t, lockoutPolicy.RecordFailure(t.Context(), identifier))
+	}
+
+	mu.Lock()
+	require.NotEmpty(t, reports)
+	require.Equal(t, lockout.ReportHeld, reports[len(reports)-1].Kind, "ada is held before the re-proof")
+	reports = nil
+	mu.Unlock()
+
+	f := newPwFixture(t)
+	f.password = resolverlessAuthenticator{Authenticator: f.password}
+	f.attemptStore = lockoutPolicy.Attempts()
+
+	s := f.newSession(t, factor.Password, session.MFANone)
+	f.clock.Advance(10 * time.Minute)
+
+	c, err := f.build(nil)
+	require.NoError(t, err)
+
+	passwordReproved(t, f.reauthHarness, s,
+		serve(t, c, passwordOf(reauthAdaPassword)(t.Context(), t, mfaTokenFor(s.ID))))
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	require.Len(t, reports, 1, "exactly one clearing is reported: %v", reports)
+	assert.Equal(t, lockout.ReportReleased, reports[0].Kind, "the lifted hold is reported as a release")
+	assert.Equal(t, identifier, reports[0].Key, "it is reported under the key the chain judges")
 }

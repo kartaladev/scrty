@@ -142,11 +142,19 @@ func (i *reauthInterceptor) reprove(ex *Exchange) error {
 
 	// The session's account is cleared, by its user identifier, so failures
 	// recorded under it while it had another username are cleared too, and so
-	// is the username as typed, unreported: the clearing is reported once,
-	// under the account. The session's user identifier was checked to be the
-	// principal's above, and an empty one names no key, so nothing is cleared
-	// under the zero key.
-	resetKeys(ctx, l.log, l.attempts, policy.AccountKey(s.UserID), policy.IdentifierKey(username))
+	// is the username as typed. The key form login judges is cleared through
+	// the reporting Reset and the other unreported, so the clearing is
+	// reported once, where the lockout's observer looks for it: the account
+	// when form login's authenticator resolves identifiers, the username as
+	// typed when it exposes no resolver. The session's user identifier was
+	// checked to be the principal's above, and an empty one names no key, so
+	// nothing is cleared under the zero key; an empty username was refused.
+	judged, other := policy.AccountKey(s.UserID), policy.IdentifierKey(username)
+	if _, resolves := identifierResolverOf(l.authn); !resolves {
+		judged, other = other, judged
+	}
+
+	resetKeys(ctx, l.log, l.attempts, judged, other)
 
 	return i.resolve(ex, s, nil, binding)
 }

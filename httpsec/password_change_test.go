@@ -1077,8 +1077,9 @@ func TestChangePasswordEndpointLetsTheNewPasswordIn(t *testing.T) {
 
 // TestChangePasswordEndpointReportsOneClearing pins, against a real lockout
 // policy's attempt store view over the in-memory store, that the clearing a
-// password change makes is reported once, under the account: the username's
-// failures are cleared too, but without a second report naming the identifier.
+// password change makes on a chain whose authenticator resolves identifiers
+// is reported once, under the account: the username's failures are cleared
+// too, but without a second report naming the identifier.
 func TestChangePasswordEndpointReportsOneClearing(t *testing.T) {
 	t.Parallel()
 
@@ -1113,7 +1114,14 @@ func TestChangePasswordEndpointReportsOneClearing(t *testing.T) {
 	h.expectSaved(&savedSessions{}, nil)
 	h.acceptsActivityWriteBack()
 
+	// Form login's authenticator exposes an identifier resolver, so the
+	// lockout judges ada under her account. No login runs, so neither is
+	// asked anything.
+	ctrl := gomock.NewController(t)
 	login := h.formLoginDeps()
+	login.Authenticator = consumerResolvingAuthenticator{
+		MockAuthenticator: NewMockAuthenticator(ctrl), MockIdentifierResolver: NewMockIdentifierResolver(ctrl),
+	}
 	login.Attempts = lockoutPolicy.Attempts()
 
 	chain, err := httpsec.New(
@@ -1149,6 +1157,161 @@ func TestChangePasswordEndpointReportsOneClearing(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, n, "no failures are left under %s", key)
 	}
+}
+
+// TestChangePasswordEndpointReportsReleaseWithoutResolver pins the spec
+// scenario "Without an account resolver": on a chain whose authenticator
+// exposes no identifier resolver, the lockout judges ada under her username,
+// so the hold a password change lifts there reaches the observer, as one
+// ReportReleased keyed by the identifier, and nothing else is reported.
+func TestChangePasswordEndpointReportsReleaseWithoutResolver(t *testing.T) {
+	t.Parallel()
+
+	h := newAuthHarness(t)
+	store := must.Must(lockout.NewMemoryAttemptStore())
+
+	var (
+		mu      sync.Mutex
+		reports []lockout.Report
+	)
+
+	lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(store),
+		lockout.WithFailureStreakLimit(6),
+		lockout.WithObserver(func(_ context.Context, r lockout.Report) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			reports = append(reports, r)
+		}))
+	require.NoError(t, err)
+
+	identifier := policy.IdentifierKey(testUsername)
+	for range 6 {
+		require.NoError(t, lockoutPolicy.RecordFailure(t.Context(), identifier))
+	}
+
+	mu.Lock()
+	require.NotEmpty(t, reports)
+	require.Equal(t, lockout.ReportHeld, reports[len(reports)-1].Kind, "ada is held before the change")
+	reports = nil
+	mu.Unlock()
+
+	h.expectVerified()
+	h.store.EXPECT().Load(gomock.Any(), testJTI).Return(owingPasswordChange(), nil).AnyTimes()
+	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
+	h.expectSaved(&savedSessions{}, nil)
+	h.acceptsActivityWriteBack()
+
+	// h.authn is a bare authenticator: it exposes no identifier resolver.
+	login := h.formLoginDeps()
+	login.Attempts = lockoutPolicy.Attempts()
+
+	chain, err := httpsec.New(
+		httpsec.WithLogger(h.logger()),
+		httpsec.EnableBearerToken(h.bearerTokenDeps()),
+		httpsec.EnableFormLogin(login),
+		httpsec.EnablePasswordChangeGate(h.sessions,
+			httpsec.WithPasswordChangeEndpoint(testChangePasswordPath, func(ex *httpsec.Exchange) error {
+				ex.Writer.WriteHeader(http.StatusNoContent)
+
+				return nil
+			})),
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, serve(t, chain, changePasswordRequest(t.Context(), http.MethodPost, true)).err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	require.Len(t, reports, 1, "exactly one clearing is reported: %v", reports)
+	assert.Equal(t, lockout.ReportReleased, reports[0].Kind, "the lifted hold is reported as a release")
+	assert.Equal(t, identifier, reports[0].Key, "it is reported under the key the chain judges")
+}
+
+// TestChangePasswordEndpointReportsEachJudgedKeyOfASharedStore pins that a
+// store shared by a login that resolves identifiers (form login) and one that
+// does not (Basic) judges ada under both keys, so a password change reports the
+// clearing of each: the account's window cleared and the username's hold
+// released.
+func TestChangePasswordEndpointReportsEachJudgedKeyOfASharedStore(t *testing.T) {
+	t.Parallel()
+
+	h := newAuthHarness(t)
+
+	var (
+		mu      sync.Mutex
+		reports []lockout.Report
+	)
+
+	lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(must.Must(lockout.NewMemoryAttemptStore())),
+		lockout.WithFailureStreakLimit(6),
+		lockout.WithObserver(func(_ context.Context, r lockout.Report) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			reports = append(reports, r)
+		}))
+	require.NoError(t, err)
+
+	account, identifier := policy.AccountKey(testUserID), policy.IdentifierKey(testUsername)
+	for range 2 {
+		require.NoError(t, lockoutPolicy.RecordFailure(t.Context(), account))
+	}
+	for range 6 {
+		require.NoError(t, lockoutPolicy.RecordFailure(t.Context(), identifier))
+	}
+
+	mu.Lock()
+	reports = nil
+	mu.Unlock()
+
+	h.expectVerified()
+	h.store.EXPECT().Load(gomock.Any(), testJTI).Return(owingPasswordChange(), nil).AnyTimes()
+	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
+	h.expectSaved(&savedSessions{}, nil)
+	h.acceptsActivityWriteBack()
+
+	ctrl := gomock.NewController(t)
+	login := h.formLoginDeps()
+	login.Authenticator = consumerResolvingAuthenticator{
+		MockAuthenticator: NewMockAuthenticator(ctrl), MockIdentifierResolver: NewMockIdentifierResolver(ctrl),
+	}
+	login.Attempts = lockoutPolicy.Attempts()
+
+	// Basic's authenticator, h.authn, exposes no resolver.
+	basic := h.basicAuthDeps()
+	basic.Attempts = lockoutPolicy.Attempts()
+
+	chain, err := httpsec.New(
+		httpsec.WithLogger(h.logger()),
+		httpsec.EnableBearerToken(h.bearerTokenDeps()),
+		httpsec.EnableFormLogin(login),
+		httpsec.EnableBasicAuth(basic),
+		httpsec.EnablePasswordChangeGate(h.sessions,
+			httpsec.WithPasswordChangeEndpoint(testChangePasswordPath, func(ex *httpsec.Exchange) error {
+				ex.Writer.WriteHeader(http.StatusNoContent)
+
+				return nil
+			})),
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, serve(t, chain, changePasswordRequest(t.Context(), http.MethodPost, true)).err)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	got := map[policy.AttemptKey]lockout.ReportKind{}
+	for _, r := range reports {
+		got[r.Key] = r.Kind
+	}
+
+	require.Len(t, reports, 2, "one clearing is reported per judged key: %v", reports)
+	assert.Equal(t, map[policy.AttemptKey]lockout.ReportKind{
+		account:    lockout.ReportCleared,
+		identifier: lockout.ReportReleased,
+	}, got)
 }
 
 // TestChangePasswordEndpointLetsTheNewPasswordInAfterARename pins, against a

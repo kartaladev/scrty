@@ -688,8 +688,8 @@ func resolveIdentifier(
 	identifier string,
 	now time.Time,
 ) (context.Context, passwordAttempt, error) {
-	r, ok := authn.(authenticate.IdentifierResolver)
-	if !ok || nilcheck.IsNil(r) {
+	r, ok := identifierResolverOf(authn)
+	if !ok {
 		return ctx, newPasswordAttempt(identifier, identifier, "", now), nil
 	}
 
@@ -709,6 +709,20 @@ func resolveIdentifier(
 	}
 
 	return authenticate.WithResolved(ctx, resolved), newPasswordAttempt(identifier, username, account, now), nil
+}
+
+// identifierResolverOf is the identifier resolver authn exposes
+// (authenticate.IdentifierResolver), and false when it exposes none or a nil
+// one. It is the one decision of whether a password login keys the lockout on
+// the account (a resolver) or on the identifier as typed (none), so whatever
+// clears a login's failures judges the same key the login judged.
+func identifierResolverOf(authn authenticate.Authenticator) (authenticate.IdentifierResolver, bool) {
+	r, ok := authn.(authenticate.IdentifierResolver)
+	if !ok || nilcheck.IsNil(r) {
+		return nil, false
+	}
+
+	return r, true
 }
 
 // unresolvedDeps is what refuseUnresolved needs from the endpoint refusing:

@@ -352,8 +352,13 @@ type BasicAuthDeps struct {
 	// recorded or cleared for the account. To refuse such a credential as an
 	// ordinary wrong password instead, return authenticate.ErrAuthenticationFailed
 	// from the provider, or wrap it in authenticate.FirstOf for the uniform
-	// refusal. A principal with no user identifier is allowed: Basic establishes
-	// no session and no token, so nothing here needs one.
+	// refusal. scrty's password provider refuses an account record whose user
+	// identifier is empty as an unknown identifier: the request is answered as a
+	// wrong password is, the failure is counted under the username as typed,
+	// never under one account key every such record would share, and the
+	// provider logs the loader's broken contract. A consumer's own provider that
+	// returns a principal with no user identifier is not refused here: Basic
+	// establishes no session and no token, so nothing it writes needs one.
 	Authenticator authenticate.Authenticator
 
 	// Attempts is where a refused credential is recorded. Supply the
@@ -418,9 +423,11 @@ type BasicAuthOption func(*basicAuth) error
 //     or no principal has proved no one: that is a 500 with no challenge,
 //     whose cause matches token.ErrNoSubject, with nothing recorded or cleared
 //     (a provider that wants the uniform refusal returns
-//     authenticate.ErrAuthenticationFailed, or is wrapped in FirstOf). A
-//     principal with no user identifier is allowed. A success clears the
-//     account's failures (the identifier's, for an authenticator that resolves
+//     authenticate.ErrAuthenticationFailed, or is wrapped in FirstOf).
+//     scrty's password provider refuses an account record with no user
+//     identifier as an unknown identifier (see BasicAuthDeps.Authenticator);
+//     a principal with no user identifier from a consumer's own provider is
+//     allowed. A success clears the account's failures (the identifier's, for an authenticator that resolves
 //     no account) through BasicAuthDeps.Attempts, as form login does,
 //     including its count towards a cap set with
 //     lockout.WithFailureStreakLimit; a store that fails to clear is logged

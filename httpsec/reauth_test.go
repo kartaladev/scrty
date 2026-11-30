@@ -64,6 +64,10 @@ type reauthHarness struct {
 	password  authenticate.Authenticator
 	loginOpts []httpsec.LoginOption
 
+	// attemptStore, when set, is the store form login records failures into
+	// in place of attempts, for a case that needs a real lockout behind it.
+	attemptStore policy.AttemptStore
+
 	// noCarrier leaves out the carrier that records the resolved session, for
 	// a case serving concurrent requests, whose records would race.
 	noCarrier bool
@@ -117,6 +121,9 @@ func (h *reauthHarness) options(s *session.Session) []httpsec.Option {
 		}
 		if h.password != nil {
 			deps.Authenticator = h.password
+		}
+		if h.attemptStore != nil {
+			deps.Attempts = h.attemptStore
 		}
 		if !h.sessionBearer {
 			deps.Tokens = h.tokens
