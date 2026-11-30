@@ -25,7 +25,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
 
 ## 1. Realm declarations and role source (`httpsec/httpsectest`)
 
-- [ ] 1.1 `NewRealm(t, ...)` requires a `testing.TB` and panics when `testing.Testing()` is false,
+- [x] 1.1 `NewRealm(t, ...)` requires a `testing.TB` and panics when `testing.Testing()` is false,
   stating that the realm is test-only. Verify with two tests:
   - a test through an unexported seam for the predicate;
   - a test that `go build`s a tiny non-test program importing the package into `t.TempDir()`,
@@ -34,14 +34,14 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
     using the module cache the test run already populated. When `go` is not on `PATH`, the test
     skips with a message saying why, and it never reaches the network (`GOPROXY=off`).
   (spec: "A realm can only be built inside a test binary")
-- [ ] 1.2 `User(key)` defaults: key as identifier, username and display name; first role active; no
+- [x] 1.2 `User(key)` defaults: key as identifier, username and display name; first role active; no
   organization; user kind; no scopes; an implicit role granting nothing. Verify with a table test
   (`table-test` skill) reading the declared principal. (spec: "A realm user has documented
   defaults…", scenario "Defaults")
-- [ ] 1.3 Field options for identifier, display name, username, organization, active role,
+- [x] 1.3 Field options for identifier, display name, username, organization, active role,
   super-role flag, service kind and scopes. Verify with table cases for each, and the scenario
   "Overrides".
-- [ ] 1.4 `Role(name, Grants(...))`, `User(key, Grants(...))` with an implicit per-user role that
+- [x] 1.4 `Role(name, Grants(...))`, `User(key, Grants(...))` with an implicit per-user role that
   cannot collide with a declared role's name, and `Roles(names...)`. The realm implements
   `identity.RoleLoader`; an unknown role returns `identity.ErrPrivilegesNotFound`. Verify with a
   table test of `LoadPrivileges` covering:
@@ -50,7 +50,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   - a declared role named like an implicit one;
   - an unknown role.
   (spec: "The realm supplies the privileges its roles grant")
-- [ ] 1.5 Construction mistakes fail the building test, naming the cause:
+- [x] 1.5 Construction mistakes fail the building test, naming the cause:
   - duplicate user key;
   - duplicate role name;
   - active role not held;
@@ -71,7 +71,7 @@ Every `Example` named below is a whole-file example (D12), executed by its `Test
   clock's time is the published time, and with no `WithClock` the time falls between readings of
   the system clock taken before and after. (spec: "A realm user can be published on a plain
   context", scenario "Consumer's clock sets the authentication time")
-- [ ] 1.8 Write the package godoc:
+- [x] 1.8 Write the package godoc:
   - the test-only rule;
   - the D11 vocabulary;
   - the clock and session-manager rules of D8: the realm, session manager, chain and guards each

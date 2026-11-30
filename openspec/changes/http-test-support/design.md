@@ -147,6 +147,12 @@ types are `Realm`, `User`, `Role` and options.
 - *Separate modules under `ginsec`/`fibersec`*: rejected, because three copies would drift and
   the shared chain makes them unnecessary.
 
+**Name (decided with the user, 2026-11-30).** `httpsectest`, after the standard library's
+`<pkg>test` convention for test helpers (`net/http/httptest`, `testing/fstest`,
+`testing/iotest`). At a call site the name says which package it tests.
+- *`testkit`* (`httpsec/testkit`): rejected. The identifier names no package, and a consumer
+  with a `testkit` package of their own would need an import alias.
+
 ### D2. A realm declares users and roles, and is the role source
 
 **Choice.** `NewRealm(t testing.TB, opts...)` builds a realm of named users and roles.
@@ -455,6 +461,8 @@ because the conformance suite sends one request per scenario.
 | Clocks disagree (realm, session manager, chain, guards) | Accepted | Times follow whichever clock produced them, so `SignedInAgo` and recency are judged across clocks. The godoc says to share one fake clock |
 | Role loader asked for a role the realm does not know | Handled, tested | `ErrPrivilegesNotFound`, so the authorizer refuses with 403 |
 | Forgotten `As` in a multi-user realm | Accepted by design (D4) | The request runs as default or anonymous. The test's status assertion fails, so the mistake shows |
+| Two user keys declared with the same `ID` | Accepted: one identity under two declarations is a legitimate test of role switching (same user, different active role) | Both keys sign in as that identifier, and anything keyed by the identifier (sessions, audit, recovery records) sees one user. Keys stay unique, and duplicate keys fail at construction |
+| `NewRealm` given a typed-nil `testing.TB` | Accepted: the call still panics at construction, through the nil dereference rather than the test-only message | A panic before any realm exists |
 | Mark header left on the request for the handler | Handled, tested | Removed before the handler, on all three adapters, with or without trusted proxies |
 | Request cannot remove headers (a consumer adapter without the optional `DelHeaders`) | Handled, tested | 500, selection-not-removable sentinel wrapping `ErrConfig`; the realm refuses rather than let the route read the mark |
 | Parallel subtests share one realm | Handled, tested under `-race` | The declarations and marks are read-only after construction, and the closed flag is atomic. Per-request state lives on the request |
