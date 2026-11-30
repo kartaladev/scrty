@@ -40,6 +40,17 @@ var ErrRetainSinceRequired = errors.New("lockout: a retain-since cutoff is requi
 // without being counted, which is the one thing a lockout store must never do.
 var ErrAttemptStoreFull = errors.New("lockout: the attempt store is full")
 
+// ErrTypedRecordNotStored is returned by Store.RecordFailures when it recorded
+// the failure under the key the lockout judges but could not record the one
+// under the identifier as typed. It wraps the reason: ErrAttemptStoreFull from
+// a full MemoryAttemptStore, or a SQL store's refusal of text it cannot hold.
+//
+// The judged key's failure counts: the lockout's view reports its transitions
+// as for any recorded failure and returns this error so the caller can log it.
+// Only the automation challenge, which reads the identifier as typed, misses
+// this one failure. Its text names neither identifier.
+var ErrTypedRecordNotStored = errors.New("lockout: the failure under the identifier as typed was not recorded")
+
 // ErrAccountHeld matches the refusal of an identifier held by the
 // failure-streak limit, alongside ErrAccountLocked.
 //
@@ -205,7 +216,7 @@ type Store interface {
 	DeleteStreaksBefore(ctx context.Context, retainSince time.Time) (int, error)
 
 	// RecordFailures records one failed attempt under each of two attempt
-	// keys at the instant at, in one atomic write: key, the key the lockout
+	// keys at the instant at, in one store call: key, the key the lockout
 	// judges, and typed, the identifier as it was typed, which the automation
 	// challenge reads. Each is recorded exactly as RecordFailure records it,
 	// in the failure log only: neither streak is touched, since the policy
@@ -221,10 +232,17 @@ type Store interface {
 	// identifiers are accounts. A SQL store runs it as one statement, the
 	// in-memory store in one critical section.
 	//
-	// Either both failures are recorded or neither is. An identifier the store
-	// cannot hold, in either argument, is refused with an error whose text
-	// contains neither, and nothing is written; so is a write a full in-memory
-	// store has no room for (ErrAttemptStoreFull).
+	// key's failure is recorded whenever key can be stored; typed's is best
+	// effort. When typed cannot be written (text the store cannot hold, or no
+	// room for it in a full in-memory store), key's failure is recorded alone
+	// and the error is ErrTypedRecordNotStored, wrapping the reason, so
+	// errors.Is matches both. Nothing is written only when key itself cannot
+	// be: text the store cannot hold, or no room for it (ErrAttemptStoreFull),
+	// and then the error is not ErrTypedRecordNotStored. Every error's text
+	// contains neither argument. The judged key is never dropped for the typed
+	// record's sake: an all-or-nothing pair would let an attacker who filled
+	// the store keep an account from locking by typing a new spelling of its
+	// identifier on every guess.
 	//
 	// A wrapper that embeds a Store and overrides RecordFailure, to count,
 	// filter or inject faults, must override RecordFailures too: otherwise the
@@ -316,7 +334,9 @@ func WithAttemptStoreMaxIdentifiers(maxIdentifiers int) MemoryAttemptOption {
 // lockout policy denies its login. That is the trade-off: a flood of distinct
 // identifiers can stop new identifiers from logging in on this replica until
 // the flood's failures age out, rather than let any of them guess uncounted.
-// Identifiers the store already holds are counted and judged as before.
+// Identifiers the store already holds are counted and judged as before, and
+// so is a login's account key when only the identifier as typed has no room
+// (RecordFailures drops that record, with ErrTypedRecordNotStored).
 // Forgetting counts to make room was rejected, because a way to make the store
 // forget is a way to disarm lockout.
 //
@@ -528,18 +548,6 @@ func (s *MemoryAttemptStore) RecordFailure(_ context.Context, key string, at tim
 	s.appendFailureLocked(k, at)
 
 	return nil
-}
-
-// missingLocked counts the keys the store does not hold.
-func (s *MemoryAttemptStore) missingLocked(keys []attemptKey) int {
-	var n int
-	for _, k := range keys {
-		if _, ok := s.entries[k]; !ok {
-			n++
-		}
-	}
-
-	return n
 }
 
 // appendFailureLocked appends a failure at at to key's entry, creating the
@@ -765,32 +773,35 @@ func (s *MemoryAttemptStore) DeleteStreaksBefore(_ context.Context, retainSince 
 // one critical section, as RecordFailure records each: in the failure log, and
 // in neither streak. When key and typed are the same string it records one.
 //
-// It is all or nothing. A full store records neither when it cannot make
-// room for every identifier of the pair it does not hold yet, and refuses the
-// pair with ErrAttemptStoreFull; see MemoryAttemptStore.
+// The key the lockout judges is recorded whenever the store holds it or has
+// room for it. The identifier as typed is best effort: when the store is full
+// and does not hold it, key is recorded alone and the error is
+// ErrTypedRecordNotStored wrapping ErrAttemptStoreFull. Only when there is no
+// room for key itself is nothing recorded, with ErrAttemptStoreFull, even if
+// the store holds typed. See MemoryAttemptStore.
 func (s *MemoryAttemptStore) RecordFailures(_ context.Context, key, typed string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.sweepLocked(at)
 
-	keys := []attemptKey{keyFor(key)}
-	if typed != key {
-		keys = append(keys, keyFor(typed))
-	}
-
-	// The sweep a full store runs to make room may forget an entry of the
-	// pair counted as held, so the room is judged again after it.
-	if missing := s.missingLocked(keys); missing > 0 && !s.roomForLocked(at, missing) {
+	k := keyFor(key)
+	if _, ok := s.entries[k]; !ok && !s.roomForLocked(at, 1) {
 		return ErrAttemptStoreFull
 	}
-	if len(s.entries)+s.missingLocked(keys) > s.capacity {
-		return ErrAttemptStoreFull
-	}
+	s.appendFailureLocked(k, at)
 
-	for _, k := range keys {
-		s.appendFailureLocked(k, at)
+	// The room for typed is judged after key is written, so the full sweep a
+	// full store may run here cannot forget key: its failure at at is inside
+	// the retention.
+	tk := keyFor(typed)
+	if tk == k {
+		return nil
 	}
+	if _, ok := s.entries[tk]; !ok && !s.roomForLocked(at, 1) {
+		return fmt.Errorf("%w: %w", ErrTypedRecordNotStored, ErrAttemptStoreFull)
+	}
+	s.appendFailureLocked(tk, at)
 
 	return nil
 }

@@ -130,7 +130,11 @@ type UnreportedAttemptRecorder interface {
 // must forward it, as it forwards UnreportedAttemptRecorder.
 type AttemptPairRecorder interface {
 	// RecordFailures records one failed attempt under key and one under typed,
-	// at the instant at, as one write: both are recorded or neither is.
+	// at the instant at, in one call. key's failure is recorded whenever key
+	// can be stored; typed's is best effort. When only typed cannot be
+	// written, key's is recorded and counts, and the error is
+	// lockout.ErrTypedRecordNotStored wrapping the reason, for the caller to
+	// log. Nothing is recorded only when key cannot be.
 	RecordFailures(ctx context.Context, key, typed string, at time.Time) error
 }
 

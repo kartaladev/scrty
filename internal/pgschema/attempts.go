@@ -90,7 +90,10 @@ const (
 	// row, $2 id of the typed identifier's row, $3 key, $4 typed, $5
 	// attempted_at. When $4 equals $3 byte for byte (compared under the "C"
 	// collation, whatever the database's) only the key's row is written. It
-	// touches no streak.
+	// touches no streak. A store runs it only when PostgreSQL can hold both
+	// texts; when it cannot hold $4, the store writes the key alone with
+	// AttemptInsert, since the key the lockout judges is never dropped for the
+	// typed identifier's sake.
 	AttemptRecordPair = `INSERT INTO scrty_login_attempts (id, username, attempted_at)
 SELECT $1::uuid, $3::text, $5::timestamptz
 UNION ALL

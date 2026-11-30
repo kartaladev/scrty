@@ -245,6 +245,19 @@ func TestAttemptStore_PairIDs(t *testing.T) {
 				nothingWritten(t, key, typed)
 			},
 		},
+		{
+			// A typed identifier PostgreSQL cannot hold is dropped before its
+			// row's identifier is minted: the key's row alone is written.
+			name:  "a typed identifier the database cannot hold mints one identifier and writes the key alone",
+			key:   "user:pair-typed-unstorable",
+			typed: "name:caf\xe9",
+			ids:   failingAfter(1, errGenerator),
+			assert: func(t *testing.T, err error, key, _ string) {
+				require.ErrorIs(t, err, lockout.ErrTypedRecordNotStored)
+				require.NotErrorIs(t, err, errGenerator)
+				assert.Len(t, storefix.AttemptIDs(t.Context(), t, raw, key), 1)
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -302,7 +315,7 @@ func TestAttemptStore_Refusals(t *testing.T) {
 			},
 		},
 		{
-			name: "a pair an identifier of which PostgreSQL cannot hold is refused without aborting the caller's transaction",
+			name: "a pair whose key PostgreSQL cannot hold is refused, and one whose typed identifier it cannot hold keeps the key, without aborting the caller's transaction",
 			assert: func(t *testing.T, ctx context.Context) {
 				tx := d.db.WithContext(ctx).Begin()
 				require.NoError(t, tx.Error)
@@ -311,7 +324,8 @@ func TestAttemptStore_Refusals(t *testing.T) {
 				at := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
 
 				require.Error(t, s.RecordFailures(txCtx, "caf\xe9pair", "typed-pair", at))
-				require.Error(t, s.RecordFailures(txCtx, "key-pair", "caf\xe9pair", at))
+				require.ErrorIs(t, s.RecordFailures(txCtx, "key-pair", "caf\xe9pair", at), lockout.ErrTypedRecordNotStored)
+				require.ErrorIs(t, s.RecordFailures(txCtx, "key-pair", "nul\x00pair", at), lockout.ErrTypedRecordNotStored)
 				require.Error(t, s.RecordFailures(txCtx, "nul\x00pair", "typed-pair", at))
 				require.NoError(t, s.RecordFailures(txCtx, "after-pair-refusal", "after-pair-typed", at),
 					"the refusal aborted the caller's transaction")
@@ -319,7 +333,7 @@ func TestAttemptStore_Refusals(t *testing.T) {
 				assert.Len(t, storefix.AttemptIDs(ctx, t, d.conn.DB, "after-pair-refusal"), 1)
 				assert.Len(t, storefix.AttemptIDs(ctx, t, d.conn.DB, "after-pair-typed"), 1)
 				assert.Empty(t, storefix.AttemptIDs(ctx, t, d.conn.DB, "typed-pair"), "a refused pair wrote one of its rows")
-				assert.Empty(t, storefix.AttemptIDs(ctx, t, d.conn.DB, "key-pair"), "a refused pair wrote one of its rows")
+				assert.Len(t, storefix.AttemptIDs(ctx, t, d.conn.DB, "key-pair"), 2, "the key of a pair whose typed identifier was dropped")
 			},
 		},
 		{

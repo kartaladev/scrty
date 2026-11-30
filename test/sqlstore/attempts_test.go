@@ -445,6 +445,19 @@ func TestAttemptStore_PairIDs(t *testing.T) {
 				nothingWritten(t, key, typed)
 			},
 		},
+		{
+			// A typed identifier PostgreSQL cannot hold is dropped before its
+			// row's identifier is minted: the key's row alone is written.
+			name:  "a typed identifier the database cannot hold mints one identifier and writes the key alone",
+			key:   "user:pair-typed-unstorable",
+			typed: "name:caf\xe9",
+			ids:   failingAfter(1, errGenerator),
+			assert: func(t *testing.T, err error, key, _ string) {
+				require.ErrorIs(t, err, lockout.ErrTypedRecordNotStored)
+				require.NotErrorIs(t, err, errGenerator)
+				assert.Len(t, storefix.AttemptIDs(t.Context(), t, db, key), 1)
+			},
+		},
 	}
 
 	for _, tc := range cases {

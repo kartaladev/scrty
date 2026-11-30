@@ -428,6 +428,69 @@ func TestLogin_KnownAndUnknownCostTheSame(t *testing.T) {
 	}
 }
 
+// TestLogin_FullStoreStillLocksTheAccount pins that an in-memory attempt store
+// that is full, and already holds ada's account, still counts every refused
+// password under her account when each is typed as a new case variant of her
+// email: the store drops the typed identifiers it has no room for, never the
+// account's failure, so five guesses lock her at both endpoints.
+func TestLogin_FullStoreStillLocksTheAccount(t *testing.T) {
+	t.Parallel()
+
+	variants := []string{
+		"Ada@example.com", "aDa@example.com", "adA@example.com", "ADA@example.com", "ada@Example.com",
+	}
+
+	type testCase struct {
+		name     string
+		endpoint emailLoginEndpoint
+	}
+
+	var cases []testCase
+	for _, ep := range emailLoginEndpoints {
+		cases = append(cases, testCase{name: ep.name, endpoint: ep})
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newEmailLoginFixture(t)
+			f.knowsAda()
+			for _, v := range variants {
+				f.users.EXPECT().LoadByUsername(gomock.Any(), v).Return(nil, identity.ErrUserNotFound).AnyTimes()
+				f.emails.EXPECT().LoadByEmail(gomock.Any(), v).Return(emailLoginAda(), nil).AnyTimes()
+			}
+
+			// A store of two identifiers, filled by ada's account and one other
+			// identifier. Her account's failure is older than the window, so it
+			// does not count toward the five, and inside the failure-streak
+			// retention, so the store still holds it.
+			f.attempts = must.Must(lockout.NewMemoryAttemptStore(lockout.WithAttemptStoreMaxIdentifiers(2)))
+			f.lockout = must.Must(lockout.New(lockout.WithAttemptStore(f.attempts),
+				lockout.WithSliding(5, time.Hour), lockout.WithFailureStreakLimit(100)))
+			require.NoError(t, f.attempts.RecordFailure(t.Context(), acctKey(emailLoginAdaID), time.Now().Add(-2*time.Hour)))
+			require.NoError(t, f.attempts.RecordFailure(t.Context(), identKey("filler"), time.Now()))
+			require.ErrorIs(t, f.attempts.RecordFailure(t.Context(), identKey("probe"), time.Now()),
+				lockout.ErrAttemptStoreFull, "the store is not full")
+
+			c := f.chain(t, true)
+
+			for i, v := range variants {
+				out := tc.endpoint.present(t, c, v, emailLoginWrong)
+				require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed, "failure %d", i+1)
+				require.NotErrorIs(t, out.err, lockout.ErrAccountLocked, "failure %d is within the budget", i+1)
+			}
+
+			assert.Equal(t, 5, failuresUnder(t, f.attempts, acctKey(emailLoginAdaID)), "the failures counted under her account")
+			require.ErrorIs(t, f.attempts.RecordFailure(t.Context(), identKey("probe"), time.Now()),
+				lockout.ErrAttemptStoreFull, "the store made room it did not have")
+
+			out := tc.endpoint.present(t, c, emailLoginUsername, emailLoginWrong)
+			require.ErrorIs(t, out.err, lockout.ErrAccountLocked, "a full store kept her account from locking")
+		})
+	}
+}
+
 // TestLogin_SuccessByEmailClearsUsernameRecord pins that a login by email that
 // succeeds also clears the failures the account's username carries from before:
 // failures typed as the username, then a success typed as the email, leave no

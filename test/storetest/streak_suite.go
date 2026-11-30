@@ -435,29 +435,55 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 			},
 		},
 		{
-			// Either argument holding a NUL byte or invalid UTF-8 is refused, with an error that
-			// echoes neither, and then nothing is written under the other; or
-			// both are kept. Never one without the other.
-			name: "RecordFailuresAllOrNothing",
+			// A key holding a NUL byte or invalid UTF-8 a store cannot hold is
+			// refused, with an error that echoes neither argument, and nothing is
+			// written under the identifier as typed either; a store that can hold
+			// the text records both.
+			name: "RecordFailuresKeyUnstorable",
 			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				const canary = "canary-7e2a"
-				bad := "name:ada\x00" + canary
-				badUTF8 := "name:caf\xe9" + canary
 
-				for _, pair := range [][2]string{{bad, pairTyped}, {pairKey, bad}, {badUTF8, pairTyped}, {pairKey, badUTF8}} {
-					err := s.RecordFailures(ctx, pair[0], pair[1], suiteStart)
+				for _, key := range []string{"name:ada\x00" + canary, "name:caf\xe9" + canary} {
+					err := s.RecordFailures(ctx, key, pairTyped, suiteStart)
 					if err == nil {
-						assertFailureCount(ctx, t, s, pair[0], streakSince, 1)
-						assertFailureCount(ctx, t, s, pair[1], streakSince, 1)
-						require.NoError(t, s.Reset(ctx, pair[0]))
-						require.NoError(t, s.Reset(ctx, pair[1]))
+						assertFailureCount(ctx, t, s, key, streakSince, 1)
+						assertFailureCount(ctx, t, s, pairTyped, streakSince, 1)
+						require.NoError(t, s.Reset(ctx, key))
+						require.NoError(t, s.Reset(ctx, pairTyped))
 
 						continue
 					}
-					assert.NotContains(t, err.Error(), canary, "the refusal must not echo the identifier")
-					assert.NotContains(t, err.Error(), "ada", "the refusal must not echo the other identifier")
-					assertFailureCount(ctx, t, s, pairKey, streakSince, 0)
+					require.NotErrorIs(t, err, lockout.ErrTypedRecordNotStored, "an unstorable key was reported written")
+					assert.NotContains(t, err.Error(), canary, "the refusal must not echo the key")
+					assert.NotContains(t, err.Error(), "ada", "the refusal must not echo the identifier as typed")
 					assertFailureCount(ctx, t, s, pairTyped, streakSince, 0)
+				}
+			},
+		},
+		{
+			// The key the lockout judges is counted whenever it can be stored.
+			// An identifier as typed holding a NUL byte or invalid UTF-8 a
+			// store cannot hold is dropped: the key is written alone and the
+			// error is lockout.ErrTypedRecordNotStored, echoing neither. A store
+			// that can hold the text records both.
+			name: "RecordFailuresKeyWrittenTypedUnstorable",
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
+				const canary = "canary-7e2a"
+
+				for _, typed := range []string{"name:ada\x00" + canary, "name:caf\xe9" + canary} {
+					err := s.RecordFailures(ctx, pairKey, typed, suiteStart)
+					if err == nil {
+						assertFailureCount(ctx, t, s, pairKey, streakSince, 1)
+						assertFailureCount(ctx, t, s, typed, streakSince, 1)
+					} else {
+						require.ErrorIs(t, err, lockout.ErrTypedRecordNotStored)
+						assert.NotContains(t, err.Error(), canary, "the error must not echo the identifier as typed")
+						assert.NotContains(t, err.Error(), "u-ada", "the error must not echo the key")
+						assertFailureCount(ctx, t, s, pairKey, streakSince, 1)
+					}
+					assertStreakEmpty(t, readStreak(ctx, t, s, pairKey, streakSince))
+					require.NoError(t, s.Reset(ctx, pairKey))
+					require.NoError(t, s.Reset(ctx, typed))
 				}
 			},
 		},

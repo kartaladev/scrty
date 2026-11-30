@@ -266,7 +266,9 @@ func WithLogger(logger *slog.Logger) Option {
 // identifier as typed as RecordFailureUnreported records it, counted and
 // nothing else. Equal keys are one failure. A login whose identifier resolved
 // to an account and one whose identifier resolved to none so cost the store
-// the same.
+// the same. A store that records the key and drops the identifier as typed
+// (ErrTypedRecordNotStored) has recorded the failure: the key is reported as
+// usual and the error returned.
 //
 // Every method of the view takes an attempt key's text (policy.AttemptKey's
 // String) and refuses text that is neither kind (policy.ParseAttemptKey) with
@@ -325,6 +327,11 @@ var _ policy.AttemptPairRecorder = (*observedAttempts)(nil)
 // under a failure-streak limit, its transitions told to the observer, its lock
 // reported as a security event. typed's is counted in its window and nothing
 // else: no streak, no report, no event, as RecordFailureUnreported records it.
+//
+// When the store records keyText's failure but drops typed's
+// (ErrTypedRecordNotStored), the failure is keyText's like any other: judged
+// and reported as above, with the store's error returned, joined to a failed
+// streak write's, for the caller to log.
 //
 // Text that is not an attempt key, in either argument, is refused with
 // ErrInvalidAttemptKey before the store is called, and nothing is recorded.
@@ -431,6 +438,16 @@ func (o *observedAttempts) record(
 	}
 	logErr := write(ctx, at)
 	logErr = porterr.SanitizeTo(ctx, p.logger, logErr, porterr.ErrUnwalkable)
+
+	// A pair write that recorded the key and dropped the identifier as typed
+	// recorded this failure: the key is judged and reported as for any other,
+	// and the dropped record's error is returned alongside, for the caller to
+	// log. From here on streakErr carries it too, since every path below
+	// returns streakErr as the error of a failure that was recorded.
+	if errors.Is(logErr, ErrTypedRecordNotStored) {
+		streakErr = joinWriteErrors(streakErr, logErr)
+		logErr = nil
+	}
 
 	// The hold is reported by the one write the store says set it, whatever
 	// became of the log: no later write sets it again, so a report lost here

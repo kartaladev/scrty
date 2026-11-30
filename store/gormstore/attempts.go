@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"gorm.io/gorm"
@@ -11,6 +12,7 @@ import (
 	"github.com/kartaladev/scrty/internal/idgen"
 	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/internal/storekit"
+	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 )
@@ -267,18 +269,32 @@ func (s *AttemptStore) DeleteStreaksBefore(ctx context.Context, retainSince time
 // RecordFailures records one failure under key and one under typed at at, in
 // one statement (pgschema.AttemptRecordPair), so both rows are written or
 // neither is. When key and typed are the same string, byte for byte, one row
-// is written. Neither streak is touched. Text PostgreSQL cannot hold, in
-// either argument, is refused with an error naming neither, and nothing is
-// written.
+// is written. Neither streak is touched.
+//
+// The key the lockout judges is written whenever PostgreSQL can hold it. When
+// typed holds text it cannot (a NUL byte or invalid UTF-8), key's row is
+// written alone, in one statement, and the error is
+// lockout.ErrTypedRecordNotStored wrapping the refusal of typed. When key
+// holds such text nothing is written. No error names either argument.
 func (s *AttemptStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
 	const op = "record login failures"
 
-	if err := storekit.CheckStorable(storekit.Text("key", key), storekit.Text("typed identifier", typed)); err != nil {
+	if err := storekit.CheckStorable(storekit.Text("key", key)); err != nil {
 		return failed(op, err)
 	}
 	keyRowID, err := idgen.New(s.c.ids)
 	if err != nil {
 		return failed(op, err)
+	}
+	// The typed record is best effort: text PostgreSQL cannot hold is
+	// dropped before any statement runs, so the key's row is written alone
+	// and no caller's transaction is aborted by a refused value.
+	if typedErr := storekit.CheckStorable(storekit.Text("typed identifier", typed)); typedErr != nil {
+		if err := s.recordKeyAlone(ctx, op, keyRowID, key, at); err != nil {
+			return err
+		}
+
+		return failed(op, fmt.Errorf("%w: %w", lockout.ErrTypedRecordNotStored, typedErr))
 	}
 	typedRowID, err := idgen.New(s.c.ids)
 	if err != nil {
@@ -290,6 +306,21 @@ func (s *AttemptStore) RecordFailures(ctx context.Context, key, typed string, at
 		return failed(op, err)
 	}
 	if err := q.Exec(pgschema.AttemptRecordPair, keyRowID, typedRowID, key, typed, storekit.Time(at)).Error; err != nil {
+		return failed(op, err)
+	}
+
+	return nil
+}
+
+// recordKeyAlone writes one failure row, rowID, under key at at: the pair
+// write's key when its typed identifier cannot be stored.
+func (s *AttemptStore) recordKeyAlone(ctx context.Context, op string, rowID id.ID, key string, at time.Time) error {
+	q, _, err := s.c.conn(ctx)
+	if err != nil {
+		return failed(op, err)
+	}
+	row := loginAttemptRow{ID: rowID, Username: key, AttemptedAt: storekit.Time(at)}
+	if err := q.Create(&row).Error; err != nil {
 		return failed(op, err)
 	}
 
