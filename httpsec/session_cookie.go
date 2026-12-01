@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/ctxlog"
 	"github.com/kartaladev/scrty/internal/errwalk"
@@ -161,7 +162,7 @@ func (s *sessionCookie) wire(c *Chain) {
 // Intercept authenticates the session cookie against a live session and a
 // live user. See EnableSessionCookie for what it refuses, and how.
 func (s *sessionCookie) Intercept(ex *Exchange, next Next) error {
-	presented, claimed := presentedCookie(ex.Request, s.name)
+	presented, claimed, duplicate := presentedCookie(ex.Request, s.name)
 	if !claimed {
 		return next(ex)
 	}
@@ -173,6 +174,10 @@ func (s *sessionCookie) Intercept(ex *Exchange, next Next) error {
 	// and the cookie is kept.
 	if besideAnotherCaller(ex, presented) {
 		return errors.Join(ErrAuthenticationRequired, errCookieBesideCaller)
+	}
+
+	if duplicate {
+		return s.refuseDuplicate(ex)
 	}
 
 	before := ex.Session
@@ -237,6 +242,37 @@ func (s *sessionCookie) Intercept(ex *Exchange, next Next) error {
 	}
 
 	return err
+}
+
+// reasonDuplicateSessionCookie names the duplicated-cookie refusal in the
+// sampled refusal log.
+const reasonDuplicateSessionCookie = "duplicate_session_cookie"
+
+// msgDuplicateSessionCookie is the record a duplicated-cookie refusal writes.
+const msgDuplicateSessionCookie = "httpsec: refusing a request carrying the session cookie more than once"
+
+// refuseDuplicate answers a request carrying the session cookie more than
+// once. Neither value is judged: taking either would let whoever planted the
+// other choose the session. Nothing is looked up, the source is not charged,
+// since no reference was guessed, and no cookie is expired: an expiry carries
+// the configured attributes, so it would delete only the legitimate cookie
+// and leave a planted one with a narrower path or another domain in its
+// place.
+//
+// The refusal is logged through the sampled refusal log, naming the flow and
+// the reason and never a cookie value, and reported to the chain's event sink
+// once per refusal, unsampled, as every chain event is.
+func (s *sessionCookie) refuseDuplicate(ex *Exchange) error {
+	ctx := ex.Context()
+
+	logSampled(ctx, s.ref.sampler, s.ref.log, slog.LevelWarn, s.ref.now(),
+		s.ref.flow+sampleKeySeparator+reasonDuplicateSessionCookie, msgDuplicateSessionCookie,
+		slog.String("flow", s.ref.flow),
+		slog.String("reason", reasonDuplicateSessionCookie))
+
+	emitEvent(ctx, event.Event{Name: event.SessionCookieConflict, Outcome: event.OutcomeFailure})
+
+	return ErrDuplicateSessionCookie
 }
 
 // expire sets the expired session cookie on ex's response.
@@ -389,11 +425,14 @@ func csrfRefusalCauses(chain errwalk.Chain) (refusal bool, causes []error, abort
 const cookieHeaderPadding = " \t"
 
 // presentedCookie reports the value of the one cookie named name the request
-// carries, and whether it carries any. Every Cookie header line is read, and
-// a request carrying the name more than once claims the cookie with no value
-// at all, which the pipeline refuses as malformed: two values are not one
-// identifier, and taking either would let whoever planted the other choose
-// which session the request runs as.
+// carries, whether it carries any, and whether it carries the name more than
+// once. Every Cookie header line is read. A request carrying the name more
+// than once claims the cookie, with no value and duplicate set, whatever the
+// values are (equal, empty or live): two values are not one identifier, and
+// taking either would let whoever planted the other choose which session the
+// request runs as. claimed stays true for a duplicate, so a caller that only
+// asks whether the cookie is present (the cookie guard, logout) treats it as
+// present.
 //
 // A pair, a name and a value are trimmed of space and tab alone, the only
 // padding the Cookie header grammar allows around them. Any other Unicode
@@ -405,7 +444,7 @@ const cookieHeaderPadding = " \t"
 // The header is read here rather than through Request.Cookie, which answers
 // the first value only, and drops one it cannot parse: a value no identifier
 // has is a claim refused as malformed, not a request carrying no cookie.
-func presentedCookie(r Request, name string) (value string, claimed bool) {
+func presentedCookie(r Request, name string) (value string, claimed, duplicate bool) {
 	var found int
 
 	for _, line := range r.HeaderValues("Cookie") {
@@ -417,14 +456,14 @@ func presentedCookie(r Request, name string) (value string, claimed bool) {
 
 			found++
 			if found > 1 {
-				return "", true
+				return "", true, true
 			}
 
 			value = strings.Trim(v, cookieHeaderPadding)
 		}
 	}
 
-	return value, found == 1
+	return value, found == 1, false
 }
 
 // EnableSessionCookie authenticates browsers by a session cookie: the

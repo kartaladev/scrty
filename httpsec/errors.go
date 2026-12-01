@@ -104,6 +104,19 @@ var (
 	ErrSessionReferenceNotAccepted = fmt.Errorf("httpsec: session reference not accepted on this request: %w",
 		ErrAuthenticationRequired)
 
+	// ErrDuplicateSessionCookie refuses a request that carries the session
+	// cookie (EnableSessionCookie) more than once. Neither value is judged:
+	// taking either would let whoever planted the other choose the session.
+	// It is returned before any lookup, the cookie is not expired, since an
+	// expiry would delete the legitimate cookie and leave the planted one,
+	// and the refusal is not counted against the source.
+	//
+	// It wraps ErrAuthenticationRequired and maps to 401, so a consumer
+	// matching that refusal reaches it; a consumer that wants to tell a
+	// planted twin from a signed-out caller matches this one.
+	ErrDuplicateSessionCookie = fmt.Errorf("httpsec: session cookie presented more than once: %w",
+		ErrAuthenticationRequired)
+
 	// ErrCredentialsMissing refuses a login that carried no credentials, or a
 	// JSON body that could not be decoded. It is the client's mistake, so it
 	// maps to 400, and it says nothing about the account.
@@ -376,6 +389,9 @@ var statusTable = []statusRow{
 	// ErrAuthenticationRequired, so the row below would answer it alike; it
 	// has its own row because it is a stable contract of its own.
 	{ErrSessionReferenceNotAccepted, http.StatusUnauthorized},
+	// A session cookie presented more than once, refused unjudged. It wraps
+	// ErrAuthenticationRequired too, and has its own row for the same reason.
+	{ErrDuplicateSessionCookie, http.StatusUnauthorized},
 	{ErrAuthenticationRequired, http.StatusUnauthorized},
 	{authorize.ErrAuthenticationRequired, http.StatusUnauthorized},
 

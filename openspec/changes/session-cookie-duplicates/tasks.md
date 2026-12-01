@@ -25,7 +25,7 @@ Table tests follow the `table-test` skill.
 
 ## 1. Duplicate refused unjudged
 
-- [ ] 1.1 Add `TestSessionCookie_DuplicateKeepsVictimCookie`, a table over `__Host-` default and over `__Secure-` with `WithSessionCookieDomain`. Two live cookies of the session name give:
+- [x] 1.1 Add `TestSessionCookie_DuplicateKeepsVictimCookie`, a table over `__Host-` default and over `__Secure-` with `WithSessionCookieDomain`. Two live cookies of the session name give:
   - 401 matching `ErrDuplicateSessionCookie` and `ErrAuthenticationRequired`;
   - no `Set-Cookie` for the session name;
   - session-store and user-store mocks called `Times(0)`;
@@ -41,12 +41,12 @@ Table tests follow the `table-test` skill.
   - remove the duplicate row (`session_cookie_test.go:1040`) from `TestSessionCookie_RefusalExpires`, keeping its single-malformed rows;
   - change the two duplicate rows of `TestSessionCookie_Authenticates` (`:377`, `:384`) from `refusedCharged(false)` to refused, uncharged, with no `Set-Cookie`;
   - rename the row at `:1186` ("a source over its allowance leaves two cookies…"), which now stops before the throttle. Red: the new test fails on today's code (the expiry is emitted), as the audit reproduction showed. Verified by `go test -run 'TestSessionCookie_(Duplicate|RefusalExpires)' -count=1 ./httpsec/`.
-- [ ] 1.2 Add `ErrDuplicateSessionCookie` (D1), registered in the status table and `errors_test.go`. Verified by `go test -run 'TestStatusForErrorCoversEverySentinel' ./httpsec/`.
-- [ ] 1.3 Add `TestSessionCookie_DuplicateNotCharged`: 500 duplicate requests from one source are all refused as duplicates and none throttled. Verified by the test.
+- [x] 1.2 Add `ErrDuplicateSessionCookie` (D1), registered in the status table and `errors_test.go`. Verified by `go test -run 'TestStatusForErrorCoversEverySentinel' ./httpsec/`.
+- [x] 1.3 Add `TestSessionCookie_DuplicateNotCharged`: 500 duplicate requests from one source are all refused as duplicates and none throttled. Verified by the test.
 
 ## 2. The event
 
-- [ ] 2.1 Add `event.SessionCookieConflict` and emit it (D2):
+- [x] 2.1 Add `event.SessionCookieConflict` and emit it (D2):
   - add it to `event.Names()` and the `event` package doc list;
   - add a row to `TestSecurityEvents_Emitted` in `httpsec/events_emitted_test.go`, where the chain emits it; it is not a `reportedElsewhere` entry.
 

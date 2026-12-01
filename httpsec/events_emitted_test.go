@@ -514,6 +514,17 @@ func TestSecurityEvents_Emitted(t *testing.T) {
 			assert: emitted(event.MaliciousCSRF, event.OutcomeFailure),
 		},
 		{
+			name: event.SessionCookieConflict,
+			run: func(t *testing.T) emittedRun {
+				w := newDuplicateWorld(t, "", nil)
+				out := serve(t, w.chain, sessionCookieRequest(t.Context(), http.MethodGet, w.both(), nil))
+				require.ErrorIs(t, out.err, httpsec.ErrDuplicateSessionCookie)
+
+				return emittedRun{events: w.events.all(), clientIP: cookieSource, secrets: []string{w.victim, w.attacker}}
+			},
+			assert: emitted(event.SessionCookieConflict, event.OutcomeFailure),
+		},
+		{
 			name: event.HostRefused,
 			run: func(t *testing.T) emittedRun {
 				w := newEventsWorld(t)

@@ -41,7 +41,7 @@ The godoc already explains why a duplicate is refused: taking either value would
 
 **Precedence.** Two earlier refusals run first, and for them no conflict event is emitted:
 
-- CSRF protection (`OrderCSRF`) refuses an unsafe duplicate request without a valid token;
+- CSRF protection (`OrderCSRF`) refuses a cross-site unsafe duplicate request first, on the browser's signals. A same-origin unsafe request's token can only be checked once a session is loaded, so a same-origin duplicate reaches the duplicate refusal (decided at implementation, 2026-12-02);
 - the cookie-plus-`Authorization` guard (`OrderSessionCookieGuard`) refuses a duplicate that carries `Authorization`.
 
 **`claimed` semantics.** `presentedCookie` reports `claimed = true` whenever the name appears at least once, duplicates included. Its other callers, `logout.go` and `session_cookie_guard.go`, keep refusing on `claimed`; they change only for the new third result.
@@ -69,7 +69,8 @@ The godoc already explains why a duplicate is refused: taking either value would
 | Two cookies of the session name (planted twin) | Handled, tested | 401 `ErrDuplicateSessionCookie`; no `Set-Cookie`; no charge; event |
 | A flood of duplicates from one source | Handled, tested | Every one refused; never throttled. The source guard only counts judged references |
 | The same flood reaching the event sink | Accepted: under the sink contract, rate and volume are the consumer's | One event per refusal; only the refusal log is sampled |
-| A duplicate on an unsafe request without a token, or beside `Authorization` | Handled, tested (existing refusals) | Refused by CSRF or by the cookie guard first; no conflict event, no expiry |
+| A duplicate on a cross-site unsafe request, or beside `Authorization` | Handled, tested (existing refusals) | Refused by CSRF or by the cookie guard first; no conflict event, no expiry |
+| A duplicate on a same-origin unsafe request without a token | Handled, tested | Refused as a duplicate (401), reported as a conflict, no expiry, no charge |
 | Logout while a planted twin covers the logout path | Accepted: the cookie session (order 500) refuses before logout (700). Expiring on a duplicate would re-open the server-assisted swap | Logout answers 401 until the planted cookie expires or the user clears cookies. Sign-in still answers, but the next request is refused again |
 | A planted twin with `Path=/` under a broader `Domain` | Accepted, documented | Requests to the whole app are refused while it lives: a lockout the attacker can keep up for the cookie's `Max-Age`. This was already possible with a planted junk value, which was never expired because the expiry matches only the configured Domain |
 | Swap after the victim's own cookie is gone (her logout, browser restart, idle expiry) | Accepted: cookie tossing in shared-domain mode, documented in `WithSessionCookieDomain` | The planted cookie authenticates on its path. The default `__Host-` cookie avoids this |

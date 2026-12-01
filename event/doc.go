@@ -176,6 +176,10 @@
 //     identifier names two users, naming no user and not the identifier.
 //   - scrty_active_role_switched: a user's active role switched to another
 //     role the user holds.
+//   - scrty_session_cookie_conflict: a request refused because it carried
+//     the session cookie more than once, a sign that a second party wrote a
+//     cookie of the session's name; it names the client address, never a
+//     cookie value, user or session, and is reported once per refusal.
 //
 // # What an event carries
 //
