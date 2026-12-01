@@ -59,3 +59,16 @@ func cursorBytes(version byte, username, uid string) []byte {
 
 	return append(b, uid...)
 }
+
+// The identifiers of the group and organization tests.
+const (
+	groupID = "0192f1e2-3c4d-7e5f-8a9b-0c1d2e3f4a01"
+	orgID   = "0192f1e2-3c4d-7e5f-8a9b-0c1d2e3f4a02"
+)
+
+// groupCursor builds a group ('g') or organization ('o') cursor of the
+// documented layout: the kind byte, then the name and the identifier, each
+// with a two-byte big-endian length.
+func groupCursor(kind byte, name, recordID string) string {
+	return cursorOf(kind, name, recordID)
+}

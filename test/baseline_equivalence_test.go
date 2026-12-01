@@ -217,9 +217,10 @@ func TestBaselineMatchesPreFoldChain(t *testing.T) {
 
 			names, err := fs.Glob(tc.set.FS(), tc.set.Dir+"/*.sql")
 			require.NoError(t, err)
-			require.Len(t, names, 1, "the set holds one baseline migration: %v", names)
+			require.NotEmpty(t, names, "the set holds a baseline migration")
+			slices.Sort(names)
 			assert.True(t, strings.HasPrefix(path.Base(names[0]), foldedVersion+"_"),
-				"the baseline is at version %s: %s", foldedVersion, names[0])
+				"the set starts with the baseline at version %s: %s", foldedVersion, names[0])
 
 			chain := RunTestPostgres(t,
 				WithTestPostgresImage(tc.image),

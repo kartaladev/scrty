@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -610,8 +609,9 @@ func TestSessionBearerConfinement_MethodsThroughMiddleware(t *testing.T) {
 }
 
 // TestSessionBearerConfinement_RefusalSegment pins what a confinement refusal
-// logs of the path: its first segment only, bounded in length so a hostile
-// path cannot fill the log, and cut on a character boundary.
+// logs of the path: its first segment only, and only when it has the shape of
+// a route name. Anything that could be an identifier or a token, or that is
+// oversized, empty or not plain ASCII, is logged as "?".
 func TestSessionBearerConfinement_RefusalSegment(t *testing.T) {
 	t.Parallel()
 
@@ -628,30 +628,25 @@ func TestSessionBearerConfinement_RefusalSegment(t *testing.T) {
 		}
 	}
 
+	const hidden = "?"
+
 	cases := []testCase{
 		{name: "a nested path", path: "/api/v2/profile", assert: is("api")},
-		{name: "one segment", path: "/orders", assert: is("orders")},
-		{name: "the root", path: "/", assert: is("")},
-		{name: "an empty path", path: "", assert: is("")},
-		{name: "a doubled leading slash", path: "//api/v2", assert: is("")},
-		{
-			name: "an oversized segment is cut",
-			path: "/" + strings.Repeat("a", 1000) + "/rest",
-			assert: func(t *testing.T, segment string) {
-				t.Helper()
-				assert.Equal(t, strings.Repeat("a", 64), segment)
-			},
-		},
-		{
-			name: "a multi-byte segment is cut on a character boundary",
-			path: "/" + strings.Repeat("é", 100),
-			assert: func(t *testing.T, segment string) {
-				t.Helper()
-				assert.True(t, utf8.ValidString(segment), "%q", segment)
-				assert.LessOrEqual(t, len(segment), 64)
-				assert.NotEmpty(t, segment)
-			},
-		},
+		{name: "a version", path: "/v1/orders", assert: is("v1")},
+		{name: "one segment", path: "/billing", assert: is("billing")},
+		{name: "a hyphenated name", path: "/user-profile/x", assert: is("user-profile")},
+		{name: "a dotted and underscored name", path: "/well_known.v2", assert: is("well_known.v2")},
+		{name: "a 32-byte name", path: "/" + strings.Repeat("a", 16) + "-" + strings.Repeat("b", 15), assert: is(strings.Repeat("a", 16) + "-" + strings.Repeat("b", 15))},
+		{name: "digits only", path: "/12345/orders", assert: is(hidden)},
+		{name: "a 40-char hex string", path: "/" + strings.Repeat("a1b2c3d4e5", 4), assert: is(hidden)},
+		{name: "a 64-char random token", path: "/" + strings.Repeat("Zx9Qp3Lm", 8), assert: is(hidden)},
+		{name: "a 17-char run without a separator", path: "/" + strings.Repeat("a", 17), assert: is(hidden)},
+		{name: "a multi-byte segment", path: "/" + strings.Repeat("é", 10), assert: is(hidden)},
+		{name: "an oversized segment", path: "/" + strings.Repeat("a", 1000) + "/rest", assert: is(hidden)},
+		{name: "a 33-byte word", path: "/" + strings.Repeat("ab-", 11), assert: is(hidden)},
+		{name: "the root", path: "/", assert: is(hidden)},
+		{name: "an empty path", path: "", assert: is(hidden)},
+		{name: "a doubled leading slash", path: "//api/v2", assert: is(hidden)},
 	}
 
 	for _, tc := range cases {

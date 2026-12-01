@@ -37,6 +37,7 @@ func runUserSuite(t *testing.T, newFixture Factory) {
 	t.Run("AttributesRoundTrip", func(t *testing.T) { runAttributesRoundTripCase(t, newFixture) })
 	t.Run("OrganizationRoundTrip", func(t *testing.T) { runOrganizationRoundTripCase(t, newFixture) })
 	t.Run("AttributeSearch", func(t *testing.T) { runAttributeSearchCases(t, newFixture) })
+	t.Run("OrganizationGroupFilters", func(t *testing.T) { runOrganizationGroupFilterCases(t, newFixture) })
 	t.Run("ListPagingStable", func(t *testing.T) { runListPagingStableCase(t, newFixture) })
 	t.Run("ListPagingOrder", func(t *testing.T) { runListPagingOrderCase(t, newFixture) })
 	t.Run("SearchLiteral", func(t *testing.T) { runSearchLiteralCases(t, newFixture) })
@@ -1088,6 +1089,105 @@ func runAttributeSearchCases(t *testing.T, newFixture Factory) {
 		{"attribute and active", admin.UserQuery{Active: &yes, Attribute: &admin.AttributeMatch{Name: attr, Value: "Manager"}}, []int{0}},
 		{"inactive", admin.UserQuery{Search: tag(t), Active: &no}, []int{3}},
 	})
+}
+
+// runOrganizationGroupFilterCases checks UserQuery's Organization and Group
+// filters, alone and together, on ListUsers and CountUsers: each keeps only
+// the live users it names, both together must both hold, so an organization
+// outside the group matches nothing, and an identifier no record has matches
+// nothing and is no error. A store that ignores either filter lists and counts
+// more users than asked for.
+func runOrganizationGroupFilterCases(t *testing.T, newFixture Factory) {
+	t.Helper()
+	t.Parallel()
+
+	ctx := t.Context()
+	f := newFixture(t)
+
+	suppliers := &identity.Group{ID: newRef(t), Name: "Suppliers " + tag(t)}
+	surveyors := &identity.Group{ID: newRef(t), Name: "Surveyors " + tag(t)}
+	acme := &identity.Organization{ID: newRef(t), Name: "Acme " + tag(t), Group: suppliers}
+	initech := &identity.Organization{ID: newRef(t), Name: "Initech " + tag(t), Group: suppliers}
+	globex := &identity.Organization{ID: newRef(t), Name: "Globex " + tag(t), Group: surveyors}
+	solo := &identity.Organization{ID: newRef(t), Name: "Solo " + tag(t)}
+
+	for _, o := range []*identity.Organization{acme, initech, globex, solo} {
+		require.NoError(t, f.SeedOrganization(ctx, o), "the case could not seed the organization it needs")
+	}
+
+	members := []*identity.Organization{
+		acme,    // 0
+		globex,  // 1
+		nil,     // 2: no organization
+		initech, // 3
+		acme,    // 4: soft-deleted below
+		solo,    // 5: an organization in no group
+	}
+
+	ids := make([]identity.UserID, len(members))
+	for i, o := range members {
+		nu := admin.NewUser{Username: username(t, i)}
+		if o != nil {
+			nu.Organization = &identity.Organization{ID: o.ID}
+		}
+
+		ids[i] = mustCreateUser(ctx, t, f, nu).ID
+	}
+
+	gone := mustGetUser(ctx, t, f, ids[4])
+	require.NoError(t, f.Users().DeleteUser(ctx, gone.ID, gone.Version), "the case could not delete the user it needs gone")
+
+	type testCase struct {
+		name  string
+		query admin.UserQuery
+		// assert receives the users ListUsers returned and the count CountUsers gave.
+		assert func(t *testing.T, listed []identity.UserID, counted int64)
+	}
+
+	// lists asserts the filter lists exactly the users at the given positions of
+	// members, and that the count of the same filters agrees.
+	lists := func(positions ...int) func(t *testing.T, listed []identity.UserID, counted int64) {
+		return func(t *testing.T, listed []identity.UserID, counted int64) {
+			t.Helper()
+
+			want := make([]identity.UserID, 0, len(positions))
+			for _, i := range positions {
+				want = append(want, ids[i])
+			}
+
+			assert.ElementsMatch(t, want, listed, "ListUsers")
+			assert.Equal(t, int64(len(want)), counted, "CountUsers")
+		}
+	}
+
+	cases := []testCase{
+		{name: "organization", query: admin.UserQuery{Organization: acme.ID}, assert: lists(0)},
+		{name: "organization in no group", query: admin.UserQuery{Organization: solo.ID}, assert: lists(5)},
+		{name: "group", query: admin.UserQuery{Group: suppliers.ID}, assert: lists(0, 3)},
+		{name: "another group", query: admin.UserQuery{Group: surveyors.ID}, assert: lists(1)},
+		{name: "organization within its group", query: admin.UserQuery{Organization: acme.ID, Group: suppliers.ID}, assert: lists(0)},
+		{name: "organization and group that do not meet", query: admin.UserQuery{Organization: acme.ID, Group: surveyors.ID}, assert: lists()},
+		{name: "organization in no group, with a group", query: admin.UserQuery{Organization: solo.ID, Group: suppliers.ID}, assert: lists()},
+		{name: "unknown organization", query: admin.UserQuery{Organization: newRef(t)}, assert: lists()},
+		{name: "unknown group", query: admin.UserQuery{Group: newRef(t)}, assert: lists()},
+		{name: "group and search", query: admin.UserQuery{Group: suppliers.ID, Search: username(t, 3)}, assert: lists(3)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Every row: the list holds exactly the wanted live users, and the
+			// count of the same filters agrees, with no error.
+			q := tc.query
+			q.Limit = 500
+			got, err := f.Users().ListUsers(ctx, q)
+			require.NoError(t, err, "a filter naming %+v must list, not fail (reason matched: %s)", tc.query, reasonOf(err))
+
+			n, err := f.Users().CountUsers(ctx, tc.query)
+			require.NoError(t, err, "a filter naming %+v must count, not fail (reason matched: %s)", tc.query, reasonOf(err))
+
+			tc.assert(t, userIDs(got), n)
+		})
+	}
 }
 
 func userIDs(users []admin.User) []identity.UserID {

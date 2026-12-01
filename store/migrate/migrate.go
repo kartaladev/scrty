@@ -76,7 +76,9 @@ const IdentityVersionTable = "scrty_identity_migrate"
 
 // Identity returns the identity migration set: groups, organizations, roles,
 // users, assigned roles, resource privileges, user attributes, password
-// history and username reservations, as one baseline migration. It creates no security-state table and no
+// history and username reservations, in a baseline migration followed by the
+// migrations added after it (the group and organization versions, and the
+// indexes the reference checks read). It creates no security-state table and no
 // foreign key to or from one (see the schema-migrations spec): the identity set
 // can be applied, or rolled back, without touching security state.
 //

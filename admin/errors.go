@@ -11,16 +11,21 @@ var (
 	// offset above the maximum, is ErrInvalidInput instead.
 	ErrConfig = errors.New("admin: invalid configuration")
 
-	// ErrNotFound reports that no live user, role or assignment has the given
-	// identifier or name.
+	// ErrNotFound reports that no live user, role, assignment, group or
+	// organization has the given identifier or name.
 	ErrNotFound = errors.New("admin: not found")
 
-	// ErrAlreadyExists reports a username, email or role name already taken.
-	// The concrete error is an AlreadyExistsError naming the field.
+	// ErrAlreadyExists reports a username, email, role name, or user, group
+	// or organization identifier already taken. The concrete error is an
+	// AlreadyExistsError naming the field.
 	ErrAlreadyExists = errors.New("admin: already exists")
 
-	// ErrStillAssigned reports a role that is assigned to a live user and was
-	// deleted without force.
+	// ErrStillAssigned reports a deletion refused because the record is still
+	// referenced, and nothing was deleted: a role assigned to a live user and
+	// deleted without force (Roles.Delete), a group an organization names
+	// (Groups.Delete), or an organization a live user names
+	// (Organizations.Delete). Groups and organizations have no forced
+	// deletion: remove the references first.
 	ErrStillAssigned = errors.New("admin: still assigned")
 
 	// ErrStaleUpdate reports that the stored version differs from the one the
@@ -72,7 +77,8 @@ const (
 	FieldRole = "role"
 	// FieldID is a user identifier an import names that belongs to a
 	// soft-deleted user: a deleted user is never undeleted, so its identifier
-	// cannot be imported again.
+	// cannot be imported again. It is also a group or organization identifier
+	// a creation gives that another group or organization holds.
 	FieldID = "id"
 )
 

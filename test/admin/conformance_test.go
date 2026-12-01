@@ -14,7 +14,7 @@ import (
 
 // TestStubConformance runs the suite against a fixture whose every port call
 // answers admin.ErrNotFound (or identity.ErrUserNotFound) and whose hooks do
-// nothing. It is the suite's red step: every case must fail on an assertion,
+// nothing, group and organization stores included. It is the suite's red step: every case must fail on an assertion,
 // none on a compile error or a panic. It sits behind the admin_stub build tag
 // so the default run does not carry a test that is meant to fail:
 //
@@ -34,15 +34,18 @@ type stubFixture struct{}
 var (
 	_ admintest.Fixture       = stubFixture{}
 	_ admintest.HistorySeeder = stubFixture{}
+	_ admintest.GroupFixture  = stubFixture{}
 )
 
-func (stubFixture) Users() admin.UserStore                { return stubStore{} }
-func (stubFixture) Importer() admin.ImportStore           { return stubStore{} }
-func (stubFixture) Roles() admin.RoleStore                { return stubStore{} }
-func (stubFixture) Grants() admin.GrantStore              { return stubStore{} }
-func (stubFixture) Assignments() admin.AssignmentStore    { return stubStore{} }
-func (stubFixture) Loader() identity.UserLoader           { return stubStore{} }
-func (stubFixture) Provisioner() identity.UserProvisioner { return stubStore{} }
+func (stubFixture) Users() admin.UserStore                 { return stubStore{} }
+func (stubFixture) Importer() admin.ImportStore            { return stubStore{} }
+func (stubFixture) Roles() admin.RoleStore                 { return stubStore{} }
+func (stubFixture) Grants() admin.GrantStore               { return stubStore{} }
+func (stubFixture) Assignments() admin.AssignmentStore     { return stubStore{} }
+func (stubFixture) Loader() identity.UserLoader            { return stubStore{} }
+func (stubFixture) Provisioner() identity.UserProvisioner  { return stubStore{} }
+func (stubFixture) Groups() admin.GroupStore               { return stubStore{} }
+func (stubFixture) Organizations() admin.OrganizationStore { return stubStore{} }
 
 func (stubFixture) UserResidue(context.Context, identity.UserID) (admintest.Residue, error) {
 	return admintest.Residue{}, nil
@@ -169,3 +172,41 @@ func (stubStore) Provision(context.Context, string, ...identity.UserOption) (*id
 func (stubStore) Update(context.Context, string, ...identity.UserOption) (*identity.Details, error) {
 	return nil, identity.ErrUserNotFound
 }
+
+func (stubStore) ListGroups(context.Context, admin.GroupQuery) ([]admin.Group, error) {
+	return nil, admin.ErrNotFound
+}
+
+func (stubStore) GetGroup(context.Context, string) (admin.Group, error) {
+	return admin.Group{}, admin.ErrNotFound
+}
+
+func (stubStore) CreateGroup(context.Context, admin.Group) (admin.Group, error) {
+	return admin.Group{}, admin.ErrNotFound
+}
+
+func (stubStore) UpdateGroup(context.Context, string, int64, admin.GroupChange) (admin.Group, admin.Group, error) {
+	return admin.Group{}, admin.Group{}, admin.ErrNotFound
+}
+
+func (stubStore) DeleteGroup(context.Context, string, int64) error { return admin.ErrNotFound }
+
+func (stubStore) ListOrganizations(context.Context, admin.OrganizationQuery) ([]admin.Organization, error) {
+	return nil, admin.ErrNotFound
+}
+
+func (stubStore) GetOrganization(context.Context, string) (admin.Organization, error) {
+	return admin.Organization{}, admin.ErrNotFound
+}
+
+func (stubStore) CreateOrganization(context.Context, admin.Organization) (admin.Organization, error) {
+	return admin.Organization{}, admin.ErrNotFound
+}
+
+func (stubStore) UpdateOrganization(
+	context.Context, string, int64, admin.OrganizationChange,
+) (admin.Organization, admin.Organization, error) {
+	return admin.Organization{}, admin.Organization{}, admin.ErrNotFound
+}
+
+func (stubStore) DeleteOrganization(context.Context, string, int64) error { return admin.ErrNotFound }
