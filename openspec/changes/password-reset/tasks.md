@@ -136,7 +136,7 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
 
 ## 8. Documentation
 
-- [ ] 8.1 Write the package godoc for `authenticate/passwordreset`, covering:
+- [x] 8.1 Write the package godoc for `authenticate/passwordreset`, covering:
   - the flow and its order;
   - the timing residue;
   - the same-policy advice;
@@ -147,7 +147,7 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
   - the notice residual risk.
 
   Every option names its default. Add `ExampleNew` and `ExampleResets_Invite`. Verified by `go test -run Example ./authenticate/passwordreset/` and `go vet`.
-- [ ] 8.2 Write the godoc for `EnablePasswordReset` and its options. Add *Added* entries under `## [Unreleased]` in `CHANGELOG.md`. Add a README section with the page contract: read `#token=`, then POST `token` and `password`. Verified by review against D1–D8.
+- [x] 8.2 Write the godoc for `EnablePasswordReset` and its options. Add *Added* entries under `## [Unreleased]` in `CHANGELOG.md`. Add a README section with the page contract: read `#token=`, then POST `token` and `password`. Verified by review against D1–D8.
 
 ## 9. Integration
 
