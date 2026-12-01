@@ -978,7 +978,7 @@ func assertNoFlowSecretsLogged(t *testing.T, e *callbackEnv) {
 
 	out := e.logs.String()
 	for _, secret := range []string{e.flow.State, e.flow.Nonce, e.flow.Verifier, e.idTok, e.auth.Handle,
-		url.QueryEscape(e.flow.State), "the-code", "secret-corp"} {
+		url.QueryEscape(e.flow.State), "the-code", testSecret("corp")} {
 		if secret != "" {
 			assert.NotContains(t, out, secret)
 		}
@@ -1051,7 +1051,7 @@ func TestExchange(t *testing.T) {
 					"redirect_uri":  {redirect + "corp"},
 					"code_verifier": {verifier},
 					"client_id":     {"client-corp"},
-					"client_secret": {"secret-corp"},
+					"client_secret": {testSecret("corp")},
 				}, req.form)
 				assert.Empty(t, req.header.Get("Authorization"))
 			},
@@ -1187,7 +1187,7 @@ func TestExchange(t *testing.T) {
 			got, err := oidc.ExchangeForTest(ctx, m, tc.provider, code, verifier)
 
 			out := logs.String()
-			for _, secret := range []string{code, verifier, "secret-corp", "s3cr t/+%"} {
+			for _, secret := range []string{code, verifier, testSecret("corp"), "s3cr t/+%"} {
 				assert.NotContains(t, out, secret, "no credential reaches a log")
 			}
 			tc.assert(t, got, err, last(), out)

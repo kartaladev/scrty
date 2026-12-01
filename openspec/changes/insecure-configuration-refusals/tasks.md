@@ -49,7 +49,7 @@ Table tests follow `table-test`.
 
 ## 2. HMAC key length (D2)
 
-- [ ] 2.1 Add `TestRegistry_RefusesShortHMACSecret`, a table:
+- [x] 2.1 Add `TestRegistry_RefusesShortHMACSecret`, a table:
   - `HS256` with 5 bytes → `ErrConfig` naming the provider, without the secret in the message;
   - `HS256` with 31 bytes → refused;
   - `HS256` with 32 bytes → accepted;
@@ -62,7 +62,7 @@ Table tests follow `table-test`.
 
   Red: today the short rows build. Verified by `go test -run TestRegistry_RefusesShortHMACSecret -count=1 ./authenticate/oidc/`.
 
-- [ ] 2.2 Lengthen the HS256 secrets of the existing tests to at least 32 bytes without changing what they test: `authenticate/oidc/registry_test.go:164`, `verify_test.go:540`, `remote_test.go:1002`, and the shared secret in `helpers_test.go:134`. Verified by `go test -race -count=1 ./authenticate/oidc/...`.
+- [x] 2.2 Lengthen the HS256 secrets of the existing tests to at least 32 bytes without changing what they test: `authenticate/oidc/registry_test.go:164`, `verify_test.go:540`, `remote_test.go:1002`, and the shared secret in `helpers_test.go:134`. Verified by `go test -race -count=1 ./authenticate/oidc/...`.
 
 ## 3. Documentation
 

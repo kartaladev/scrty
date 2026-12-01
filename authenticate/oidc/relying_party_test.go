@@ -441,7 +441,7 @@ func TestRelyingParty_RedirectURL(t *testing.T) {
 func flushProvider() oidc.Provider {
 	return oidc.Provider{
 		Name: "corp", Issuer: "https://idp.example",
-		ClientID: "client-corp", ClientSecret: "secret-corp",
+		ClientID: "client-corp", ClientSecret: testSecret("corp"),
 		RedirectURL: "https://app.example/callback",
 	}
 }

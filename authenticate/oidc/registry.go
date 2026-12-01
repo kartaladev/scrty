@@ -44,6 +44,10 @@ var (
 		"ES256", "ES384", "ES512", "EdDSA",
 	}
 	symmetricAlgs = []string{"HS256", "HS384", "HS512"}
+
+	// minHMACKeyBytes is the shortest key, in bytes, each symmetric algorithm
+	// accepts: the size of its hash output (RFC 7518 section 3.2).
+	minHMACKeyBytes = map[string]int{"HS256": 32, "HS384": 48, "HS512": 64}
 )
 
 // Provider is one OpenID provider the application trusts to log users in.
@@ -278,6 +282,9 @@ func validateProvider(p Provider) error {
 			}
 			if slices.Contains(symmetricAlgs, alg) && p.ClientSecret == "" {
 				return refuse("signing algorithm %q needs a client secret as its key", alg)
+			}
+			if need := minHMACKeyBytes[alg]; need > len(p.ClientSecret) {
+				return refuse("signing algorithm %q needs a client secret of at least %d bytes as its key", alg, need)
 			}
 		}
 	}
