@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // RequestMatcher reports whether a Request is one a rule, or another matcher,
@@ -106,8 +107,10 @@ func RequestWithMethod(methods ...string) RequestMatcher {
 
 // checkPathArg panics with an error wrapping ErrConfig, naming fn and arg,
 // when arg cannot be a path matcher's argument: it is empty, it does not start
-// with "/", or it holds a "." or ".." segment. Such a segment could never
-// match, because the chain refuses a request path that holds one.
+// with "/", or it holds a "." or ".." segment or an empty one ("//", which
+// includes a prefix ending in "//"). Such a segment could never match, because
+// the chain refuses a request path that holds one. A single trailing "/" is not
+// an empty segment.
 func checkPathArg(fn, arg string) {
 	switch {
 	case arg == "":
@@ -116,6 +119,8 @@ func checkPathArg(fn, arg string) {
 		panic(newConfigError("%s was given the relative path %q; write it from the root, starting with \"/\"", fn, arg))
 	case hasDotSegment(arg):
 		panic(newConfigError("%s was given the path %q, which holds a \".\" or \"..\" segment and could never match", fn, arg))
+	case strings.Contains(arg, "//"):
+		panic(newConfigError("%s was given the path %q, which holds an empty segment (\"//\") and could never match", fn, arg))
 	}
 }
 
@@ -133,7 +138,8 @@ func checkPathArg(fn, arg string) {
 // one or one on Request.EscapedPath, writes its own predicate.
 //
 // RequestWithPath panics with an error wrapping ErrConfig when path is empty,
-// does not start with "/", or holds a "." or ".." segment.
+// does not start with "/", or holds a "." or ".." segment or an empty one
+// ("//").
 func RequestWithPath(path string) RequestMatcher {
 	checkPathArg("RequestWithPath", path)
 
@@ -148,7 +154,9 @@ func RequestWithPath(path string) RequestMatcher {
 // case-sensitive, like RequestWithPath's.
 //
 // RequestWithPathPrefix panics with an error wrapping ErrConfig when prefix
-// is empty, does not start with "/", or holds a "." or ".." segment.
+// is empty, does not start with "/", or holds a "." or ".." segment or an
+// empty one: "/a//b" and "/api//" are refused, while the single trailing slash
+// of "/api/" is allowed.
 func RequestWithPathPrefix(prefix string) RequestMatcher {
 	checkPathArg("RequestWithPathPrefix", prefix)
 
@@ -302,3 +310,143 @@ func matchSegments(segs []patternSegment, path string) bool {
 
 	return pi == len(segs)
 }
+
+// RequestWithHost returns a matcher that accepts a request whose Request.Host
+// names host. The comparison ignores letter case and one trailing dot on
+// either side ("Example.COM" matches "example.com." too), and checks the port
+// only when host gives one: "example.com" matches "example.com:8443", while
+// "example.com:8443" matches only that port and not a request with none. A
+// bracketed IPv6 address works with and without a port ("[::1]", "[::1]:8080").
+// A request whose Host cannot be read as a host with an optional port matches
+// nothing.
+//
+// The Host header is chosen by the client unless the server, or a trusted
+// proxy through EnableTrustedProxies with ForwardedHost, pins it. A rule that
+// protects by host is only as strong as that pinning, and a rule that permits
+// by host can be reached by any client that sends the header. A consumer who
+// needs another comparison, such as a suffix match, writes its own predicate.
+//
+// RequestWithHost panics with an error wrapping ErrConfig when host is empty,
+// is a URL or holds userinfo or a path ("/", "@"), holds whitespace or a
+// control character, has no name, or has a port that is not a number, or an
+// unbracketed IPv6 address.
+func RequestWithHost(host string) RequestMatcher {
+	const fn = "RequestWithHost"
+
+	if host == "" {
+		panic(newConfigError("%s was given an empty host; name one, such as \"example.com\"", fn))
+	}
+
+	if strings.ContainsAny(host, "/@") || strings.ContainsFunc(host, func(r rune) bool { return r <= 0x20 || r == 0x7f || unicode.IsSpace(r) }) {
+		panic(newConfigError("%s was given %q, which is not a host: write a bare host, with an optional port, and no scheme, userinfo, path or whitespace", fn, host))
+	}
+
+	name, port, hasPort, ok := splitHostPort(host)
+	name = strings.TrimSuffix(name, ".")
+
+	switch {
+	case !ok || name == "":
+		panic(newConfigError("%s was given %q, which is not a host with an optional numeric port; bracket an IPv6 address", fn, host))
+	case hasPort && !isPort(port):
+		panic(newConfigError("%s was given %q, whose port is not a number from 0 to 65535", fn, host))
+	}
+
+	return func(r Request) bool {
+		got, gotPort, _, ok := splitHostPort(r.Host())
+		if !ok || !strings.EqualFold(strings.TrimSuffix(got, "."), name) {
+			return false
+		}
+
+		return !hasPort || gotPort == port
+	}
+}
+
+// splitHostPort splits a Host value into its host, without the brackets of an
+// IPv6 address, and its port. It does not allocate. ok is false when s is
+// empty or malformed: an unclosed or misplaced bracket, or two or more colons
+// outside brackets.
+func splitHostPort(s string) (host, port string, hasPort, ok bool) {
+	if s == "" {
+		return "", "", false, false
+	}
+
+	if s[0] == '[' {
+		end := strings.IndexByte(s, ']')
+		if end < 0 {
+			return "", "", false, false
+		}
+
+		host, rest := s[1:end], s[end+1:]
+
+		switch {
+		case host == "":
+			return "", "", false, false
+		case rest == "":
+			return host, "", false, true
+		case rest[0] != ':':
+			return "", "", false, false
+		}
+
+		return host, rest[1:], true, true
+	}
+
+	switch strings.Count(s, ":") {
+	case 0:
+		return s, "", false, true
+	case 1:
+		i := strings.IndexByte(s, ':')
+
+		return s[:i], s[i+1:], true, true
+	default:
+		return "", "", false, false
+	}
+}
+
+// isPort reports whether p is a decimal port number, 0 to 65535.
+func isPort(p string) bool {
+	if p == "" || len(p) > 5 {
+		return false
+	}
+
+	n := 0
+
+	for _, c := range p {
+		if c < '0' || c > '9' {
+			return false
+		}
+
+		n = n*10 + int(c-'0')
+	}
+
+	return n <= 65535
+}
+
+// RequestWithHeader returns a matcher that accepts a request when any line of
+// the header name equals value, compared byte for byte, so "Blue" does not
+// match "blue". The name is case-insensitive. A line is not split at commas:
+// the line "a, b" equals "a, b" and not "a". An absent header matches no
+// value, the empty one included, while a header sent empty matches "".
+// A consumer who needs list elements or another comparison writes its own
+// predicate over Request.HeaderValues.
+//
+// RequestWithHeader panics with an error wrapping ErrConfig when name is not
+// an HTTP token, or value holds a control character, a line break included,
+// which no received line can hold.
+func RequestWithHeader(name, value string) RequestMatcher {
+	if !isHeaderToken(name) {
+		panic(newConfigError("RequestWithHeader was given the header name %q, which is not an HTTP token", name))
+	}
+
+	if hasControl(value) {
+		panic(newConfigError("RequestWithHeader was given a value for %q that holds a control character; no received header line can", name))
+	}
+
+	return func(r Request) bool { return slices.Contains(r.HeaderValues(name), value) }
+}
+
+// SecureRequest returns a matcher that accepts a request the chain resolved as
+// arriving over HTTPS: Request.Secure, which is true for a TLS connection, for
+// a trusted proxy's forwarded scheme (EnableTrustedProxies with
+// ForwardedProto), and for a deployment declared with WithHTTPSDeployment. A
+// forwarded scheme from a peer that is not trusted is ignored.
+func SecureRequest() RequestMatcher { return func(r Request) bool { return r.Secure() } }

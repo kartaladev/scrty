@@ -1,15 +1,19 @@
 package httpsec_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/httpsec"
@@ -375,6 +379,7 @@ func TestRequestWithPath_RefusesInvalidPaths(t *testing.T) {
 		{name: "dot-dot segment", build: build("/api/../admin"), assert: refused("RequestWithPath")},
 		{name: "dot segment", build: build("/api/./admin"), assert: refused("RequestWithPath")},
 		{name: "trailing dot-dot segment", build: build("/api/.."), assert: refused("RequestWithPath")},
+		{name: "empty interior segment", build: build("/a//b"), assert: refused("RequestWithPath")},
 	})
 }
 
@@ -403,7 +408,7 @@ func TestRequestWithPathPrefix(t *testing.T) {
 
 	var cases []matcherCase
 
-	for _, p := range []string{"/api", "/api/", "/api//"} {
+	for _, p := range []string{"/api", "/api/"} {
 		for _, s := range shared {
 			cases = append(cases, matcherCase{
 				name:   "prefix " + p + " on " + s.path,
@@ -433,6 +438,9 @@ func TestRequestWithPathPrefix_RefusesInvalidPrefixes(t *testing.T) {
 		{name: "empty", build: build(""), assert: refused("RequestWithPathPrefix")},
 		{name: "relative", build: build("api"), assert: refused(`"api"`)},
 		{name: "dot-dot segment", build: build("/api/../admin"), assert: refused("RequestWithPathPrefix")},
+		{name: "prefix ending in two slashes", build: build("/api//"), assert: refused("RequestWithPathPrefix")},
+		{name: "two slashes alone", build: build("//"), assert: refused("RequestWithPathPrefix")},
+		{name: "empty interior segment", build: build("/a//b"), assert: refused("RequestWithPathPrefix")},
 	})
 }
 
@@ -566,4 +574,317 @@ func TestRequestWithPathPattern_NoAlloc(t *testing.T) {
 			tc.assert(t, got, allocs)
 		})
 	}
+}
+
+// requestWithHost is a GET request whose Host is host.
+func requestWithHost(host string) httpsec.Request {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = host
+
+	return httpsec.NewHTTPRequest(req)
+}
+
+func TestRequestWithHost(t *testing.T) {
+	t.Parallel()
+
+	host := func(h string) func() httpsec.RequestMatcher {
+		return func() httpsec.RequestMatcher { return httpsec.RequestWithHost(h) }
+	}
+
+	runMatcherCases(t, []matcherCase{
+		{name: "case-insensitive and port ignored", build: host("Example.COM"), req: requestWithHost("example.com:8443"), assert: matches(true)},
+		{name: "trailing dot on the request ignored", build: host("Example.COM"), req: requestWithHost("Example.com.:443"), assert: matches(true)},
+		{name: "trailing dot on the argument ignored", build: host("example.com."), req: requestWithHost("example.com"), assert: matches(true)},
+		{name: "a subdomain does not match", build: host("Example.COM"), req: requestWithHost("api.example.com"), assert: matches(false)},
+		{name: "a longer host does not match", build: host("example.com"), req: requestWithHost("example.com.evil.test"), assert: matches(false)},
+		{name: "port in the argument is required", build: host("example.com:8443"), req: requestWithHost("example.com"), assert: matches(false)},
+		{name: "port in the argument must be equal", build: host("example.com:8443"), req: requestWithHost("example.com:443"), assert: matches(false)},
+		{name: "port in the argument matches the same port", build: host("example.com:8443"), req: requestWithHost("EXAMPLE.com:8443"), assert: matches(true)},
+		{name: "bracketed IPv6 matches with a port", build: host("[::1]"), req: requestWithHost("[::1]:8080"), assert: matches(true)},
+		{name: "bracketed IPv6 matches without a port", build: host("[::1]"), req: requestWithHost("[::1]"), assert: matches(true)},
+		{name: "IPv6 with a port matches that port", build: host("[::1]:8080"), req: requestWithHost("[::1]:8080"), assert: matches(true)},
+		{name: "IPv6 with a port refuses another port", build: host("[::1]:8080"), req: requestWithHost("[::1]:9090"), assert: matches(false)},
+		{name: "IPv6 with a port refuses no port", build: host("[::1]:8080"), req: requestWithHost("[::1]"), assert: matches(false)},
+		{name: "IPv6 refuses another address", build: host("[::1]"), req: requestWithHost("[::2]:8080"), assert: matches(false)},
+		{name: "an empty request host matches nothing", build: host("example.com"), req: requestWithHost(""), assert: matches(false)},
+		{name: "a malformed request host matches nothing", build: host("example.com"), req: requestWithHost("[example.com"), assert: matches(false)},
+	})
+}
+
+func TestRequestWithHost_RefusesInvalidHosts(t *testing.T) {
+	t.Parallel()
+
+	build := func(h string) func() { return func() { _ = httpsec.RequestWithHost(h) } }
+
+	runPanicCases(t, []panicCase{
+		{name: "empty", build: build(""), assert: refused("RequestWithHost")},
+		{name: "URL", build: build("https://example.com/"), assert: refused("RequestWithHost")},
+		{name: "path", build: build("example.com/x"), assert: refused("RequestWithHost")},
+		{name: "userinfo", build: build("user@example.com"), assert: refused("RequestWithHost")},
+		{name: "whitespace", build: build("exa mple.com"), assert: refused("RequestWithHost")},
+		{name: "control character", build: build("example.com\r\n"), assert: refused("RequestWithHost")},
+		{name: "only a dot", build: build("."), assert: refused("RequestWithHost")},
+		{name: "port without host", build: build(":8443"), assert: refused("RequestWithHost")},
+		{name: "empty port", build: build("example.com:"), assert: refused("RequestWithHost")},
+		{name: "non-numeric port", build: build("example.com:http"), assert: refused("RequestWithHost")},
+		{name: "unbracketed IPv6", build: build("::1"), assert: refused("RequestWithHost")},
+		{name: "unclosed bracket", build: build("[::1"), assert: refused("RequestWithHost")},
+	})
+}
+
+// requestWithHeader is a GET request carrying the header lines of name.
+func requestWithHeader(name string, lines ...string) httpsec.Request {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	for _, l := range lines {
+		req.Header.Add(name, l)
+	}
+
+	return httpsec.NewHTTPRequest(req)
+}
+
+func TestRequestWithHeader(t *testing.T) {
+	t.Parallel()
+
+	header := func(name, value string) func() httpsec.RequestMatcher {
+		return func() httpsec.RequestMatcher { return httpsec.RequestWithHeader(name, value) }
+	}
+
+	emptyLine := httpsec.NewHTTPRequest(func() *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header["X-Empty"] = []string{""}
+
+		return req
+	}())
+
+	runMatcherCases(t, []matcherCase{
+		{name: "any line matches", build: header("X-Tenant", "blue"), req: requestWithHeader("x-tenant", "red", "blue"), assert: matches(true)},
+		{name: "value is case-sensitive", build: header("X-Tenant", "blue"), req: requestWithHeader("X-Tenant", "Blue"), assert: matches(false)},
+		{name: "name is case-insensitive", build: header("x-TENANT", "blue"), req: requestWithHeader("X-Tenant", "blue"), assert: matches(true)},
+		{name: "a comma list is not split", build: header("Accept", "a"), req: requestWithHeader("Accept", "a, b"), assert: matches(false)},
+		{name: "a comma list matches as a whole", build: header("Accept", "a, b"), req: requestWithHeader("Accept", "a, b"), assert: matches(true)},
+		{name: "a value is not a substring match", build: header("X-Tenant", "blue"), req: requestWithHeader("X-Tenant", "blue "), assert: matches(false)},
+		{name: "an empty value matches a header sent empty", build: header("X-Empty", ""), req: emptyLine, assert: matches(true)},
+		{name: "an empty value does not match an absent header", build: header("X-Empty", ""), req: requestFor(http.MethodGet, "/"), assert: matches(false)},
+		{name: "an absent header matches no value", build: header("X-Tenant", "blue"), req: requestFor(http.MethodGet, "/"), assert: matches(false)},
+	})
+}
+
+func TestRequestWithHeader_RefusesInvalidArguments(t *testing.T) {
+	t.Parallel()
+
+	build := func(name, value string) func() {
+		return func() { _ = httpsec.RequestWithHeader(name, value) }
+	}
+
+	runPanicCases(t, []panicCase{
+		{name: "name with a space", build: build("X Tenant", "blue"), assert: refused("RequestWithHeader")},
+		{name: "empty name", build: build("", "blue"), assert: refused("RequestWithHeader")},
+		{name: "value with CRLF", build: build("X-Tenant", "a\r\nSet-Cookie: x"), assert: refused("RequestWithHeader")},
+		{name: "value with LF", build: build("X-Tenant", "a\nb"), assert: refused("RequestWithHeader")},
+		{name: "value with NUL", build: build("X-Tenant", "a\x00b"), assert: refused("RequestWithHeader")},
+	})
+}
+
+// authorizedBy runs a GET for target through a chain with opts whose only
+// rules are "refuse what SecureRequest does not match, permit the rest", from
+// peer, optionally with a forwarded scheme. It returns the chain's error.
+func authorizedBy(t *testing.T, peer, forwardedProto string, opts ...httpsec.Option) error {
+	t.Helper()
+
+	rules := []authorize.Rule[httpsec.Request]{
+		{Match: httpsec.SecureRequest().Not(), Require: authorize.DenyAll()},
+		{Match: httpsec.AnyRequest(), Require: authorize.PermitAll()},
+	}
+
+	az := NewMockAuthorizer(gomock.NewController(t))
+
+	chain, err := httpsec.New(append(opts, httpsec.EnableAuthorization(az, rules...))...)
+	require.NoError(t, err)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	req.RemoteAddr = peer
+
+	if forwardedProto != "" {
+		req.Header.Set("X-Forwarded-Proto", forwardedProto)
+	}
+
+	run := chain.Assemble(func(*httpsec.Exchange) error { return nil }) //nolint:contextcheck // the exchange carries the request context
+	ex := httpsec.NewExchange(req.Context(), httpsec.NewHTTPRequest(req), httpsec.NewHTTPResponseWriter(httptest.NewRecorder()))
+
+	return run(ex)
+}
+
+func TestSecureRequest(t *testing.T) {
+	t.Parallel()
+
+	loopback := httpsec.EnableTrustedProxies(httpsec.TrustedProxies{
+		Prefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		Headers:  httpsec.XForwarded(httpsec.ForwardedProto),
+	})
+
+	type testCase struct {
+		name   string
+		peer   string
+		proto  string
+		opts   []httpsec.Option
+		assert func(t *testing.T, err error)
+	}
+
+	permitted := func(t *testing.T, err error) { require.NoError(t, err) }
+	refusedAccess := func(t *testing.T, err error) { require.ErrorIs(t, err, authorize.ErrAccessDenied) }
+
+	cases := []testCase{
+		{name: "plain HTTP from an untrusted peer does not match", peer: "198.51.100.7:51000", assert: refusedAccess},
+		{name: "a forwarded https from an untrusted peer is ignored", peer: "198.51.100.7:51000", proto: "https", opts: []httpsec.Option{loopback}, assert: refusedAccess},
+		{name: "a trusted proxy forwarding https matches", peer: "127.0.0.1:51000", proto: "https", opts: []httpsec.Option{loopback}, assert: permitted},
+		{name: "a trusted proxy forwarding http does not match", peer: "127.0.0.1:51000", proto: "http", opts: []httpsec.Option{loopback}, assert: refusedAccess},
+		{name: "a declared HTTPS deployment matches a plain request", peer: "198.51.100.7:51000", opts: []httpsec.Option{httpsec.WithHTTPSDeployment()}, assert: permitted},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t, authorizedBy(t, tc.peer, tc.proto, tc.opts...))
+		})
+	}
+}
+
+// builtinMatchers is one of each built-in, each with a request it accepts or
+// refuses, for the tests that every built-in is pure.
+func builtinMatchers() map[string]httpsec.RequestMatcher {
+	return map[string]httpsec.RequestMatcher{
+		"method":  httpsec.RequestWithMethod(http.MethodPost),
+		"path":    httpsec.RequestWithPath("/orders"),
+		"prefix":  httpsec.RequestWithPathPrefix("/api"),
+		"pattern": httpsec.RequestWithPathPattern("/users/*/orders"),
+		"host":    httpsec.RequestWithHost("example.com"),
+		"header":  httpsec.RequestWithHeader("X-Tenant", "blue"),
+		"secure":  httpsec.SecureRequest(),
+		"any":     httpsec.AnyRequest(),
+	}
+}
+
+// failOnRead is a body that fails the test when it is read.
+type failOnRead struct{ t *testing.T }
+
+func (f failOnRead) Read([]byte) (int, error) {
+	f.t.Error("a built-in matcher read the request body")
+
+	return 0, io.EOF
+}
+
+func TestRequestMatcher_ReadsNoBody(t *testing.T) {
+	t.Parallel()
+
+	for name, m := range builtinMatchers() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequest(http.MethodPost, "/api/orders", failOnRead{t: t})
+			req.Host = "example.com"
+			req.Header.Set("X-Tenant", "blue")
+
+			_ = m(httpsec.NewHTTPRequest(req))
+		})
+	}
+
+	t.Run("a composition of every built-in", func(t *testing.T) {
+		t.Parallel()
+
+		var composed httpsec.RequestMatcher
+
+		for _, m := range builtinMatchers() {
+			if composed == nil {
+				composed = m
+
+				continue
+			}
+
+			composed = composed.Or(m).And(httpsec.AnyRequest())
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/orders", failOnRead{t: t})
+		_ = composed(httpsec.NewHTTPRequest(req))
+	})
+}
+
+func TestRequestMatcher_Concurrent(t *testing.T) {
+	t.Parallel()
+
+	composed := httpsec.RequestWithMethod(http.MethodPost).And(httpsec.RequestWithPath("/orders")).
+		Or(httpsec.RequestWithPathPrefix("/api").And(httpsec.RequestWithHeader("X-Tenant", "blue"))).
+		Or(httpsec.RequestWithPathPattern("/users/*/orders").And(httpsec.RequestWithHost("example.com"))).
+		Or(httpsec.SecureRequest().And(httpsec.RequestWithMethod(http.MethodDelete)))
+
+	// A Request wrapper is not safe for concurrent use, so each judgment
+	// builds its own from the same description.
+	type shape struct {
+		method, target, host, tenant string
+		tls                          bool
+	}
+
+	shapes := []shape{
+		{method: http.MethodPost, target: "/orders"},
+		{method: http.MethodGet, target: "/orders"},
+		{method: http.MethodGet, target: "/api/x", tenant: "blue"},
+		{method: http.MethodGet, target: "/api/x", tenant: "red"},
+		{method: http.MethodGet, target: "/api/x"},
+		{method: http.MethodGet, target: "/users/7/orders", host: "Example.com:8443"},
+		{method: http.MethodGet, target: "/users/7/orders", host: "other.test"},
+		{method: http.MethodGet, target: "/users/7/8/orders", host: "example.com"},
+		{method: http.MethodDelete, target: "/anything", tls: true},
+		{method: http.MethodDelete, target: "/anything"},
+		{method: http.MethodPost, target: "/orders/1"},
+		{method: http.MethodGet, target: "/apix", tenant: "blue"},
+		{method: http.MethodPost, target: "/api", tenant: "blue", tls: true},
+		{method: http.MethodPut, target: "/"},
+		{method: http.MethodGet, target: "/users//orders", host: "example.com"},
+		{method: http.MethodHead, target: "/api/", tenant: "blue", host: "example.com."},
+	}
+
+	build := func(s shape) httpsec.Request {
+		target := s.target
+		if s.tls {
+			target = "https://example.com" + target
+		}
+
+		req := httptest.NewRequest(s.method, target, nil)
+		if s.host != "" {
+			req.Host = s.host
+		}
+
+		if s.tenant != "" {
+			req.Header.Set("X-Tenant", s.tenant)
+		}
+
+		return httpsec.NewHTTPRequest(req)
+	}
+
+	want := make([]bool, len(shapes))
+	for i, s := range shapes {
+		want[i] = composed(build(s))
+	}
+
+	require.Contains(t, want, true)
+	require.Contains(t, want, false)
+
+	var mismatches atomic.Int64
+
+	var g errgroup.Group
+
+	for range 64 {
+		g.Go(func() error {
+			for i, s := range shapes {
+				if composed(build(s)) != want[i] {
+					mismatches.Add(1)
+				}
+			}
+
+			return nil
+		})
+	}
+
+	require.NoError(t, g.Wait())
+	assert.Zero(t, mismatches.Load(), "a concurrent answer differed from the sequential one")
 }

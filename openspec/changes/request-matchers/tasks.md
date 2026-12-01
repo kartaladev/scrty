@@ -108,7 +108,7 @@ The full suite runs once, in group 6.
 
   Spec scenarios: "Single segment", "Any depth" and "Partial-segment wildcard refused". Verified by
   the focused run.
-- [ ] 3.5 `RequestWithHost` (D8):
+- [x] 3.5 `RequestWithHost` (D8):
   - `Example.COM` matches `example.com:8443` and not `api.example.com`;
   - `example.com:8443` requires the port;
   - a trailing dot is ignored on both sides;
@@ -117,7 +117,7 @@ The full suite runs once, in group 6.
 
   The godoc carries the client-controlled-`Host` caveat. Spec scenarios: "Case and port", "Port
   required" and "Not a host". Verified by the focused run.
-- [ ] 3.6 `RequestWithHeader` (D9):
+- [x] 3.6 `RequestWithHeader` (D9):
   - two lines `red` and `blue` match `blue`;
   - `Blue` does not match `blue`;
   - a name sent in a different case matches;
@@ -126,14 +126,14 @@ The full suite runs once, in group 6.
   - the name `X Tenant` and a value holding CR or LF panic with `ErrConfig`.
 
   Spec scenarios: "Any line", "Value is exact" and "Invalid name". Verified by the focused run.
-- [ ] 3.7 `SecureRequest` (D10), built through a chain:
+- [x] 3.7 `SecureRequest` (D10), built through a chain:
   - a plain HTTP request from a peer that is not trusted does not match;
   - with `EnableTrustedProxies` trusting the forwarded scheme, a trusted proxy's `https` forward
     matches;
   - with `WithHTTPSDeployment`, it matches.
 
   Spec scenarios: "Plain HTTP" and "Trusted proxy forwards HTTPS". Verified by the focused run.
-- [ ] 3.8 Concurrency and body (D11):
+- [x] 3.8 Concurrency and body (D11):
   - one composition of every built-in judges a table of requests from many goroutines under
     `-race`, and each answer equals the sequential answer;
   - over a request whose `Body` fails the test if read (a `NewHTTPRequest` over a reader that

@@ -174,7 +174,10 @@ No option is added, because a function is the override.
 - an argument that is empty;
 - an argument that does not start with `/`;
 - an argument that holds a `.` or `..` segment, which can never match, since the chain refuses
-  such paths.
+  such paths;
+- an argument that holds an empty segment (`//`, including a prefix ending in `//`), which can
+  never match either, since the chain refuses such paths (D13). A prefix's single trailing `/`
+  is not an empty segment (D6).
 
 This is a departure from today's `PathPrefix`, which read `api` as `/api`. A relative argument is
 more often a typo than intent, and D3 refuses rather than guesses.
@@ -255,7 +258,9 @@ allowed `*` inside a segment. This design matches whole segments only:
 - **Parsing.** `net.SplitHostPort` runs when the argument has a port, which handles bracketed IPv6.
 - **Normalising.** The host is lowercased and one trailing `.` is dropped.
 - **Refused at build:** an empty argument, or one holding `/`, `@`, `://`, whitespace or a control
-  character.
+  character. Also refused, because none can ever equal a resolved host: an empty, non-numeric or
+  out-of-range port, a missing name or a bare `.`, an unbracketed IPv6 address, and an unclosed
+  bracket.
 
 **Matching.** The matcher normalises `Request.Host()` the same way, then:
 
