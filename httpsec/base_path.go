@@ -226,6 +226,7 @@ var (
 	_ pathOwner = (*enrolmentInterceptor)(nil)
 	_ pathOwner = (*passkeyInterceptor)(nil)
 	_ pathOwner = (*magicLinkInterceptor)(nil)
+	_ pathOwner = (*passwordResetInterceptor)(nil)
 	_ pathOwner = (*recoveryInterceptor)(nil)
 	_ pathOwner = (*reauthInterceptor)(nil)
 	_ pathOwner = (*oidcInterceptor)(nil)
@@ -247,6 +248,7 @@ var endpointAnswering = map[string]bool{
 	"EnableMFAEnrolment":       true,
 	"EnablePasskeys":           true,
 	"EnableMagicLink":          true,
+	"EnablePasswordReset":      true,
 	"EnableAccountRecovery":    true,
 	"EnableReauthentication":   true,
 	"EnableOIDCLogin":          true,

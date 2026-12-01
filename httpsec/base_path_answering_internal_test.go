@@ -72,6 +72,7 @@ func TestEndpointAnswering_ClassifiesEveryEnableOption(t *testing.T) {
 		"EnableMFAEnrolment":       true,
 		"EnablePasskeys":           true,
 		"EnableMagicLink":          true,
+		"EnablePasswordReset":      true,
 		"EnableAccountRecovery":    true,
 		"EnableReauthentication":   true,
 		"EnableOIDCLogin":          true,

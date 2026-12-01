@@ -31,8 +31,10 @@ import (
 	"github.com/kartaladev/scrty/authenticate/oidc"
 	"github.com/kartaladev/scrty/authenticate/passkey"
 	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/oidcprovider"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
@@ -240,6 +242,10 @@ func TestStatusForError(t *testing.T) {
 		{name: "wrapped API key naming no key", err: fmt.Errorf("revoking: %w", apikey.ErrKeyNotFound), want: 404},
 		{name: "refused magic-link redemption", err: magiclink.ErrInvalidLink, want: 401},
 		{name: "wrapped refused magic-link redemption", err: fmt.Errorf("redeeming: %w", magiclink.ErrInvalidLink), want: 401},
+		{name: "refused password reset", err: passwordreset.ErrInvalidReset, want: 400},
+		{name: "wrapped refused password reset", err: fmt.Errorf("redeeming: %w", passwordreset.ErrInvalidReset), want: 400},
+		{name: "a password changed between load and write", err: identity.ErrNotUpdated, want: 409},
+		{name: "wrapped password changed between load and write", err: fmt.Errorf("writing: %w", identity.ErrNotUpdated), want: 409},
 		{name: "refused API key rotation", err: apikey.ErrRotationRefused, want: 409},
 		{name: "wrapped refused API key rotation", err: fmt.Errorf("rotating: %w", apikey.ErrRotationRefused), want: 409},
 		{name: "throttled saved-code presentation", err: recovery.ErrCodeThrottled, want: 401},
@@ -523,6 +529,19 @@ var sentinelRegistry = map[string]map[string]error{
 		"oidc.ErrUnknownProvider":     oidc.ErrUnknownProvider,
 		"oidc.ErrUpstreamRequired":    oidc.ErrUpstreamRequired,
 	},
+	"github.com/kartaladev/scrty/authenticate/passwordreset": {
+		"passwordreset.ErrConfig":               passwordreset.ErrConfig,
+		"passwordreset.ErrInvalidReset":         passwordreset.ErrInvalidReset,
+		"passwordreset.ErrInvitationNotAllowed": passwordreset.ErrInvitationNotAllowed,
+	},
+	"github.com/kartaladev/scrty/identity": {
+		"identity.ErrUserNotFound":       identity.ErrUserNotFound,
+		"identity.ErrNotUpdated":         identity.ErrNotUpdated,
+		"identity.ErrUserExists":         identity.ErrUserExists,
+		"identity.ErrPrivilegesNotFound": identity.ErrPrivilegesNotFound,
+		"identity.ErrNoPrincipal":        identity.ErrNoPrincipal,
+		"identity.ErrMissingPort":        identity.ErrMissingPort,
+	},
 	"github.com/kartaladev/scrty/authenticate/passkey": {
 		"passkey.ErrAttestationRefused":       passkey.ErrAttestationRefused,
 		"passkey.ErrCloneSuspected":           passkey.ErrCloneSuspected,
@@ -756,13 +775,21 @@ func TestStatusForErrorCoversEverySentinel(t *testing.T) {
 		"passkey.ErrDuplicateCredential":        "a store outcome the passkey core converts to authenticate.ErrAuthenticationFailed before it leaves the core",
 		"apikey.ErrConfig":                      "a wiring fault, refused at construction",
 		"magiclink.ErrConfig":                   "a wiring fault, refused at construction",
-		"apikey.ErrVerificationFailed":          "the verifier's one indistinguishable refusal; the consumer's authenticator answers it",
-		"onetime.ErrConfig":                     "a wiring fault, refused at construction",
-		"onetime.ErrInvalidToken":               "the manager's one indistinguishable refusal; the consumer's flow answers it",
-		"onetime.ErrReapUnsupported":            "a maintenance-path fault, not a request refusal",
-		"onetime.ErrRetainSinceRequired":        "a maintenance-path fault, not a request refusal",
-		"onetime.ErrSubjectRequired":            "a programming error in the consumer's own Issue call",
-		"onetime.ErrTokenNotFound":              "a store outcome the manager converts to ErrInvalidToken before it leaves the manager",
+		"passwordreset.ErrConfig":               "a wiring fault, refused at construction",
+		"passwordreset.ErrInvitationNotAllowed": "returned to an administrator's own Invite call, never to a client",
+		"identity.ErrUserNotFound": "a store outcome every built-in flow turns into its own uniform refusal; " +
+			"a consumer handler returning it is answered 500",
+		"identity.ErrUserExists":         "a provisioning outcome returned to the consumer's own call, never to a client",
+		"identity.ErrPrivilegesNotFound": "a store outcome returned to the consumer's own call, never to a client",
+		"identity.ErrNoPrincipal":        "a caller's programming fault reading a context with no principal, deliberately 500",
+		"identity.ErrMissingPort":        "a wiring fault of a store, refused at construction",
+		"apikey.ErrVerificationFailed":   "the verifier's one indistinguishable refusal; the consumer's authenticator answers it",
+		"onetime.ErrConfig":              "a wiring fault, refused at construction",
+		"onetime.ErrInvalidToken":        "the manager's one indistinguishable refusal; the consumer's flow answers it",
+		"onetime.ErrReapUnsupported":     "a maintenance-path fault, not a request refusal",
+		"onetime.ErrRetainSinceRequired": "a maintenance-path fault, not a request refusal",
+		"onetime.ErrSubjectRequired":     "a programming error in the consumer's own Issue call",
+		"onetime.ErrTokenNotFound":       "a store outcome the manager converts to ErrInvalidToken before it leaves the manager",
 	}
 
 	for _, pkg := range []string{
@@ -771,6 +798,8 @@ func TestStatusForErrorCoversEverySentinel(t *testing.T) {
 		"github.com/kartaladev/scrty/authorize",
 		"github.com/kartaladev/scrty/httpsec",
 		"github.com/kartaladev/scrty/authenticate/magiclink",
+		"github.com/kartaladev/scrty/authenticate/passwordreset",
+		"github.com/kartaladev/scrty/identity",
 		"github.com/kartaladev/scrty/authenticate/mfa",
 		"github.com/kartaladev/scrty/authenticate/oidc",
 		"github.com/kartaladev/scrty/token/onetime",

@@ -1883,6 +1883,128 @@ than one replica supplies durable stores instead: `pgxstore.NewRecoveryRecordSto
 `pgxstore.NewOneTimeStore`, `gormstore.NewOneTimeStore` or `sqlstore.NewOneTimeStore` — the same `onetime.Store`
 implementation — for both `recovery.WithIssuedCodeStore` and `recovery.WithHoldTokenStore`.
 
+## Password reset and invitations
+
+`passwordreset` lets a user who forgot their password set a new one through a single-use emailed
+link, and lets an administrator invite a user created without a password to set their first.
+`httpsec.EnablePasswordReset` answers the two HTTP endpoints.
+
+```go
+resets, err := passwordreset.New(passwordreset.Deps{
+	Users:      users,        // identity store: LoadByEmail, LoadByUserID, conditional Update
+	Policy:     policy,       // the same *password.Policy the rest of the application uses
+	Tokens:     tokenStore,   // onetime.Store; durable when you run more than one replica
+	Sender:     queuedSender, // a non-blocking notify.Sender, e.g. notify.NewQueuedSender
+	LinkOrigin: "https://app.example",
+	Sessions:   sessions,     // *session.Sessions
+},
+	passwordreset.WithGrantRevoker(provider), // or passwordreset.WithoutGrantRevocation()
+)
+
+chain, err := httpsec.New(
+	// ... your other chain options ...
+	httpsec.EnablePasswordReset(resets),
+)
+
+tasks := passwordreset.ExpiryTasks(resets) // register with your expiry runner
+```
+
+An administrator invites a user with `resets.Invite(ctx, userID)`. The invited user follows the
+same link, page and endpoint as a reset.
+
+### The page you build
+
+The emailed link is `LinkOrigin` + `/password-reset/confirm` (`passwordreset.WithPagePath`) +
+`#token=<token>`. The page is yours: it is not an endpoint of the chain, and `WithBasePath` does not
+move it. The token is in the URL fragment, which a browser never sends to a server, so no access log
+records it. The page must:
+
+1. read the token from `location.hash` (`#token=...`) and clear it from the address bar;
+2. show a new-password form;
+3. `POST` `token` and `password` to the redeem endpoint, as a form or as JSON.
+
+```js
+const token = new URLSearchParams(location.hash.slice(1)).get("token");
+history.replaceState(null, "", location.pathname);
+
+const res = await fetch("/password-reset/redeem", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ token, password }),
+});
+```
+
+A token in the query string of the redeem request is not read.
+
+### Endpoints
+
+| Default path | Method | Purpose | Answers |
+|---|---|---|---|
+| `/password-reset` (`httpsec.WithPasswordResetRequestPath`) | POST | asks for a reset link; body `email` (form or JSON) | `202`, empty, `Cache-Control: no-store`; `413` for a body over the bound; a refused or failed automation challenge (`EnableAutomationChallenge`) is answered before any lookup |
+| `/password-reset/redeem` (`httpsec.WithPasswordResetRedeemPath`) | POST | sets the password; body `token` and `password` | see below |
+
+The request endpoint answers the same `202` whether the address has an account, is unverified, is
+inactive, was refused by a check, the body is malformed or could not be read, a dependency stalled
+(the manager's work is bounded, 10 seconds by default, `passwordreset.WithRequestTimeout`), or the
+source is throttled; mail is sent only for an address with a verified, active account. Only a body
+over the bound and a failed automation challenge answer differently, and neither depends on an
+account. The redeem endpoint answers:
+
+| Status | Meaning |
+|---|---|
+| `204` | the password is set, and the user's sessions are ended; nobody is signed in |
+| `400` | the token is invalid, expired, spent, of another kind, in the query, or older than the last password change; also a token store that cannot be reached, which the token manager cannot tell from an invalid token (counted against the source) |
+| `409` | the password changed while the reset ran; the token is spent, ask for a new link |
+| `413` | the body is over 64 KiB |
+| `422` | the password policy refuses the new password (a NUL byte included); the token is still usable. Rarely, a rule refuses only at the write, after the token is spent; then ask for a new link |
+| `500` | a dependency failed. Before the token was consumed the token is still usable; after it (encoder, history, write) the token is spent and the user asks for a new link |
+
+A failure after the token was spent is reported as `AuthnPasswordChangeFail` naming the user.
+
+Every redeem answer carries `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. A reset
+signs nobody in: the user signs in with the new password.
+
+### After a reset
+
+A completed reset ends the user's sessions, revokes their grants when a revoker is set, clears
+their lockout failures (a held account is unlocked), sends a notice with no link to the verified
+email, reports `AuthnPasswordChange`, and raises `credential_changed` on a chain with session
+signals. A chain that runs the OpenID Provider refuses a manager that has not decided about grants.
+
+### Stated limits
+
+- Pass the same `*password.Policy` the application uses elsewhere; a weaker one here is a way
+  round the rules.
+- Response time of the request endpoint is not equalised: the lookup and the token write remain
+  measurable, as for magic links. Use a queued sender.
+- A failure from the password write on (encoder, history, breach lookup) happens after the token is
+  consumed; the user asks for a new link.
+- A token-store outage at redeem answers `400` and is counted, like an invalid token; the user
+  retries once the store is back.
+- A token issued within the clock skew between replicas of a password change may still redeem; run
+  replicas on synchronised clocks (NTP).
+- The notice goes to the verified email; if an attacker controls that mailbox, it reaches them.
+- `passwordreset.WithChecks` keeps SSO-only or passkey-only accounts without a password; a check
+  that returns an error refuses.
+
+### Defaults
+
+| What | Default | Replaced by |
+|---|---|---|
+| Reset lifetime | 30 minutes | `passwordreset.WithResetLifetime` |
+| Invitation lifetime | 72 hours | `passwordreset.WithInvitationLifetime` |
+| Reset tokens per user | 3 per hour | `passwordreset.WithIssuanceLimit` |
+| Bound on a request's work | 10 seconds | `passwordreset.WithRequestTimeout` |
+| Page path | `/password-reset/confirm` | `passwordreset.WithPagePath` |
+| Sessions of the user | ended | `passwordreset.WithoutSessionRevocation` |
+| Grants of the user | undecided (a provider chain refuses) | `passwordreset.WithGrantRevoker`, `passwordreset.WithoutGrantRevocation` |
+| Sender | must be non-blocking | `passwordreset.WithSynchronousDelivery` |
+| Who may get a password | every active user with a verified email | `passwordreset.WithChecks` |
+| Request throttle | 10 per source per hour | `httpsec.WithPasswordResetRequestLimiter` |
+| Redeem throttle | 10 refusals per source per 15 minutes | `httpsec.WithPasswordResetRedeemLimiter` |
+| Policy refusals count against the source | yes | `httpsec.WithPasswordResetCountRefusals(false)` |
+| Body bound | 64 KiB | `httpsec.WithPasswordResetBodyLimit` |
+
 ## Passkeys
 
 `passkey` adds WebAuthn passkeys: registration and management, passwordless login, the passkey as a
