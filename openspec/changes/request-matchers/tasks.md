@@ -194,14 +194,14 @@ The full suite runs once, in group 6.
 
 ## 5. Empty path segments refused (D13)
 
-- [ ] 5.1 Red first. Add rows to `TestChain_RefusesDotSegments` (`httpsec/path_canonical_test.go`):
+- [x] 5.1 Red first. Add rows to `TestChain_RefusesDotSegments` (`httpsec/path_canonical_test.go`):
   - `//admin/users`, `/%2Fadmin/users`, `/admin//users`, `/a//`, `/%2F` and `/proxy/https%3A%2F%2Fexample.com` → 400;
   - change the `repeated_slashes` row to 400;
   - `/admin/users/`, `/`, and `/search?next=//example.com` → not refused;
   - the 400 carries the security headers.
 
   Run `go test -run TestChain_RefusesDotSegments -count=1 ./httpsec/`. Expected: FAIL on the `//` rows. Then refuse empty segments in `httpsec/path_canonical.go`, and re-run.
-- [ ] 5.2 Adapter proof, red first.
+- [x] 5.2 Adapter proof, red first.
   - In `TestGin_NonCanonicalTargetsNeverReachTheHandler` (`httpsec/ginsec`), add a gin engine with `RemoveExtraSlash` and a rule denying the prefix `/admin`. `GET //admin/users` and `GET /%2Fadmin/users` must give 400 with the handler not run. Before 5.1's code these give 200, so write and run this row first, or keep the `repro/` test from the proposal and run it.
   - Add the fiber row for `//admin/users` in `httpsec/fibersec/integration_test.go`, and change its `two_trailing_slashes` row.
   - Update the tests listed in D13 Consequences.
@@ -210,13 +210,13 @@ The full suite runs once, in group 6.
   - `(cd httpsec/ginsec && go test -run TestGin_NonCanonicalTargetsNeverReachTheHandler -count=1 ./...)`
   - `(cd httpsec/fibersec && go test -run 'TestFiber_RecoveryCooldown|PathDiff' -count=1 ./...)`
   - `go test -count=1 -run 'Routing|CSRF_Exemptions|RecoveryCooldown|MFAVerify|BasePath|ProviderOnCookieChain' ./httpsec/`
-- [ ] 5.3 Documentation:
+- [x] 5.3 Documentation:
   - the `Request.Path` godoc in `httpsec/exchange.go` names what the chain refuses before any rule;
   - update the stale comments at `chain.go:747`, `path_canonical.go:20` and `resource_server_route.go:230`;
   - `CHANGELOG.md`: a **Security** entry, and a *Changed* entry for paths with `//`, an encoded URL in a segment, and `ServeMux`'s former 307.
 
   Verified by review against D13.
-- [ ] 5.4 Scoped run (`test-scope.md`):
+- [x] 5.4 Scoped run (`test-scope.md`):
   - root: `go test -race -count=1 ./...` in the root module;
   - `(cd httpsec/ginsec && go test -race -count=1 ./...)`
   - `(cd httpsec/fibersec && go test -race -count=1 ./...)`
