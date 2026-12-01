@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kartaladev/scrty/admin"
+	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/oidcprovider"
 	"github.com/kartaladev/scrty/session"
@@ -51,6 +53,10 @@ type accountState struct {
 	signIns []*session.Session
 	// refresh is the refresh token of ada's offline grant.
 	refresh string
+
+	mu sync.Mutex
+	// revoked is every grant revocation the provider reported, in order.
+	revoked []event.Event
 }
 
 func newAccountState(t *testing.T) *accountState {
@@ -60,6 +66,8 @@ func newAccountState(t *testing.T) *accountState {
 
 	conn := migratedIdentityDB(t)
 	identityStore := newIdentityStore(t, conn.DB)
+
+	env := &accountState{}
 
 	keys, err := signingkey.New(t.Context(),
 		signingkey.WithKeyStore(signingkey.NewMemoryKeyStore()), signingkey.WithAlgs(signingkey.ES256))
@@ -75,7 +83,7 @@ func newAccountState(t *testing.T) *accountState {
 		}},
 		LoginURL: asIssuer + "/login", ConsentURL: asIssuer + "/consent",
 		LogoutURL: asIssuer + "/logout", LoggedOutURL: asIssuer + "/bye",
-	})
+	}, oidcprovider.WithSecurityEvents(env.record))
 	require.NoError(t, err)
 
 	memory, err := session.NewMemoryStore()
@@ -92,7 +100,7 @@ func newAccountState(t *testing.T) *accountState {
 	ada, err := users.Create(ctx, admin.NewUser{Username: "ada", Name: "Ada"})
 	require.NoError(t, err)
 
-	env := &accountState{users: users, sessions: sessions, provider: provider, ada: ada}
+	env.users, env.sessions, env.provider, env.ada = users, sessions, provider, ada
 
 	for range 2 {
 		s, err := sessions.Create(ctx, ada.ID)
@@ -159,6 +167,39 @@ func (e *accountState) offlineGrant(t *testing.T, s *session.Session) string {
 	return tokens.RefreshToken
 }
 
+// record keeps each grant revocation the provider reports.
+func (e *accountState) record(_ context.Context, ev event.Event) {
+	if ev.Name != event.GrantRevoked {
+		return
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.revoked = append(e.revoked, ev)
+}
+
+// requireGrantRevoked asserts the provider reported ada's offline grant
+// revoked with cause: the user services revoked it themselves, not the
+// provider on a later refresh.
+func (e *accountState) requireGrantRevoked(t *testing.T, cause string) {
+	t.Helper()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	for _, ev := range e.revoked {
+		if ev.Cause == cause {
+			assert.Equal(t, e.ada.ID, ev.User)
+			assert.Equal(t, asClient, ev.Client)
+
+			return
+		}
+	}
+
+	require.Failf(t, "ada's grant was not revoked", "no grant revocation with cause %q among %v", cause, e.revoked)
+}
+
 // refreshErr spends the offline grant's refresh token once.
 func (e *accountState) refreshErr(t *testing.T) error {
 	t.Helper()
@@ -198,6 +239,7 @@ func (e *accountState) requireSessions(t *testing.T, live bool, when string) {
 // TestAccountState_EndsSignIns changes ada's account, over the database/sql
 // identity store, with a real session manager and OpenID Provider given as
 // revokers, and asserts which changes end her sessions and her offline grant.
+// A password she sets herself keeps her sessions but still ends the grant.
 func TestAccountState_EndsSignIns(t *testing.T) {
 	t.Parallel()
 
@@ -229,6 +271,7 @@ func TestAccountState_EndsSignIns(t *testing.T) {
 			},
 			assert: func(t *testing.T, e *accountState) {
 				e.requireSessions(t, false, "after the reactivation")
+				e.requireGrantRevoked(t, "admin_deactivation")
 				e.requireRefreshRefused(t)
 			},
 		},
@@ -239,6 +282,9 @@ func TestAccountState_EndsSignIns(t *testing.T) {
 			},
 			assert: func(t *testing.T, e *accountState) {
 				e.requireSessions(t, false, "after the deletion")
+				// A deleted user's refresh is refused whatever was revoked,
+				// so the revocation itself is what shows the grant ended.
+				e.requireGrantRevoked(t, "admin_deletion")
 				e.requireRefreshRefused(t)
 			},
 		},
@@ -250,18 +296,20 @@ func TestAccountState_EndsSignIns(t *testing.T) {
 			},
 			assert: func(t *testing.T, e *accountState) {
 				e.requireSessions(t, false, "after root set her password")
+				e.requireGrantRevoked(t, "admin_password_set")
 				e.requireRefreshRefused(t)
 			},
 		},
 		{
-			name: "self-service password set keeps her sign-ins",
+			name: "self-service password set keeps her sessions and ends her offline grant",
 			change: func(t *testing.T, e *accountState) {
 				_, err := e.users.SetPassword(as(t.Context(), e.ada.ID), e.ada.ID, e.ada.Version, []byte(asPassword))
 				require.NoError(t, err)
 			},
 			assert: func(t *testing.T, e *accountState) {
 				e.requireSessions(t, true, "after she set her own password")
-				require.NoError(t, e.refreshErr(t), "her offline refresh token still works")
+				e.requireGrantRevoked(t, "admin_password_set")
+				e.requireRefreshRefused(t)
 			},
 		},
 	}

@@ -3,7 +3,10 @@ package admin_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -484,7 +487,7 @@ func TestUsers_SetPasswordRevocation(t *testing.T) {
 			assert: committed(ada),
 		},
 		{
-			name: "self-service password set revokes nothing", target: ada, ctx: as(ada),
+			name: "self-service password set revokes no session", target: ada, ctx: as(ada),
 			setup: func(_ *testing.T, s *MockUserStore, r *MockSessionRevoker, _ *eventRecorder, stored *[]byte) {
 				commit(s, ada, stored)
 				notRevoked(r)
@@ -620,7 +623,8 @@ func TestUsers_GrantRevocation(t *testing.T) {
 		ctx        func(ctx context.Context) context.Context
 		setup      func(t *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, events *eventRecorder)
 		change     func(ctx context.Context, u *admin.Users) (admin.User, error)
-		assert     func(t *testing.T, u admin.User, err error, events []event.Event)
+		// assert also receives the error-level log records, decoded.
+		assert func(t *testing.T, u admin.User, err error, events []event.Event, logs []map[string]any)
 	}
 
 	as := func(id identity.UserID) func(ctx context.Context) context.Context {
@@ -681,7 +685,7 @@ func TestUsers_GrantRevocation(t *testing.T) {
 				sessionsRevoked(r, nil)
 				grantsRevoked(t, g, events, "admin_deactivation", nil)
 			},
-			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event, _ []map[string]any) {
 				require.NoError(t, err)
 				assert.Equal(t, adaInactive, u)
 				assertEvents(t, events, event.UserArchived)
@@ -694,7 +698,7 @@ func TestUsers_GrantRevocation(t *testing.T) {
 				sessionsRevoked(r, nil)
 				grantsRevoked(t, g, events, "admin_deletion", nil)
 			},
-			assert: func(t *testing.T, _ admin.User, err error, events []event.Event) {
+			assert: func(t *testing.T, _ admin.User, err error, events []event.Event, _ []map[string]any) {
 				require.NoError(t, err)
 				assertEvents(t, events, event.UserDeleted)
 			},
@@ -706,7 +710,7 @@ func TestUsers_GrantRevocation(t *testing.T) {
 				sessionsRevoked(r, nil)
 				grantsRevoked(t, g, events, "admin_password_set", nil)
 			},
-			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event, _ []map[string]any) {
 				require.NoError(t, err)
 				assert.Equal(t, adaPasswordSet, u)
 				assertEvents(t, events, event.AuthnPasswordChange)
@@ -720,20 +724,20 @@ func TestUsers_GrantRevocation(t *testing.T) {
 				sessionsRevoked(r, nil)
 				noGrantsRevoked(g)
 			},
-			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event, _ []map[string]any) {
 				require.NoError(t, err)
 				assert.Equal(t, adaRenamedTo, u)
 				assertEvents(t, events, event.UserUpdated)
 			},
 		},
 		{
-			name: "self-service password set revokes no grant", ctx: as(ada), change: setPassword,
-			setup: func(_ *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, _ *eventRecorder) {
+			name: "self-service password set revokes grants but no session", ctx: as(ada), change: setPassword,
+			setup: func(t *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, events *eventRecorder) {
 				commitPassword(s)
 				noSessionsRevoked(r)
-				noGrantsRevoked(g)
+				grantsRevoked(t, g, events, "admin_password_set", nil)
 			},
-			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event, _ []map[string]any) {
 				require.NoError(t, err)
 				assert.Equal(t, adaPasswordSet, u)
 				assertEvents(t, events, event.AuthnPasswordChange)
@@ -746,7 +750,7 @@ func TestUsers_GrantRevocation(t *testing.T) {
 				noSessionsRevoked(r)
 				noGrantsRevoked(g)
 			},
-			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event, _ []map[string]any) {
 				require.NoError(t, err)
 				assert.Equal(t, adaActive, u)
 				assertEvents(t, events, event.UserReactivated)
@@ -758,7 +762,7 @@ func TestUsers_GrantRevocation(t *testing.T) {
 				s.EXPECT().DeleteUser(gomock.Any(), ada, int64(4)).Return(nil)
 				grantsRevoked(t, g, events, "admin_deletion", nil)
 			},
-			assert: func(t *testing.T, _ admin.User, err error, events []event.Event) {
+			assert: func(t *testing.T, _ admin.User, err error, events []event.Event, _ []map[string]any) {
 				require.NoError(t, err)
 				assertEvents(t, events, event.UserDeleted)
 			},
@@ -769,9 +773,13 @@ func TestUsers_GrantRevocation(t *testing.T) {
 				s.EXPECT().DeleteUser(gomock.Any(), ada, int64(4)).Return(nil)
 				grantsRevoked(t, g, events, "admin_deletion", errBoom)
 			},
-			assert: func(t *testing.T, _ admin.User, err error, events []event.Event) {
+			assert: func(t *testing.T, _ admin.User, err error, events []event.Event, logs []map[string]any) {
 				assertNotRevoked(t, err, errBoom)
-				assertEvents(t, events, event.UserDeleted)
+				assertEvents(t, events, event.UserDeleted, event.GrantRevokeFailed)
+				require.Len(t, events, 2)
+				assert.Equal(t, ada, events[1].User, "the failure names the user")
+				assert.Equal(t, event.OutcomeFailure, events[1].Outcome)
+				assertRevocationLogged(t, logs, "grant-revoker")
 			},
 		},
 		{
@@ -781,10 +789,11 @@ func TestUsers_GrantRevocation(t *testing.T) {
 				sessionsRevoked(r, errBoom)
 				grantsRevoked(t, g, events, "admin_deactivation", nil)
 			},
-			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event, logs []map[string]any) {
 				assertNotRevoked(t, err, errBoom)
 				assert.Equal(t, adaInactive, u)
 				assertEvents(t, events, event.UserArchived)
+				assertRevocationLogged(t, logs, "session-revoker")
 			},
 		},
 	}
@@ -801,7 +810,11 @@ func TestUsers_GrantRevocation(t *testing.T) {
 
 			tc.setup(t, store, sessions, grants, events)
 
-			opts := []admin.UsersOption{admin.WithEventSink(events.sink), admin.WithGrantRevocation(grants)}
+			logs := &bytes.Buffer{}
+			opts := []admin.UsersOption{
+				admin.WithEventSink(events.sink), admin.WithGrantRevocation(grants),
+				admin.WithLogger(slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelError}))),
+			}
 			if !tc.noSessions {
 				opts = append(opts, admin.WithSessionRevocation(sessions))
 			}
@@ -812,9 +825,38 @@ func TestUsers_GrantRevocation(t *testing.T) {
 			}
 
 			u, err := tc.change(ctx, newUsers(t, store, opts...))
-			tc.assert(t, u, err, events.all())
+			tc.assert(t, u, err, events.all(), logRecords(t, logs))
 		})
 	}
+}
+
+// assertRevocationLogged asserts logs hold exactly one record, at error
+// level, naming the failed revoker as its reason and carrying none of the
+// revoker's error text.
+func assertRevocationLogged(t *testing.T, logs []map[string]any, reason string) {
+	t.Helper()
+
+	require.Len(t, logs, 1)
+	assert.Equal(t, "ERROR", logs[0]["level"])
+	assert.Equal(t, reason, logs[0]["reason"])
+	assert.NotContains(t, fmt.Sprint(logs[0]), errBoom.Error(), "the revoker's error text is never logged")
+}
+
+// logRecords decodes the JSON log records written to buf.
+func logRecords(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+
+	var records []map[string]any
+
+	dec := json.NewDecoder(buf)
+	for dec.More() {
+		var r map[string]any
+		require.NoError(t, dec.Decode(&r))
+
+		records = append(records, r)
+	}
+
+	return records
 }
 
 // TestUsers_GrantRevocationWiring pins that a grant revoker that is nil, as
@@ -884,11 +926,11 @@ func TestUsers_AccountChangeRevocationDetached(t *testing.T) {
 		committed admin.User
 	}
 
-	// revoker is one of the two revokers, configured alone: wire configures it
-	// to answer with answer, after recording its context in seen.
+	// revoker is the revokers a case configures: wire configures them, the
+	// observed one answering with answer after recording its context in seen.
 	type revoker struct {
 		name string
-		wire func(ctrl *gomock.Controller, answer func(ctx context.Context) error, seen *observed) admin.UsersOption
+		wire func(ctrl *gomock.Controller, answer func(ctx context.Context) error, seen *observed) []admin.UsersOption
 	}
 
 	// scenario is what happens around the revocation.
@@ -964,7 +1006,7 @@ func TestUsers_AccountChangeRevocationDetached(t *testing.T) {
 	revokers := []revoker{
 		{
 			name: "session revoker",
-			wire: func(ctrl *gomock.Controller, answer func(ctx context.Context) error, seen *observed) admin.UsersOption {
+			wire: func(ctrl *gomock.Controller, answer func(ctx context.Context) error, seen *observed) []admin.UsersOption {
 				r := NewMockSessionRevoker(ctrl)
 				r.EXPECT().DeleteByUser(gomock.Any(), ada).
 					DoAndReturn(func(ctx context.Context, _ identity.UserID) error {
@@ -973,12 +1015,12 @@ func TestUsers_AccountChangeRevocationDetached(t *testing.T) {
 						return answer(ctx)
 					}).Times(1)
 
-				return admin.WithSessionRevocation(r)
+				return []admin.UsersOption{admin.WithSessionRevocation(r)}
 			},
 		},
 		{
 			name: "grant revoker",
-			wire: func(ctrl *gomock.Controller, answer func(ctx context.Context) error, seen *observed) admin.UsersOption {
+			wire: func(ctrl *gomock.Controller, answer func(ctx context.Context) error, seen *observed) []admin.UsersOption {
 				g := NewMockGrantRevoker(ctrl)
 				g.EXPECT().RevokeUserGrants(gomock.Any(), ada, gomock.Any()).
 					DoAndReturn(func(ctx context.Context, _ identity.UserID, _ string) error {
@@ -987,7 +1029,7 @@ func TestUsers_AccountChangeRevocationDetached(t *testing.T) {
 						return answer(ctx)
 					}).Times(1)
 
-				return admin.WithGrantRevocation(g)
+				return []admin.UsersOption{admin.WithGrantRevocation(g)}
 			},
 		},
 	}
@@ -1033,6 +1075,54 @@ func TestUsers_AccountChangeRevocationDetached(t *testing.T) {
 		}
 	}
 
+	// Both revokers configured, with the session revoker using its whole
+	// bound: the grant revoker, observed, still gets a live context with a
+	// whole bound of its own.
+	sessionHangs := revoker{
+		name: "session revoker never returns, grant revoker",
+		wire: func(ctrl *gomock.Controller, answer func(ctx context.Context) error, seen *observed) []admin.UsersOption {
+			r := NewMockSessionRevoker(ctrl)
+			r.EXPECT().DeleteByUser(gomock.Any(), ada).
+				DoAndReturn(func(ctx context.Context, _ identity.UserID) error {
+					<-ctx.Done()
+
+					return ctx.Err()
+				}).Times(1)
+
+			g := NewMockGrantRevoker(ctrl)
+			g.EXPECT().RevokeUserGrants(gomock.Any(), ada, gomock.Any()).
+				DoAndReturn(func(ctx context.Context, _ identity.UserID, _ string) error {
+					observe(ctx, seen)
+
+					return answer(ctx)
+				}).Times(1)
+
+			return []admin.UsersOption{admin.WithSessionRevocation(r), admin.WithGrantRevocation(g)}
+		},
+	}
+
+	grantsStillRevoked := scenario{
+		name:   "grants are revoked on a bound of their own",
+		answer: func(ctx context.Context) error { return ctx.Err() },
+		assert: func(t *testing.T, c change, u admin.User, err error, seen observed, elapsed time.Duration) {
+			require.ErrorIs(t, err, admin.ErrSessionsNotRevoked)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Equal(t, c.committed, u, "the change stays committed")
+			require.True(t, seen.called, "the grant revoker is still called")
+			require.NoError(t, seen.err, "the session revoker's spent bound does not reach the grant revoker")
+			require.True(t, seen.hasDeadline, "the grant revoker's context is bounded")
+			assert.Equal(t, seen.now.Add(detach.RevocationTimeout), seen.deadline, "the grant revoker gets a whole bound")
+			assert.Equal(t, detach.RevocationTimeout, elapsed, "the call returns once the session bound passed")
+		},
+	}
+
+	for _, c := range changes {
+		cases = append(cases, testCase{
+			name: c.name + "/" + sessionHangs.name + "/" + grantsStillRevoked.name, change: c,
+			revoker: sessionHangs, scenario: grantsStillRevoked,
+		})
+	}
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1053,7 +1143,7 @@ func TestUsers_AccountChangeRevocationDetached(t *testing.T) {
 
 				var seen observed
 
-				users := newUsers(t, store, tc.revoker.wire(ctrl, tc.scenario.answer, &seen))
+				users := newUsers(t, store, tc.revoker.wire(ctrl, tc.scenario.answer, &seen)...)
 
 				start := time.Now()
 				u, err := tc.change.call(ctx, users)

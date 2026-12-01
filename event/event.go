@@ -419,7 +419,7 @@ const (
 	// where nothing asks again. It names the user and carries no cause, as a
 	// revoker's error is never reported, and the failure is logged either way.
 	//
-	// It reports two things. A suspected passkey clone: the credential is
+	// It reports three things. A suspected passkey clone: the credential is
 	// suspended and the login refused, but the grants stand, and suspending
 	// happens once. It is reported on a request a chain watches, as the passkey
 	// manager has no sink of its own, and it never changes the refusal. And an
@@ -428,6 +428,10 @@ const (
 	// reported through the recoverer's sink (recovery.WithSecurityEvents), or the
 	// chain's when a chain runs it. A recovery's first revocation is not reported:
 	// it spends nothing but an MFA code, if one was a proof, so the user can retry it.
+	// And an administration change (admin.Users deactivating or deleting a user, or
+	// setting a password) whose grant revocation failed after it committed: the
+	// call returns admin.ErrSessionsNotRevoked, and the event goes to the Users'
+	// own sink.
 	GrantRevokeFailed = "scrty_grant_revoke_failed"
 
 	// DeviceAuthorizationIssued is a device authorization the OpenID provider
