@@ -514,9 +514,9 @@ func APIHeaders(opts ...HeaderOption) HeaderProfile {
 // WithHeaderProfile gives the requests matcher selects the headers of profile
 // instead of the document set. The matcher is a RequestMatcher: one of the
 // built-ins (RequestWithPathPrefix, RequestWithMethod and the others), a
-// composition of them with And, Or and Not, or a function of the request. Profiles are tried in the order given and the first whose
-// matcher selects a request applies; a request none selects gets the document
-// set.
+// composition of them with And, Or and Not, or a function of the request.
+// Profiles are tried in the order given and the first whose matcher selects a
+// request applies; a request none selects gets the document set.
 //
 // Default: no profile, so every request gets the document set. A nil matcher
 // fails construction: it would select nothing, and the profile would never
