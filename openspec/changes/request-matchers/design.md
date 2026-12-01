@@ -349,7 +349,9 @@ every request it judges.
 - **Collapse the slashes instead of refusing.** Rejected: that would change what the consumer's router receives, against D5's "judged as sent".
 - **Document the divergence only.** Rejected: the bypass is silent, and it reaches deny-list rules.
 
-**Open question for the owner.** A URL carried inside one path segment, such as `/proxy/https%3A%2F%2Fexample.com`, decodes to a path with `//` and is refused. `ServeMux` serves it today (200), and fiber keeps `%2F` inside a segment. The default here is to refuse, because narrowing the decoded check (for example, refusing only where one of the two slashes was literal) leaves `/admin%2F%2Fusers` able to pass an exact-path deny rule on a gin engine with `RemoveExtraSlash`. Consumers carry URLs in the query instead. Until the owner decides, this is recorded as Accepted.
+**Decided by the owner (2026-12-02): refuse a URL carried inside one path segment.** For example, `/proxy/https%3A%2F%2Fexample.com` decodes to a path with `//` and is refused. `ServeMux` serves it today (200), and fiber keeps `%2F` inside a segment.
+- **Why refuse:** narrowing the decoded check (for example, refusing only where one of the two slashes was literal) would leave `/admin%2F%2Fusers` able to pass an exact-path deny rule on a gin engine with `RemoveExtraSlash`.
+- **What consumers do instead:** carry URLs in the query.
 
 **Departure.** This tightens a settled requirement, which explicitly said "Repeated slashes SHALL NOT be refused". It is recorded in the spec delta as MODIFIED.
 
@@ -365,7 +367,7 @@ every request it judges.
 | Encoded segment (`/ad%6Din`) | Handled, tested (3.2) | Matches `/admin`: the comparison is on the decoded path |
 | Encoded slash (`/files/a%2Fb`) where `ServeMux` keeps one segment | Accepted, pinned (4.3): matching the router's segmentation would need per-framework logic the chain does not have | `/files/*` does not match. A protect rule written as `/files/**` or as a prefix covers it. The godoc says so |
 | A path with `//` (as sent or decoded), which a slash-collapsing router such as gin with `RemoveExtraSlash` serves as the single-slash route | Handled, tested (5.1, 5.2), D13 | 400 before any rule or handler runs |
-| A URL carried inside a path segment (`/proxy/https%3A%2F%2F…`) | Accepted, pending the owner (D13), documented and pinned (5.1) | 400. Carry the URL in the query |
+| A URL carried inside a path segment (`/proxy/https%3A%2F%2F…`) | Accepted by owner decision (D13), documented and pinned (5.1) | 400. Carry the URL in the query |
 | A client that sends `//` from a careless base-URL join, which `ServeMux` used to redirect with 307 | Accepted, documented under *Changed* | 400 in place of the redirect |
 | `//` in the query | Handled, tested (5.1) | Not refused; the check reads only the path |
 | fiber's case-insensitive and trailing-slash routing | Accepted, documented, pinned (4.3): the chain judges the request as sent | `/ADMIN` does not match `/admin`. The consumer covers the spellings or turns on fiber's strict routing |
