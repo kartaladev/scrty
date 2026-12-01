@@ -85,6 +85,14 @@
 // giving a credential-issuing endpoint a token generator in the
 // session-reference mode, is a configuration error from New.
 //
+// A session reference authenticates on every request by default, as native
+// clients and APIs need. A deployment that hands one to page scripts, such as an
+// OpenID Provider's login page resuming an authorization request, confines it
+// with WithSessionBearerRequests: the reference then authenticates only on the
+// chain's own endpoints and on the requests the consumer's matcher admits, and
+// any other request carrying one is refused with ErrSessionReferenceNotAccepted
+// before a store is asked. The session cookie is never confined.
+//
 // The renewal endpoint (EnableSessionRenewal) issues in either mode too: it
 // rotates the request's session with a grace window and answers with the
 // successor's credential. Under the manager's unused-successor recovery, a

@@ -61,6 +61,16 @@ type sessionBearer struct {
 	// dpop is the chain's DPoP verifier, handed over at assembly, and nil
 	// while DPoP is off.
 	dpop *dpopVerifier
+
+	// admitted is the consumer's matcher (WithSessionBearerRequests), and nil
+	// while confinement is off.
+	admitted RequestMatcher
+
+	// accepts reports whether a request is one a presented reference is
+	// accepted on: one the chain answers, or one admitted matches. It is built
+	// at assembly, once the chain's endpoints are known, and nil while
+	// confinement is off.
+	accepts func(Request) bool
 }
 
 // wireSessionBearer settles the limiter and the source guard against the
@@ -91,6 +101,7 @@ func (b *sessionBearer) flushRefusalLogs() error {
 // wire takes the settings the chain resolved, once every option has been
 // applied.
 func (b *sessionBearer) wire(c *Chain) {
+	b.confine(c)
 	b.ref.sampler = c.sampler
 	b.ref.log = c.logger
 	b.ref.resolver = sessionResolver{
@@ -131,6 +142,16 @@ func (b *sessionBearer) Intercept(ex *Exchange, next Next) error {
 	presented, underDPoP, ok := presentedBearer(ex.Request.Header("Authorization"), b.scheme, false, b.dpop)
 	if !ok {
 		return next(ex)
+	}
+
+	// Confinement is judged before anything about the reference: its source,
+	// its shape, its session, its proof. So a refused reference costs no
+	// lookup, is not charged to its source, and gets the same answer whether
+	// it is live, unknown or malformed.
+	if b.accepts != nil && !b.accepts(ex.Request) {
+		b.notAccepted(ex)
+
+		return ErrSessionReferenceNotAccepted
 	}
 
 	// The proof is checked before the session is loaded, its ath over the
@@ -186,6 +207,15 @@ func (b *sessionBearer) Intercept(ex *Exchange, next Next) error {
 // refuses the request (fail closed), and behind a shared address every client
 // counts against one allowance, so configure the framework's trusted-proxy
 // setting so the real client address is used.
+//
+// A session reference authenticates on every request by default, which is what
+// native clients and APIs need. A deployment that hands a reference to page
+// scripts, such as an OpenID Provider's login page resuming a parked
+// authorization request, must confine it with WithSessionBearerRequests, which
+// documents the accepted requests (the chain's own endpoints by path and
+// method, plus the consumer's matcher), the refusal, and the DPoP binding that
+// protects the built-in account endpoints a confined reference still reaches.
+// EnableSessionCookie is not confined by it.
 //
 // Default: off; the signed-token bearer is the library's default mode. When
 // enabled, the scheme is DefaultBearerScheme, matched without regard to case,

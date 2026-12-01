@@ -16,7 +16,7 @@ See proposal.md for the motivation. The current state:
   - `Chain.Endpoints()` (`httpsec/endpoints.go:372`) is collected before wiring (`options.go:789` vs `:882`).
   - Each `Endpoint` carries `Methods`, `Path` resolved under `WithBasePath`, `Match` (exact, segment, subtree) and `{name}` parameters.
   - Many built-ins pass other methods on to the consumer (`OtherMethodsPassThrough`): login, session management, reauthentication, MFA, password change.
-  - Built-ins compare the raw `Request.Path()` (`session_management.go:288-296`, `signals.go:514`).
+  - Built-ins compare the decoded `Request.Path()` (`session_management.go:288-296`, `signals.go:514`).
 - **Matcher type.** `httpsec.RequestMatcher`, `AnyRequest()` and the method `Not()` come from `request-matchers`, which is planned and not yet built.
 - **Cookie mode.** It is separate and exclusive with the session bearer (`session_cookie.go:601-609`). The cookie is HttpOnly.
 
@@ -93,21 +93,28 @@ See proposal.md for the motivation. The current state:
            |  throttle -> shape -> session -> user -> policy  |
            +--------------------------------------------------+
 
-  accepted(r) = r matches a listed endpoint by path AND method (HEAD ~ GET)
+  accepted(r) = r matches a listed endpoint by path AND method
+                 (any method on an OtherMethodsRefused endpoint; HEAD only where listed)
                 OR consumer matcher(r)
 ```
 
 ### D3. Built-in endpoints match by path and method
 
 **Choice.** A request counts as one the chain answers when both of these hold:
-- **The path.** It equals an endpoint's `Path` as the chain compares it: the raw `Request.Path()`, exact. `{name}` matches one non-empty segment. `MatchSubtree` matches the path and anything beneath it, by whole segments.
-- **The method.** It is in the endpoint's `Methods`, with `HEAD` accepted for `GET`.
+- **The path.** It equals an endpoint's `Path` as the chain compares it: the decoded `Request.Path()`, exact. `{name}` matches one non-empty segment. `MatchSubtree` matches the path and anything beneath it, by whole segments.
+- **The method.** It is in the endpoint's `Methods`. `HEAD` is accepted only where the endpoint
+  lists it. On an endpoint that refuses other methods itself (`OtherMethodsRefused`, which answers
+  405), every method is accepted, so the built-in's 405 stands instead of a 401.
+  - *Amended after review (2026-12-02).* An earlier draft accepted `HEAD` beside every `GET`. Most
+    `GET`-only built-ins pass other methods through (`OtherMethodsPassThrough`) and match `GET`
+    exactly, so `HEAD /sessions` with a confined reference reached the consumer's handler
+    authenticated, which is what D3 exists to prevent.
 
 The predicate is built once, during the chain's wiring, from `Chain.Endpoints()`. Exact paths go in a map keyed by method and path; parameter and subtree endpoints are kept as segment lists. Matching allocates nothing.
 
 **Why the method.** Built-ins pass other methods on to the consumer. Without the method check, `GET /sign-in/password` (the consumer's login page) or `PUT /sessions` would reach consumer handlers authenticated.
 
-**Why the raw path.** Built-ins answer the raw path. A canonicalised form would accept spellings such as `//sessions` that no built-in answers.
+**Why the decoded path, as the chain compares it.** Built-ins answer the decoded path, compared exactly. A canonicalised form would accept spellings such as `//sessions` that no built-in answers.
 
 **Alternatives considered:**
 - **Path only.** Rejected for the method pass-through reason above.
@@ -158,7 +165,9 @@ The predicate is built once, during the chain's wiring, from `Chain.Endpoints()`
 | Many out-of-scope references from one source | Handled, tested | Each refused; never throttled or charged |
 | Reference to a built-in path with an unlisted method (consumer handler behind it) | Handled, tested | 401 as out of scope |
 | Built-in moved by `WithBasePath`; path parameters; subtree | Handled, tested | Accepted at the resolved path only |
-| `HEAD` on a `GET` built-in | Handled, tested | Accepted |
+| `HEAD` on a `GET`-only built-in that passes other methods through | Handled, tested (review fix) | Refused with the uncharged 401; the consumer's handler never runs |
+| Another method on an `OtherMethodsRefused` built-in | Handled, tested (review fix) | The built-in's 405, not a 401 |
+| A consumer forgets to admit a route | Handled (review fix): the sampled refusal log names the route's first path segment, cut at 64 bytes on a character boundary, never the full path or the reference | The operator can tell which route to admit |
 | Disabled endpoint | Handled, tested | Not in the set, so refused |
 | Nil matcher | Handled, tested | `New` fails with `ErrConfig` |
 | Consumer matcher panics on a request | Accepted | Propagates as from any consumer predicate in the chain |
