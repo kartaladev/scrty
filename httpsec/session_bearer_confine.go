@@ -4,7 +4,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"unicode/utf8"
 )
 
 // acceptedRequests is the set of requests the chain itself answers, read from
@@ -207,7 +206,8 @@ const msgReferenceNotAccepted = "httpsec: refusing a session reference on a requ
 // notAccepted logs a confinement refusal through the chain's sampled refusal
 // log, at most one record per window. The record names the flow, the reason,
 // the request's method and the first segment of its path ("api" for
-// "/api/v2/profile", bounded by maxLoggedSegment), so an operator can tell which route to admit. It never
+// "/api/v2/profile", or "?" when the segment is not shaped like a route name,
+// see firstSegment), so an operator can tell which route to admit. It never
 // names the reference, a credential, or the rest of the path, which may name
 // what the consumer's route serves or carry an identifier.
 func (b *sessionBearer) notAccepted(ex *Exchange) {
@@ -219,23 +219,63 @@ func (b *sessionBearer) notAccepted(ex *Exchange) {
 		slog.String("segment", firstSegment(ex.Request.Path())))
 }
 
-// maxLoggedSegment bounds the path segment a confinement refusal logs, in
-// bytes, so a hostile path cannot fill the log.
-const maxLoggedSegment = 64
+// Bounds of the path segment a confinement refusal logs.
+const (
+	// maxLoggedSegment is the longest segment logged, in bytes.
+	maxLoggedSegment = 32
+	// maxLoggedRun is the longest run of letters and digits, without a
+	// separator, a logged segment may hold.
+	maxLoggedRun = 16
+	// hiddenSegment is logged in place of a segment that is not shaped like a
+	// route name.
+	hiddenSegment = "?"
+)
 
-// firstSegment is path's first segment: "api" for "/api/v2/profile", and ""
-// for "/" or an empty path. A segment longer than maxLoggedSegment bytes is
-// cut there, back to the start of the character it would split.
+// firstSegment is the path's first segment as a refusal logs it: "api" for
+// "/api/v2/profile". A segment is logged only when it looks like a route name,
+// because one that does not may be an identifier or a token; otherwise the
+// result is "?". A route-name shape is all of:
+//
+//   - 1 to 32 bytes;
+//   - only the characters A-Z, a-z, 0-9, '.', '_' and '-';
+//   - not digits only;
+//   - no run of more than 16 letters and digits without a separator
+//     ('.', '_' or '-'), which rules out hex strings and random tokens.
+//
+// So "/", "", "//x", a multi-byte segment and an oversized one all give "?".
+// The check scans the segment once and does not allocate.
 func firstSegment(path string) string {
 	segment, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
-	if len(segment) <= maxLoggedSegment {
-		return segment
+	if len(segment) == 0 || len(segment) > maxLoggedSegment {
+		return hiddenSegment
 	}
 
-	end := maxLoggedSegment
-	for end > 0 && !utf8.RuneStart(segment[end]) {
-		end--
+	run, digitsOnly := 0, true
+
+	for i := range len(segment) {
+		c := segment[i]
+
+		switch {
+		case c >= '0' && c <= '9':
+			run++
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z':
+			run++
+			digitsOnly = false
+		case c == '.', c == '_', c == '-':
+			run = 0
+			digitsOnly = false
+		default:
+			return hiddenSegment
+		}
+
+		if run > maxLoggedRun {
+			return hiddenSegment
+		}
 	}
 
-	return segment[:end]
+	if digitsOnly {
+		return hiddenSegment
+	}
+
+	return segment
 }
