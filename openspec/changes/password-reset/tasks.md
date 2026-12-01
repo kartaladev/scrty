@@ -121,8 +121,8 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
 
 ## 7. Adapters and end to end
 
-- [ ] 7.1 Add ginsec and fibersec parity tests for request and redeem. Verified by the nested modules' scoped runs.
-- [ ] 7.2 Add `TestPasswordResetEndToEnd` in the `test` module: the sqlstore identity store, the PostgreSQL one-time store, a real `*session.Sessions`, a real provider, a lockout policy and a capturing non-blocking sender. Covered:
+- [x] 7.1 Add ginsec and fibersec parity tests for request and redeem. Verified by the nested modules' scoped runs.
+- [x] 7.2 Add `TestPasswordResetEndToEnd` in the `test` module: the sqlstore identity store, the PostgreSQL one-time store, a real `*session.Sessions`, a real provider, a lockout policy and a capturing non-blocking sender. Covered:
   - request, read the link, redeem;
   - the old password refused and the new one accepted;
   - a held account unlocked;
@@ -132,7 +132,7 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
   - the invitation path for a user created without a password.
 
   Verified by `(cd test && go test -race -count=1 -run PasswordReset .)`.
-- [ ] 7.3 Add `test/httpsecconformance` scenarios: the uniform request, uniform refusals, the base path. Verified by `(cd test && go test -race -count=1 ./httpsecconformance/...)`.
+- [x] 7.3 Add `test/httpsecconformance` scenarios: the uniform request, uniform refusals, the base path. Verified by `(cd test && go test -race -count=1 ./httpsecconformance/...)`.
 
 ## 8. Documentation
 
