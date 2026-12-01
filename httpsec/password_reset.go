@@ -190,7 +190,7 @@ func (i *passwordResetInterceptor) Intercept(ex *Exchange, next Next) error {
 // never passes the request on: a later handler that could see the outcome
 // would be a way to leak it. Every branch inside the manager produces this same
 // answer, and so do a throttled or unattributable source and a body that could
-// not be read as an address. Two answers differ, and neither depends on any
+// not be read, or not read as an address. Two answers differ, and neither depends on any
 // account: a body above the bound is refused as too large, and an automation
 // challenge (EnableAutomationChallenge) that refuses or fails is answered
 // before the address is looked up.
@@ -222,10 +222,14 @@ func (i *passwordResetInterceptor) requestFrom(ex *Exchange, src ratelimit.Sourc
 	ctx := ex.Context()
 
 	body, err := ex.Request.Body(i.bodyLimit)
-	if err != nil {
-		// Too large, or a body that could not be read: neither says anything
-		// about an account, so neither is answered as one.
-		return passwordResetBodyError(err)
+	switch {
+	case errors.Is(err, ErrRequestTooLarge):
+		// Says nothing about an account, so it is not answered as one.
+		return err
+	case err != nil:
+		// A body that could not be read is answered as a malformed one: it
+		// names no address, and the answer stays the uniform 202.
+		body = nil
 	}
 
 	// After the source limit and before the request is counted or the address
@@ -246,10 +250,11 @@ func (i *passwordResetInterceptor) requestFrom(ex *Exchange, src ratelimit.Sourc
 
 	// An empty address names no account, so there is nothing to ask for.
 	if address := readPasswordResetField(ex.Request, body, passwordResetAddressParam); address != "" {
-		// Detached from the client's cancellation: a client that hangs up
-		// must not turn a request for an account into a cheaper one than a
-		// request for none. The manager bounds its own work.
-		i.resets.Request(context.WithoutCancel(ctx), address)
+		// The manager runs the request detached from the client's
+		// cancellation and bounded (passwordreset.WithRequestTimeout): a
+		// client that hangs up must not turn a request for an account into a
+		// cheaper one than a request for none.
+		i.resets.Request(ctx, address)
 	}
 
 	return nil
@@ -303,6 +308,8 @@ func (i *passwordResetInterceptor) redeem(ex *Exchange) error {
 			recordSourceFailure(ctx, i.redeemGuard, src)
 		}
 
+		i.spentFailed(ctx, err)
+
 		return err
 	}
 
@@ -311,6 +318,25 @@ func (i *passwordResetInterceptor) redeem(ex *Exchange) error {
 	ex.Writer.WriteHeader(http.StatusNoContent)
 
 	return nil
+}
+
+// spentFailed reports a redemption that failed after its token was consumed
+// (passwordreset.SpentError) as a failed password change of the token's user.
+// A refusal before the consume changed nothing and is not reported.
+func (i *passwordResetInterceptor) spentFailed(ctx context.Context, err error) {
+	var spent passwordreset.SpentError
+	if !errors.As(err, &spent) {
+		return
+	}
+
+	cause := passwordResetCauseReset
+	if spent.Invitation {
+		cause = passwordResetCauseInvitation
+	}
+
+	emitEvent(ctx, event.Event{
+		Name: event.AuthnPasswordChangeFail, Outcome: event.OutcomeFailure, User: spent.User, Cause: cause,
+	})
 }
 
 // chargesSource reports whether a refused redemption counts against its

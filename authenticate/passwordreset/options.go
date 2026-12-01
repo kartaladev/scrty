@@ -18,6 +18,7 @@ type config struct {
 	resetLifetime      time.Duration
 	invitationLifetime time.Duration
 	issuanceLimit      int
+	requestTimeout     time.Duration
 	pagePath           string
 	checks             []Check
 	syncDelivery       bool
@@ -61,6 +62,17 @@ func WithInvitationLifetime(lifetime time.Duration) Option {
 // Invitations are not limited by it.
 func WithIssuanceLimit(limit int) Option {
 	return func(c *config) { c.issuanceLimit = limit }
+}
+
+// WithRequestTimeout replaces the bound on the work one Request does: the
+// lookup, the checks, the token issue and the hand-over to the sender. The
+// default is 10 seconds, the bound the redemption's password change runs
+// under. Zero or less fails construction with ErrConfig.
+//
+// Request runs detached from its caller's cancellation, so this bound is what
+// ends a stalled dependency: the work stops there and the failure is logged.
+func WithRequestTimeout(timeout time.Duration) Option {
+	return func(c *config) { c.requestTimeout = timeout }
 }
 
 // WithPagePath replaces the path, on Deps.LinkOrigin, of the consumer's page

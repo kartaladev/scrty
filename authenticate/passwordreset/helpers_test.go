@@ -81,6 +81,8 @@ type fixture struct {
 	clock  *clockwork.FakeClock
 	policy *password.Policy
 	logs   *syncBuffer
+	// origin is Deps.LinkOrigin; testOrigin unless a test replaces it.
+	origin string
 }
 
 func newFixture(t *testing.T, policyOpts ...password.PolicyOption) *fixture {
@@ -106,6 +108,7 @@ func newFixture(t *testing.T, policyOpts ...password.PolicyOption) *fixture {
 		clock:    clk,
 		policy:   policy,
 		logs:     &syncBuffer{},
+		origin:   testOrigin,
 	}
 }
 
@@ -115,7 +118,7 @@ func (f *fixture) deps() passwordreset.Deps {
 		Policy:     f.policy,
 		Tokens:     f.tokens,
 		Sender:     f.sender,
-		LinkOrigin: testOrigin,
+		LinkOrigin: f.origin,
 		Sessions:   f.sessions,
 	}
 }

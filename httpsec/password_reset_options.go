@@ -25,20 +25,29 @@ type PasswordResetOption func(*passwordResetInterceptor) error
 //
 //   - a reset is asked for by POST on DefaultPasswordResetRequestPath
 //     (WithPasswordResetRequestPath), which reads "email" from a form body or a
-//     JSON one and always answers 202 with an empty body and Cache-Control:
-//     no-store, whether or not the address has an account. Each request counts
-//     against its source, 10 per hour, through a limiter this flow alone uses
+//     JSON one and answers 202 with an empty body and Cache-Control: no-store,
+//     whether or not the address has an account, and also for a body that is
+//     malformed or cannot be read. Each request counts against its source,
+//     10 per hour, through a limiter this flow alone uses
 //     (WithPasswordResetRequestLimiter); a throttled source is answered the
-//     same 202 and nothing is looked up. With EnableAutomationChallenge, the
-//     request is challenged (ChallengeFlowPasswordResetRequest), and a failed
-//     challenge is the one answer that differs, given before any lookup;
+//     same 202 and nothing is looked up. The manager's work is detached from
+//     the client and bounded (passwordreset.WithRequestTimeout), so a stalled
+//     dependency still ends in the 202. Two answers differ, and neither
+//     depends on any account: a body above the bound is refused with
+//     ErrRequestTooLarge (413), and with EnableAutomationChallenge
+//     (ChallengeFlowPasswordResetRequest) a refused or failed challenge is
+//     answered before any lookup;
 //   - a token is redeemed by POST on DefaultPasswordResetRedeemPath
 //     (WithPasswordResetRedeemPath), which reads "token" and "password" from
 //     the body only, as a form or JSON as the Content-Type says, never from the
 //     query string. It answers 204 on success; 400 (invalid-request) for
 //     passwordreset.ErrInvalidReset; 422 for a password the policy refuses;
 //     409 for identity.ErrNotUpdated, a password changed meanwhile; and 500
-//     for a dependency failure. Every answer carries Referrer-Policy:
+//     for a dependency failure. A 409, and some 500 and 422 answers, follow a
+//     token already spent (passwordreset.SpentError): the password is
+//     unchanged and the user asks for a new link. A token store that cannot be
+//     reached is answered 400, as an invalid token, and counted: the token
+//     manager cannot tell the two apart. Every answer carries Referrer-Policy:
 //     no-referrer and Cache-Control: no-store;
 //   - refused redemptions count against the source, 10 per 15 minutes,
 //     through a limiter this flow alone uses (WithPasswordResetRedeemLimiter):
@@ -57,7 +66,9 @@ type PasswordResetOption func(*passwordResetInterceptor) error
 // Cause when the user's sessions could not be ended, and
 // event.GrantRevokeFailed when their grants could not be revoked; and, on a
 // chain with EnableSessionSignals, raises credential_changed with kind
-// "password". None of these can undo the password change.
+// "password". None of these can undo the password change. A redemption that
+// fails after its token was spent is reported as
+// event.AuthnPasswordChangeFail naming the user, with the same Cause.
 //
 // resets is required. A chain that runs EnableOIDCProvider refuses a manager
 // that has not decided about grants (passwordreset.WithGrantRevoker or

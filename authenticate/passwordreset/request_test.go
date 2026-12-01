@@ -3,6 +3,7 @@ package passwordreset_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +26,20 @@ func TestRequest(t *testing.T) {
 	loads := func(details *identity.Details, err error) func(t *testing.T, f *fixture) {
 		return func(_ *testing.T, f *fixture) {
 			f.users.EXPECT().LoadByEmail(gomock.Any(), adaEmail).Return(details, err).AnyTimes()
+		}
+	}
+	// withOrigin serves ada and sets Deps.LinkOrigin to origin.
+	withOrigin := func(_ *testing.T, origin string) func(t *testing.T, f *fixture) {
+		return func(t *testing.T, f *fixture) {
+			f.origin = origin
+			loads(ada(t), nil)(t, f)
+		}
+	}
+	// linkStarts asserts one message whose link starts with prefix.
+	linkStarts := func(prefix string) func(t *testing.T, f *fixture, sent []notify.Message) {
+		return func(t *testing.T, _ *fixture, sent []notify.Message) {
+			require.Len(t, sent, 1)
+			assert.True(t, strings.HasPrefix(linkIn(t, sent[0]), prefix), "the link is %q", linkIn(t, sent[0]))
 		}
 	}
 	nothingSent := func(t *testing.T, f *fixture, sent []notify.Message) {
@@ -120,6 +135,33 @@ func TestRequest(t *testing.T) {
 			assert: nothingSent,
 		},
 		{
+			name: "user with no username is a loader contract violation",
+			setup: func(t *testing.T, f *fixture) {
+				d := ada(t)
+				d.Username = ""
+				loads(d, nil)(t, f)
+			},
+			assert: func(t *testing.T, f *fixture, sent []notify.Message) {
+				nothingSent(t, f, sent)
+				assert.Contains(t, f.logs.String(), "level=ERROR")
+			},
+		},
+		{
+			name:   "IPv6 loopback origin with a port",
+			setup:  withOrigin(t, "http://[::1]:8080"),
+			assert: linkStarts("http://[::1]:8080/password-reset/confirm#token="),
+		},
+		{
+			name:   "IPv6 loopback origin without a port",
+			setup:  withOrigin(t, "http://[::1]"),
+			assert: linkStarts("http://[::1]/password-reset/confirm#token="),
+		},
+		{
+			name:   "origin with a port",
+			setup:  withOrigin(t, "https://example.com:8443"),
+			assert: linkStarts("https://example.com:8443/password-reset/confirm#token="),
+		},
+		{
 			name: "user with no email",
 			setup: func(t *testing.T, f *fixture) {
 				d := ada(t)
@@ -163,8 +205,17 @@ func TestRequest(t *testing.T) {
 			},
 		},
 		{
-			name:  "caller hanging up during the lookup is not an outage",
-			setup: loads(nil, context.Canceled),
+			name: "caller that hung up does not cut the request short",
+			setup: func(t *testing.T, f *fixture) {
+				f.users.EXPECT().LoadByEmail(gomock.Any(), adaEmail).
+					DoAndReturn(func(ctx context.Context, _ string) (*identity.Details, error) {
+						if err := ctx.Err(); err != nil {
+							return nil, err
+						}
+
+						return ada(t), nil
+					})
+			},
 			ctx: func(ctx context.Context) context.Context {
 				cctx, cancel := context.WithCancel(ctx)
 				cancel()
@@ -172,8 +223,29 @@ func TestRequest(t *testing.T) {
 				return cctx
 			},
 			assert: func(t *testing.T, f *fixture, sent []notify.Message) {
+				require.Len(t, sent, 1, "the request runs detached from the caller's cancellation")
+				assert.Equal(t, 1, f.store.Len())
+			},
+		},
+		{
+			name: "stalled user store is cut off at the bound and logged",
+			setup: func(_ *testing.T, f *fixture) {
+				f.users.EXPECT().LoadByEmail(gomock.Any(), adaEmail).
+					DoAndReturn(func(ctx context.Context, _ string) (*identity.Details, error) {
+						select {
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						case <-time.After(5 * time.Second):
+							return nil, errors.New("the request was not bounded")
+						}
+					})
+			},
+			opts: opt(passwordreset.WithRequestTimeout(50 * time.Millisecond)),
+			assert: func(t *testing.T, f *fixture, sent []notify.Message) {
 				nothingSent(t, f, sent)
-				assert.NotContains(t, f.logs.String(), "level=ERROR")
+				assert.Contains(t, f.logs.String(), "level=ERROR")
+				assert.Contains(t, f.logs.String(), "context.deadlineExceededError",
+					"the loader saw the bound end its context")
 			},
 		},
 		{

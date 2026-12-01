@@ -427,10 +427,11 @@ func TestRedeem(t *testing.T) {
 			assert: func(t *testing.T, e *redeemEnv, _ passwordreset.Result, err error) {
 				require.ErrorIs(t, err, identity.ErrNotUpdated)
 				assert.True(t, e.consumed(t, e.token))
+				assertSpent(t, err, false)
 			},
 		},
 		{
-			name: "encoder refusal inside the change: passed through, token spent",
+			name: "password with a NUL byte: a policy refusal before the consume, token kept",
 			setup: func(t *testing.T, e *redeemEnv) {
 				bcrypt, err := password.NewBcryptEncoder()
 				require.NoError(t, err)
@@ -439,9 +440,29 @@ func TestRedeem(t *testing.T) {
 			},
 			password: pw("correct horse\x00battery staple"),
 			assert: func(t *testing.T, e *redeemEnv, _ passwordreset.Result, err error) {
-				require.ErrorIs(t, err, password.ErrContainsNUL)
-				assert.True(t, e.consumed(t, e.token))
+				var rejected password.RejectedError
+				require.ErrorAs(t, err, &rejected)
+				assert.Equal(t, passwordreset.RuleContainsNUL, rejected.Rule)
+				require.ErrorIs(t, err, password.ErrPasswordRejected)
+				assert.False(t, e.consumed(t, e.token))
 				assert.Zero(t, e.row.writes)
+			},
+		},
+		{
+			name: "invitation whose write fails after the consume: reported spent, as an invitation",
+			setup: func(t *testing.T, e *redeemEnv) {
+				d := ada(t)
+				d.Password = nil
+				e.row = &userRow{}
+				e.f.users.EXPECT().LoadByUserID(gomock.Any(), adaID).Return(d, nil).AnyTimes()
+				e.f.users.EXPECT().Update(gomock.Any(), adaName, gomock.Any()).Return(nil, errDown)
+			},
+			token: issued(passwordreset.PurposeInvitation),
+			assert: func(t *testing.T, e *redeemEnv, res passwordreset.Result, err error) {
+				require.ErrorIs(t, err, errDown)
+				assert.Zero(t, res)
+				assert.True(t, e.consumed(t, e.token))
+				assertSpent(t, err, true)
 			},
 		},
 		{
@@ -459,6 +480,7 @@ func TestRedeem(t *testing.T) {
 				assert.Zero(t, res)
 				assert.Contains(t, e.f.logs.String(), "level=ERROR")
 				assert.Contains(t, e.f.logs.String(), "alert=true")
+				assertSpent(t, err, false)
 			},
 		},
 	}
@@ -592,4 +614,15 @@ type cyclicNotFound struct{}
 func (cyclicNotFound) Error() string { return "cyclic" }
 func (e cyclicNotFound) Unwrap() []error {
 	return []error{identity.ErrUserNotFound, e}
+}
+
+// assertSpent asserts err reports a token spent for ada, and whether it was an
+// invitation.
+func assertSpent(t *testing.T, err error, invitation bool) {
+	t.Helper()
+
+	var spent passwordreset.SpentError
+	require.ErrorAs(t, err, &spent)
+	assert.Equal(t, adaID, spent.User)
+	assert.Equal(t, invitation, spent.Invitation)
 }

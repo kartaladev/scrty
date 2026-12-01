@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -588,6 +590,45 @@ func TestPasswordReset_RequestEndpoint(t *testing.T) {
 			},
 		},
 		{
+			name: "a body that cannot be read is accepted and sends nothing",
+			send: func(t *testing.T, _ *resetRig, c *httpsec.Chain) served {
+				req := resetForm(t.Context(), httpsec.DefaultPasswordResetRequestPath, url.Values{"email": {resetEmail}})
+				req.Body = io.NopCloser(iotest.ErrReader(errors.New("connection reset by peer")))
+
+				return serve(t, c, req)
+			},
+			assert: func(t *testing.T, r *resetRig, out served) {
+				accepted(t, out)
+				assert.Zero(t, r.sender.count())
+			},
+		},
+		{
+			name: "a stalled user store still answers 202 once the manager's bound ends it",
+			setup: func(_ *testing.T, r *resetRig) {
+				r.coreOpts = append(r.coreOpts, passwordreset.WithRequestTimeout(50*time.Millisecond))
+				r.users.EXPECT().LoadByEmail(gomock.Any(), resetEmail).Times(1).
+					DoAndReturn(func(ctx context.Context, _ string) (*identity.Details, error) {
+						select {
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						case <-time.After(5 * time.Second):
+							return nil, errResetStoreDown
+						}
+					})
+			},
+			send: func(t *testing.T, r *resetRig, c *httpsec.Chain) served {
+				start := time.Now()
+				out := known(t, r, c)
+				assert.Less(t, time.Since(start), 2*time.Second, "the request is bounded")
+
+				return out
+			},
+			assert: func(t *testing.T, r *resetRig, out served) {
+				accepted(t, out)
+				assert.Zero(t, r.sender.count())
+			},
+		},
+		{
 			name: "a body above 64 KiB is refused as too large",
 			send: func(t *testing.T, _ *resetRig, c *httpsec.Chain) served {
 				return serve(t, c, resetForm(t.Context(), httpsec.DefaultPasswordResetRequestPath,
@@ -746,6 +787,18 @@ func TestPasswordReset_RedeemEndpoint(t *testing.T) {
 		return serve(t, c, redeemForm(t.Context(), r.mint(t, passwordreset.PurposeReset), resetGoodPassword))
 	}
 
+	// changeFailed asserts one failed password change was reported for the
+	// rig's user, with cause.
+	changeFailed := func(t *testing.T, r *resetRig, cause string) {
+		t.Helper()
+
+		failed := r.events.named(event.AuthnPasswordChangeFail)
+		require.Len(t, failed, 1)
+		assert.Equal(t, resetUserID, failed[0].User)
+		assert.Equal(t, event.OutcomeFailure, failed[0].Outcome)
+		assert.Equal(t, cause, failed[0].Cause)
+	}
+
 	type result struct {
 		first, after served
 		token        string
@@ -857,6 +910,7 @@ func TestPasswordReset_RedeemEndpoint(t *testing.T) {
 				assert.Equal(t, "no-referrer", res.first.rec.Header().Get("Referrer-Policy"))
 				assert.False(t, r.spent(t, res.token))
 				refusedInvalid(t, res.after)
+				assert.Empty(t, r.events.named(event.AuthnPasswordChangeFail), "a refusal before the consume is not a failed change")
 			},
 		},
 		{
@@ -890,12 +944,13 @@ func TestPasswordReset_RedeemEndpoint(t *testing.T) {
 
 				return result{first: first, after: serve(t, c, redeemForm(t.Context(), tok, resetGoodPassword)), token: tok}
 			},
-			assert: func(t *testing.T, _ *resetRig, res result) {
+			assert: func(t *testing.T, r *resetRig, res result) {
 				require.Error(t, res.first.err)
 				assert.NotErrorIs(t, res.first.err, passwordreset.ErrInvalidReset)
 				assert.Equal(t, http.StatusInternalServerError, httpsec.StatusForError(res.first.err))
 				require.NoError(t, res.after.err, "the source was not charged, and the kept token redeems")
 				assert.Equal(t, http.StatusNoContent, res.after.rec.Code)
+				assert.Empty(t, r.events.named(event.AuthnPasswordChangeFail), "a failure before the consume is not a failed change")
 			},
 		},
 		{
@@ -913,6 +968,22 @@ func TestPasswordReset_RedeemEndpoint(t *testing.T) {
 				assert.Equal(t, http.StatusConflict, httpsec.StatusForError(res.first.err))
 				assert.True(t, r.spent(t, res.token), "the token was spent before the write")
 				assert.Empty(t, r.events.named(event.AuthnPasswordChange))
+				changeFailed(t, r, "password_reset")
+			},
+		},
+		{
+			name: "an invitation that fails after the consume reports its cause",
+			setup: func(_ *testing.T, r *resetRig) {
+				r.row.details.Password = nil
+				r.users.EXPECT().Update(gomock.Any(), resetUsername, gomock.Any()).Return(nil, errResetStoreDown).Times(1)
+			},
+			send: func(t *testing.T, r *resetRig, c *httpsec.Chain) result {
+				return result{first: serve(t, c, redeemForm(t.Context(), r.mint(t, passwordreset.PurposeInvitation), resetGoodPassword))}
+			},
+			assert: func(t *testing.T, r *resetRig, res result) {
+				require.Error(t, res.first.err)
+				assert.Equal(t, http.StatusInternalServerError, httpsec.StatusForError(res.first.err))
+				changeFailed(t, r, "invitation")
 			},
 		},
 		{

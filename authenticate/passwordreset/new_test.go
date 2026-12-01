@@ -124,6 +124,9 @@ func TestNew(t *testing.T) {
 		{name: "negative reset lifetime", opts: opt(passwordreset.WithResetLifetime(-time.Minute)), assert: refused},
 		{name: "zero invitation lifetime", opts: opt(passwordreset.WithInvitationLifetime(0)), assert: refused},
 		{name: "zero issuance limit", opts: opt(passwordreset.WithIssuanceLimit(0)), assert: refused},
+		{name: "zero request timeout", opts: opt(passwordreset.WithRequestTimeout(0)), assert: refused},
+		{name: "negative request timeout", opts: opt(passwordreset.WithRequestTimeout(-time.Second)), assert: refused},
+		{name: "consumer request timeout", opts: opt(passwordreset.WithRequestTimeout(time.Second)), assert: built},
 		{name: "negative issuance limit", opts: opt(passwordreset.WithIssuanceLimit(-1)), assert: refused},
 		{name: "consumer lifetimes and limit", opts: opt(
 			passwordreset.WithResetLifetime(10*time.Minute),

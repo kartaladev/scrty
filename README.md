@@ -1940,21 +1940,26 @@ A token in the query string of the redeem request is not read.
 
 | Default path | Method | Purpose | Answers |
 |---|---|---|---|
-| `/password-reset` (`httpsec.WithPasswordResetRequestPath`) | POST | asks for a reset link; body `email` (form or JSON) | always `202`, empty, `Cache-Control: no-store` |
+| `/password-reset` (`httpsec.WithPasswordResetRequestPath`) | POST | asks for a reset link; body `email` (form or JSON) | `202`, empty, `Cache-Control: no-store`; `413` for a body over the bound; a refused or failed automation challenge (`EnableAutomationChallenge`) is answered before any lookup |
 | `/password-reset/redeem` (`httpsec.WithPasswordResetRedeemPath`) | POST | sets the password; body `token` and `password` | see below |
 
 The request endpoint answers the same `202` whether the address has an account, is unverified, is
-inactive, was refused by a check, or the source is throttled; mail is sent only for an address with
-a verified, active account. The redeem endpoint answers:
+inactive, was refused by a check, the body is malformed or could not be read, a dependency stalled
+(the manager's work is bounded, 10 seconds by default, `passwordreset.WithRequestTimeout`), or the
+source is throttled; mail is sent only for an address with a verified, active account. Only a body
+over the bound and a failed automation challenge answer differently, and neither depends on an
+account. The redeem endpoint answers:
 
 | Status | Meaning |
 |---|---|
 | `204` | the password is set, and the user's sessions are ended; nobody is signed in |
-| `400` | the token is invalid, expired, spent, of another kind, in the query, or older than the last password change |
-| `409` | the password changed while the reset ran; ask for a new link |
+| `400` | the token is invalid, expired, spent, of another kind, in the query, or older than the last password change; also a token store that cannot be reached, which the token manager cannot tell from an invalid token (counted against the source) |
+| `409` | the password changed while the reset ran; the token is spent, ask for a new link |
 | `413` | the body is over 64 KiB |
-| `422` | the password policy refuses the new password; the token is still usable |
-| `500` | a dependency failed before the token was consumed; the token is still usable |
+| `422` | the password policy refuses the new password (a NUL byte included); the token is still usable. Rarely, a rule refuses only at the write, after the token is spent; then ask for a new link |
+| `500` | a dependency failed. Before the token was consumed the token is still usable; after it (encoder, history, write) the token is spent and the user asks for a new link |
+
+A failure after the token was spent is reported as `AuthnPasswordChangeFail` naming the user.
 
 Every redeem answer carries `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. A reset
 signs nobody in: the user signs in with the new password.
@@ -1974,6 +1979,10 @@ signals. A chain that runs the OpenID Provider refuses a manager that has not de
   measurable, as for magic links. Use a queued sender.
 - A failure from the password write on (encoder, history, breach lookup) happens after the token is
   consumed; the user asks for a new link.
+- A token-store outage at redeem answers `400` and is counted, like an invalid token; the user
+  retries once the store is back.
+- A token issued within the clock skew between replicas of a password change may still redeem; run
+  replicas on synchronised clocks (NTP).
 - The notice goes to the verified email; if an attacker controls that mailbox, it reaches them.
 - `passwordreset.WithChecks` keeps SSO-only or passkey-only accounts without a password; a check
   that returns an error refuses.
@@ -1985,6 +1994,7 @@ signals. A chain that runs the OpenID Provider refuses a manager that has not de
 | Reset lifetime | 30 minutes | `passwordreset.WithResetLifetime` |
 | Invitation lifetime | 72 hours | `passwordreset.WithInvitationLifetime` |
 | Reset tokens per user | 3 per hour | `passwordreset.WithIssuanceLimit` |
+| Bound on a request's work | 10 seconds | `passwordreset.WithRequestTimeout` |
 | Page path | `/password-reset/confirm` | `passwordreset.WithPagePath` |
 | Sessions of the user | ended | `passwordreset.WithoutSessionRevocation` |
 | Grants of the user | undecided (a provider chain refuses) | `passwordreset.WithGrantRevoker`, `passwordreset.WithoutGrantRevocation` |

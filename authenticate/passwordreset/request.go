@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/hangup"
 	"github.com/kartaladev/scrty/notify"
@@ -32,7 +33,15 @@ import (
 //
 // A timing residue remains: the token write runs only for an address that
 // resolves. The non-blocking sender removes the largest part, the delivery.
+//
+// The work runs detached from ctx's cancellation, keeping its values: a caller
+// that hangs up must not make a request for an account cheaper than one for
+// none. It is bounded instead, by 10 seconds unless WithRequestTimeout says
+// otherwise; a dependency still stalled at the bound is cut off and logged.
 func (r *Resets) Request(ctx context.Context, address string) {
+	ctx, cancel := detach.Bounded(ctx, r.requestTimeout)
+	defer cancel()
+
 	details, ok := r.lookup(ctx, address)
 	if !ok {
 		return
@@ -88,6 +97,10 @@ func (r *Resets) lookup(ctx context.Context, address string) (*identity.Details,
 	case details.ID == "":
 		// A token recorded against no reference could never be redeemed.
 		r.logger.LogAttrs(ctx, slog.LevelError, "passwordreset: the account carries no user reference")
+	case details.Username == "":
+		// A loader contract violation: the redemption's conditional write is
+		// keyed on the username, so the token could never be redeemed.
+		r.logger.LogAttrs(ctx, slog.LevelError, "passwordreset: the account carries no username")
 	default:
 		return details, true
 	}

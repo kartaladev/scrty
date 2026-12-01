@@ -23,7 +23,9 @@
 //  3. refuses a token issued before the user's last password change or email
 //     verification, and an invitation for a user who has a password since;
 //  4. runs the consumer's checks (WithChecks);
-//  5. runs the password policy's rules over the new password;
+//  5. refuses a new password containing a NUL byte (RuleContainsNUL), which
+//     bcrypt would refuse only after the consume, and runs the password
+//     policy's rules over it;
 //  6. consumes the token, atomically, so of racing redemptions one wins;
 //  7. writes the password, conditionally on the hash it loaded;
 //  8. ends the user's sessions, revokes their grants when a revoker is given,
@@ -33,6 +35,22 @@
 // dependency before it (the user store, the password history, a breach
 // lookup) is returned as it is, not as ErrInvalidReset, so a caller can tell
 // "your link is no good" from "try again".
+//
+// The token store is the exception. The one-time token manager answers every
+// store failure as an invalid token, deliberately, so that no caller can tell
+// an unknown token from an outage; an outage at redemption is therefore
+// ErrInvalidReset, which httpsec answers 400 and counts against the source.
+// The manager logs it. The user retries once the store is back, within the
+// source's allowance.
+//
+// # Clock skew
+//
+// A token issued before the user's last password change is refused by
+// comparing the token's issue time with the stored change time, and the two
+// may be read from different replicas' clocks. A token issued within the
+// clock skew between those replicas of a password change may therefore still
+// redeem. Run the replicas on synchronised clocks (NTP); the residue is the
+// skew that remains, and is accepted.
 //
 // # Signing in
 //
@@ -54,8 +72,9 @@
 // the history exist only inside the policy's Change, and a token that could be
 // redeemed twice would be worse than one that is lost. A failure from there
 // on (the encoder, the history, a breach lookup, a write failure, or
-// identity.ErrNotUpdated when the password changed meanwhile) is returned with
-// the token spent, and the user asks for a new link. A rule that refused only
+// identity.ErrNotUpdated when the password changed meanwhile) is returned as
+// a SpentError naming the user, with the token spent, and the user asks for a
+// new link. httpsec reports it as event.AuthnPasswordChangeFail. A rule that refused only
 // at Change, after passing at the check, such as a breach list updated in
 // between, is the same. A user whose username was reassigned between the load
 // and the write could, for an invitation to a user with no password, have the
@@ -88,6 +107,11 @@
 //
 // # Timing
 //
+// Request runs detached from its caller's cancellation, so a client that
+// hangs up cannot make a request for an account cheaper than one for none,
+// and is bounded instead, by 10 seconds (WithRequestTimeout): a dependency
+// still stalled at the bound is cut off and logged.
+//
 // Request does not equalise its response time. The lookup, and the token write
 // that only a resolving address reaches, remain measurable, as for magic
 // links. The default refusal of a blocking sender removes the largest part, the
@@ -105,7 +129,8 @@
 // # Defaults and overrides
 //
 // With only Deps and no options: a reset lasts 30 minutes, an invitation 72
-// hours, a user is issued at most 3 reset tokens an hour, the page is
+// hours, a user is issued at most 3 reset tokens an hour, a request's work is
+// bounded by 10 seconds, the page is
 // "/password-reset/confirm", sessions are ended, messages are neutral
 // plain text, and no check applies. Every option names the default it
 // replaces. A contradictory or meaningless configuration fails New with

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
+	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/diag"
@@ -23,6 +25,38 @@ const changeTimeout = 10 * time.Second
 // a user other than the one the token was issued for.
 var errUserChanged = errors.New("passwordreset: the store wrote a different user than the token names")
 
+// RuleContainsNUL is the rule a candidate containing a NUL byte is refused by,
+// before the token is consumed, whatever the policy's encoder.
+//
+// bcrypt refuses such a password only when it encodes it, which is after the
+// consume, and that would spend the token over a password the user could have
+// been asked to change. No form or keyboard produces a NUL, so refusing it for
+// every encoder costs nobody a password they could type.
+const RuleContainsNUL password.Rule = "contains NUL"
+
+// SpentError is what Redeem returns for a failure after the token was
+// consumed: the token is spent and the password is unchanged, so the user
+// needs a new link. Err is the failure, which errors.Is and errors.As reach
+// through it.
+type SpentError struct {
+	// User is the user the spent token was issued for.
+	User identity.UserID
+
+	// Invitation reports that the spent token was an invitation token.
+	Invitation bool
+
+	// Err is the failure the change returned.
+	Err error
+}
+
+// Error returns fixed text: a dependency's own text is never part of it.
+func (e SpentError) Error() string {
+	return "passwordreset: the token was spent and the password was not set"
+}
+
+// Unwrap returns Err.
+func (e SpentError) Unwrap() error { return e.Err }
+
 // Redeem sets newPassword for the user a reset or invitation token was issued
 // for. It signs nobody in.
 //
@@ -35,7 +69,8 @@ var errUserChanged = errors.New("passwordreset: the store wrote a different user
 //     verification, or for a user whose email is not verified, is refused;
 //  4. an invitation token for a user who has a password is refused;
 //  5. the consumer's checks run (WithChecks);
-//  6. the policy checks newPassword (password.Policy.Check);
+//  6. newPassword is refused if it contains a NUL byte (RuleContainsNUL), and
+//     the policy checks it (password.Policy.Check);
 //  7. the token is consumed, atomically: of racing redemptions one wins;
 //  8. the policy changes the password (password.Policy.Change), writing it
 //     only while the stored hash is still the one loaded in step 2.
@@ -47,10 +82,11 @@ var errUserChanged = errors.New("passwordreset: the store wrote a different user
 // lookup) is returned as the dependency returned it.
 //
 // Accepted: a failure in step 8 happens after the consume, because the
-// encoder, the history and the write exist only there. It is returned as it
-// is (identity.ErrNotUpdated when the password changed meanwhile, an encoder
-// error, password.ErrHistoryUnavailable, a write failure), the password is
-// unchanged and the token is spent. Step 8 runs detached from the caller's
+// encoder, the history and the write exist only there. It is returned as a
+// SpentError naming the user, wrapping the failure (identity.ErrNotUpdated
+// when the password changed meanwhile, an encoder error,
+// password.ErrHistoryUnavailable, a write failure); the password is unchanged
+// and the token is spent, so the user asks for a new link. Step 8 runs detached from the caller's
 // cancellation, bounded, so a client that hangs up once the token is spent
 // does not lose it for nothing.
 func (r *Resets) Redeem(ctx context.Context, token, newPassword string) (Result, error) {
@@ -89,7 +125,7 @@ func (r *Resets) Redeem(ctx context.Context, token, newPassword string) (Result,
 
 	changedAt, err := r.change(ctx, details, newPassword)
 	if err != nil {
-		return Result{}, err
+		return Result{}, SpentError{User: details.ID, Invitation: invitation, Err: err}
 	}
 
 	res := Result{User: details.ID, Username: details.Username, Invitation: invitation}
@@ -142,6 +178,12 @@ func (r *Resets) admit(ctx context.Context, tok onetime.Token, invitation bool, 
 		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: a check refused the redemption")
 
 		return nil, ErrInvalidReset
+	}
+
+	if strings.ContainsRune(candidate, 0) {
+		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: the new password contains a NUL byte")
+
+		return nil, password.RejectedError{Rule: RuleContainsNUL}
 	}
 
 	err = r.policy.Check(ctx, details, candidate)

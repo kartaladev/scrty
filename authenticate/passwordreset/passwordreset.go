@@ -30,6 +30,7 @@ const (
 	defaultResetLifetime      = 30 * time.Minute
 	defaultInvitationLifetime = 72 * time.Hour
 	defaultIssuanceLimit      = 3
+	defaultRequestTimeout     = 10 * time.Second
 	defaultPagePath           = "/password-reset/confirm"
 
 	// issuanceWindow is the span the issuance limit counts over.
@@ -128,12 +129,13 @@ type Resets struct {
 	resets      *onetime.Tokens
 	invitations *onetime.Tokens
 
-	linkOrigin    string
-	pagePath      string
-	issuanceLimit int
-	checks        []Check
-	grantsDecided bool
-	syncDelivery  bool
+	linkOrigin     string
+	pagePath       string
+	issuanceLimit  int
+	requestTimeout time.Duration
+	checks         []Check
+	grantsDecided  bool
+	syncDelivery   bool
 
 	resetRenderer      LinkRenderer
 	invitationRenderer LinkRenderer
@@ -154,6 +156,7 @@ func New(deps Deps, opts ...Option) (*Resets, error) {
 		resetLifetime:      defaultResetLifetime,
 		invitationLifetime: defaultInvitationLifetime,
 		issuanceLimit:      defaultIssuanceLimit,
+		requestTimeout:     defaultRequestTimeout,
 		pagePath:           defaultPagePath,
 		resetRenderer:      defaultResetRenderer,
 		invitationRenderer: defaultInvitationRenderer,
@@ -186,6 +189,7 @@ func New(deps Deps, opts ...Option) (*Resets, error) {
 		linkOrigin:         linkOrigin,
 		pagePath:           c.pagePath,
 		issuanceLimit:      c.issuanceLimit,
+		requestTimeout:     c.requestTimeout,
 		checks:             c.checks,
 		grantsDecided:      c.grantsSet || c.keepGrants,
 		syncDelivery:       c.syncDelivery,
@@ -241,6 +245,8 @@ func validateConfig(c config) error {
 		return fmt.Errorf("%w: WithInvitationLifetime must be above zero", ErrConfig)
 	case c.issuanceLimit < 1:
 		return fmt.Errorf("%w: WithIssuanceLimit must be at least 1; below it every request is refused", ErrConfig)
+	case c.requestTimeout <= 0:
+		return fmt.Errorf("%w: WithRequestTimeout must be above zero", ErrConfig)
 	case c.grantsSet && nilcheck.IsNil(c.grants):
 		return fmt.Errorf("%w: WithGrantRevoker was given no revoker", ErrConfig)
 	case c.grantsSet && c.keepGrants:
@@ -320,12 +326,13 @@ func normalizeOrigin(raw string) (string, error) {
 		return "", fmt.Errorf("%w: Deps.LinkOrigin %q is not an absolute http or https origin", ErrConfig, raw)
 	}
 
-	// Normalize hands back an IPv6 literal without its brackets.
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	if port != "" {
+	// Normalize hands back an IPv6 literal without its brackets. JoinHostPort
+	// adds them when there is a port; without one they are added here.
+	switch {
+	case port != "":
 		host = net.JoinHostPort(host, port)
+	case strings.Contains(host, ":"):
+		host = "[" + host + "]"
 	}
 
 	return scheme + "://" + host, nil
