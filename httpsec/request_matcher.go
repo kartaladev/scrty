@@ -337,7 +337,7 @@ func RequestWithHost(host string) RequestMatcher {
 		panic(newConfigError("%s was given an empty host; name one, such as \"example.com\"", fn))
 	}
 
-	if strings.ContainsAny(host, "/@") || strings.ContainsFunc(host, func(r rune) bool { return r <= 0x20 || r == 0x7f || unicode.IsSpace(r) }) {
+	if strings.ContainsAny(host, "/@") || hasControl(host) || strings.ContainsFunc(host, unicode.IsSpace) {
 		panic(newConfigError("%s was given %q, which is not a host: write a bare host, with an optional port, and no scheme, userinfo, path or whitespace", fn, host))
 	}
 
@@ -390,16 +390,16 @@ func splitHostPort(s string) (host, port string, hasPort, ok bool) {
 		return host, rest[1:], true, true
 	}
 
-	switch strings.Count(s, ":") {
-	case 0:
+	i := strings.IndexByte(s, ':')
+	if i < 0 {
 		return s, "", false, true
-	case 1:
-		i := strings.IndexByte(s, ':')
+	}
 
-		return s[:i], s[i+1:], true, true
-	default:
+	if strings.IndexByte(s[i+1:], ':') >= 0 {
 		return "", "", false, false
 	}
+
+	return s[:i], s[i+1:], true, true
 }
 
 // isPort reports whether p is a decimal port number, 0 to 65535.
