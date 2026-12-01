@@ -25,7 +25,7 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
 
 ## 1. Types and the error
 
-- [ ] 1.1 Add `admin.ProtectedPrivilege`, `admin.ErrLastHolder` and `admin.LastHolderError` (D7).
+- [x] 1.1 Add `admin.ProtectedPrivilege`, `admin.ErrLastHolder` and `admin.LastHolderError` (D7).
   - Red: `TestErrLastHolder` expects:
     - `errors.Is` matches `ErrLastHolder`;
     - no match with every other administration reason, `ErrConfig` included;
@@ -34,13 +34,13 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
 
 ## 2. The check, the lock and the sqlstore protection
 
-- [ ] 2.1 Add the following to `internal/pgschema`:
+- [x] 2.1 Add the following to `internal/pgschema`:
   - `ProtectedHoldersExist(at, group, resource, privilege)`, built from the existing `asciiFold*` expressions, with exact scope and role-name comparison and the first in-force primary per user (D2);
   - `lastHolderLockClass` and the two-integer lock statement;
   - the rewritten lock-order comment (D3).
 
   Verified by 2.2's fixture table.
-- [ ] 2.2 In `store/sqlstore`, add the following:
+- [x] 2.2 In `store/sqlstore`, add the following:
   - `WithProtectedPrivileges` with an identity-only option kind, failing on a blank field and collapsing folded duplicates;
   - the judged-write wrapper: lock first, check before, write, check after;
   - the D4 call sites;

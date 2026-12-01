@@ -227,3 +227,13 @@ The comment also corrects "advisory locks last", which import already contradict
 ### Primary documentation
 
 - **D2: who counts as a holder.** Reasoned from scrty's own settled specs, `authorization` (active role, primary grant, validity window, super role, scope, name comparison), and from the existing ASCII-fold SQL in `internal/pgschema`. The established design had no last-holder protection.
+
+## Implementation decisions (2026-12-02)
+
+Made while implementing tasks 1.1–2.2, within the decisions above:
+
+- **`WithLogger` (sqlstore, pgxstore, gormstore; identity stores only; default `ctxlog.Routing()`; nil refused).** The no-holder log needs an override point (`library-design.md`, rule 2), and the conformance suite must capture it without the process-global `slog.SetDefault`, which parallel cases cannot share.
+- **A blank role is judged after `DISTINCT ON`, with Unicode trimming.** The authorizer takes a user's first in-force primary assignment and denies a blank one; it never skips to a later primary. Filtering blank roles before `DISTINCT ON` would count a holder the authorizer would deny.
+- **Lock order, as the code takes it:** the protected-privilege advisory locks first (sorted by folded key), then the import lock, then row locks in the order the existing comment states, where an organization a user write names comes after the user row. D3's "group, then organization, then role rows" is read as that order.
+- **Further construction refusals:** `WithProtectedPrivileges()` with no privileges, and a field PostgreSQL text cannot hold (NUL, invalid UTF-8), are configuration errors.
+- **The no-holder line** is sampled once per privilege per store instance, at Warn, naming the folded privilege; `LastHolderError` names the folded form (`settings/roles/update`).

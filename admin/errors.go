@@ -1,6 +1,9 @@
 package admin
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // The reasons an administration call fails for, each identifiable with
 // errors.Is. A storage failure matches none of them. Error text never contains
@@ -94,3 +97,23 @@ func (e AlreadyExistsError) Error() string { return "admin: already exists: " + 
 
 // Is reports whether target is ErrAlreadyExists.
 func (e AlreadyExistsError) Is(target error) bool { return target == ErrAlreadyExists }
+
+// ErrLastHolder reports a change refused by last-holder protection: at least
+// one user held a protected privilege before the change, and none would after
+// it. Nothing was written. The concrete error, from LastHolderError, names the
+// protected privilege as group/resource/privilege and never a user, so a
+// refused deactivation does not reveal who the last holder is.
+//
+// Protection is configured on the identity store (the shipped stores'
+// WithProtectedPrivileges), not on the services, which pass the error through
+// unchanged. With no protection configured, which is the default, no call
+// returns it. Map it to 409 Conflict.
+var ErrLastHolder = errors.New("admin: the change would leave no holder of a protected privilege")
+
+// LastHolderError returns an error wrapping ErrLastHolder that names p as
+// group/resource/privilege, spelled as p gives it. An identity store returns
+// it for the protected privilege whose last holder the refused change would
+// have removed; a store that enforces protection of its own returns it too.
+func LastHolderError(p ProtectedPrivilege) error {
+	return fmt.Errorf("%w: %s/%s/%s", ErrLastHolder, p.Group, p.Resource, p.Privilege)
+}

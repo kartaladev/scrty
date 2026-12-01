@@ -11,16 +11,21 @@ import (
 // Lock order. Every administrative write takes its locks in this order, so no
 // two writers wait on each other in a cycle:
 //
-//  1. the import advisory lock (LockImportIdentifier), which an import takes
-//     before anything else;
-//  2. role rows: FOR UPDATE for a role write (update, grant replacement,
+//  1. the protected-privilege advisory locks (LockProtectedPrivilege), one
+//     per protected privilege in ProtectedKey order, which a judged write of
+//     a store configured with last-holder protection takes before anything
+//     else (see admin_holders.go);
+//  2. the import advisory lock (LockImportIdentifier), which an import takes
+//     before any lock but those of 1;
+//  3. role rows: FOR UPDATE for a role write (update, grant replacement,
 //     deletion), FOR KEY SHARE for a write that grants a role to a user
 //     (ShareAdminRole, KnownRoles), so a role being deleted cannot gain a
 //     holder its deletion did not see;
-//  3. user rows, in identifier order (LockAdminUser, LockRoleHolders);
-//  4. the organization a user write names, FOR KEY SHARE
+//  4. user rows, in identifier order (LockAdminUser, LockRoleHolders,
+//     LockHistoryOwner);
+//  5. the organization a user write names, FOR KEY SHARE
 //     (ShareOrganization), after the user's row;
-//  5. the identifier advisory locks of usernames and emails
+//  6. the identifier advisory locks of usernames and emails
 //     (LockIdentifierKey), after the user's row and its organization.
 //
 // Groups and organizations (admin_groups.go) follow one invariant: a write
@@ -38,7 +43,12 @@ import (
 // change of a group's internal flag, locks its row FOR NO KEY UPDATE
 // (NoKeyUpdateAdminGroup, NoKeyUpdateAdminOrganization), which FOR KEY SHARE
 // does not conflict with, so it does not hold up an assignment. The identity
-// ports' writes (provisioning, identity updates) take none of these locks.
+// ports' writes (provisioning, identity updates) take none of these locks,
+// except that an identity update naming roles, under last-holder protection,
+// takes the locks of 1 first.
+//
+// Advisory locks are therefore not all last: the protected-privilege and
+// import locks come first, and only the identifier locks come after the rows.
 //
 // A write to a user's grants locks the user's row (LockAdminUser) and
 // increases the user's version with SyncUserPrimaryRole; a role's grants

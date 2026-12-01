@@ -465,3 +465,22 @@ type OrganizationPage struct {
 	// it.
 	Next string
 }
+
+// ProtectedPrivilege names a privilege whose last holder an identity store
+// configured to protect it refuses to remove: a group, a resource and a
+// privilege, compared as the default authorizer compares them (surrounding
+// ASCII whitespace trimmed, ASCII letters folded, nothing wider). Every field
+// is required.
+//
+// A user holds it, at the store's clock time, when the user is active and
+// not deleted, and the first primary assignment in force at that time (by
+// assignment order; start inclusive, end exclusive) has a non-blank role that
+// is a super role or grants the privilege with scope all (an empty scope or
+// exactly "all"). That is how the default authorizer, loading stored roles,
+// judges a request. A consumer privilege-name comparer, a consumer role
+// loader and roles synchronised from claims are not mirrored.
+type ProtectedPrivilege struct {
+	Group     string
+	Resource  string
+	Privilege string
+}

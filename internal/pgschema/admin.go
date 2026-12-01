@@ -157,7 +157,9 @@ ON CONFLICT DO NOTHING`
 
 	// LockImportIdentifier takes the transaction-scoped advisory lock of the
 	// imported user identifier $1 (UUID text). Every import takes it first,
-	// before KnownRoles, LockImportUser and any identifier lock, so two
+	// after only the protected-privilege locks (LockProtectedPrivilege) when
+	// last-holder protection is configured, and before KnownRoles,
+	// LockImportUser and any identifier lock, so two
 	// imports of one identifier queue on it rather than each holding a lock
 	// the other waits for. It is reentrant within the transaction.
 	//
@@ -202,8 +204,8 @@ FROM scrty_users WHERE id = $1 FOR UPDATE`
 	// caller's transaction keeps both locks, so two changes holding a shared
 	// lock would each wait on the other's to upgrade it and deadlock. With
 	// one strength the second change waits for the first to end. It is a
-	// user-row lock, taken where D11's order puts user rows: after any role
-	// lock, before any advisory lock. No row is a reference to no user of
+	// user-row lock, taken where the lock order of admin_roles.go puts user
+	// rows: after any role lock, before any identifier advisory lock. No row is a reference to no user of
 	// this table: the history tables declare no foreign key, so the write
 	// goes ahead.
 	LockHistoryOwner = `SELECT deleted_at IS NOT NULL FROM scrty_users WHERE id = $1 FOR UPDATE`
