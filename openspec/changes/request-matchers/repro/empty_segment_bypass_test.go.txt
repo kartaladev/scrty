@@ -1,0 +1,49 @@
+package ginsec_test
+
+import (
+	"bufio"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/kartaladev/scrty/authorize"
+	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/httpsec/ginsec"
+)
+
+func TestAudit_GinRemoveExtraSlashDenyListBypass(t *testing.T) {
+	for _, target := range []string{"//admin/users", "/%2Fadmin/users", "/admin//users", "/proxy/https%3A%2F%2Fexample.com"} {
+		t.Run(target, func(t *testing.T) {
+			chain := newChain(t, httpsec.EnableAuthorization(NewMockAuthorizer(gomock.NewController(t)),
+				authorize.Rule[httpsec.Request]{Match: httpsec.PathPrefix("/admin"), Require: authorize.DenyAll()},
+				authorize.Rule[httpsec.Request]{Match: func(httpsec.Request) bool { return true }, Require: authorize.PermitAll()},
+			))
+			var reached atomic.Bool
+			e := gin.New()
+			e.RemoveExtraSlash = true
+			e.Use(ginsec.Middleware(chain))
+			e.GET("/admin/users", func(c *gin.Context) { reached.Store(true); c.String(http.StatusOK, "admin") })
+			e.GET("/proxy/:u", func(c *gin.Context) { c.String(http.StatusOK, "proxy") })
+			srv := httptest.NewServer(e)
+			t.Cleanup(srv.Close)
+			conn, err := net.DialTimeout("tcp", srv.Listener.Addr().String(), 2*time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+			_, _ = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", target)
+			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			require.NoError(t, err)
+			res.Body.Close()
+			t.Logf("%s -> %d reached=%v", target, res.StatusCode, reached.Load())
+			assert.False(t, reached.Load(), "admin handler ran, status %d", res.StatusCode)
+		})
+	}
+}

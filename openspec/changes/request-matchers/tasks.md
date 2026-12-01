@@ -32,7 +32,7 @@ Group 4 removes API, so its scoped run also covers the nested modules:
 - `(cd httpsec/prblmsec && go test -race -count=1 ./...)`
 - `(cd test && go test -race -count=1 . ./cmd/conformanceop/... ./httpsecconformance/... ./oidc/...)`
 
-The full suite runs once, in group 5.
+The full suite runs once, in group 6.
 
 ## 1. The matcher type and the match-everything matcher
 
@@ -192,14 +192,47 @@ The full suite runs once, in group 5.
   Verified by `go vet ./httpsec/...`, by `go test -run Example -count=1 ./httpsec/` when an
   `Example` test is added, and by the 4.1 `rg` returning no stale reference in `README.md`.
 
-## 5. Final gate
+## 5. Empty path segments refused (D13)
 
-- [ ] 5.1 Run `make check` and `make spec-check` once after the last code edit, and read their
+- [ ] 5.1 Red first. Add rows to `TestChain_RefusesDotSegments` (`httpsec/path_canonical_test.go`):
+  - `//admin/users`, `/%2Fadmin/users`, `/admin//users`, `/a//`, `/%2F` and `/proxy/https%3A%2F%2Fexample.com` → 400;
+  - change the `repeated_slashes` row to 400;
+  - `/admin/users/`, `/`, and `/search?next=//example.com` → not refused;
+  - the 400 carries the security headers.
+
+  Run `go test -run TestChain_RefusesDotSegments -count=1 ./httpsec/`. Expected: FAIL on the `//` rows. Then refuse empty segments in `httpsec/path_canonical.go`, and re-run.
+- [ ] 5.2 Adapter proof, red first.
+  - In `TestGin_NonCanonicalTargetsNeverReachTheHandler` (`httpsec/ginsec`), add a gin engine with `RemoveExtraSlash` and a rule denying the prefix `/admin`. `GET //admin/users` and `GET /%2Fadmin/users` must give 400 with the handler not run. Before 5.1's code these give 200, so write and run this row first, or keep the `repro/` test from the proposal and run it.
+  - Add the fiber row for `//admin/users` in `httpsec/fibersec/integration_test.go`, and change its `two_trailing_slashes` row.
+  - Update the tests listed in D13 Consequences.
+
+  Verified by:
+  - `(cd httpsec/ginsec && go test -run TestGin_NonCanonicalTargetsNeverReachTheHandler -count=1 ./...)`
+  - `(cd httpsec/fibersec && go test -run 'TestFiber_RecoveryCooldown|PathDiff' -count=1 ./...)`
+  - `go test -count=1 -run 'Routing|CSRF_Exemptions|RecoveryCooldown|MFAVerify|BasePath|ProviderOnCookieChain' ./httpsec/`
+- [ ] 5.3 Documentation:
+  - the `Request.Path` godoc in `httpsec/exchange.go` names what the chain refuses before any rule;
+  - update the stale comments at `chain.go:747`, `path_canonical.go:20` and `resource_server_route.go:230`;
+  - `CHANGELOG.md`: a **Security** entry, and a *Changed* entry for paths with `//`, an encoded URL in a segment, and `ServeMux`'s former 307.
+
+  Verified by review against D13.
+- [ ] 5.4 Scoped run (`test-scope.md`):
+  - root: `go test -race -count=1 ./...` in the root module;
+  - `(cd httpsec/ginsec && go test -race -count=1 ./...)`
+  - `(cd httpsec/fibersec && go test -race -count=1 ./...)`
+  - `(cd httpsec/prblmsec && go test -race -count=1 ./...)`
+  - `(cd test && go test -race -count=1 . ./cmd/conformanceop/... ./httpsecconformance/... ./oidc/...)`
+
+  Read the output.
+
+## 6. Final gate
+
+- [ ] 6.1 Run `make check` and `make spec-check` once after the last code edit, and read their
   output in the main session. Then run the whole-branch review against every requirement in
   `specs/http-request-matching` and `specs/security-headers`. Verified by both targets passing, and
   by a review with no open findings. A finding fixed afterwards re-runs this task.
 
 ## Workflow follow-up
 
-- Archive with `/opsx:archive` after 5.1. That syncs `http-request-matching` as a new main spec and
+- Archive with `/opsx:archive` after 6.1. The `http-security-chain` delta (dot-segment and cool-down requirements MODIFIED, empty-segment requirement ADDED) syncs with it. That syncs `http-request-matching` as a new main spec and
   applies the `security-headers` delta.
