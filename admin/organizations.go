@@ -91,22 +91,12 @@ func (o *Organizations) List(ctx context.Context, filter OrganizationFilter) (Or
 		return OrganizationPage{}, fmt.Errorf("admin: list organizations: %w", err)
 	}
 
-	if len(orgs) > limit {
-		orgs = orgs[:limit]
+	orgs, next, err := trimPage(orgs, limit, cursorOrg, func(r Organization) (string, string) { return r.Name, r.ID })
+	if err != nil {
+		return OrganizationPage{}, err
 	}
 
-	page := OrganizationPage{Organizations: orgs}
-
-	if len(orgs) == limit {
-		last := orgs[len(orgs)-1]
-
-		page.Next, err = encodeKeyed(cursorOrg, last.Name, last.ID, true)
-		if err != nil {
-			return OrganizationPage{}, err
-		}
-	}
-
-	return page, nil
+	return OrganizationPage{Organizations: orgs, Next: next}, nil
 }
 
 // Get returns the organization with the identifier, checked as Groups.Get

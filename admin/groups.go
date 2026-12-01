@@ -96,22 +96,12 @@ func (g *Groups) List(ctx context.Context, filter GroupFilter) (GroupPage, error
 		return GroupPage{}, fmt.Errorf("admin: list groups: %w", err)
 	}
 
-	if len(groups) > limit {
-		groups = groups[:limit]
+	groups, next, err := trimPage(groups, limit, cursorGroup, func(r Group) (string, string) { return r.Name, r.ID })
+	if err != nil {
+		return GroupPage{}, err
 	}
 
-	page := GroupPage{Groups: groups}
-
-	if len(groups) == limit {
-		last := groups[len(groups)-1]
-
-		page.Next, err = encodeKeyed(cursorGroup, last.Name, last.ID, true)
-		if err != nil {
-			return GroupPage{}, err
-		}
-	}
-
-	return page, nil
+	return GroupPage{Groups: groups, Next: next}, nil
 }
 
 // Get returns the group with the identifier. An empty identifier, one beyond
@@ -312,6 +302,28 @@ func (c *recordsConfig) createID(given, what string) (string, error) {
 	}
 
 	return uid.String(), nil
+}
+
+// trimPage cuts rows to limit and returns the cursor that continues the list
+// when the page is full, or "" when it is not. key yields a row's name and
+// identifier.
+func trimPage[R any](rows []R, limit int, lead byte, key func(R) (name, id string)) ([]R, string, error) {
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+
+	if len(rows) < limit {
+		return rows, "", nil
+	}
+
+	name, id := key(rows[len(rows)-1])
+
+	next, err := encodeKeyed(lead, name, id, true)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return rows, next, nil
 }
 
 // auditBefore reads the record before a write when an audit sink will receive
