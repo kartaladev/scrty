@@ -386,6 +386,9 @@ type GroupStore interface {
 	// literal: a store that searches with LIKE escapes its %, _ and \
 	// characters. A query.AfterID the store cannot represent is
 	// ErrInvalidInput.
+	//
+	// A name over the cursor bound (1024 bytes) written outside the services makes
+	// a page ending on it answer a cursor error.
 	ListGroups(ctx context.Context, query GroupQuery) ([]Group, error)
 
 	// GetGroup returns the group with the identifier, or ErrNotFound.
@@ -445,6 +448,9 @@ type OrganizationStore interface {
 	// GroupStore.ListGroups does. When query.Group is not empty, only the
 	// organizations of that group are listed; a group identifier no group has
 	// lists nothing and is no error.
+	//
+	// A name over the cursor bound (1024 bytes) written outside the services makes
+	// a page ending on it answer a cursor error.
 	ListOrganizations(ctx context.Context, query OrganizationQuery) ([]Organization, error)
 
 	// GetOrganization returns the organization with the identifier, or

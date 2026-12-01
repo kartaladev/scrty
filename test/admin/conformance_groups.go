@@ -757,14 +757,26 @@ func runOrganizationGroupFilterCase(t *testing.T, newFixture Factory) {
 	require.NoError(t, err)
 	assert.Equal(t, suppliers.ID, got.Group, "an organization reads back with its group")
 
-	cases := []struct {
+	type testCase struct {
 		name  string
 		group string
-		want  []string
-	}{
-		{"a group", suppliers.ID, []string{acme.ID, initech.ID}},
-		{"another group", surveyors.ID, []string{globex.ID}},
-		{"an unknown group", newRef(t), nil},
+		// assert receives the identifiers of the organizations listed, in order.
+		assert func(t *testing.T, ids []string)
+	}
+
+	cases := []testCase{
+		{
+			name: "a group", group: suppliers.ID,
+			assert: func(t *testing.T, ids []string) { assert.Equal(t, []string{acme.ID, initech.ID}, ids) },
+		},
+		{
+			name: "another group", group: surveyors.ID,
+			assert: func(t *testing.T, ids []string) { assert.Equal(t, []string{globex.ID}, ids) },
+		},
+		{
+			name: "an unknown group", group: newRef(t),
+			assert: func(t *testing.T, ids []string) { assert.Empty(t, ids) },
+		},
 	}
 
 	for _, tc := range cases {
@@ -777,11 +789,8 @@ func runOrganizationGroupFilterCase(t *testing.T, newFixture Factory) {
 			for _, o := range list {
 				ids = append(ids, o.ID)
 			}
-			if tc.want == nil {
-				assert.Empty(t, ids)
-			} else {
-				assert.Equal(t, tc.want, ids)
-			}
+
+			tc.assert(t, ids)
 		})
 	}
 

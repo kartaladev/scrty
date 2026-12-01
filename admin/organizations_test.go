@@ -321,10 +321,9 @@ func TestOrganizations(t *testing.T) {
 			},
 		},
 		{
-			name:  "audit receives before and after of an update",
+			name:  "audit receives before and after of an update without a read",
 			audit: new(error(nil)),
 			setup: func(s *MockOrganizationStore) {
-				s.EXPECT().GetOrganization(gomock.Any(), orgID).Return(stored, nil)
 				s.EXPECT().UpdateOrganization(gomock.Any(), orgID, int64(2), gomock.Any()).Return(written, stored, nil)
 			},
 			call: update(orgID, 2, admin.OrganizationChange{Name: &newName}),
@@ -340,7 +339,7 @@ func TestOrganizations(t *testing.T) {
 			name:  "audit read at another version is stale before the write",
 			audit: new(error(nil)),
 			setup: func(s *MockOrganizationStore) { s.EXPECT().GetOrganization(gomock.Any(), orgID).Return(stored, nil) },
-			call:  update(orgID, 1, admin.OrganizationChange{Name: &newName}),
+			call:  del(orgID, 1),
 			assert: func(t *testing.T, o recordOutcome) {
 				require.ErrorIs(t, o.err, admin.ErrStaleUpdate)
 				assert.Empty(t, o.events)
@@ -365,7 +364,6 @@ func TestOrganizations(t *testing.T) {
 			name:  "audit failure is logged and the change kept",
 			audit: &auditFails,
 			setup: func(s *MockOrganizationStore) {
-				s.EXPECT().GetOrganization(gomock.Any(), orgID).Return(stored, nil)
 				s.EXPECT().UpdateOrganization(gomock.Any(), orgID, int64(2), gomock.Any()).Return(written, stored, nil)
 			},
 			call: update(orgID, 2, admin.OrganizationChange{Name: &newName}),

@@ -7,6 +7,11 @@
 -- scrty_users_organization_live is built inside this migration's transaction, which blocks
 -- writes to scrty_users while it builds: CREATE INDEX CONCURRENTLY cannot run in a
 -- transaction block. A large deployment applies the migration in a maintenance window.
+--
+-- lock_timeout bounds the wait for the ACCESS EXCLUSIVE lock the ALTER TABLE statements
+-- take, and for the lock each index build takes: a long transaction on a table fails the
+-- migration within the bound instead of queueing every query behind it.
+SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE scrty_groups ADD COLUMN version bigint NOT NULL DEFAULT 1;
 ALTER TABLE scrty_organizations ADD COLUMN version bigint NOT NULL DEFAULT 1;

@@ -67,7 +67,8 @@ func NewOrganizations(store OrganizationStore, opts ...OrganizationsOption) (*Or
 // MaxTextBytes or holding a NUL byte is ErrInvalidInput before the store is
 // called, one the store cannot represent is ErrInvalidInput from the store,
 // and one no group has lists nothing. A cursor of another list is
-// ErrInvalidInput.
+// ErrInvalidInput. A name over the cursor bound (1024 bytes) written outside the services makes a
+// page ending on it answer a cursor error.
 func (o *Organizations) List(ctx context.Context, filter OrganizationFilter) (OrganizationPage, error) {
 	limit, err := pageLimit(filter.PageSize, o.cfg.pageDefault, o.cfg.pageMax)
 	if err != nil {
@@ -186,15 +187,6 @@ func (o *Organizations) Update(ctx context.Context, id string, version int64, ch
 		return Organization{}, err
 	}
 
-	before, err := auditBefore(ctx, &o.cfg.common, version, func(ctx context.Context) (Organization, int64, error) {
-		got, err := o.store.GetOrganization(ctx, id)
-
-		return got, got.Version, err
-	})
-	if err != nil {
-		return Organization{}, fmt.Errorf("admin: update organization: %w", err)
-	}
-
 	updated, previous, err := o.store.UpdateOrganization(ctx, id, version, change)
 	if err != nil {
 		return Organization{}, fmt.Errorf("admin: update organization: %w", err)
@@ -204,8 +196,8 @@ func (o *Organizations) Update(ctx context.Context, id string, version int64, ch
 		actor: actor, name: event.OrganizationUpdated, target: id,
 		changed: changedOrganizationFields(change, previous, updated),
 	}
-	if before != nil {
-		report.before, report.after = *before, updated
+	if o.cfg.auditing() {
+		report.before, report.after = previous, updated
 	}
 
 	o.cfg.report(ctx, report)

@@ -4455,8 +4455,8 @@ ada, err = users.Update(ctx, ada.ID, ada.Version, admin.UserChange{Name: &name})
 A user belongs to at most one organization, and an organization to at most one group
 (`admin.UserChange.Organization`, `admin.Organization.Group`). `admin.Groups` and
 `admin.Organizations` administer those records over `admin.GroupStore` and `admin.OrganizationStore`,
-which scrty's identity stores implement. Both are built from a store alone and take the options
-`admin.Users` takes, `admin.WithPageSize` and `admin.WithIDGenerator` included. Every record carries
+which scrty's identity stores implement. Both are built from a store alone and take every `admin.Option`,
+and `admin.WithPageSize` and `admin.WithIDGenerator` (a `ListOption`). Every record carries
 a version, and an update or a delete names the version the caller read.
 
 ```go

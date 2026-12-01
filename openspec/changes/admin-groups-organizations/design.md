@@ -201,6 +201,8 @@ The index on `scrty_users` is built inside the migration's transaction, which bl
 
 | Failure | State | What the caller sees |
 |---|---|---|
+| The migration's Up waits on a table lock held by a long transaction | Handled, tested (review fix): Up sets `lock_timeout` as Down does, and the lock-bound test covers both directions | The migration fails fast and can be retried; sign-ins do not queue behind it |
+| A group or organization name longer than the cursor field bound (1024 bytes), written outside the services | Accepted, documented: a keyed cursor must carry the exact name to keep the `(lower(name), id)` order, and the services never write such a name | A page that ends on that record answers an explicit cursor error instead of a next page |
 | Administrative delete races an administrative reference | Handled, tested (race suite) | Exactly one succeeds; the other gets `ErrStillAssigned` or `ErrInvalidInput` |
 | Identity-port write names an organization being deleted, or already deleted | Accepted, documented | The reference dangles and loads as no organization (existing contract) |
 | Referenced delete | Handled, tested | `ErrStillAssigned` |

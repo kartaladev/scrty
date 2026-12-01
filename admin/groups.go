@@ -74,7 +74,8 @@ func NewGroups(store GroupStore, opts ...GroupsOption) (*Groups, error) {
 // id). A page size of zero is the default; one above the maximum, or below
 // zero, is ErrInvalidInput, as is a search beyond MaxSearchBytes or holding a
 // NUL byte, and a cursor that does not decode or comes from another list.
-// Next is set when the page is full and continues the list.
+// Next is set when the page is full and continues the list. A name over the cursor bound (1024 bytes) written outside the services makes a
+// page ending on it answer a cursor error.
 func (g *Groups) List(ctx context.Context, filter GroupFilter) (GroupPage, error) {
 	limit, err := pageLimit(filter.PageSize, g.cfg.pageDefault, g.cfg.pageMax)
 	if err != nil {
@@ -191,15 +192,6 @@ func (g *Groups) Update(ctx context.Context, id string, version int64, change Gr
 		return Group{}, err
 	}
 
-	before, err := auditBefore(ctx, &g.cfg.common, version, func(ctx context.Context) (Group, int64, error) {
-		got, err := g.store.GetGroup(ctx, id)
-
-		return got, got.Version, err
-	})
-	if err != nil {
-		return Group{}, fmt.Errorf("admin: update group: %w", err)
-	}
-
 	updated, previous, err := g.store.UpdateGroup(ctx, id, version, change)
 	if err != nil {
 		return Group{}, fmt.Errorf("admin: update group: %w", err)
@@ -208,8 +200,8 @@ func (g *Groups) Update(ctx context.Context, id string, version int64, change Gr
 	report := changeReport{
 		actor: actor, name: event.GroupUpdated, target: id, changed: changedGroupFields(change, previous, updated),
 	}
-	if before != nil {
-		report.before, report.after = *before, updated
+	if g.cfg.auditing() {
+		report.before, report.after = previous, updated
 	}
 
 	g.cfg.report(ctx, report)
@@ -329,8 +321,9 @@ func trimPage[R any](rows []R, limit int, lead byte, key func(R) (name, id strin
 	return rows, next, nil
 }
 
-// auditBefore reads the record before a write when an audit sink will receive
-// the change, and nothing otherwise, as Users.auditBefore does: the read is
+// auditBefore reads the record before a Delete when an audit sink will receive
+// the change, and nothing otherwise, since the store returns no record for a
+// delete (Update takes its before record from the store's previous): the read is
 // not locked with the write, so a record at a version other than the caller's
 // is ErrStaleUpdate before anything is written, and a before record is only
 // ever delivered for the version the write replaces.

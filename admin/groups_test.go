@@ -353,10 +353,9 @@ func TestGroups(t *testing.T) {
 			},
 		},
 		{
-			name:  "audit receives before and after of an update",
+			name:  "audit receives before and after of an update without a read",
 			audit: new(error(nil)),
 			setup: func(s *MockGroupStore) {
-				s.EXPECT().GetGroup(gomock.Any(), groupID).Return(stored, nil)
 				s.EXPECT().UpdateGroup(gomock.Any(), groupID, int64(3), gomock.Any()).Return(written, stored, nil)
 			},
 			call: update(groupID, 3, admin.GroupChange{Name: &newName}),
