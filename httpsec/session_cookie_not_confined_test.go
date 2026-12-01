@@ -19,14 +19,13 @@ func TestSessionCookie_NotConfined(t *testing.T) {
 	t.Parallel()
 
 	type testCase struct {
-		name   string
-		method string
-		path   string
+		name string
+		path string
 	}
 
 	cases := []testCase{
-		{name: "a consumer page", method: http.MethodGet, path: "/account"},
-		{name: "a consumer API route", method: http.MethodGet, path: "/api/v1/vessels"},
+		{name: "a consumer page", path: "/account"},
+		{name: "a consumer API route", path: "/api/v1/vessels"},
 	}
 
 	for _, tc := range cases {
@@ -37,7 +36,7 @@ func TestSessionCookie_NotConfined(t *testing.T) {
 			chain, err := httpsec.New(f.chainOptions()...)
 			require.NoError(t, err)
 
-			req := sessionCookieRequest(t.Context(), tc.method, named(f.signIn.ID), nil)
+			req := sessionCookieRequest(t.Context(), http.MethodGet, named(f.signIn.ID), nil)
 			req.URL.Path = tc.path
 
 			s := f.serve(t, chain, req, nil)
