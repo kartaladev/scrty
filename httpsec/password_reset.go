@@ -297,9 +297,12 @@ func (i *passwordResetInterceptor) redeem(ex *Exchange) error {
 		return passwordResetBodyError(err)
 	}
 
-	fields := readPasswordResetFields(ex.Request, body, passwordResetTokenParam, passwordResetPasswordParam)
+	// The token and the password are read apart, so neither value is ever held
+	// in one container with the other.
+	token := readPasswordResetField(ex.Request, body, passwordResetTokenParam)
+	password := readPasswordResetField(ex.Request, body, passwordResetPasswordParam)
 
-	res, err := i.resets.Redeem(ctx, fields[0], fields[1])
+	res, err := i.resets.Redeem(ctx, token, password)
 	// The manager returns its ports' errors unchanged; one whose chain cannot
 	// be walked is answered as a plain outage, recorded once.
 	err = porterr.SanitizeTo(ctx, i.log, err, porterr.ErrUnwalkable)
