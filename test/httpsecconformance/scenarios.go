@@ -597,7 +597,7 @@ func Scenarios() []Scenario {
 		unattributableClientAddress(),
 		storeFailureTextStaysOutOfTheRefusal(),
 		twoCookiesAreBothSent(),
-	}, slices.Concat(proxyScenarios(), reauthScenarios(), oidcScenarios(), oidcAssuranceScenarios(), enrolmentScenarios(), requestScenarios(), recoveryScenarios(), passkeyScenarios(), lockoutScenarios(), holdScenarios(), headerScenarios(), corsScenarios(), sessionManagementScenarios(), csrfScenarios(), dpopScenarios(), resourceServerScenarios(), subjectScenarios(), streamScenarios(), signalsScenarios(), signalsThrottleScenarios(), basePathScenarios(), sessionCookieScenarios(), realmScenarios(), cookieReadScenarios())...)
+	}, slices.Concat(proxyScenarios(), reauthScenarios(), oidcScenarios(), oidcAssuranceScenarios(), enrolmentScenarios(), requestScenarios(), recoveryScenarios(), passkeyScenarios(), lockoutScenarios(), holdScenarios(), headerScenarios(), corsScenarios(), sessionManagementScenarios(), csrfScenarios(), dpopScenarios(), resourceServerScenarios(), subjectScenarios(), streamScenarios(), signalsScenarios(), signalsThrottleScenarios(), basePathScenarios(), sessionCookieScenarios(), sessionBearerConfinementScenarios(), realmScenarios(), cookieReadScenarios())...)
 }
 
 // formLoginOptions is the wiring every login scenario shares.

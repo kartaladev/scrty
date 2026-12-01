@@ -161,6 +161,25 @@ One that only verifies access tokens has no built-in endpoint to move, and `With
 it: mount it under a mux prefix and give its resource server `WithPathPrefix` for the same prefix
 (see [Resource server](#resource-server)).
 
+**Confining a session reference.** A session reference (`EnableSessionBearer`) authenticates on every
+request by default, which is what native clients and APIs need. A deployment that hands a reference to
+page scripts, such as an OpenID Provider's login page resuming an authorization request, gives
+`httpsec.WithSessionBearerRequests`, so a script that steals the reference cannot call the rest of the
+application with it:
+
+```go
+httpsec.EnableSessionBearer(deps,
+	httpsec.WithSessionBearerRequests(httpsec.RequestWithPathPrefix("/api/v1")), // or AnyRequest().Not() for the chain's own endpoints only
+)
+```
+
+The reference then authenticates on the chain's own endpoints, matched by path and method under
+`WithBasePath`, and on the requests the matcher admits. Anywhere else it is refused with
+`httpsec.ErrSessionReferenceNotAccepted` (401) before any store call, without being counted against the
+source. The chain's own endpoints cannot be removed from that set: a stolen, fresh reference still
+reaches the ones that need a session, so bind it to a key with `EnableDPoP`. The session cookie is not
+confined. A consumer route that calls `SwitchActiveRole` with a reference must be admitted by the matcher.
+
 A host-only session cookie name must carry the `__Host-` prefix, which is the default. A name with
 the `__Secure-` prefix is for a cookie that is shared across subdomains, so use it only together
 with `httpsec.WithSessionCookieDomain`.

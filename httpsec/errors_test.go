@@ -64,6 +64,11 @@ func TestStatusForError(t *testing.T) {
 			err:  fmt.Errorf("%w: %w", httpsec.ErrAuthenticationRequired, authorize.ErrAuthenticationRequired),
 			want: 401,
 		},
+		{
+			name: "a session reference outside the requests confinement accepts",
+			err:  httpsec.ErrSessionReferenceNotAccepted,
+			want: 401,
+		},
 		{name: "authentication failed", err: authenticate.ErrAuthenticationFailed, want: 401},
 		{name: "a role switch to a role not held is a denial", err: httpsec.ErrRoleNotHeld, want: 403},
 		{name: "role switching not enabled is not a refusal", err: httpsec.ErrRoleSwitchingDisabled, want: 500},
@@ -589,6 +594,7 @@ var sentinelRegistry = map[string]map[string]error{
 	},
 	"github.com/kartaladev/scrty/httpsec": {
 		"httpsec.ErrAuthenticationRequired":          httpsec.ErrAuthenticationRequired,
+		"httpsec.ErrSessionReferenceNotAccepted":     httpsec.ErrSessionReferenceNotAccepted,
 		"httpsec.ErrConfig":                          httpsec.ErrConfig,
 		"httpsec.ErrStreamingStarted":                httpsec.ErrStreamingStarted,
 		"httpsec.ErrStreamingUnsupported":            httpsec.ErrStreamingUnsupported,
@@ -1049,6 +1055,18 @@ func TestSessionRenewalConflictIsTheSessionCoresRefusal(t *testing.T) {
 
 	require.ErrorIs(t, httpsec.ErrSessionRenewalConflict, session.ErrRenewalConflict)
 	assert.Contains(t, httpsec.ErrSessionRenewalConflict.Error(), "httpsec: ")
+}
+
+// TestErrSessionReferenceNotAcceptedIsAnAuthenticationRefusal pins that the
+// confinement refusal wraps ErrAuthenticationRequired, so a consumer matching
+// the general refusal reaches it, and that the general refusal does not match
+// it, so a consumer's error renderer can tell a confinement refusal apart.
+func TestErrSessionReferenceNotAcceptedIsAnAuthenticationRefusal(t *testing.T) {
+	t.Parallel()
+
+	require.ErrorIs(t, httpsec.ErrSessionReferenceNotAccepted, httpsec.ErrAuthenticationRequired)
+	assert.NotErrorIs(t, httpsec.ErrAuthenticationRequired, httpsec.ErrSessionReferenceNotAccepted)
+	assert.Contains(t, httpsec.ErrSessionReferenceNotAccepted.Error(), "httpsec: ")
 }
 
 // TestReuseRefusalIsDistinguishable pins the refusal a superseded session

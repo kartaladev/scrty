@@ -77,6 +77,8 @@ func TestDPoPAnswersChallenge_AgreesWithTheChallenge(t *testing.T) {
 		})
 	}
 
-	// Four errors, in three forms each: a table that stopped reaching them would agree with anything.
-	assert.Equal(t, 12, answers)
+	// Five errors, in three forms each: a table that stopped reaching them would agree with anything.
+	// The fifth is ErrSessionReferenceNotAccepted, which wraps ErrAuthenticationRequired and so is
+	// answered with the same challenge.
+	assert.Equal(t, 15, answers)
 }

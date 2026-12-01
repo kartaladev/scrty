@@ -72,6 +72,14 @@ type referenceDeployment struct {
 func newReferenceDeployment(t *testing.T, extra ...httpsec.Option) *referenceDeployment {
 	t.Helper()
 
+	return newConfinableDeployment(t, nil, extra...)
+}
+
+// newConfinableDeployment is newReferenceDeployment with bearer options given
+// to the session-reference bearer, such as its confinement.
+func newConfinableDeployment(t *testing.T, bearer []httpsec.SessionBearerOption, extra ...httpsec.Option) *referenceDeployment {
+	t.Helper()
+
 	clk := &sessionClock{now: time.Date(2026, time.October, 22, 9, 0, 0, 0, time.UTC)}
 	store := must.Must(session.NewMemoryStore(session.WithMemoryStoreClock(clk)))
 
@@ -87,7 +95,7 @@ func newReferenceDeployment(t *testing.T, extra ...httpsec.Option) *referenceDep
 		AnyTimes()
 
 	opts := append([]httpsec.Option{
-		httpsec.EnableSessionBearer(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}),
+		httpsec.EnableSessionBearer(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}, bearer...),
 	}, extra...)
 
 	return &referenceDeployment{clock: clk, store: store, live: live, opts: opts}
@@ -110,7 +118,12 @@ func (d *referenceDeployment) lastAccess(t *testing.T) time.Time {
 const referencePeer = "198.51.100.7:51000"
 
 func referenceRequest(ctx context.Context, reference string) *http.Request {
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/orders", nil)
+	return referenceRequestTo(ctx, "/orders", reference)
+}
+
+// referenceRequestTo is referenceRequest to path.
+func referenceRequestTo(ctx context.Context, path, reference string) *http.Request {
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 	req.Header.Set("Authorization", "Bearer "+reference)
 
 	return req
@@ -125,6 +138,9 @@ func TestSessionReferenceBearer(t *testing.T) {
 
 	type testCase struct {
 		name      string
+		bearer    []httpsec.SessionBearerOption
+		extra     []httpsec.Option
+		path      string
 		reference func(d *referenceDeployment) string
 		assert    func(t *testing.T, d *referenceDeployment, out *outcome, published *session.Session)
 	}
@@ -148,27 +164,66 @@ func TestSessionReferenceBearer(t *testing.T) {
 				assert.False(t, out.routeRan)
 			},
 		},
+		{
+			name:      "confined to the chain's own endpoints, a consumer route is answered 401 and the handler never runs",
+			bearer:    []httpsec.SessionBearerOption{httpsec.WithSessionBearerRequests(httpsec.AnyRequest().Not())},
+			extra:     []httpsec.Option{httpsec.EnableSessionManagement()},
+			reference: func(d *referenceDeployment) string { return d.live.ID },
+			assert: func(t *testing.T, _ *referenceDeployment, out *outcome, published *session.Session) {
+				assert.Equal(t, http.StatusUnauthorized, out.status)
+				assert.False(t, out.routeRan)
+				assert.Nil(t, published)
+			},
+		},
+		{
+			name:      "confined to the chain's own endpoints, a built-in is answered for a live reference",
+			bearer:    []httpsec.SessionBearerOption{httpsec.WithSessionBearerRequests(httpsec.AnyRequest().Not())},
+			extra:     []httpsec.Option{httpsec.EnableSessionManagement()},
+			path:      "/sessions",
+			reference: func(d *referenceDeployment) string { return d.live.ID },
+			assert: func(t *testing.T, _ *referenceDeployment, out *outcome, _ *session.Session) {
+				assert.Equal(t, http.StatusOK, out.status)
+				assert.False(t, out.routeRan, "the chain answered it itself")
+			},
+		},
+		{
+			name:      "confined with the consumer's route admitted, a live reference reaches the handler",
+			bearer:    []httpsec.SessionBearerOption{httpsec.WithSessionBearerRequests(httpsec.RequestWithPathPrefix("/api/v1"))},
+			extra:     []httpsec.Option{httpsec.EnableSessionManagement()},
+			path:      "/api/v1/vessels",
+			reference: func(d *referenceDeployment) string { return d.live.ID },
+			assert: func(t *testing.T, d *referenceDeployment, out *outcome, published *session.Session) {
+				assert.Equal(t, http.StatusOK, out.status)
+				require.True(t, out.routeRan)
+				require.NotNil(t, published)
+				assert.Equal(t, d.live.ID, published.ID)
+			},
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			d := newReferenceDeployment(t)
+			d := newConfinableDeployment(t, tc.bearer, tc.extra...)
 			out := &outcome{}
 
 			var published *session.Session
 
 			app := fiber.New()
 			app.Use(fibersec.Middleware(newChain(t, d.opts...)))
-			app.Get("/orders", func(fc fiber.Ctx) error {
+
+			route := func(fc fiber.Ctx) error {
 				published, _ = httpsec.SessionFromContext(fc.Context())
 				out.routeRan = true
 
 				return fc.SendStatus(http.StatusOK)
-			})
+			}
+			app.Get("/orders", route)
+			app.Get("/api/v1/vessels", route)
 
-			out.status = serveFrom(t, app, referenceRequest(t.Context(), tc.reference(d)), referencePeer).status
+			path := cmp.Or(tc.path, "/orders")
+			out.status = serveFrom(t, app, referenceRequestTo(t.Context(), path, tc.reference(d)), referencePeer).status
 			tc.assert(t, d, out, published)
 		})
 	}
