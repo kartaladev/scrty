@@ -1,6 +1,7 @@
 package httpsec_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,7 @@ import (
 
 // requestFor builds a Request for method and target.
 func requestFor(method, target string) httpsec.Request {
-	return httpsec.NewHTTPRequest(httptest.NewRequest(method, target, nil))
+	return httpsec.NewHTTPRequest(httptest.NewRequestWithContext(context.Background(), method, target, nil))
 }
 
 // requireConfigPanic requires build to panic with an error that wraps
@@ -578,7 +579,7 @@ func TestRequestWithPathPattern_NoAlloc(t *testing.T) {
 
 // requestWithHost is a GET request whose Host is host.
 func requestWithHost(host string) httpsec.Request {
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 	req.Host = host
 
 	return httpsec.NewHTTPRequest(req)
@@ -636,7 +637,7 @@ func TestRequestWithHost_RefusesInvalidHosts(t *testing.T) {
 
 // requestWithHeader is a GET request carrying the header lines of name.
 func requestWithHeader(name string, lines ...string) httpsec.Request {
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 	for _, l := range lines {
 		req.Header.Add(name, l)
 	}
@@ -652,7 +653,7 @@ func TestRequestWithHeader(t *testing.T) {
 	}
 
 	emptyLine := httpsec.NewHTTPRequest(func() *http.Request {
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		req.Header["X-Empty"] = []string{""}
 
 		return req
@@ -791,7 +792,7 @@ func TestRequestMatcher_ReadsNoBody(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			req := httptest.NewRequest(http.MethodPost, "/api/orders", failOnRead{t: t})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/orders", failOnRead{t: t})
 			req.Host = "example.com"
 			req.Header.Set("X-Tenant", "blue")
 
@@ -814,7 +815,7 @@ func TestRequestMatcher_ReadsNoBody(t *testing.T) {
 			composed = composed.Or(m).And(httpsec.AnyRequest())
 		}
 
-		req := httptest.NewRequest(http.MethodPost, "/orders", failOnRead{t: t})
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orders", failOnRead{t: t})
 		_ = composed(httpsec.NewHTTPRequest(req))
 	})
 }
@@ -859,7 +860,7 @@ func TestRequestMatcher_Concurrent(t *testing.T) {
 			target = "https://example.com" + target
 		}
 
-		req := httptest.NewRequest(s.method, target, nil)
+		req := httptest.NewRequestWithContext(t.Context(), s.method, target, nil)
 		if s.host != "" {
 			req.Host = s.host
 		}

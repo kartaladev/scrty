@@ -39,7 +39,7 @@ func ExampleRequestMatcher() {
 		{http.MethodGet, "/admin/users"},
 		{http.MethodPost, "/orders"},
 	} {
-		req := httpsec.NewHTTPRequest(httptest.NewRequest(target.method, target.path, nil))
+		req := httpsec.NewHTTPRequest(httptest.NewRequestWithContext(context.Background(), target.method, target.path, nil))
 		err := rules.Evaluate(context.Background(), req)
 
 		fmt.Printf("%s %s allowed: %t\n", target.method, target.path, err == nil)
