@@ -12,6 +12,8 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-01
+
 ### Added
 
 - The browser session cookie: `httpsec.EnableSessionCookie` and its options. A host-only cookie name must carry the `__Host-` prefix, and a shared one the `__Secure-` prefix, each spelled exactly so: another letter case is a configuration error.
@@ -123,6 +125,10 @@ Lockout follows the account, and a rename can reserve the old username. These br
 - On fiber, a body read rebuilt the `Cookie` header and decoded a `Content-Encoding` coding; it now changes neither the header nor the body.
 - On fiber with `StreamRequestBody`, a form field read (`FormValue`) read the streamed body without `BodyLimit` and kept a read error as the body, so a later body read accepted a body past the limit or returned the error text. A form read now buffers the stream under `BodyLimit` and answers no form when that fails.
 - On fiber, the 32 MiB multipart form cap was measured on fasthttp's rebuild of the form rather than on the body as sent, so a form over the cap with a large preamble was parsed, and one at the cap with terse part headers was answered from the query. It is now measured on the declared length, as on net/http and gin.
+
+### Security
+
+- fiber, with `StreamRequestBody` on: a form field read (`FormValue`) ahead of a body read let a client get past `BodyLimit`. Any remote client could send a body over the limit, and the chain buffered it whole and returned it from a later `Body` read without an error. A client that hung up partway through had its truncated body returned as if complete, again without an error. Both cases are now refused with `httpsec.ErrRequestTooLarge`, or with the read error, and no body is returned. Reproduced on v0.6.0; it affects only applications that turn on fiber's `StreamRequestBody` and read a form field (`FormValue`) before reading the body; fiber's default buffering is not affected.
 
 ## [0.6.0] - 2026-11-25
 
@@ -1206,7 +1212,8 @@ exported identifiers; the moves and renames change no behaviour.
 - A user-store outage during a password login no longer places a hold on a real account.
 - The limit on saved recovery codes holds when the codes are presented concurrently.
 
-[Unreleased]: https://github.com/kartaladev/scrty/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/kartaladev/scrty/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/kartaladev/scrty/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/kartaladev/scrty/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/kartaladev/scrty/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/kartaladev/scrty/compare/v0.3.0...v0.4.0
