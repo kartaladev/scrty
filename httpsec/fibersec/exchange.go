@@ -6,13 +6,16 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,9 +42,109 @@ var (
 	_ httpsec.ResponseWriter = (*responseWriter)(nil)
 )
 
-func (r request) Method() string            { return r.c.Method() }
-func (r request) Header(name string) string { return r.c.Get(name) }
-func (r request) Query(name string) string  { return r.c.Query(name) }
+func (r request) Method() string           { return r.c.Method() }
+func (r request) Query(name string) string { return r.c.Query(name) }
+
+// Header answers what fiber's own Get answers for the request, and never
+// changes the request: the first line under the name that holds a value, the
+// name matched without regard to case, and a name the request holds in its
+// trailer section absent.
+//
+// fiber's Get takes a keyed lookup, which parses nothing, only while the app
+// normalizes header names and the request holds no trailer section. Otherwise
+// it walks every header with fasthttp's iterator, which first parses the
+// request's cookies and rebuilds its Cookie header in place: quotes stripped,
+// lines merged, pairs fasthttp cannot keep dropped. So Header calls Get only
+// on the keyed lookup. On the walk, an app built with DisableHeaderNormalizing
+// or a request with a trailer section, it evaluates the same answer on a
+// pooled copy of the header, whose parse the request never sees, and returns
+// the value copied out of it; Cookie, read this way, is the line fasthttp
+// rebuilds on the copy, as Get answers it. The copy costs one header copy per
+// read on those requests only.
+//
+// fiber's router drops a request's trailer section, and in doing so has
+// fasthttp rebuild the Cookie header, before any handler runs, when the
+// trailer names are announced or the body is buffered, so such a request
+// reaches the chain already rebuilt. A streamed chunked body with unannounced
+// trailers reaches it intact: fiber clears the section when the body is read
+// to its end, so a chain stage that is first to read the body triggers the
+// rebuild, as would any reader of it. The walk over a trailer section here
+// serves a context built outside the router.
+func (r request) Header(name string) string {
+	h := &r.c.Request().Header
+
+	// Config returns fiber's whole Config by value; reading one field of it
+	// is inlined to a single load, measured at the cost of the interface call
+	// that reaches the app.
+	if !r.c.App().Config().DisableHeaderNormalizing && len(h.PeekTrailerKeys()) == 0 {
+		return r.c.Get(name)
+	}
+
+	return walkedHeader(h, name)
+}
+
+// walkedHeader is fiber's walking lookup of name, evaluated on a scratch copy
+// of h so that h itself is never parsed: absent when name is a field of h's
+// trailer section, and otherwise the first value that is not empty under a key
+// equal to name in ASCII case, as fiber matches it. The value is copied before
+// the scratch header goes back to the pool.
+func walkedHeader(h *fasthttp.RequestHeader, name string) string {
+	scratch, _ := scratchHeaders.Get().(*fasthttp.RequestHeader)
+
+	defer func() {
+		scratch.Reset()
+		scratchHeaders.Put(scratch)
+	}()
+
+	h.CopyTo(scratch)
+
+	for _, key := range scratch.PeekTrailerKeys() {
+		if asciiEqualFold(key, name) {
+			return ""
+		}
+	}
+
+	// All parses the copy's cookies and yields Cookie as the line rebuilt
+	// from them, which is what fiber's own walk reads.
+	for key, value := range scratch.All() {
+		if len(value) > 0 && asciiEqualFold(key, name) {
+			return string(value)
+		}
+	}
+
+	return ""
+}
+
+// asciiEqualFold reports whether key and name are equal under ASCII case
+// folding, the comparison fiber matches header names with. Unicode folding
+// would not do: it equates the Kelvin sign with "k", so a received name fiber
+// does not match would be read as one it does.
+func asciiEqualFold(key []byte, name string) bool {
+	if len(key) != len(name) {
+		return false
+	}
+
+	for i := range len(key) {
+		a, b := key[i], name[i]
+		if a == b {
+			continue
+		}
+
+		if 'A' <= a && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+
+		if 'A' <= b && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+
+		if a != b {
+			return false
+		}
+	}
+
+	return true
+}
 
 // Path returns the request path decoded exactly as net/http decodes URL.Path,
 // so every adapter hands the chain the same path for the same request: "%2F"
@@ -92,9 +195,18 @@ func (r request) QueryValues(name string) []string {
 // adapter's: the standard library's own defaults for a URL-encoded body and
 // for a multipart one. A body over its cap is not parsed at all, and the
 // field is answered from the query.
+//
+// formMultipartAllowance is how far past formMultipartCap a held multipart
+// body may run when its declared length is within the cap. The cap is judged
+// on the declared length, the bytes as sent, and fasthttp's rebuild of a form
+// it parsed on arrival writes each part header out in full, about 128 bytes
+// plus the field name per part, so a form at the cap as sent can be held
+// longer. 2 MiB covers that for a form of over 10,000 parts. A body replaced
+// behind a stale declared length is bounded by it too.
 const (
-	formURLEncodedCap = 10 << 20 // 10 MiB
-	formMultipartCap  = 32 << 20 // 32 MiB
+	formURLEncodedCap      = 10 << 20 // 10 MiB
+	formMultipartCap       = 32 << 20 // 32 MiB
+	formMultipartAllowance = formMultipartCap / 16
 )
 
 // FormValue reads a submitted field with the precedence every adapter shares:
@@ -113,12 +225,46 @@ const (
 // mime.ParseMediaType, as "application/x-www-form-urlencoded" (in any case,
 // with any parameters) or as "multipart/form-data" with a boundary. At most 10
 // MiB of a URL-encoded body and 32 MiB of a multipart one is parsed, inside
-// the app's own BodyLimit, which fiber applies before any handler runs; a
-// larger body, a content type that does not parse, or a body that does not
-// parse as a whole — url.ParseQuery rejecting any one pair, a ';' separator
-// included, or a malformed multipart envelope — answers from the query, as if
-// no form had been posted. The body is judged as sent, not decoded from a
-// Content-Encoding, as the net/http adapter judges it.
+// the app's own BodyLimit; a larger body, a content type that does not parse,
+// or a body that does not parse as a whole — url.ParseQuery rejecting any one
+// pair, a ';' separator included, or a malformed multipart envelope — answers
+// from the query, as if no form had been posted. The body is judged as sent,
+// not decoded from a Content-Encoding, as the net/http adapter judges it.
+//
+// The body parsed is the one Body reads, so on fiber's default configuration a
+// multipart body is the one fasthttp rebuilt from the form it parsed on
+// arrival. That rebuild is kept as the request's body (see Body), so the field
+// read and every body read of the request see the same bytes. A form fasthttp
+// parsed but cannot rebuild, one with a field value that starts with the
+// boundary delimiter or holds it after a line feed, has no body to read, and
+// Body refuses it; the field read then answers from the form fasthttp parsed,
+// which fasthttp keeps and hands back without parsing again, with the same
+// precedence: the posted value first, and the query only for a field the form
+// does not carry. That is what the net/http adapter answers for the same
+// bytes. Should that parsed form not be there, which only code that changes
+// the request ahead of the chain could cause, there is no posted form to read
+// and the field is answered from the query, as for any body that does not
+// parse. The 32 MiB multipart cap is on the bytes as sent, in both directions:
+// a form whose declared length is over it is read no further, and gives no
+// form whatever fasthttp parsed or rebuilt of it, and one within it is read
+// though fasthttp's rebuild is longer than the wire (it writes part headers out
+// in full, by up to 2 MiB) or shorter (it drops the preamble). A held
+// multipart body more than 2 MiB past the cap gives no form whatever length was
+// declared. A body with no declared length (chunked) is measured as buffered.
+// A streamed form, URL-encoded or multipart, declaring more than its cap is not
+// buffered by the field read. A middleware ahead of the chain that replaces the
+// body (SetBody, to decode it, say) should update Content-Length to match:
+// fasthttp leaves the declared length as it was, and the cap is judged on it.
+//
+// Without streaming, fasthttp applies BodyLimit before any handler runs. An app
+// that streams request bodies (StreamRequestBody) hands the chain an unread
+// stream, and fiber applies no limit to it; the field read then buffers the
+// stream through Body's own bounded read, under BodyLimit, before it parses
+// anything. A stream over BodyLimit, or one that fails, such as a client
+// hanging up mid-body, gives no form, so the field is answered from the query,
+// and leaves the body a stream that fails the same way: a later Body is refused
+// exactly as it would have been without the field read, and a field read after
+// a refused Body finds no form either. The failure never becomes a body.
 //
 // This is the net/http adapter's rule, and it is why the body is parsed here
 // with the standard library rather than through fasthttp's posted arguments,
@@ -135,7 +281,9 @@ const (
 func (r request) FormValue(name string) string {
 	switch r.c.Method() {
 	case http.MethodPost, http.MethodPut, http.MethodPatch:
-		if vs, ok := r.postedForm()[name]; ok && len(vs) > 0 {
+		form := r.postedForm()
+
+		if vs, ok := form.values[name]; ok && len(vs) > 0 {
 			return vs[0]
 		}
 	}
@@ -149,37 +297,140 @@ type postedFormKey struct{}
 
 // parsedForm is a posted form already parsed, nil values included, so a body
 // that is not a form is not parsed again either.
-type parsedForm struct{ values url.Values }
+type parsedForm struct {
+	values url.Values
+}
 
 // postedForm is the posted form, parsed on the request's first field read.
-func (r request) postedForm() url.Values {
+func (r request) postedForm() *parsedForm {
 	if p, ok := r.c.Locals(postedFormKey{}).(*parsedForm); ok {
-		return p.values
+		return p
 	}
 
-	p := &parsedForm{values: r.parsePostedForm()}
+	p := r.parsePostedForm()
 	r.c.Locals(postedFormKey{}, p)
 
-	return p.values
+	return p
 }
 
 // parsePostedForm parses the body as the form its content type names, under
-// that form's cap, and answers nil for anything FormValue does not read as a
-// form. Every value is a copy, never a view into the buffer fasthttp reuses.
-func (r request) parsePostedForm() url.Values {
-	mediaType, params, err := mime.ParseMediaType(r.c.Get(fiber.HeaderContentType))
+// that form's cap, and answers nil values for anything FormValue does not read
+// as a form. A multipart form fasthttp parsed on arrival and cannot rebuild is
+// read from that parsed form, and gives no form when it is not there. Every
+// value is a copy, never a view into the buffer fasthttp reuses or a slice of
+// fasthttp's own form.
+func (r request) parsePostedForm() *parsedForm {
+	mediaType, params, err := mime.ParseMediaType(r.Header(fiber.HeaderContentType))
 	if err != nil {
-		return nil
+		return &parsedForm{}
 	}
 
-	body := r.c.Request().Body()
+	req := r.c.Request()
+
+	// Only a urlencoded or multipart body is a form. Anything else gives no
+	// posted form, and is judged before a stream is buffered so that a field
+	// read leaves a stream that is not a form for a later Body to read.
+	var formCap int64
 
 	switch mediaType {
-	case "application/x-www-form-urlencoded":
-		if len(body) > formURLEncodedCap {
-			return nil
+	case mimeFormURLEncoded:
+		formCap = formURLEncodedCap
+	case mimeMultipartForm:
+		formCap = formMultipartCap
+	default:
+		return &parsedForm{}
+	}
+
+	// The cap is on the bytes as sent, and a declared length is those bytes.
+	// It is judged before a stream is buffered, so a stream declaring more
+	// than the cap is not read by the form read at all (a later Body still
+	// reads it under BodyLimit), and before any rebuild, which fasthttp may
+	// have made smaller or larger than the wire. A body with no declared
+	// length (chunked, identity) is never parsed on arrival: its buffered
+	// length is its length as sent, and the read below caps it.
+	declared := req.Header.ContentLength() >= 0
+	if declared && int64(req.Header.ContentLength()) > formCap {
+		return &parsedForm{}
+	}
+
+	// A held body is read under the cap as well, refused before it is copied.
+	// A declared length cannot vouch for a multipart body on its own: the
+	// rebuild may be longer than the wire, and a middleware that replaces the
+	// body with SetBody leaves the declared length as it was. So a held
+	// multipart body with a declared length is read under the cap plus the
+	// allowance, whatever that length says. A URL-encoded body is never
+	// rebuilt, so its held length is its length as sent.
+	readCap := formCap
+	if mediaType == mimeMultipartForm && declared {
+		readCap += formMultipartAllowance
+	}
+
+	// A streamed body goes through Body's bounded read, never fasthttp's own
+	// Request.Body, which would read the stream with no limit and turn a failed
+	// read into the error text. After a failure the body is still a stream,
+	// one that fails again, so this also refuses a stream an earlier Body read
+	// failed on, rather than draining it into text.
+	if req.IsBodyStream() {
+		if err := bufferBodyStream(req, r.c.App().Config().BodyLimit); err != nil {
+			return &parsedForm{}
+		}
+	}
+
+	// The body as Body reads it. A form fasthttp parsed on arrival and cannot
+	// rebuild has no body, and is read from fasthttp's parsed form instead,
+	// never from the error's text.
+	body, err := readBody(r.c, readCap)
+	if err != nil {
+		if mediaType != mimeMultipartForm || errors.Is(err, httpsec.ErrRequestTooLarge) {
+			return &parsedForm{}
 		}
 
+		values, ok := heldMultipartValues(req)
+		if !ok {
+			return &parsedForm{}
+		}
+
+		return &parsedForm{values: values}
+	}
+
+	return &parsedForm{values: parseFormBody(mediaType, params, body)}
+}
+
+// heldMultipartValues copies the field values of the multipart form fasthttp
+// holds for req, and reports whether it held one.
+//
+// It is called only after readBody failed, within its cap, on a request with
+// no stream. Copying a held body within the cap cannot fail, so the one write
+// that can is the rebuild of a form fasthttp parsed on arrival and holds with
+// no body bytes, and MultipartForm returns that held form as it is, without
+// parsing anything. The values are copied: the form belongs to fasthttp, which removes it when
+// the request ends or its body is replaced.
+func heldMultipartValues(req *fasthttp.Request) (url.Values, bool) {
+	form, err := req.MultipartForm()
+	if err != nil || form == nil {
+		return nil, false
+	}
+
+	values := make(url.Values, len(form.Value))
+	for name, vs := range form.Value {
+		values[name] = slices.Clone(vs)
+	}
+
+	return values, true
+}
+
+// The media types FormValue reads as a posted form.
+const (
+	mimeFormURLEncoded = "application/x-www-form-urlencoded"
+	mimeMultipartForm  = "multipart/form-data"
+)
+
+// parseFormBody parses body as the form mediaType names, and answers nil when
+// it does not parse as a whole. The caller has already held body to that
+// form's cap.
+func parseFormBody(mediaType string, params map[string]string, body []byte) url.Values {
+	switch mediaType {
+	case mimeFormURLEncoded:
 		values, err := url.ParseQuery(string(body))
 		if err != nil {
 			return nil
@@ -187,9 +438,9 @@ func (r request) parsePostedForm() url.Values {
 
 		return values
 
-	case "multipart/form-data":
+	case mimeMultipartForm:
 		boundary, ok := params["boundary"]
-		if !ok || len(body) > formMultipartCap {
+		if !ok {
 			return nil
 		}
 
@@ -206,39 +457,433 @@ func (r request) parsePostedForm() url.Values {
 	}
 }
 
-// Cookie cannot tell an empty cookie from an absent one: fiber answers "" for
-// both, and nothing in fiber's request API distinguishes them. The package
-// documentation states it, and no interceptor keys a decision on the
-// difference — a cookie that must mean something carries a value.
+// Cookie reads a cookie as the net/http adapter does, and never changes the
+// request.
+//
+// fasthttp's own cookie read, which fiber's Cookies calls, parses every Cookie
+// line into its cookie list and rebuilds the header from that parse in place:
+// quotes stripped, lines merged, pairs it cannot keep dropped. Cookie never
+// calls it. It takes the lines with fasthttp's PeekAll, which parses nothing,
+// copies them out at once, since the next PeekAll reuses the slice it returns,
+// and answers with http.Request.Cookie over the copies: the standard library's
+// reader, which the net/http adapter runs. Presence, value, unquoting, the
+// first cookie of a name the standard reader accepts winning ("a=é; a=2" reads
+// "2"), refusing a value outside the cookie octet set (one with a non-ASCII
+// byte, say), malformed pairs and the standard reader's per-request cookie cap
+// are all its answer. A cookie sent with an empty value is present, with an
+// empty value. fiber's own c.Cookies answers with fasthttp's parser instead, so
+// on input the two parse differently a handler calling it can read a different
+// value from the chain's: "a=é; a=2" reads "é" there.
+//
+// PeekAll returns the lines as received while nothing has parsed the request's
+// cookies. Once something has, such as a fiber middleware ahead of the chain
+// that rewrites or adds a cookie (encryptcookie decrypts them this way), it
+// returns the one line fasthttp rebuilds from its cookie list, so a stage reads
+// the cookie as that middleware left it, within what fasthttp's parse kept.
+//
+// When PeekAll finds no line under the exact name Cookie, the read collects the
+// cookies on a pooled copy of the header and reads the line fasthttp rebuilds
+// there, so a line received under another spelling, as fiber's
+// DisableHeaderNormalizing keeps it, is still found, and the request is still
+// unchanged. The fallback runs only when no "Cookie" line is found, so under
+// DisableHeaderNormalizing a request that carries both a "cookie" line and a
+// "Cookie" line is read from the "Cookie" line alone: a cookie only the
+// "cookie" line holds reads as absent, where net/http would find it.
 func (r request) Cookie(name string) (string, bool) {
-	v := r.c.Cookies(name)
+	h := &r.c.Request().Header
 
-	return v, v != ""
+	lines := h.PeekAll(fiber.HeaderCookie)
+	if len(lines) == 0 {
+		return readCookie(collectedCookieLine(h), name)
+	}
+
+	// Copied before anything else touches the header: the slices PeekAll
+	// returns are fasthttp's, valid only until its next Peek call.
+	values := make([]string, len(lines))
+	for i, line := range lines {
+		values[i] = string(line)
+	}
+
+	return readCookie(values, name)
 }
 
-// Body returns the body fiber has already buffered, bounded by limit.
+// collectedCookieLine is the Cookie line fasthttp rebuilds once it has
+// collected the cookies of h, taken from a scratch copy of h so that h itself
+// is never parsed, or nil when the copy holds no cookie.
+//
+// Cookie calls it only when PeekAll finds no line. PeekAll matches the header
+// name exactly, so under fiber's DisableHeaderNormalizing it misses a line
+// received as "cookie" or "COOKIE", while fasthttp's cookie collection matches
+// the name in any case. The copy carries whether h's cookies were already
+// collected, and the collected list, so a request whose cookies a middleware
+// removed (DelAllCookies) still reads as having none: reading the received
+// header block instead would bring them back.
+func collectedCookieLine(h *fasthttp.RequestHeader) []string {
+	scratch, _ := scratchHeaders.Get().(*fasthttp.RequestHeader)
+
+	defer func() {
+		scratch.Reset()
+		scratchHeaders.Put(scratch)
+	}()
+
+	h.CopyTo(scratch)
+
+	// fasthttp's Cookie collects the copy's cookies, under any spelling of the
+	// name, before it looks one up; the value it returns is not used. Peek then
+	// answers with the line rebuilt from the collected list.
+	_ = scratch.Cookie(fiber.HeaderCookie)
+
+	line := scratch.Peek(fiber.HeaderCookie)
+	if len(line) == 0 {
+		return nil
+	}
+
+	// Copied before the scratch header goes back to the pool.
+	return []string{string(line)}
+}
+
+// readCookie answers a cookie read with the standard library's reader,
+// http.Request.Cookie, over the Cookie lines given, so every answer is the one
+// the net/http adapter gives for the same lines.
+func readCookie(lines []string, name string) (string, bool) {
+	if len(lines) == 0 {
+		return "", false
+	}
+
+	c, err := (&http.Request{Header: http.Header{"Cookie": lines}}).Cookie(name)
+	if err != nil {
+		// http.ErrNoCookie is its only error: the cookie is absent.
+		return "", false
+	}
+
+	return c.Value, true
+}
+
+// Body returns the body as received, bounded by limit.
+//
+// The bytes are fiber's raw body: no Content-Encoding is undone, as on the
+// net/http and gin adapters. The headers are not changed; a streamed body is
+// buffered once (see below). fiber's own Body decodes, and to find the coding
+// it looks the Content-Encoding header up by walking every header when the app
+// keeps names as sent or the request holds that field, which has fasthttp
+// rebuild the Cookie header in place. A body sent with a coding therefore
+// reaches the chain compressed, and an endpoint that parses it refuses it, as
+// it does on the other adapters. A consumer who accepts compressed request
+// bodies decodes them in a fiber middleware ahead of the chain.
 //
 // Each call applies its own limit, whatever an earlier call read or refused:
 // an earlier, larger read does not widen a later, smaller one, and a refused
 // read leaves the body as it was, so a later, larger read can succeed. fasthttp
 // has read the body from the network once, before any handler ran.
 //
-// It is a length check rather than a bounded read, because by the time a
-// handler runs fasthttp has read the whole request: there is nothing left to
-// bound. An app that must cap what it reads at all sets fiber's own BodyLimit,
-// which is stated on the package.
+// Without streaming it is a length check rather than a bounded read, because
+// by the time a handler runs fasthttp has read the whole request: there is
+// nothing left to bound. The length is compared with the limit before any of
+// the body is copied, so a refused read copies nothing, except that the first
+// read of a multipart form fasthttp parsed on arrival rebuilds and keeps it
+// whatever the limit (see below). An app that must cap what it reads at all
+// sets fiber's own BodyLimit, which is stated on the package.
+//
+// An app that streams request bodies (StreamRequestBody) hands the chain an
+// unread stream. It is buffered here once, under fiber's BodyLimit, with a
+// bounded read: at most one byte past BodyLimit is taken (BodyLimit itself
+// when it is math.MaxInt), so a stream cannot grow memory beyond it. A body
+// over BodyLimit is httpsec.ErrRequestTooLarge, and any other failure of the
+// stream is returned wrapped. A refusal over BodyLimit is remembered, unlike
+// the net/http adapter's, because no caller limit can read past BodyLimit, so
+// a later call could only fail the same way.
+// The failed stream also carries fasthttp's ErrBodyTooLarge, so a handler that
+// reads the body after the chain gets fiber's own 413 handling. fiber's own
+// accessors answer a failure with the error text as the body, so the stream is
+// read here, and never trusted from what they return. BodyLimit is never zero
+// or less here: fiber.New replaces such a value with its 4 MiB default.
+//
+// A multipart/form-data body with a declared length, on an app that neither
+// streams nor sets DisablePreParseMultipartForm, is parsed by fasthttp's
+// server on arrival, which keeps only the parsed form; the body read here is
+// rebuilt from it, without the preamble, the epilogue or any part header but
+// Content-Disposition. The form values are intact. The first rebuild is kept
+// as the request's body, so every later read, a field read and the handler's
+// own c.Body() included, returns the same bytes. fasthttp's parsed form is kept
+// as it is: a handler that asks for the form (c.FormValue, c.MultipartForm,
+// c.FormFile), and a fiber middleware ahead of the chain that already took it,
+// get that same form and its files, with no extra parse. Any multipart/form-data
+// body a read accepts is kept the same way, the bytes as sent included; a body
+// held as received is measured first and kept only when the read is within its
+// limit. An app that needs the bytes as sent sets
+// DisablePreParseMultipartForm or StreamRequestBody. fasthttp cannot
+// rebuild a form whose field value starts with the boundary delimiter or holds
+// it after a line feed; such a body is refused with fasthttp's error, wrapped,
+// and no body, never the error's text, on every read. A field read of that
+// request answers from fasthttp's parsed form (see FormValue). A handler's own
+// read of the body is fiber's, which answers the error's text, as without the
+// chain.
 //
 // The result is copied. fiber's accessors are zero-copy views into the buffer
 // fasthttp reuses for the next request on the connection, so a slice returned
 // as it came would be rewritten under whoever kept it.
 func (r request) Body(limit int64) ([]byte, error) {
-	b := r.c.Body()
-	if int64(len(b)) > limit {
+	req := r.c.Request()
+	if req.IsBodyStream() {
+		if err := bufferBodyStream(req, r.c.App().Config().BodyLimit); err != nil {
+			return nil, err
+		}
+	}
+
+	return readBody(r.c, limit)
+}
+
+// readBody returns a copy of the body of the request in c, which holds no
+// stream, as fiber's BodyRaw would answer it, except that a multipart form
+// fasthttp parsed on arrival and cannot rebuild is an error rather than the
+// error's text, and that a body longer than limit is
+// httpsec.ErrRequestTooLarge, refused before any of it is copied.
+//
+// fasthttp's Request.Body rebuilds the body from the parsed form when the
+// request holds one and no body bytes, and answers a failed rebuild with the
+// error text as the body. Request.BodyWriteTo makes the same choice, from the
+// same state, without parsing anything, and returns the rebuild's error. The
+// two differ only when a body set with SetBodyRaw is parsed as a form
+// afterwards, which only a consumer's own code can do: Body answers the raw
+// body, BodyWriteTo the form rebuilt from it.
+//
+// A body held as bytes reaches the writer BodyWriteTo is given in one write of
+// the request's own buffer, so the writer measures it against limit before it
+// copies a byte. A multipart body not yet kept is measured the same way by
+// heldBodyLen, and refused uncopied when it is held as bytes; otherwise it is
+// made one held as bytes first, by keepMultipartBody, once per request.
+func readBody(c fiber.Ctx, limit int64) ([]byte, error) {
+	req := c.Request()
+
+	if len(req.Header.MultipartFormBoundary()) > 0 {
+		if kept, _ := c.Locals(keptBodyKey{}).(bool); !kept {
+			// A body held as bytes is measured, without a copy, before it is
+			// kept, so a refused read copies nothing here either. The measure
+			// also sizes the buffer it is kept in.
+			n, held := heldBodyLen(req)
+			if held && int64(n) > limit {
+				return nil, httpsec.ErrRequestTooLarge
+			}
+
+			if !held {
+				n = unmeasuredBody
+			}
+
+			if err := keepMultipartBody(c, n); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	w := limitedCopy{limit: limit}
+	if err := req.BodyWriteTo(&w); err != nil {
+		if errors.Is(err, errOverLimit) {
+			return nil, httpsec.ErrRequestTooLarge
+		}
+
+		return nil, fmt.Errorf("fibersec: read body: %w", err)
+	}
+
+	// fasthttp writes a held body, an empty one included, in one write, and a
+	// rebuild in several, so Write has judged every body that reaches here. A
+	// BodyWriteTo that wrote nothing at all would reach no check in Write; this
+	// keeps a limit below zero refusing even that.
+	if int64(len(w.buf)) > limit {
 		return nil, httpsec.ErrRequestTooLarge
 	}
 
-	return bytes.Clone(b), nil
+	return w.buf, nil
 }
+
+// heldBodyLen reports the length of the body req holds as bytes, and whether
+// it holds one, without copying any of it. req must hold no stream.
+//
+// fasthttp's BodyWriteTo hands a body held as bytes to its writer in one write
+// of the request's own buffer, and rebuilds a form it parsed on arrival in
+// many: a part header, then the part, and so on. A probe that measures the
+// first write and stops at a second therefore tells the two apart through the
+// public API alone, and stops a rebuild after its first part header. Only the
+// rebuild of a form with no part at all is one write, and that rebuild is
+// always the same bytes, so measuring it as held cannot break one rebuild per
+// request. A rebuild that fails, before or after its first write, is not
+// reported as held, and the caller's keepMultipartBody returns its error.
+func heldBodyLen(req *fasthttp.Request) (int, bool) {
+	if req.IsBodyStream() {
+		// BodyWriteTo would drain the stream into the probe.
+		return 0, false
+	}
+
+	var p bodyLenProbe
+	if err := req.BodyWriteTo(&p); err != nil || p.writes != 1 {
+		return 0, false
+	}
+
+	return p.n, true
+}
+
+// errProbeStop is how bodyLenProbe stops BodyWriteTo at its second write.
+var errProbeStop = errors.New("fibersec: body written in more than one write")
+
+// bodyLenProbe records the length of the first write and the number of
+// writes, copies nothing, and refuses a second write.
+type bodyLenProbe struct {
+	n      int
+	writes int
+}
+
+func (p *bodyLenProbe) Write(b []byte) (int, error) {
+	p.writes++
+	if p.writes > 1 {
+		return 0, errProbeStop
+	}
+
+	p.n = len(b)
+
+	return len(b), nil
+}
+
+// keptBodyKey is the locals key that marks a multipart body already kept as
+// the request's body bytes. Its type is unexported, so no consumer's key can
+// collide with it.
+type keptBodyKey struct{}
+
+// rebuildPresizeCap bounds the buffer a rebuilt multipart body is written into
+// before its first byte arrives. The declared length sizes it, and a length
+// that only a consumer's code could have set is no reason to reserve more than
+// this: a larger body still fits, by growing as it is written.
+const rebuildPresizeCap = 2 * formMultipartCap
+
+// unmeasuredBody is the length keepMultipartBody is given for a body that
+// heldBodyLen did not measure: a rebuild of a form fasthttp parsed on arrival.
+const unmeasuredBody = -1
+
+// keepMultipartBody writes the body of the multipart request in c, rebuilt
+// from the form fasthttp parsed on arrival when that is all it holds, into a
+// buffer of its own and makes that buffer the request's body with SwapBody,
+// then marks the request so later reads take those bytes as they are.
+//
+// A rebuild ranges over the form's value map, so two rebuilds of a form with
+// more than one field name can order its parts differently, and every reader,
+// the handler included, must take the same bytes. Unlike SetBody, SwapBody
+// leaves the form fasthttp parsed alone: a handler's c.MultipartForm,
+// c.FormValue or c.FormFile, and a middleware that already took the form, get
+// that same form and its files, with no second parse. It is done for every
+// request whose Content-Type names a multipart boundary (the header check
+// fasthttp itself makes before it parses a form); for a body held as received
+// it stores the same bytes. readBody measures a body held as received first
+// (heldBodyLen) and keeps it only for a read within its limit; a rebuild is
+// kept whatever limit the read that triggers it applies, so a refused read
+// still keeps the one rebuild.
+//
+// The buffer is handed to SwapBody as it is: it becomes the request's body
+// buffer, which fasthttp writes into and pools after the request, and no slice
+// of it is ever returned to a caller, who gets a copy from readBody. The
+// buffer SwapBody hands back is dropped. A rebuild that fails keeps nothing,
+// so every later read fails the same way.
+func keepMultipartBody(c fiber.Ctx, heldLen int) error {
+	req := c.Request()
+
+	var buf bytes.Buffer
+
+	switch n := req.Header.ContentLength(); {
+	case heldLen >= 0:
+		buf.Grow(heldLen)
+	case n > 0:
+		n = min(n, rebuildPresizeCap)
+		if limit := c.App().Config().BodyLimit; limit > 0 {
+			n = min(n, limit)
+		}
+
+		buf.Grow(n)
+	}
+
+	if err := req.BodyWriteTo(&buf); err != nil {
+		return fmt.Errorf("fibersec: read body: %w", err)
+	}
+
+	_ = req.SwapBody(buf.Bytes())
+	c.Locals(keptBodyKey{}, true)
+
+	return nil
+}
+
+// errOverLimit is how limitedCopy stops BodyWriteTo; readBody answers it as
+// httpsec.ErrRequestTooLarge.
+var errOverLimit = errors.New("fibersec: body over the read limit")
+
+// limitedCopy copies what is written to it while the total stays within
+// limit, and refuses a write that would take it past, before copying any of
+// that write.
+type limitedCopy struct {
+	limit int64
+	buf   []byte
+}
+
+func (w *limitedCopy) Write(p []byte) (int, error) {
+	// What is copied never exceeds limit, so the room left cannot underflow,
+	// and comparing with it rather than adding the lengths cannot overflow.
+	if int64(len(p)) > w.limit-int64(len(w.buf)) {
+		return 0, errOverLimit
+	}
+
+	if w.buf == nil {
+		w.buf = make([]byte, 0, len(p))
+	}
+
+	w.buf = append(w.buf, p...)
+
+	return len(p), nil
+}
+
+// bufferBodyStream reads the request's body stream to its end under bodyLimit
+// and makes the bytes the request's body, as fiber does for a streamed body, so
+// every later reader, the handler included, sees them. A bodyLimit of zero or
+// less cannot come from fiber.New, which replaces it; it is read as fiber's
+// default, so the read stays bounded whatever reaches here.
+//
+// A failed read leaves the request's body a stream that fails the same way
+// again, so a later reader never takes the part already consumed for the body.
+// Over the limit that failure carries fasthttp.ErrBodyTooLarge as well, which
+// is what fiber's own body read answers 413 for.
+func bufferBodyStream(req *fasthttp.Request, bodyLimit int) error {
+	if bodyLimit <= 0 {
+		bodyLimit = fiber.DefaultBodyLimit
+	}
+
+	// One byte past the limit tells a body over it from one that fills it,
+	// except at the largest limit, where that byte would overflow the count
+	// and read nothing.
+	readLimit := int64(bodyLimit)
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
+
+	body, err := io.ReadAll(io.LimitReader(req.BodyStream(), readLimit))
+	if err == nil && len(body) > bodyLimit {
+		err = errors.Join(httpsec.ErrRequestTooLarge, fasthttp.ErrBodyTooLarge)
+	}
+
+	if err != nil {
+		req.SetBodyStream(failedBody{err: err}, req.Header.ContentLength())
+
+		if errors.Is(err, httpsec.ErrRequestTooLarge) {
+			return err
+		}
+
+		return fmt.Errorf("fibersec: read body: %w", err)
+	}
+
+	_ = req.CloseBodyStream() // already read to its end
+	req.SwapBody(body)
+
+	return nil
+}
+
+// failedBody is a body stream that fails every read with the error that ended
+// the first one.
+type failedBody struct{ err error }
+
+func (f failedBody) Read([]byte) (int, error) { return 0, f.err }
 
 // ClientIP is the connection's own peer address: the host part of a TCP
 // peer, and "" for a peer that is not in host and port form.
@@ -309,9 +954,11 @@ func (r request) DelHeaders(match func(name string) bool) {
 	}
 }
 
-// scratchHeaders holds the header copies DelHeaders lists names from, so that a
-// request through a chain that removes headers does not allocate a header of
-// its own each time.
+// scratchHeaders holds the header copies DelHeaders lists names from, Cookie
+// collects cookies on and Header walks, so that none of them allocates a header
+// of its own each time. Every user resets a copy before putting it back, and
+// copies out what it keeps first, so no copy is shared between two reads and no
+// value read from one outlives it.
 var scratchHeaders = sync.Pool{New: func() any { return new(fasthttp.RequestHeader) }}
 
 // HeaderValues returns every line of the header, in the order received, so the
@@ -334,6 +981,9 @@ var scratchHeaders = sync.Pool{New: func() any { return new(fasthttp.RequestHead
 // no session under it and refuses the request. List the session cookie's name
 // in encryptcookie's Config.Except. The cookie is an opaque random identifier,
 // so encrypting it adds nothing.
+//
+// A DelHeaders that removes Cookie does not update the raw block, so
+// HeaderValues("Cookie") still returns the removed lines afterwards.
 func (r request) HeaderValues(name string) []string {
 	h := &r.c.Request().Header
 

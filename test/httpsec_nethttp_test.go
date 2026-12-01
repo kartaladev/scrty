@@ -205,6 +205,12 @@ func nethttpRequest(t *testing.T, spec httpsecconformance.RequestSpec) *http.Req
 		req.Header.Set(name, value)
 	}
 
+	for name, lines := range spec.HeaderLines {
+		for _, line := range lines {
+			req.Header.Add(name, line)
+		}
+	}
+
 	req.RemoteAddr = ""
 	if spec.ClientAddress != "" {
 		req.RemoteAddr = spec.ClientAddress + ":54321"

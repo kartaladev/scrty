@@ -106,6 +106,8 @@ Lockout follows the account, and a rename can reserve the old username. These br
 - **BREAKING (behaviour): lockout counts, locks and holds an account by its user identifier, not its username.** A renamed account keeps its counts and its hold, and the next holder of the old username starts clean. `UserChange.Username` no longer tells an administrator to reset the old username. See BREAKING above for the API and the data.
 - The GORM store's identifier, reservation and role-holder checks now fail closed when a check returns no row (a connection wrapper or callback rewrote the result): the write is refused with an error that names no identifier, and nothing is written. On PostgreSQL an `EXISTS` query always returns a row, so nothing changes there.
 - A successful login by email also clears the failure records typed as the account's username, so the automation challenge is not left raised for the user's own username until they age out.
+- **BREAKING (behaviour): fiber: a body read returns the body as received.** The adapter no longer decodes a `Content-Encoding` coding, so a compressed request body reaches the chain as the compressed bytes net/http and gin hand it, and a buffering failure is an error, never error text returned as the body. To decode compressed request bodies, do it in a fiber middleware ahead of the chain. A multipart body is read as sent only when the app sets `DisablePreParseMultipartForm` or `StreamRequestBody`; with fiber's defaults it is rebuilt from the form fiber parsed on arrival, and a form fasthttp cannot rebuild (a field value containing the boundary) is refused rather than returned as error text, while a field read on it still answers the posted value. The first read of a multipart body is kept, so every later read, the handler's included, returns the same bytes, and fasthttp's parsed form is kept for the handler.
+- **BREAKING (behaviour): fiber: a cookie value net/http refuses (bytes outside the cookie octet set, such as non-ASCII) now reads as absent**, and **an empty cookie (`a=`) now reads as present and empty**, as on net/http and gin. fiber read the first as its bytes and the second as absent.
 
 ### Fixed
 
@@ -116,6 +118,11 @@ Lockout follows the account, and a rename can reserve the old username. These br
 - A CSRF token source refusing with a nil or typed-nil entry in its error admitted the request, or panicked; it is refused as a cross-site request.
 - A `SessionDelivery` that quoted the cookie's value was accepted, and its sign-in never stuck; it is refused as an altered cookie.
 - A rotation took `MFAAtFirstFactor` from the caller's copy, so a copy could set or clear it; every rotation now keeps the stored record's.
+- On fiber, reading a cookie rebuilt the request's `Cookie` header (quotes stripped, lines merged, pairs dropped), so a handler or a later stage saw a header the client never sent. The adapter now reads the lines as the request holds them when the chain runs (as received, unless a middleware ahead of the chain rewrote them) and leaves the request untouched.
+- On fiber, reading any header on an app with `DisableHeaderNormalizing` rebuilt the `Cookie` header the same way, before any cookie stage ran. The adapter now answers a header read from a copy.
+- On fiber, a body read rebuilt the `Cookie` header and decoded a `Content-Encoding` coding; it now changes neither the header nor the body.
+- On fiber with `StreamRequestBody`, a form field read (`FormValue`) read the streamed body without `BodyLimit` and kept a read error as the body, so a later body read accepted a body past the limit or returned the error text. A form read now buffers the stream under `BodyLimit` and answers no form when that fails.
+- On fiber, the 32 MiB multipart form cap was measured on fasthttp's rebuild of the form rather than on the body as sent, so a form over the cap with a large preamble was parsed, and one at the cap with terse part headers was answered from the query. It is now measured on the declared length, as on net/http and gin.
 
 ## [0.6.0] - 2026-11-25
 

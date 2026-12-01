@@ -434,6 +434,12 @@ type RequestSpec struct {
 	// Header is what the request carries. An adapter sets every entry verbatim.
 	Header map[string]string
 
+	// HeaderLines is what the request carries as separate lines of one header,
+	// in the order given, for a row about a header sent more than once. Header
+	// can hold one value per name, so it cannot say this. An adapter adds every
+	// entry as its own line, after Header's.
+	HeaderLines map[string][]string
+
 	// Body is the request body, sent as given.
 	Body string
 
@@ -591,7 +597,7 @@ func Scenarios() []Scenario {
 		unattributableClientAddress(),
 		storeFailureTextStaysOutOfTheRefusal(),
 		twoCookiesAreBothSent(),
-	}, slices.Concat(proxyScenarios(), reauthScenarios(), oidcScenarios(), oidcAssuranceScenarios(), enrolmentScenarios(), requestScenarios(), recoveryScenarios(), passkeyScenarios(), lockoutScenarios(), holdScenarios(), headerScenarios(), corsScenarios(), sessionManagementScenarios(), csrfScenarios(), dpopScenarios(), resourceServerScenarios(), subjectScenarios(), streamScenarios(), signalsScenarios(), signalsThrottleScenarios(), basePathScenarios(), sessionCookieScenarios(), realmScenarios())...)
+	}, slices.Concat(proxyScenarios(), reauthScenarios(), oidcScenarios(), oidcAssuranceScenarios(), enrolmentScenarios(), requestScenarios(), recoveryScenarios(), passkeyScenarios(), lockoutScenarios(), holdScenarios(), headerScenarios(), corsScenarios(), sessionManagementScenarios(), csrfScenarios(), dpopScenarios(), resourceServerScenarios(), subjectScenarios(), streamScenarios(), signalsScenarios(), signalsThrottleScenarios(), basePathScenarios(), sessionCookieScenarios(), realmScenarios(), cookieReadScenarios())...)
 }
 
 // formLoginOptions is the wiring every login scenario shares.
