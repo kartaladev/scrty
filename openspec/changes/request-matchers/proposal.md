@@ -27,6 +27,13 @@ Every place `httpsec` selects requests takes a bare `func(Request) bool`. Centra
   (status 200). On fiber defaults, net/http and gin defaults the same request was not served.
   Matchers built here judge the path as sent (D5), so without this refusal the gap would carry into
   every rule written with them. A trailing slash and `/` stay allowed.
+  - **Re-checked on `main`:** the same bypass reproduces through `/%2Fadmin/users` (200), using an overlay test whose text is kept under `repro/` in this change with its command.
+  - **Behaviour change:**
+    - a URL carried inside a path segment (`/proxy/https%3A%2F%2F…`) is now refused;
+    - `ServeMux`'s 307 redirect for `//admin` becomes 400;
+    - the recovery cool-down's "run of trailing slashes" scenario becomes a 400 before the chain.
+
+  These are recorded under *Changed*.
 
 ## Capabilities
 
@@ -36,8 +43,10 @@ Every place `httpsec` selects requests takes a bare `func(Request) bool`. Centra
 
 ### Modified Capabilities
 
-- `http-security-chain`: the dot-segment requirement no longer exempts repeated slashes, and a new
-  requirement refuses a request path with an empty segment before the chain runs.
+- `http-security-chain`:
+  - the dot-segment requirement no longer exempts repeated slashes;
+  - the cool-down requirement drops "any trailing slashes" for "a trailing slash";
+  - a new requirement refuses a request path with an empty segment before the chain runs.
 
 - `security-headers`: the requirement "API responses get a minimal profile chosen by route" now selects routes with a request matcher from `http-request-matching`, in place of its own path-prefix matcher.
 

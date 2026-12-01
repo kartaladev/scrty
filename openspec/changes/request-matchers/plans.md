@@ -24,7 +24,8 @@ package).
 
 - `openspec/changes/request-matchers/specs/http-request-matching/spec.md`
 - `openspec/changes/request-matchers/specs/security-headers/spec.md`
-- `openspec/changes/request-matchers/design.md`: decisions D1–D12, and the Failure modes table.
+- `openspec/changes/request-matchers/specs/http-security-chain/spec.md`
+- `openspec/changes/request-matchers/design.md`: decisions D1–D13, and the Failure modes table.
 
 ## Global Constraints
 
@@ -38,7 +39,7 @@ package).
 - **The path matchers read `Request.Path()`, decoded and case-sensitive. Never `EscapedPath`** (D5).
 - **No built-in reads** `Body`, `FormValue`, `Cookie`, `Query`, `QueryValues` or `RawQuery` (D11).
 - **The predecessor snapshot** (`.claude/.legacy`) is never copied or cited.
-- **Each group ends with the scoped run** listed in `tasks.md`. `make check` runs only in 5.1.
+- **Each group ends with the scoped run** listed in `tasks.md`. `make check` runs only in 6.1.
 
 ## Review Focus
 
@@ -540,17 +541,24 @@ package).
 
   `docs(httpsec): document request matchers and the RouteMatcher removal`
 
-### Tasks 5.1–5.3: Empty path segments (D13)
+### Tasks 5.1–5.4: Empty path segments (D13)
 
-**Files:** `httpsec/path_canonical.go`, `httpsec/path_canonical_test.go`, `httpsec/resource_server_routing_test.go`, `httpsec/ginsec/pathdiff_test.go`, `httpsec/fibersec/pathdiff_test.go`, `httpsec/doc.go`, `CHANGELOG.md`.
+**Files:**
+- `httpsec/path_canonical.go` and `path_canonical_test.go`;
+- `httpsec/exchange.go` (godoc) and `chain.go`, `resource_server_route.go` (comments);
+- the httpsec tests named in D13 Consequences: `resource_server_routing_test.go`, the CSRF exemption, recovery cool-down, MFA verify, base path and provider-on-cookie-chain tests;
+- `httpsec/ginsec` (`TestGin_NonCanonicalTargetsNeverReachTheHandler`'s file);
+- `httpsec/fibersec/integration_test.go`;
+- `CHANGELOG.md`.
 
 **Model:** Opus. This is refusal logic on every request, and a mistake here could pass the tests and still be wrong.
 
-- [ ] **Step 1:** Change the `/a//b` row to expect 400 and add the 5.1 rows. Run `go test -run TestPathCanonical -count=1 ./httpsec/`. Expected: FAIL, because `/a//b` is served.
-- [ ] **Step 2:** In `refuseDotSegments`'s caller, refuse when `strings.Contains(raw, "//")` or when the once-decoded path contains `//`. Reuse the decode the dot-segment check already does, and allocate nothing extra on the common path.
-- [ ] **Step 3:** Run the root scoped command. Expected: PASS.
-- [ ] **Step 4:** Write the gin `RemoveExtraSlash` row and the fiber row from 5.2, and update the routing test. Run the nested runs. Expected: PASS. Before step 2, the gin row gave 200.
-- [ ] **Step 5:** Write the docs and changelog lines from 5.3.
+- [ ] **Step 1:** Write the 5.1 rows and the gin `RemoveExtraSlash` rows (5.2). Run `go test -run TestChain_RefusesDotSegments -count=1 ./httpsec/` and the gin command. Expected: FAIL, with the `//` rows served and the gin rows giving 200 with the handler reached.
+- [ ] **Step 2:** In `path_canonical.go`, refuse when the raw path, or the once-decoded path, contains `//`. Reuse the decode the dot-segment check already does, and allocate nothing extra on the common path.
+- [ ] **Step 3:** Re-run both. Expected: PASS.
+- [ ] **Step 4:** Update the existing tests listed in D13 Consequences and the fiber row. Run the 5.2 commands. Expected: PASS.
+- [ ] **Step 5:** Write the 5.3 docs, comments and changelog.
+- [ ] **Step 6:** The main session runs 5.4 and reads the output.
 
 ### Task 6.1: Final gate
 

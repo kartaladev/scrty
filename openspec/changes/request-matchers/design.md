@@ -327,16 +327,29 @@ every request it judges.
 - Refusing is the one rule that holds for every router and every rule a consumer writes.
 - No mainstream router gives `//` a meaning of its own. `ServeMux` redirects it, and gin and fiber without that option answer 404.
 
-**Consequences.**
+**Consequences.** Measured by overlaying the refusal on `main` and running the suites:
 
-- The existing test that pins `/a//b` as served (`httpsec/path_canonical_test.go`) changes to expect 400.
-- The resource server's `canonicalPath` collapse (`resource_server_route.go:233`) is no longer reached through `//`. It stays as defence in depth.
-- A built-in endpoint path never holds `//`, so no endpoint is affected.
+- **Tests that pinned `//` behaviour and change to expect 400 or lose their row:**
+  - `TestChain_RefusesDotSegments/repeated_slashes`
+  - `TestResourceServer_Routing` (repeated slashes)
+  - `TestCSRF_Exemptions/a_wildcard_does_not_match_an_empty_segment`
+  - `TestRecoveryCooldown_Matching` (three rows)
+  - `TestMFAVerify/an_empty_segment_before_the_method`
+  - `TestBasePath_ResolvesCoreEndpoints` (seven "trailing slash" rows)
+  - `TestSessionCookie_ProviderOnCookieChain/only_the_exact_resolved_path…`
+  - in fibersec, `TestFiber_RecoveryCooldownHoldsForEveryPathFiberRoutesToTheMarkedRoute/two_trailing_slashes`
+- **Packages that pass unchanged:** `ginsec`, `prblmsec` and every `test/...` package.
+- **No endpoint is affected.** A built-in endpoint path never holds `//`: `checkEndpointPath` refuses it, and the base path is trimmed.
+- **Resource server.** Its `canonicalPath` collapse (`resource_server_route.go:233`) is no longer reached through `//`. It stays as defence in depth.
+- **The cool-down requirement** loses its `//` case (MODIFIED), and its broad matching keeps letter case and one trailing slash.
+- **Stale comments** that name the old rule are updated: `chain.go:747`, `path_canonical.go:20` and `resource_server_route.go:230`.
 
 **Alternatives considered:**
 
 - **Collapse the slashes instead of refusing.** Rejected: that would change what the consumer's router receives, against D5's "judged as sent".
 - **Document the divergence only.** Rejected: the bypass is silent, and it reaches deny-list rules.
+
+**Open question for the owner.** A URL carried inside one path segment, such as `/proxy/https%3A%2F%2Fexample.com`, decodes to a path with `//` and is refused. `ServeMux` serves it today (200), and fiber keeps `%2F` inside a segment. The default here is to refuse, because narrowing the decoded check (for example, refusing only where one of the two slashes was literal) leaves `/admin%2F%2Fusers` able to pass an exact-path deny rule on a gin engine with `RemoveExtraSlash`. Consumers carry URLs in the query instead. Until the owner decides, this is recorded as Accepted.
 
 **Departure.** This tightens a settled requirement, which explicitly said "Repeated slashes SHALL NOT be refused". It is recorded in the spec delta as MODIFIED.
 
@@ -352,6 +365,9 @@ every request it judges.
 | Encoded segment (`/ad%6Din`) | Handled, tested (3.2) | Matches `/admin`: the comparison is on the decoded path |
 | Encoded slash (`/files/a%2Fb`) where `ServeMux` keeps one segment | Accepted, pinned (4.3): matching the router's segmentation would need per-framework logic the chain does not have | `/files/*` does not match. A protect rule written as `/files/**` or as a prefix covers it. The godoc says so |
 | A path with `//` (as sent or decoded), which a slash-collapsing router such as gin with `RemoveExtraSlash` serves as the single-slash route | Handled, tested (5.1, 5.2), D13 | 400 before any rule or handler runs |
+| A URL carried inside a path segment (`/proxy/https%3A%2F%2F…`) | Accepted, pending the owner (D13), documented and pinned (5.1) | 400. Carry the URL in the query |
+| A client that sends `//` from a careless base-URL join, which `ServeMux` used to redirect with 307 | Accepted, documented under *Changed* | 400 in place of the redirect |
+| `//` in the query | Handled, tested (5.1) | Not refused; the check reads only the path |
 | fiber's case-insensitive and trailing-slash routing | Accepted, documented, pinned (4.3): the chain judges the request as sent | `/ADMIN` does not match `/admin`. The consumer covers the spellings or turns on fiber's strict routing |
 | Matching on a client-controlled `Host` | Accepted, documented (D8) | The matcher answers from the header the client sent, unless a trusted proxy or the server pins it |
 | Pathological pattern or long path (many `**`, thousands of segments) | Handled (D7 bound), tested (3.4) | A segment walk with one backtrack point, at worst O(path segments × pattern segments). No recursion, no allocation |
@@ -385,6 +401,15 @@ Function literals passed to `WithHeaderProfile` or `authorize.Rule.Match` need n
 Rollback is reverting the change.
 
 ## References
+
+### D13 sources (accessed 2026-12-02)
+
+- **D13, router behaviour.**
+  - [gin `Engine.RemoveExtraSlash`](https://pkg.go.dev/github.com/gin-gonic/gin#Engine): the request path is cleaned of repeated slashes before routing.
+  - [net/http `ServeMux`](https://pkg.go.dev/net/http#ServeMux): an unclean path is redirected to its cleaned form.
+  - [fiber v3 `Config`](https://pkg.go.dev/github.com/gofiber/fiber/v3#Config): `StrictRouting` and `CaseSensitive`.
+- **D13, the bypass.** Reproduced against v0.7.0 and `main` by the test kept under `repro/` in this change. Its command is given there.
+
 
 ### Researched (accessed 2026-12-01)
 
