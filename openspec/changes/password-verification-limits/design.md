@@ -189,3 +189,12 @@ Ship it in the next release under **Security** and *Changed*. No consumer action
   - `http-error-propagation`: "One public table maps refusals to a status";
   - `password-encoding`: "A mismatch costs the same work as a match";
   - and the `ratelimit/guard.go` godoc.
+
+## Implementation decisions (2026-12-02)
+
+Made while implementing tasks 1.1–1.3, within the decisions above:
+
+- **Acquisition is re-entrant per authenticator.** A context that already holds this authenticator's slot is granted at once with a no-op release, so a flow that acquires ahead and then calls through `FirstOf` cannot deadlock on itself. Another authenticator's mark does not count.
+- **Derivations without a held slot wait on their context and are never refused as busy.** `Authenticate` holds one slot for the whole attempt, the user load included; a context that ends while waiting returns the existing "caller ended" error. `VerifyDecoy` reports handled without hashing, and the upgrade encode skips the upgrade (logged at Info). Only `AcquireVerification` answers `ErrVerificationBusy`.
+- **A cancelled context** is refused at acquisition with `ErrVerificationBusy` joined with the context's error and cause, and takes no slot.
+- **Accepted:** a derivation that has already read its context's mark can finish without a slot if the holder releases at that instant. The chain releases only after the judgement returns, so this does not arise through the chain.

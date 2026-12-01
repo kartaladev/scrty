@@ -25,14 +25,14 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
 
 ## 1. Slots in the authenticator (D1)
 
-- [ ] 1.1 Add `WithPasswordVerificationLimit(slots int, maxWait time.Duration)` and its validation, as a table:
+- [x] 1.1 Add `WithPasswordVerificationLimit(slots int, maxWait time.Duration)` and its validation, as a table:
   - `0` slots and `-1` slots → `ErrConfig`, naming slots;
   - a negative wait → `ErrConfig`, naming the wait;
   - `1, 0` → accepted;
   - no option → `GOMAXPROCS` slots and 2 s, read through an `export_test.go` accessor.
 
   Verified by `go test -run TestNewUsernamePasswordAuthenticator_VerificationLimit -count=1 ./authenticate/`.
-- [ ] 1.2 Add `TestUsernamePassword_BoundsConcurrentDerivations`, with 2 slots, a gate encoder, and 10 concurrent direct `Authenticate` calls. It asserts:
+- [x] 1.2 Add `TestUsernamePassword_BoundsConcurrentDerivations`, with 2 slots, a gate encoder, and 10 concurrent direct `Authenticate` calls. It asserts:
   - peak in-flight `Match` ≤ 2;
   - none is refused;
   - after the gate opens, all 10 are judged.
@@ -42,7 +42,7 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
   - a context cancelled while waiting → the context's error, and no slot leaks.
 
   Red: on today's code the peak is 10. Verified by `go test -run TestUsernamePassword_BoundsConcurrentDerivations -race -count=1 ./authenticate/`.
-- [ ] 1.3 Add `VerificationSlots`, `AcquireVerification`, the mark, `FirstOf`, and the upgrade-encode slot in `password_upgrade.go`. Table rows:
+- [x] 1.3 Add `VerificationSlots`, `AcquireVerification`, the mark, `FirstOf`, and the upgrade-encode slot in `password_upgrade.go`. Table rows:
   - acquisition with 1 slot held and wait 0 → busy;
   - wait 0 with a free slot → granted;
   - an already-cancelled context → busy and the cause, with no slot taken;

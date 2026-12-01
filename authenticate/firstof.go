@@ -19,6 +19,7 @@ import (
 //
 // It forwards the decoy check and the refusal-log flush to its delegates: it is
 // a logsample.Flusher, and FlushRefusalLogs reaches every delegate that is one.
+// It offers VerificationSlots through the member that decides passwords.
 type FirstOf struct {
 	delegates []Authenticator
 	// resolver is the one delegate that logs in by email, nil when none does.
@@ -28,6 +29,9 @@ type FirstOf struct {
 	// email. It is nil when there is an email-login member, or no such
 	// provider.
 	password *UsernamePasswordAuthenticator
+	// slots is the deciding member's VerificationSlots: the resolver's when it
+	// offers them, else password's. Nil when neither does.
+	slots VerificationSlots
 }
 
 // NewFirstOf returns a FirstOf that offers credentials to delegates in the
@@ -112,7 +116,18 @@ func NewFirstOf(delegates ...Authenticator) (*FirstOf, error) {
 
 	// Cloned so a caller that keeps and rewrites the slice it passed cannot
 	// change which providers run, or in which order, after construction.
-	return &FirstOf{delegates: slices.Clone(delegates), resolver: resolver, password: first}, nil
+	// The member that decides passwords is the one whose slots a caller takes
+	// ahead of an attempt, so the slot it holds is the one that member's
+	// derivations recognise.
+	var slots VerificationSlots
+	switch {
+	case resolver != nil:
+		slots, _ = resolver.(VerificationSlots)
+	case first != nil:
+		slots = first
+	}
+
+	return &FirstOf{delegates: slices.Clone(delegates), resolver: resolver, password: first, slots: slots}, nil
 }
 
 // Authenticate offers credentials to each delegate in turn and returns the first answer
@@ -331,3 +346,23 @@ func walkMembers(delegates []Authenticator, visit func(Authenticator) bool) bool
 
 	return true
 }
+
+// AcquireVerification takes a slot of the member that decides passwords: the
+// member that logs in by email, else the first of scrty's password providers
+// credentials are offered to, nested FirstOfs included, as ResolveIdentifier
+// and OffersDecoy find them. It is that member's AcquireVerification, with its
+// wait, its refusal and its mark.
+//
+// When that member offers no slots, or there is none, it grants one at once:
+// it returns ctx unchanged, a release that does nothing, and a nil error. A
+// FirstOf always implements VerificationSlots, so that says nothing about its
+// members; there is then no bound to wait for and no busy answer.
+func (m *FirstOf) AcquireVerification(ctx context.Context) (context.Context, func(), error) {
+	if m.slots == nil {
+		return ctx, noRelease, nil
+	}
+
+	return m.slots.AcquireVerification(ctx)
+}
+
+var _ VerificationSlots = (*FirstOf)(nil)

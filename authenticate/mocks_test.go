@@ -80,3 +80,67 @@ func (c *MockAuthenticatorAuthenticateCall) DoAndReturn(f func(context.Context, 
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
+
+// MockVerificationSlots is a mock of VerificationSlots interface.
+type MockVerificationSlots struct {
+	ctrl     *gomock.Controller
+	recorder *MockVerificationSlotsMockRecorder
+	isgomock struct{}
+}
+
+// MockVerificationSlotsMockRecorder is the mock recorder for MockVerificationSlots.
+type MockVerificationSlotsMockRecorder struct {
+	mock *MockVerificationSlots
+}
+
+// NewMockVerificationSlots creates a new mock instance.
+func NewMockVerificationSlots(ctrl *gomock.Controller) *MockVerificationSlots {
+	mock := &MockVerificationSlots{ctrl: ctrl}
+	mock.recorder = &MockVerificationSlotsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockVerificationSlots) EXPECT() *MockVerificationSlotsMockRecorder {
+	return m.recorder
+}
+
+// AcquireVerification mocks base method.
+func (m *MockVerificationSlots) AcquireVerification(ctx context.Context) (context.Context, func(), error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AcquireVerification", ctx)
+	ret0, _ := ret[0].(context.Context)
+	ret1, _ := ret[1].(func())
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// AcquireVerification indicates an expected call of AcquireVerification.
+func (mr *MockVerificationSlotsMockRecorder) AcquireVerification(ctx any) *MockVerificationSlotsAcquireVerificationCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AcquireVerification", reflect.TypeOf((*MockVerificationSlots)(nil).AcquireVerification), ctx)
+	return &MockVerificationSlotsAcquireVerificationCall{Call: call}
+}
+
+// MockVerificationSlotsAcquireVerificationCall wrap *gomock.Call
+type MockVerificationSlotsAcquireVerificationCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockVerificationSlotsAcquireVerificationCall) Return(held context.Context, release func(), err error) *MockVerificationSlotsAcquireVerificationCall {
+	c.Call = c.Call.Return(held, release, err)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockVerificationSlotsAcquireVerificationCall) Do(f func(context.Context) (context.Context, func(), error)) *MockVerificationSlotsAcquireVerificationCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockVerificationSlotsAcquireVerificationCall) DoAndReturn(f func(context.Context) (context.Context, func(), error)) *MockVerificationSlotsAcquireVerificationCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}

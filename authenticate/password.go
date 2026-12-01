@@ -10,7 +10,6 @@ import (
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/ctxlog"
-	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/idgen"
 	"github.com/kartaladev/scrty/internal/nilcheck"
@@ -138,7 +137,8 @@ const (
 const defaultRefusalLogInterval = time.Minute
 
 // UsernamePasswordAuthenticator resolves a username and password against a user
-// loader. It is an Authenticator, a DecoyVerifier and a logsample.Flusher.
+// loader. It is an Authenticator, a DecoyVerifier, VerificationSlots and a
+// logsample.Flusher.
 //
 // Build it with NewUsernamePasswordAuthenticator; the zero value is not
 // usable, because it has no user loader, no encoder and no reference hash.
@@ -176,6 +176,14 @@ type UsernamePasswordAuthenticator struct {
 	// reference is the hash an unknown username is verified against, so that
 	// path costs the same as a known one. It is produced once, at construction.
 	reference []byte
+
+	// slots and maxWait are the derivation bound WithPasswordVerificationLimit
+	// sets; slotsSet records that it was applied.
+	slots    int
+	maxWait  time.Duration
+	slotsSet bool
+	// sem holds one token per derivation in flight; its capacity is slots.
+	sem chan struct{}
 }
 
 // NewUsernamePasswordAuthenticator returns a provider that resolves
@@ -217,6 +225,10 @@ func NewUsernamePasswordAuthenticator(
 		if opt != nil {
 			opt(a)
 		}
+	}
+
+	if err := a.configureSlots(); err != nil {
+		return nil, err
 	}
 
 	if a.emailLogin {
@@ -327,6 +339,13 @@ func NewUsernamePasswordAuthenticator(
 // (identity.PrincipalFromDetailsAt): only the grants in force then are kept,
 // and when the primary grant is not, the principal has no active role.
 //
+// The attempt runs under one of the authenticator's derivation slots
+// (WithPasswordVerificationLimit), taken before the user is loaded, unless ctx
+// already holds one (VerificationSlots). Without one it waits for a slot,
+// bounded only by ctx, and is never refused as busy. A ctx that ends while
+// waiting returns the uniform failure joined with ctx's error, as a load the
+// caller's end cut short does: nothing was loaded and no password compared.
+//
 // Only *identity.UsernamePassword is handled; anything else is skipped. That is
 // the stated limit: a consumer whose transport carries a password in a type of
 // its own converts to identity.NewUsernamePassword, or writes an Authenticator
@@ -340,6 +359,17 @@ func (a *UsernamePasswordAuthenticator) Authenticate(ctx context.Context, creden
 		// it is refused as unsupported like any kind this provider does not handle.
 		return nil, ErrUnsupportedCredentials
 	}
+
+	// One slot covers the whole attempt, the load included, so every path's
+	// single derivation runs under it. Under a slot the caller already holds
+	// (AcquireVerification) none is taken.
+	release, err := a.waitSlot(ctx)
+	if err != nil {
+		// No password was compared and nothing was loaded: the caller left
+		// while waiting, which reads as a load the caller's own end cut short.
+		return nil, endedByCaller(ctx)
+	}
+	defer release()
 
 	// The encoder port takes a string, so this copy of the secret cannot be
 	// wiped the way the credential's own buffer can. It is confined to this
@@ -471,17 +501,7 @@ func (a *UsernamePasswordAuthenticator) Authenticate(ctx context.Context, creden
 // next. The hang-up check that led here read the same cause and recorded its
 // abort, so this read records none.
 func endedByCaller(ctx context.Context) error {
-	ctxErr := ctx.Err()
-	errs := []error{ErrAuthenticationFailed, ctxErr}
-
-	// The walk is only the abort check: the cause is joined unless it is
-	// ctx's own error itself, as it was before the walk was bounded.
-	_, abort := detach.CauseWalk(ctx, ctxErr)
-	if cause := context.Cause(ctx); abort == nil && cause != nil && cause != ctxErr { //nolint:errorlint // identity is the claim
-		errs = append(errs, cause)
-	}
-
-	return errors.Join(errs...)
+	return errors.Join(append([]error{ErrAuthenticationFailed}, contextErrs(ctx)...)...)
 }
 
 // usableHash reports whether the stored hash is one the encoder would verify,
@@ -573,11 +593,24 @@ func (a *UsernamePasswordAuthenticator) FlushRefusalLogs() error {
 // real verification, or reveal whether an account exists. It reports handled
 // only for *identity.UsernamePassword; any other credentials are declined
 // without any hashing.
-func (a *UsernamePasswordAuthenticator) VerifyDecoy(_ context.Context, credentials identity.Credentials) bool {
+//
+// The verification runs under one of the authenticator's derivation slots, or
+// under the one ctx already holds (VerificationSlots). Without one it waits,
+// bounded only by ctx; a ctx that ends while waiting reports handled without
+// hashing, because the caller it would have equalised has gone.
+func (a *UsernamePasswordAuthenticator) VerifyDecoy(ctx context.Context, credentials identity.Credentials) bool {
 	creds, ok := credentials.(*identity.UsernamePassword)
 	if !ok || creds == nil {
 		return false
 	}
+
+	// Under a slot the caller already holds none is taken. A caller whose
+	// context ends while waiting has left, so nothing is left to equalise.
+	release, err := a.waitSlot(ctx)
+	if err != nil {
+		return true
+	}
+	defer release()
 
 	// Deliberately unused: the verification is the point, not its verdict.
 	_ = a.enc.Match(string(creds.Password), a.reference)

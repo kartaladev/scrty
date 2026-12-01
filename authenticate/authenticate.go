@@ -108,6 +108,19 @@ var ErrAccountInactive = errors.New("authenticate: account inactive")
 // from an unknown one. There is no option to count it against the account.
 var ErrUnavailable = errors.New("authenticate: the user store is unavailable")
 
+// ErrVerificationBusy reports that no password verification slot could be
+// taken in time, so the credentials were never looked at.
+//
+// Only [VerificationSlots.AcquireVerification] returns it: when every slot
+// stays held for the acquisition wait, or when the caller's context ends
+// first, in which case it is joined with the context's error (and its cause,
+// when that differs). It is decided before anything account-specific runs, so
+// it says nothing about the account, and it is not a refusal: it never matches
+// ErrAuthenticationFailed or ErrUnavailable, and a caller that counts failed
+// logins must not count it. A derivation made without a held slot inside the
+// authenticator never returns it; it waits on its context instead.
+var ErrVerificationBusy = errors.New("authenticate: password verification busy")
+
 // ErrNoEligibleAuthenticator reports that every provider skipped the presented
 // credentials, so none of them judged the caller at all.
 //
@@ -228,4 +241,32 @@ func AuthenticationFromContext(ctx context.Context) (*Authentication, bool) {
 // a real verification may warn that its authenticator offers none.
 type DecoyVerifier interface {
 	VerifyDecoy(ctx context.Context, creds identity.Credentials) (handled bool)
+}
+
+// VerificationSlots is offered by an Authenticator whose password derivations
+// are bounded, so a caller can take a slot ahead of an attempt and be refused
+// as busy before anything account-specific runs.
+//
+// The built-in UsernamePasswordAuthenticator offers it, and so does FirstOf,
+// through the member that decides passwords. A consumer's wrapper around the
+// built-in authenticator should forward it, as it forwards IdentifierResolver
+// and DecoyVerifier: without it a caller cannot be answered busy, and its
+// requests wait for a slot inside the authenticator instead. Memory stays
+// bounded either way.
+type VerificationSlots interface {
+	// AcquireVerification takes one slot, waiting at most the authenticator's
+	// acquisition wait. It checks ctx first, so a context that has already
+	// ended takes no slot.
+	//
+	// On success it returns a copy of ctx marked as holding the slot, and the
+	// release. A derivation of the same authenticator run under the mark takes
+	// no second slot, so a caller holding the only slot cannot deadlock itself.
+	// The mark counts only until release: a context kept afterwards takes a slot
+	// like any other. Release is idempotent; call it on every path, typically
+	// with defer.
+	//
+	// On failure it returns ctx unchanged, a release that does nothing, and an
+	// error matching ErrVerificationBusy, joined with the context's error when
+	// the context ended the wait.
+	AcquireVerification(ctx context.Context) (held context.Context, release func(), err error)
 }

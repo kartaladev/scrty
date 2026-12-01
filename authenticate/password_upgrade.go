@@ -26,10 +26,12 @@ type PasswordUpgrade struct {
 
 	// Left by the provider once the password verified and the stored hash is
 	// outdated; presented is cleared as soon as Result has encoded it.
-	pending   bool
-	ctx       context.Context // the request's, for the record an encoding failure writes
-	enc       password.Encoder
-	logger    *slog.Logger
+	pending bool
+	ctx     context.Context // the request's, for the record an encoding failure writes
+	enc     password.Encoder
+	logger  *slog.Logger
+	// owner's derivation slots bound the encode.
+	owner     *UsernamePasswordAuthenticator
 	presented string
 
 	// The answer, decided on the first Result and cached.
@@ -68,6 +70,13 @@ func RequestPasswordUpgrade(ctx context.Context) (context.Context, *PasswordUpgr
 // drops it; every later call returns the same answer and encodes nothing. An
 // encoder that fails is logged, by its Go type and never its text, and the
 // answer is ok == false.
+//
+// The encode takes one of the provider's derivation slots
+// (WithPasswordVerificationLimit), or none when the request's context still
+// holds one (VerificationSlots). Without one it waits, bounded only by that
+// context, and is never refused as busy; a context that ends while waiting
+// answers ok == false, with nothing encoded. The slot is released before Result
+// returns, so the caller's store write holds none.
 func (u *PasswordUpgrade) Result() (user *identity.Details, replaced, upgraded []byte, ok bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -108,6 +117,7 @@ func (u *PasswordUpgrade) Discard() {
 	u.ctx = nil
 	u.enc = nil
 	u.logger = nil
+	u.owner = nil
 }
 
 // settle decides the answer: it encodes a pending password and drops it, and
@@ -122,7 +132,22 @@ func (u *PasswordUpgrade) settle() {
 	presented, ctx := u.presented, u.ctx
 	u.pending, u.presented, u.ctx = false, "", nil
 
-	upgraded, err := u.enc.Encode(presented)
+	// The encode is a derivation like any other, so it takes one of the
+	// provider's slots, waiting on the request's context alone: the login is
+	// already decided, so waiting reveals nothing. It is released before
+	// Result returns, so the caller's store write holds no slot.
+	release, err := u.owner.waitSlot(ctx)
+	if err != nil {
+		// Not a fault: the request ended while every slot was busy. The hash
+		// stays as it is and is upgraded at a later login.
+		u.logger.LogAttrs(ctx, slog.LevelInfo, "password hash upgrade abandoned: the request ended while waiting for a verification slot",
+			slog.String("reason", "password-upgrade"))
+
+		u.user, u.replaced = nil, nil
+
+		return
+	}
+	upgraded, err := encodeReleasing(u.enc, presented, release)
 	// The encoder is the consumer's, and so is its error. One whose chain
 	// cannot be walked becomes a fixed fault, with one abort record on the
 	// provider's logger, and is then answered as any failed encoding is.
@@ -138,6 +163,14 @@ func (u *PasswordUpgrade) settle() {
 
 	u.upgraded = upgraded
 	u.available = true
+}
+
+// encodeReleasing encodes presented and releases the slot on every exit,
+// a panicking encoder included.
+func encodeReleasing(enc password.Encoder, presented string, release func()) ([]byte, error) {
+	defer release()
+
+	return enc.Encode(presented)
 }
 
 // prepareUpgrade leaves in the caller's handle what upgrading a password that
@@ -170,6 +203,7 @@ func (a *UsernamePasswordAuthenticator) prepareUpgrade(
 	u.ctx = ctx
 	u.enc = a.enc
 	u.logger = a.logger
+	u.owner = a
 	u.presented = presented
 	u.user = details
 	u.replaced = details.Password
