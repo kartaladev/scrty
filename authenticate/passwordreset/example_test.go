@@ -77,27 +77,7 @@ func ExampleResets_Invite() {
 	users := newExampleUsers(nil)
 	sender := &exampleSender{}
 
-	policy, err := password.NewPolicy()
-	if err != nil {
-		panic(err)
-	}
-
-	store, err := onetime.NewMemoryStore()
-	if err != nil {
-		panic(err)
-	}
-
-	resets, err := passwordreset.New(passwordreset.Deps{
-		Users:      users,
-		Policy:     policy,
-		Tokens:     store,
-		Sender:     sender,
-		LinkOrigin: "https://app.example",
-		Sessions:   &exampleSessions{},
-	}, passwordreset.WithoutGrantRevocation())
-	if err != nil {
-		panic(err)
-	}
+	resets := newExampleResets(users, sender, &exampleSessions{})
 
 	if err := resets.Invite(ctx, "u-1"); err != nil {
 		panic(err)

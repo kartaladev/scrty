@@ -7,9 +7,40 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/notify"
+	"github.com/kartaladev/scrty/token/onetime"
 )
+
+// newExampleResets wires Resets over the example fakes with default policy and
+// an in-memory token store. ExampleNew spells the same wiring out.
+func newExampleResets(users *exampleUsers, sender *exampleSender, sessions *exampleSessions) *passwordreset.Resets {
+	policy, err := password.NewPolicy()
+	if err != nil {
+		panic(err)
+	}
+
+	store, err := onetime.NewMemoryStore()
+	if err != nil {
+		panic(err)
+	}
+
+	resets, err := passwordreset.New(passwordreset.Deps{
+		Users:      users,
+		Policy:     policy,
+		Tokens:     store,
+		Sender:     sender,
+		LinkOrigin: "https://app.example",
+		Sessions:   sessions,
+	}, passwordreset.WithoutGrantRevocation())
+	if err != nil {
+		panic(err)
+	}
+
+	return resets
+}
 
 // exampleUsers is a one-user store for the examples. Real code passes one of
 // the library's identity stores.
