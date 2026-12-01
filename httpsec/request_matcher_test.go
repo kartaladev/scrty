@@ -207,5 +207,4 @@ func TestRequestMatcher_ComposeRefusesNil(t *testing.T) {
 			requireConfigPanic(t, tc.build, tc.want)
 		})
 	}
-
 }
