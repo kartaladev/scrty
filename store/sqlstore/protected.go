@@ -13,7 +13,8 @@ import (
 )
 
 // noHolderMessage is the record a judged write logs when a protected
-// privilege has no holder before it, once per privilege per store.
+// privilege has no holder before it: the first time, and again after any
+// check has found the privilege a holder.
 const noHolderMessage = "last-holder: protected privilege has no holder"
 
 // WithProtectedPrivileges turns on last-holder protection for privileges: the
@@ -30,7 +31,9 @@ const noHolderMessage = "last-holder: protected privilege has no holder"
 // # Holders
 //
 // A holder is counted as the default privilege authorizer, loading the stored
-// roles, would judge a request at the store's clock time (WithClock): an
+// roles, would judge a request at the store's clock time (WithClock), read
+// once the write holds the protection's locks, so a write that waited for
+// them is judged at the time it commits: an
 // active, not deleted user whose first primary grant in force at that time
 // (start inclusive, end exclusive, by grant position) has a non-blank role
 // that is a super role or grants the privilege with scope all ("" or exactly
@@ -51,7 +54,9 @@ const noHolderMessage = "last-holder: protected privilege has no holder"
 // checks again; it is refused only when a holder existed before and none
 // does after. So concurrent judged writes of one privilege are judged one
 // after another, and an installation with no holder yet is never blocked:
-// the store logs noHolderMessage, naming the privilege, once per privilege.
+// the store logs noHolderMessage, naming the privilege, once; a check that
+// finds a holder again re-arms it, so a later loss of every holder is logged
+// too.
 // The wait for the lock is bounded only by the caller's context. Imports
 // serialise behind it too.
 //
@@ -70,6 +75,10 @@ const noHolderMessage = "last-holder: protected privilege has no holder"
 //   - Only writes through a store configured with the option are guarded.
 //     Configure every identity store that writes the same tables; writes
 //     that bypass the store are not guarded.
+//   - The identity database must use UTF8 encoding. The holder check trims
+//     Unicode whitespace as the authorizer does, which PostgreSQL can do only
+//     in UTF8; in any other encoding every judged write fails with a storage
+//     error naming the encoding, and changes nothing.
 func WithProtectedPrivileges(privileges ...admin.ProtectedPrivilege) Option {
 	return func(c *config) {
 		if !c.applies(optProtectedPrivileges, "WithProtectedPrivileges") {
@@ -118,7 +127,8 @@ func protectedProblem(err error) string {
 type protection struct {
 	privileges []pgschema.Protected
 	// reported[i] is set once privileges[i] has been logged as having no
-	// holder, so the record is written once per privilege per store.
+	// holder, so the record is written once per loss; a check finding a
+	// holder clears it.
 	reported []atomic.Bool
 	logger   *slog.Logger
 }
@@ -150,29 +160,30 @@ func (s *IdentityStore) atomicallyJudged(ctx context.Context, op string, judged 
 		return err
 	}
 
-	at := storekit.Time(s.c.clock.Now())
-
 	return s.atomically(ctx, op, func(q DBTX) error {
-		return s.protection.judge(ctx, q, op, at, func() error { return fn(q) })
+		return s.protection.judge(ctx, q, op, s.c.clock.Now, func() error { return fn(q) })
 	})
 }
 
 // judge runs write on q, a transaction or savepoint of the caller's
-// atomically, as a judged write at time at:
+// atomically, as a judged write at the time now gives once the locks are
+// held, so a write that waited for them is judged at the time it commits:
 //
 //  1. lock every protected privilege, in key order, before write's locks;
-//  2. check each for a holder;
+//  2. read now, then check each privilege for a holder;
 //  3. write;
 //  4. check again each that had one, and refuse with admin.LastHolderError
 //     naming the first, in key order, that has none any more.
 //
 // A refusal or any failure is returned to atomically, which rolls write back.
-func (p *protection) judge(ctx context.Context, q DBTX, op string, at time.Time, write func() error) error {
+func (p *protection) judge(ctx context.Context, q DBTX, op string, now func() time.Time, write func() error) error {
 	for _, pp := range p.privileges {
 		if _, err := q.ExecContext(ctx, pgschema.LockProtectedPrivilege, pp.Key); err != nil {
 			return dbFailed(op, err)
 		}
 	}
+
+	at := storekit.Time(now())
 
 	held := make([]bool, len(p.privileges))
 	for i, pp := range p.privileges {
@@ -181,7 +192,9 @@ func (p *protection) judge(ctx context.Context, q DBTX, op string, at time.Time,
 			return err
 		}
 		held[i] = ok
-		if !ok {
+		if ok {
+			p.reported[i].Store(false)
+		} else {
 			p.reportNoHolder(ctx, i)
 		}
 	}
@@ -218,8 +231,8 @@ func holdersExist(ctx context.Context, q DBTX, op string, at time.Time, pp pgsch
 	return ok, nil
 }
 
-// reportNoHolder logs, the first time only, that privileges[i] has no
-// holder. It names the privilege and no user.
+// reportNoHolder logs that privileges[i] has no holder, unless it already
+// did since a check last found one. It names the privilege and no user.
 func (p *protection) reportNoHolder(ctx context.Context, i int) {
 	if !p.reported[i].CompareAndSwap(false, true) {
 		return

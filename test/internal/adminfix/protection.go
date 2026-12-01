@@ -124,11 +124,20 @@ func (h *protectionHold) Release() error {
 
 // RecordLog is a slog.Handler keeping every record it handles, with the
 // attributes and groups of the logger that wrote it, for a test to read back.
-// Build it with NewRecordLog. It is safe for concurrent use.
+// It follows slog.Handler's rules: attributes added before a group stay
+// outside it, attributes added after it go inside, groups nest, and a group
+// left with no attributes is dropped. Build it with NewRecordLog. It is safe
+// for concurrent use.
 type RecordLog struct {
 	shared *recordStore
-	attrs  []slog.Attr
-	group  string
+	// scope is what WithAttrs and WithGroup added, oldest first.
+	scope []recordScope
+}
+
+// recordScope is one WithAttrs (attrs) or WithGroup (group) call.
+type recordScope struct {
+	group string
+	attrs []slog.Attr
 }
 
 type recordStore struct {
@@ -139,63 +148,72 @@ type recordStore struct {
 // NewRecordLog returns an empty RecordLog.
 func NewRecordLog() *RecordLog { return &RecordLog{shared: &recordStore{}} }
 
-func (l *RecordLog) store() *recordStore { return l.shared }
-
 // Enabled keeps every level.
 func (*RecordLog) Enabled(context.Context, slog.Level) bool { return true }
 
-// Handle keeps a copy of r, with the logger's attributes added.
+// Handle keeps a copy of r carrying the logger's attributes and groups, with
+// r's own attributes innermost.
 func (l *RecordLog) Handle(_ context.Context, r slog.Record) error {
-	r = r.Clone()
-	if len(l.attrs) > 0 {
-		r.AddAttrs(l.attrs...)
+	attrs := make([]slog.Attr, 0, r.NumAttrs())
+	r.Attrs(func(a slog.Attr) bool {
+		attrs = append(attrs, a)
+
+		return true
+	})
+
+	for i := len(l.scope) - 1; i >= 0; i-- {
+		sc := l.scope[i]
+		if sc.group == "" {
+			attrs = append(slices.Clone(sc.attrs), attrs...)
+
+			continue
+		}
+
+		if len(attrs) == 0 {
+			continue
+		}
+
+		attrs = []slog.Attr{{Key: sc.group, Value: slog.GroupValue(attrs...)}}
 	}
 
-	if l.group != "" {
-		var attrs []any
+	out := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	out.AddAttrs(attrs...)
 
-		r.Attrs(func(a slog.Attr) bool {
-			attrs = append(attrs, a)
-
-			return true
-		})
-
-		g := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
-		g.AddAttrs(slog.Group(l.group, attrs...))
-		r = g
-	}
-
-	s := l.store()
+	s := l.shared
 	s.mu.Lock()
-	s.records = append(s.records, r)
+	s.records = append(s.records, out)
 	s.mu.Unlock()
 
 	return nil
 }
 
-// WithAttrs returns a handler adding attrs to every record, into the same
-// store.
+// WithAttrs returns a handler adding attrs, inside every group added so far,
+// to every record, into the same store.
 func (l *RecordLog) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &RecordLog{shared: l.store(), attrs: append(slices.Clone(l.attrs), attrs...), group: l.group}
+	if len(attrs) == 0 {
+		return l
+	}
+
+	return l.with(recordScope{attrs: slices.Clone(attrs)})
 }
 
-// WithGroup returns a handler nesting every record's attributes under name,
-// into the same store.
+// WithGroup returns a handler nesting every attribute added after it, and
+// every record's own, under name, into the same store.
 func (l *RecordLog) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return l
 	}
 
-	if l.group != "" {
-		name = l.group + "." + name
-	}
+	return l.with(recordScope{group: name})
+}
 
-	return &RecordLog{shared: l.store(), attrs: slices.Clone(l.attrs), group: name}
+func (l *RecordLog) with(sc recordScope) *RecordLog {
+	return &RecordLog{shared: l.shared, scope: append(slices.Clone(l.scope), sc)}
 }
 
 // Records returns a copy of every record kept, oldest first.
 func (l *RecordLog) Records() []slog.Record {
-	s := l.store()
+	s := l.shared
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

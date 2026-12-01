@@ -4565,7 +4565,8 @@ store, err := sqlstore.NewIdentityStore(db,
 
 - **Default:** nothing is protected and no extra statement runs.
 - **Who is a holder:** counted as the default authorizer, with stored roles, judges a request at the
-  store's clock time (`WithClock`): an active, not deleted user whose first in-force primary
+  store's clock time (`WithClock`), read once the write holds the protection's locks, so a write
+  that waited is judged at the time it commits: an active, not deleted user whose first in-force primary
   assignment has a non-blank role that is a super role or grants the privilege with scope all.
 - **Judged writes:** replacing a role's grants, clearing a role's super flag, a forced role delete,
   removing or re-marking an assignment, adding a primary assignment, deactivating or deleting a user,
@@ -4581,8 +4582,8 @@ store, err := sqlstore.NewIdentityStore(db,
   ```
 
 - **No holder yet:** an installation with no holder is not blocked. The store logs
-  `last-holder: protected privilege has no holder` once per privilege, so a misspelt privilege is
-  visible. `WithLogger` replaces where it goes.
+  `last-holder: protected privilege has no holder`, so a misspelt privilege is visible. It logs once,
+  and again whenever the privilege has had a holder since and loses every one. `WithLogger` replaces where it goes.
 - **Limits:**
   - Configure every store instance that writes the identity tables. Writes through an unprotected
     instance, or that bypass the store, are not guarded.
@@ -4595,6 +4596,9 @@ store, err := sqlstore.NewIdentityStore(db,
     anything: keep one holder on an assignment with no end date, or on a super role.
   - A consumer privilege-name comparer, a consumer role loader, roles synchronised from claims and
     never stored, and two privilege rows for one resource spelled differently are not mirrored.
+  - The identity database must use UTF8 encoding. The holder check trims Unicode whitespace as the
+    authorizer does, which PostgreSQL does only in UTF8; in any other encoding every judged write
+    fails with a storage error naming the encoding, and nothing is written.
 
 ## Resources, privileges and scopes
 

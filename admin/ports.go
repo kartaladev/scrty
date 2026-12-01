@@ -168,11 +168,19 @@ type UserStore interface {
 	// SetActive sets the active flag and increases the version. The bool
 	// reports whether anything changed; a flag already at the requested value
 	// writes nothing and leaves the version alone.
+	//
+	// With last-holder protection on, a deactivation that would leave a
+	// protected privilege with no holder is an error matching ErrLastHolder
+	// and changes nothing.
 	SetActive(ctx context.Context, id identity.UserID, version int64, active bool) (User, bool, error)
 
 	// DeleteUser soft-deletes the user: it keeps the record and username,
 	// clears the active flag and the email, removes the attributes and the
 	// password history, and increases the version.
+	//
+	// With last-holder protection on, a change that would leave a protected
+	// privilege with no holder is an error matching ErrLastHolder and changes
+	// nothing.
 	DeleteUser(ctx context.Context, id identity.UserID, version int64) error
 
 	// CurrentPasswordHash returns the user's stored password hash, empty when
@@ -272,6 +280,10 @@ type ImportStore interface {
 	// locks, and takes back a username the user released as UpdateUser does,
 	// removing its reservation. A creation, an unchanged import and a zero
 	// release record nothing.
+	//
+	// With last-holder protection on, an import that would leave a protected
+	// privilege with no holder (by deactivating the user or rebuilding their
+	// grants) is an error matching ErrLastHolder and writes nothing.
 	ImportUser(ctx context.Context, user ImportedUser, release UsernameRelease) (ImportOutcome, error)
 }
 
@@ -296,13 +308,18 @@ type RoleStore interface {
 	CreateRole(ctx context.Context, role Role) (Role, error)
 
 	// UpdateRole applies the named fields and increases the version. The name
-	// never changes.
+	// never changes. With last-holder protection on, clearing the super-role
+	// flag when that would leave a protected privilege with no holder is an
+	// error matching ErrLastHolder and changes nothing.
 	UpdateRole(ctx context.Context, name string, version int64, change RoleChange) (Role, error)
 
 	// DeleteRole removes the role. Without force, a role assigned to a live
 	// user is ErrStillAssigned and nothing changes. With force, the role, its
 	// grants and its assignments are removed in one transaction, and a user
 	// whose primary grant was removed gets another remaining grant as primary.
+	// With last-holder protection on, a forced removal that would leave a
+	// protected privilege with no holder is an error matching ErrLastHolder
+	// and changes nothing.
 	DeleteRole(ctx context.Context, name string, version int64, force bool) error
 }
 
@@ -325,6 +342,10 @@ type GrantStore interface {
 	// it inserts carry the names as given. A version that differs from the stored one is
 	// ErrStaleUpdate and changes nothing; concurrent replacements for one role
 	// are applied one after another.
+	//
+	// With last-holder protection on, a change that would leave a protected
+	// privilege with no holder is an error matching ErrLastHolder and changes
+	// nothing.
 	ReplaceGrants(ctx context.Context, role string, version int64, resources []ResourceGrants) (int64, error)
 }
 
@@ -344,17 +365,25 @@ type AssignmentStore interface {
 
 	// AddAssignment grants the role and returns the user's new version. A
 	// role the store does not hold is ErrNotFound. A primary assignment
-	// replaces the user's previous primary grant.
+	// replaces the user's previous primary grant. With last-holder protection
+	// on, a primary assignment that would leave a protected privilege with no
+	// holder is an error matching ErrLastHolder and changes nothing.
 	AddAssignment(ctx context.Context, id identity.UserID, version int64, assignment Assignment) (int64, error)
 
 	// RemoveAssignment removes the grant with the identifier and returns the
 	// user's new version. When it was primary, another remaining grant
 	// becomes primary. An unknown grant is ErrNotFound.
+	// With last-holder protection on, a change that would leave a protected
+	// privilege with no holder is an error matching ErrLastHolder and changes
+	// nothing.
 	RemoveAssignment(ctx context.Context, id identity.UserID, version int64, grantID string) (int64, error)
 
 	// SetPrimary marks the grant primary, and every other grant of the user
 	// not primary, and returns the user's new version. An unknown grant is
 	// ErrNotFound.
+	// With last-holder protection on, a change that would leave a protected
+	// privilege with no holder is an error matching ErrLastHolder and changes
+	// nothing.
 	SetPrimary(ctx context.Context, id identity.UserID, version int64, grantID string) (int64, error)
 }
 

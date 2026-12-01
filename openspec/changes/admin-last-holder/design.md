@@ -186,6 +186,9 @@ The comment also corrects "advisory locks last", which import already contradict
 
 | Failure | State | What the caller sees |
 |---|---|---|
+| A judged write waits on the protection lock past a grant's end date | Handled, tested (review fix): the store's clock is read after the locks are held, so both checks judge holders at the time the write commits | The write that would leave no holder is refused |
+| The identity database's encoding is not UTF8 | Accepted, documented (review): the holder check trims Unicode whitespace as the authorizer does, which needs UTF8; scrty's schema already assumes it (as the rate limiter documents) | Every judged write fails with a storage error naming the encoding |
+| A protected privilege regains a holder and later loses every holder again | Handled, tested (review fix): the no-holder line is re-armed whenever a check finds a holder | The second loss is logged too |
 | Change removes the last holder | Handled, tested | `ErrLastHolder`; nothing changed |
 | Two concurrent changes remove the last two holders | Handled, tested (race suite, barrier) | One succeeds; one gets `ErrLastHolder` |
 | Non-primary, out-of-window, own-scope, blank-role or second-primary grants | Handled, tested | Not counted, as the default authorizer would not |

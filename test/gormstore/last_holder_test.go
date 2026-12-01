@@ -15,6 +15,7 @@ import (
 
 	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/store/gormstore"
 	"github.com/kartaladev/scrty/test/internal/storefix"
 )
@@ -36,6 +37,8 @@ type holderWorld struct {
 	gdb    *gormdb.DB
 	users  map[string]string // username -> user id
 	grants map[string]string // "username/role" -> grant id
+	// clock is the store's clock, which a case may advance.
+	clock *clockwork.FakeClock
 }
 
 func (w *holderWorld) exec(query string, args ...any) {
@@ -190,6 +193,31 @@ func requireLastHolder(t *testing.T, err error, want string) {
 	for _, name := range []string{"root", "ops"} {
 		assert.NotContains(t, err.Error(), name)
 	}
+}
+
+// holdProtection takes, from a transaction of its own, the advisory lock a
+// judged write of p takes first. waiting reports whether a session of the
+// database waits for it; release rolls the transaction back, and runs at the
+// end of the case too.
+func (w *holderWorld) holdProtection(ctx context.Context, p admin.ProtectedPrivilege) (waiting func() bool, release func()) {
+	w.t.Helper()
+	tx, err := w.db.BeginTx(ctx, nil)
+	require.NoError(w.t, err)
+	release = func() { _ = tx.Rollback() }
+	w.t.Cleanup(release)
+	_, err = tx.ExecContext(ctx, pgschema.LockProtectedPrivilege,
+		pgschema.ProtectedKey(p.Group, p.Resource, p.Privilege))
+	require.NoError(w.t, err)
+	var pid int
+	require.NoError(w.t, tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
+	waiting = func() bool {
+		var n int
+		err := w.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))`, pid).Scan(&n)
+		return err == nil && n > 0
+	}
+
+	return waiting, release
 }
 
 // TestIdentityStore_LastHolder pins the gorm identity store's
@@ -838,6 +866,71 @@ func TestIdentityStore_LastHolder(t *testing.T) {
 				},
 			},
 
+			{
+				name: "a write waiting on the protection is judged at the time it holds the lock",
+				seed: func(w *holderWorld) {
+					// Root holds until an hour after the store clock's time;
+					// ops holds from then on.
+					w.exec(`UPDATE scrty_assigned_roles SET valid_until = $1 WHERE id = $2`,
+						lastHolderAt.Add(time.Hour), w.grants["root/admin"])
+					w.user("ops", true, false)
+					w.grant("ops", "admin", 0, true, false, lastHolderAt.Add(time.Hour), noWindow)
+				},
+				act: func(ctx context.Context, s *gormstore.IdentityStore, w *holderWorld) error {
+					waiting, release := w.holdProtection(ctx, settingsRolesUpdate)
+					v := w.userVersion(ctx, "ops")
+					done := make(chan error, 1)
+					go func() {
+						_, _, err := s.SetActive(ctx, w.ref("ops"), v, false)
+						done <- err
+					}()
+					require.Eventually(w.t, waiting, 10*time.Second, 10*time.Millisecond,
+						"the judged write must wait for the protection")
+					// Root's grant ends while the write waits: once it holds
+					// the lock, ops is the last holder.
+					w.clock.Advance(2 * time.Hour)
+					release()
+
+					return <-done
+				},
+				assert: func(t *testing.T, w *holderWorld, err error, _ string) {
+					requireLastHolder(t, err, "settings/roles/update")
+					assert.True(t, w.isActive("ops"), "a refused change must change nothing")
+				},
+			},
+			{
+				name: "a privilege that regains a holder and loses it again is logged again",
+				seed: func(w *holderWorld) {
+					// Root holds only between one and two hours after the
+					// store clock's time.
+					w.exec(`UPDATE scrty_assigned_roles SET start_date = $1, valid_until = $2 WHERE id = $3`,
+						lastHolderAt.Add(time.Hour), lastHolderAt.Add(2*time.Hour), w.grants["root/admin"])
+				},
+				act: func(ctx context.Context, s *gormstore.IdentityStore, w *holderWorld) error {
+					// Every replacement re-sends admin's grants: a judged
+					// write that changes no holder.
+					grants := []admin.ResourceGrants{{
+						Group: "settings", Resource: "roles",
+						Grants: []admin.Grant{{Privilege: "update", Granted: true, Scope: identity.ScopeAll}},
+					}}
+					for range 3 {
+						if _, err := s.ReplaceGrants(ctx, "admin", w.roleVersion(ctx, "admin"), grants); err != nil {
+							return err
+						}
+						w.clock.Advance(time.Hour)
+					}
+
+					return nil
+				},
+				assert: func(t *testing.T, _ *holderWorld, err error, logged string) {
+					require.NoError(t, err)
+					// No holder, then root, then no holder again: the second
+					// loss is logged too.
+					assert.Equal(t, 2, bytes.Count([]byte(logged), []byte("last-holder: protected privilege has no holder")),
+						logged)
+				},
+			},
+
 			// Caller's transactions.
 			{
 				name: "a judged write in a caller's repeatable-read transaction is refused",
@@ -918,9 +1011,10 @@ func TestIdentityStore_LastHolder(t *testing.T) {
 					tc.seed(w)
 				}
 
+				w.clock = clockwork.NewFakeClockAt(lastHolderAt)
 				var logs bytes.Buffer
 				opts := []gormstore.Option{
-					gormstore.WithClock(clockwork.NewFakeClockAt(lastHolderAt)),
+					gormstore.WithClock(w.clock),
 					gormstore.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))),
 				}
 				if !tc.unprotected {
