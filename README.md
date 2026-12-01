@@ -3387,8 +3387,11 @@ With `AllowCredentials`, an origin or pattern on cleartext http is refused too,
 because anyone on the network path to that page could act for the user; so is a
 cleartext origin that CSRF protection would trust, through
 `WithCSRFTrustedOrigins` or the CORS list. An http origin on a loopback host
-(`localhost`, a loopback IP literal) is exempt, and an http origin without
-credentials is accepted. Serve the origin over https, or give
+(`localhost`, a loopback IP literal) is exempt; write the IPv4 form as
+`127.0.0.1`, because `[::ffff:127.0.0.1]` builds but never matches the Origin a
+browser sends. Without credentials CORS itself accepts an http origin, but it is
+still refused when CSRF protection trusts it, which is the default once cookie
+sign-in is on. Serve the origin over https, or give
 `httpsec.WithCleartextOrigins()` for a frontend on plain http inside a network
 you trust: it gives up that protection.
 

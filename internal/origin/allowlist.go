@@ -222,7 +222,7 @@ func validateDeclaredOrigin(declared, originOption string) error {
 	switch scheme := ascii.ToLower(u.Scheme); {
 	case scheme == "https":
 		return nil
-	case scheme == "http" && IsLoopback(u.Hostname()):
+	case scheme == "http" && IsLoopback(ascii.ToLower(u.Hostname())):
 		return nil
 	case scheme == "http":
 		return fmt.Errorf(
@@ -243,9 +243,10 @@ func validateDeclaredOrigin(declared, originOption string) error {
 // caller lower-cases it first if it must ignore case. The check is on the
 // literal text and never consults DNS, so a name merely resolving to a loopback
 // address, a subdomain of localhost ("dev.localhost"), "localhost." with its
-// trailing dot, and shorthand IPv4 forms ("127.1") are not loopback. Every
-// place that exempts loopback from a cleartext refusal uses this one
-// definition, so one chain has one notion of loopback.
+// trailing dot, and shorthand IPv4 forms ("127.1") are not loopback. It is the
+// definition for the chain's cleartext refusals and the origin allowlists, so
+// they share one notion of loopback. Passkeys (which also accept "*.localhost")
+// and the OIDC provider keep their own checks.
 func IsLoopback(host string) bool {
 	if host == "localhost" {
 		return true

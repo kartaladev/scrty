@@ -100,7 +100,9 @@ type csrfLayer struct {
 //
 //   - Trusted origins: every origin EnableCORS lists or matches by a pattern,
 //     never a CORS "*" (WithCSRFTrustedOrigins adds more;
-//     WithoutCORSOriginsTrustedForCSRF drops the CORS ones).
+//     WithoutCORSOriginsTrustedForCSRF drops the CORS ones). A trusted origin
+//     on cleartext http, other than a loopback host, is refused at
+//     construction with ErrConfig unless WithCleartextOrigins is given.
 //   - Token names: header X-CSRF-Token and form field csrf_token
 //     (WithCSRFTokenNames).
 //   - Token source: 32 random bytes stored on the sign-in when it is created,

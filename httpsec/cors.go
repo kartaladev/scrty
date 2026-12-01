@@ -34,9 +34,13 @@ type CORSPolicy struct {
 	// With AllowCredentials, an origin or pattern on cleartext http is refused
 	// at construction with ErrConfig, because anyone on the network path to
 	// that page could act for the user. An http origin on a loopback host
-	// ("localhost" or a loopback IP literal) is exempt. WithCleartextOrigins
-	// accepts the rest, and gives up the protection the refusal provides. An
-	// http origin is accepted without AllowCredentials.
+	// ("localhost" or a loopback IP literal) is exempt; write the IPv4 form as
+	// 127.0.0.1, since "[::ffff:127.0.0.1]" builds but never matches the
+	// Origin a browser sends. WithCleartextOrigins accepts the rest, and gives
+	// up the protection the refusal provides. Without AllowCredentials an http
+	// origin is accepted by CORS itself, but still refused when CSRF protection
+	// trusts it (the default once cookie sign-in is on), unless it is loopback
+	// or WithCleartextOrigins is given.
 	AllowedOrigins []string
 
 	// AllowedMethods are the methods a preflight may ask for, compared
