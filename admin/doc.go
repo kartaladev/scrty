@@ -1,5 +1,5 @@
-// Package admin offers the administration of users, roles, grants and role
-// assignments as services an application calls. scrty serves no administration
+// Package admin offers the administration of users, roles, grants, role
+// assignments, groups and organizations as services an application calls. scrty serves no administration
 // endpoint: the application decides which of its routes reach a service.
 //
 // # Services
@@ -14,6 +14,10 @@
 //     every grant against the application's authorize.Catalogue.
 //   - Assignments lists a user's role grants, adds and removes one, and marks
 //     one primary.
+//   - Groups and Organizations list, read, create, update and delete groups
+//     and organizations. A user belongs to an organization, and an
+//     organization to a group; a deletion is refused while the record is
+//     still referenced.
 //
 // Each is built from its store port and works with nothing else, except
 // Grants, which also requires the catalogue and fails construction without
@@ -93,8 +97,8 @@
 //
 // # Stores
 //
-// The services work over ports (UserStore, ImportStore, RoleStore, GrantStore
-// and AssignmentStore). scrty's identity stores implement them; a consumer may
+// The services work over ports (UserStore, ImportStore, RoleStore, GrantStore,
+// AssignmentStore, GroupStore and OrganizationStore). scrty's identity stores implement them; a consumer may
 // supply its own. The rules a service enforces before reaching the store
 // (input bounds, catalogue, actor, events, audit) stay with the service, so a
 // consumer store inherits them. The rules only a store can enforce, versions,

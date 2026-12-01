@@ -52,7 +52,8 @@
 // the stores' guarantees hold whatever default_transaction_isolation the
 // database or the role sets. Inside a caller's transaction,
 // RecoveryCodeStore.ReplaceSet, AttemptStore.AddStreakFailure,
-// OneTimeStore.InsertWithin and PasskeyCredentialStore.InsertWithin refuse an
+// OneTimeStore.InsertWithin, PasskeyCredentialStore.InsertWithin,
+// IdentityStore.DeleteGroup and IdentityStore.DeleteOrganization refuse an
 // isolation stronger than READ COMMITTED with ErrIsolationTooStrong, leaving
 // the transaction usable; every other operation joins it at any isolation.
 // The driver must implement driver.ConnBeginTx to begin at a chosen isolation,

@@ -118,8 +118,11 @@ func (c *config) resolveConn(ctx context.Context) (q DBTX, tx *sql.Tx, ambient b
 // matches either, and the error names the isolation it found. The operation
 // writes nothing, and the caller's transaction stays usable. The operations
 // that refuse are RecoveryCodeStore.ReplaceSet, AttemptStore.AddStreakFailure,
-// OneTimeStore.InsertWithin and PasskeyCredentialStore.InsertWithin;
-// every other operation joins a caller's transaction at any isolation. There
+// OneTimeStore.InsertWithin, PasskeyCredentialStore.InsertWithin, and
+// IdentityStore.DeleteGroup and IdentityStore.DeleteOrganization, whose
+// reference check must see a reference committed while the deletion waited
+// for its row lock; every other operation joins a caller's transaction at any
+// isolation. There
 // is no option to relax it: a store cannot change a transaction's isolation
 // once it has begun, so a consumer whose own work needs a stronger isolation
 // runs these operations outside that transaction.

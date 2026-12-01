@@ -4,8 +4,8 @@ import "context"
 
 // Change is one committed administration change, as WithAudit delivers it.
 //
-// Before and After are values of User, Role, []Grant or
-// []identity.AssignedRole: the administration records, none of which has a
+// Before and After are values of User, Role, []Grant,
+// []identity.AssignedRole, Group or Organization: the administration records, none of which has a
 // password hash field, so a hash cannot reach an audit sink. Before is nil for
 // a creation and After is nil for a deletion. An import is delivered with no
 // Before, since the import store does not return the record it replaced, and
@@ -19,7 +19,8 @@ type Change struct {
 	// Action is the event name the change is reported under, such as
 	// event.UserUpdated.
 	Action string
-	// Target is the user's identifier or the role's name.
+	// Target is the user's, group's or organization's identifier, or the
+	// role's name.
 	Target string
 	// Before is the record before the change; nil for a creation.
 	Before any

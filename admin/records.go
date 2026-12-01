@@ -61,6 +61,16 @@ type UserFilter struct {
 	Role string
 	// Attribute, when set, keeps only users with that exact attribute.
 	Attribute *AttributeMatch
+	// Organization, when set, keeps only users of the organization with this
+	// identifier. An identifier no organization has matches nothing; one
+	// beyond MaxTextBytes or holding a NUL byte is ErrInvalidInput, and so is
+	// one the store cannot represent.
+	Organization string
+	// Group, when set, keeps only users whose organization belongs to the
+	// group with this identifier, checked as Organization is. Given together
+	// with Organization, both must hold, so an organization outside the group
+	// lists nothing.
+	Group string
 	// PageSize is the number of users to return; zero means the default.
 	PageSize int
 	// Cursor continues a list from the Next of the previous page.
@@ -174,6 +184,13 @@ type UserQuery struct {
 	Active    *bool
 	Role      string
 	Attribute *AttributeMatch
+	// Organization, when not empty, keeps only live users whose organization
+	// has this identifier. Group, when not empty, keeps only live users whose
+	// organization belongs to the group with this identifier. Both are
+	// identifiers the service only bounds: one no record has matches nothing,
+	// and one the store cannot represent is ErrInvalidInput.
+	Organization string
+	Group        string
 	// AfterUsername is the username of the last user of the previous page as
 	// stored, not case-folded, and AfterID its identifier; both are empty on
 	// the first page. They come from a cursor the caller may have changed: a
@@ -305,4 +322,146 @@ type Assignment struct {
 	// Start and End bound the grant; a zero time is unbounded. End must be
 	// after Start when both are set.
 	Start, End time.Time
+}
+
+// Group is a group as an administrator sees it: a grouping organizations
+// belong to. Its ID is opaque to the service; the store decides which
+// identifiers it can represent (scrty's stores require a canonical UUID).
+// Names are not unique.
+type Group struct {
+	// ID identifies the group. On Groups.Create an empty ID is generated
+	// (WithIDGenerator) and a given one is kept.
+	ID   string
+	Name string
+	// Internal marks a group of the consumer's own organizations; its meaning
+	// is the consumer's, and a principal carries it as identity.Group.Internal.
+	Internal bool
+	// Version increases on every write to the group. An update or a deletion
+	// names the version the caller read.
+	Version   int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// GroupChange names the fields a group update changes; a nil field is
+// unchanged. A change naming no field is ErrInvalidInput. A field named with
+// its stored value is still written: the version increases and the event
+// lists the fields whose stored value changed, which may be none.
+type GroupChange struct {
+	Name     *string
+	Internal *bool
+}
+
+// GroupFilter is what Groups.List accepts.
+type GroupFilter struct {
+	// Search matches the name as a substring, ignoring case. Its wildcard
+	// characters are taken literally. It is at most MaxSearchBytes, without a
+	// NUL byte.
+	Search string
+	// PageSize is the number of groups to return; zero means the default
+	// (WithPageSize).
+	PageSize int
+	// Cursor continues a list from the Next of the previous page of a group
+	// list. A cursor of another list, users or organizations, is
+	// ErrInvalidInput.
+	Cursor string
+}
+
+// GroupQuery is a GroupFilter the service has validated: the page size is the
+// bounded Limit and the cursor is decoded into the last pair of the previous
+// page.
+type GroupQuery struct {
+	// Search is literal text matched as a substring of the name, ignoring
+	// case; a store escapes its own wildcard characters (%, _ and \ for LIKE).
+	Search string
+	// AfterName is the name of the last group of the previous page as stored,
+	// not case-folded, and AfterID its identifier. Both are empty on the first
+	// page; AfterID is never empty on a later one, while AfterName may be.
+	// They come from a cursor the caller may have changed: a store that cannot
+	// represent AfterID answers ErrInvalidInput, not a storage error.
+	AfterName string
+	AfterID   string
+	// Limit is between 1 and the service's maximum page size.
+	Limit int
+}
+
+// GroupPage is one page of a group list.
+type GroupPage struct {
+	Groups []Group
+	// Next continues the list by cursor; it is empty when the page was not
+	// full. It is opaque, not signed, and only a group list accepts it.
+	Next string
+}
+
+// Organization is an organization as an administrator sees it. A user belongs
+// to at most one organization, and an organization to at most one group. Its
+// ID is opaque to the service, as a Group's is. Names are not unique.
+type Organization struct {
+	// ID identifies the organization. On Organizations.Create an empty ID is
+	// generated (WithIDGenerator) and a given one is kept.
+	ID   string
+	Name string
+	// Group is the identifier of the organization's group; empty means none.
+	// A write naming a group that does not exist is ErrInvalidInput.
+	Group string
+	// Version increases on every write to the organization. An update or a
+	// deletion names the version the caller read.
+	Version   int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// OrganizationChange names the fields an organization update changes; a nil
+// field is unchanged. A change naming no field is ErrInvalidInput. A field
+// named with its stored value is still written: the version increases and the
+// event lists the fields whose stored value changed, which may be none.
+type OrganizationChange struct {
+	Name *string
+	// Group moves the organization to the group with this identifier when
+	// non-nil; a pointer to the empty string leaves it in none.
+	Group *string
+}
+
+// OrganizationFilter is what Organizations.List accepts.
+type OrganizationFilter struct {
+	// Search matches the name as a substring, ignoring case. Its wildcard
+	// characters are taken literally. It is at most MaxSearchBytes, without a
+	// NUL byte.
+	Search string
+	// Group, when set, keeps only the organizations of the group with this
+	// identifier. An identifier no group has matches nothing; one the store
+	// cannot represent is ErrInvalidInput.
+	Group string
+	// PageSize is the number of organizations to return; zero means the
+	// default (WithPageSize).
+	PageSize int
+	// Cursor continues a list from the Next of the previous page of an
+	// organization list. A cursor of another list, users or groups, is
+	// ErrInvalidInput.
+	Cursor string
+}
+
+// OrganizationQuery is an OrganizationFilter the service has validated, as
+// GroupQuery is a GroupFilter.
+type OrganizationQuery struct {
+	// Search is literal text matched as a substring of the name, ignoring
+	// case; a store escapes its own wildcard characters.
+	Search string
+	// Group, when not empty, keeps only the organizations of that group. A
+	// store that cannot represent it answers ErrInvalidInput.
+	Group string
+	// AfterName and AfterID continue the list as GroupQuery's do.
+	AfterName string
+	AfterID   string
+	// Limit is between 1 and the service's maximum page size.
+	Limit int
+}
+
+// OrganizationPage is one page of an organization list.
+type OrganizationPage struct {
+	Organizations []Organization
+	// Next continues the list by cursor; it is empty when the page was not
+	// full. It is opaque, not signed, and only an organization list accepts
+	// it.
+	Next string
 }

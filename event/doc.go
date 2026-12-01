@@ -176,6 +176,18 @@
 //     identifier names two users, naming no user and not the identifier.
 //   - scrty_active_role_switched: a user's active role switched to another
 //     role the user holds.
+//   - scrty_group_created: a group created through the administration
+//     services.
+//   - scrty_group_updated: a group changed through the administration
+//     services, naming the fields whose value changed.
+//   - scrty_group_deleted: a group deleted through the administration
+//     services.
+//   - scrty_organization_created: an organization created through the
+//     administration services.
+//   - scrty_organization_updated: an organization changed through the
+//     administration services, naming the fields whose value changed.
+//   - scrty_organization_deleted: an organization deleted through the
+//     administration services.
 //
 // # What an event carries
 //
@@ -184,9 +196,10 @@
 // where one applies, the digest of the session's identifier, the OAuth client
 // an OpenID provider outcome concerns, and the cause of a revocation or a
 // failed delivery, in a fixed word. An administration event also carries its
-// actor, its target (a user's identifier or a role's name) and the names of
-// the fields it changed, never their values; the events of every other
-// component leave those empty, except scrty_access_token_refused, whose
+// actor, its target (a user's, group's or organization's identifier, or a
+// role's name) and the names of the fields it changed, never their values;
+// the events of every other component leave those empty, except
+// scrty_access_token_refused, whose
 // target is the resource server's identifier (empty when the token was
 // refused off every covered path) and whose cause is the refusing source as
 // configured. It never carries the session's identifier, a

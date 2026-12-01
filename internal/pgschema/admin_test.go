@@ -117,8 +117,9 @@ func TestLockImportIdentifierUsesTwoKeyForm(t *testing.T) {
 }
 
 // TestListAdminUsersBindsCursorAndOffset pins the one listing statement that
-// serves both the cursor and the offset page: the filters on $1 to $5, the
-// cursor comparison on $6 and $7, the order, the limit $8 and the offset $9.
+// serves both the cursor and the offset page: the filters on $1 to $7 (the
+// organization and group on $6 and $7), the cursor comparison on $8 and $9,
+// the order, the limit $10 and the offset $11.
 // A cursor listing binds offset zero, so its rows are those it had before the
 // offset joined the statement.
 func TestListAdminUsersBindsCursorAndOffset(t *testing.T) {
@@ -134,15 +135,18 @@ WHERE u.deleted_at IS NULL
        WHERE r.user_id = u.id AND r.role_name = $3::text))
   AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM scrty_user_attributes a
        WHERE a.user_id = u.id AND a.name = $4::text AND a.value = $5::text))
-  AND ($6::text = '' OR (lower(u.username), u.id) > (lower($6::text), $7::uuid))
+  AND ($6::uuid IS NULL OR u.organization_id = $6::uuid)
+  AND ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM scrty_organizations o
+       WHERE o.id = u.organization_id AND o.group_id = $7::uuid))
+  AND ($8::text = '' OR (lower(u.username), u.id) > (lower($8::text), $9::uuid))
 ORDER BY lower(u.username), u.id
-LIMIT $8 OFFSET $9`
+LIMIT $10 OFFSET $11`
 
 	assert.Equal(t, want, pgschema.ListAdminUsers)
 }
 
 // TestAdminUserListingStatements checks that the listing and the count apply
-// exactly the same filters, $1 to $5, so the two cannot drift apart: the
+// exactly the same filters, $1 to $7, so the two cannot drift apart: the
 // listing adds the cursor, the order, the limit and the offset, and the count
 // has none of them.
 func TestAdminUserListingStatements(t *testing.T) {
@@ -155,7 +159,10 @@ func TestAdminUserListingStatements(t *testing.T) {
   AND ($3::text = '' OR EXISTS (SELECT 1 FROM scrty_assigned_roles r
        WHERE r.user_id = u.id AND r.role_name = $3::text))
   AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM scrty_user_attributes a
-       WHERE a.user_id = u.id AND a.name = $4::text AND a.value = $5::text))`
+       WHERE a.user_id = u.id AND a.name = $4::text AND a.value = $5::text))
+  AND ($6::uuid IS NULL OR u.organization_id = $6::uuid)
+  AND ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM scrty_organizations o
+       WHERE o.id = u.organization_id AND o.group_id = $7::uuid))`
 		cursor = `(lower(u.username), u.id) >`
 		order  = `ORDER BY lower(u.username), u.id`
 	)
@@ -171,8 +178,8 @@ func TestAdminUserListingStatements(t *testing.T) {
 			name: "the listing",
 			stmt: pgschema.ListAdminUsers,
 			assert: func(t *testing.T, stmt string) {
-				assert.Contains(t, stmt, filters+"\n  AND ($6::text = '' OR "+cursor)
-				assert.True(t, strings.HasSuffix(stmt, order+"\nLIMIT $8 OFFSET $9"), stmt)
+				assert.Contains(t, stmt, filters+"\n  AND ($8::text = '' OR "+cursor)
+				assert.True(t, strings.HasSuffix(stmt, order+"\nLIMIT $10 OFFSET $11"), stmt)
 			},
 		},
 		{

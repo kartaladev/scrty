@@ -15,7 +15,7 @@ import (
 )
 
 // TestMigrationRollback_LockBound pins that rolling back the identity
-// and security-state baselines, each the whole set, waits a bounded
+// baseline and its later migration, and the security-state baseline, waits a bounded
 // time for the ACCESS EXCLUSIVE lock their DROP statements take: a long transaction
 // holding a table fails the rollback with lock_not_available within the bound,
 // instead of queueing every query on the table behind it, and leaves the
@@ -44,6 +44,16 @@ func TestMigrationRollback_LockBound(t *testing.T) {
 			},
 			version: versionIdentityBaseline,
 			locked:  "scrty_users", column: "deleted_at",
+		},
+		{
+			name: "identity group and organization versions",
+			open: func(t *testing.T) (*sql.DB, *goose.Provider, string) {
+				db, p := identityAt(t)
+
+				return db, p, migrate.IdentityVersionTable
+			},
+			version: versionIdentityGroupOrganizationVersions,
+			locked:  "scrty_groups", column: "version",
 		},
 		{
 			name: "security-state baseline",
@@ -111,4 +121,53 @@ func TestMigrationRollback_LockBound(t *testing.T) {
 			assert.Empty(t, tableColumns(t, db, tc.locked, []string{tc.column}))
 		})
 	}
+}
+
+// TestMigrationUp_LockBound pins that applying the identity group and
+// organization versions migration waits a bounded time for the ACCESS
+// EXCLUSIVE lock its ALTER TABLE takes: a long transaction holding scrty_groups
+// fails Up with lock_not_available within the bound, instead of queueing every
+// query on the table behind it, and leaves the migration unapplied; the same
+// Up succeeds once the lock is gone.
+func TestMigrationUp_LockBound(t *testing.T) {
+	t.Parallel()
+
+	db, p := identityAt(t)
+	ctx := t.Context()
+
+	_, err := p.UpTo(ctx, versionIdentityBaseline)
+	require.NoError(t, err)
+	applied := catalogOf(t, db)
+
+	holder, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			_ = holder.Rollback()
+		}
+	}
+	t.Cleanup(release)
+	_, err = holder.ExecContext(ctx, `LOCK TABLE scrty_groups IN ACCESS SHARE MODE`)
+	require.NoError(t, err)
+
+	const deadline = 10 * time.Second
+	upCtx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	started := time.Now()
+	_, err = p.UpTo(upCtx, versionIdentityGroupOrganizationVersions)
+	elapsed := time.Since(started)
+
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr, "Up fails with the server's error, not a client timeout: %v", err)
+	assert.Equal(t, "55P03", pgErr.Code, "lock_not_available")
+	assert.Less(t, elapsed, deadline, "the bound, not the caller's deadline, ended the wait")
+	assert.Empty(t, tableColumns(t, db, "scrty_groups", []string{"version"}), "a refused Up adds nothing")
+	assertCatalogsEqual(t, applied, catalogOf(t, db))
+
+	release()
+	_, err = p.UpTo(ctx, versionIdentityGroupOrganizationVersions)
+	require.NoError(t, err, "the same Up succeeds once the lock is gone")
+	assert.NotEmpty(t, tableColumns(t, db, "scrty_groups", []string{"version"}))
 }

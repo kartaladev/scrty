@@ -184,6 +184,7 @@ var identityInventory = relationInventory{
 		"assigned_roles_role_name",
 		"assigned_roles_user_id",
 		"groups_pkey",
+		"organizations_group_id",
 		"organizations_pkey",
 		"password_history_pkey",
 		"password_history_user_seq",
@@ -196,6 +197,7 @@ var identityInventory = relationInventory{
 		"username_reservations_pkey",
 		"username_reservations_reserved_until",
 		"users_email_live",
+		"users_organization_live",
 		"users_pkey",
 		"users_username_key",
 		"users_username_lower",
@@ -272,7 +274,7 @@ func TestRelationInventory(t *testing.T) {
 				},
 			},
 			testCase{
-				name: "identity on " + image, set: identity, upTo: versionIdentityBaseline, image: image,
+				name: "identity on " + image, set: identity, upTo: versionIdentityGroupOrganizationVersions, image: image,
 				versionTable: migrate.IdentityVersionTable,
 				assert: func(t *testing.T, got relationInventory) {
 					assert.Equal(t, prefixed(identityInventory), got, "the catalog is exactly the prefixed inventory")
@@ -298,14 +300,14 @@ func TestRelationInventory(t *testing.T) {
 		})
 	}
 
-	t.Run("inventories together hold 111 indexes", func(t *testing.T) {
+	t.Run("inventories together hold 113 indexes", func(t *testing.T) {
 		t.Parallel()
 
 		// The counts below are a deliberate tripwire: they are hard-coded so that a
 		// migration adding a table, index or sequence fails here until the inventory
 		// and these numbers are updated together.
 		assert.Len(t, securityStateInventory.Indexes, 92)
-		assert.Len(t, identityInventory.Indexes, 19)
+		assert.Len(t, identityInventory.Indexes, 21)
 		assert.Len(t, securityStateInventory.Tables, 25)
 		assert.Len(t, identityInventory.Tables, 9)
 		for _, inv := range []relationInventory{securityStateInventory, identityInventory} {

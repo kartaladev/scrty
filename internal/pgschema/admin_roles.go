@@ -8,16 +8,39 @@ import (
 // Administration statements for the role, grant and assignment ports of
 // package admin, over the identity tables.
 //
-// Locks are always taken in one order, so no two writers wait on each other in
-// a cycle: role rows first, then user rows, users in identifier order. A role
-// write (update, grant replacement, deletion) locks the role row FOR UPDATE;
-// a deletion, and an update that changes the super-role flag, then lock the
-// role's holders with LockRoleHolders. An import takes its own advisory lock
-// (LockImportIdentifier) before any of these. A write that reads a role to grant it to a user (an assignment, an import)
-// locks the role row FOR KEY SHARE before the user's row, so a role being
-// deleted cannot gain a holder the deletion did not see, while grant
-// replacements and assignments of one role do not wait on each other for
-// long. A write to a user's grants locks the user's row (LockAdminUser) and
+// Lock order. Every administrative write takes its locks in this order, so no
+// two writers wait on each other in a cycle:
+//
+//  1. the import advisory lock (LockImportIdentifier), which an import takes
+//     before anything else;
+//  2. role rows: FOR UPDATE for a role write (update, grant replacement,
+//     deletion), FOR KEY SHARE for a write that grants a role to a user
+//     (ShareAdminRole, KnownRoles), so a role being deleted cannot gain a
+//     holder its deletion did not see;
+//  3. user rows, in identifier order (LockAdminUser, LockRoleHolders);
+//  4. the organization a user write names, FOR KEY SHARE
+//     (ShareOrganization), after the user's row;
+//  5. the identifier advisory locks of usernames and emails
+//     (LockIdentifierKey), after the user's row and its organization.
+//
+// Groups and organizations (admin_groups.go) follow one invariant: a write
+// locks its own row first and a row it references after it, and no write
+// locks a referenced row and then a row referencing it. A deletion takes
+// only the deleted row's lock, FOR UPDATE (LockAdminGroup,
+// LockAdminOrganization), then checks for a reference in a statement of its
+// own (GroupNamedByOrganization, OrganizationNamedByLiveUser), never in the
+// DELETE, so under READ COMMITTED it sees a reference committed while it
+// waited. A referencing write holds the referenced row FOR KEY SHARE: a user
+// write its organization (after the user row), an organization write its
+// group (ShareGroup, after the organization's row on an update). FOR KEY
+// SHARE conflicts with FOR UPDATE, so a deletion and a referencing write meet
+// on the referenced row and one of them waits for the other. A rename, or a
+// change of a group's internal flag, locks its row FOR NO KEY UPDATE
+// (NoKeyUpdateAdminGroup, NoKeyUpdateAdminOrganization), which FOR KEY SHARE
+// does not conflict with, so it does not hold up an assignment. The identity
+// ports' writes (provisioning, identity updates) take none of these locks.
+//
+// A write to a user's grants locks the user's row (LockAdminUser) and
 // increases the user's version with SyncUserPrimaryRole; a role's grants
 // share the role's version.
 const (

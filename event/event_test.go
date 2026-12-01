@@ -77,8 +77,8 @@ func TestSecurityEvents_Names(t *testing.T) {
 						scrty++
 					}
 				}
-				assert.Equal(t, 40, scrty, "the outcomes the vocabulary does not name")
-				assert.Len(t, names, 25+40)
+				assert.Equal(t, 46, scrty, "the outcomes the vocabulary does not name")
+				assert.Len(t, names, 25+46)
 			},
 		},
 		{
@@ -137,7 +137,8 @@ func TestNames_IncludesAdministration(t *testing.T) {
 		{
 			name: "scrty_ names",
 			assert: contains("scrty_user_reactivated", "scrty_user_imported", "scrty_identifier_conflict",
-				"scrty_active_role_switched"),
+				"scrty_active_role_switched", "scrty_group_created", "scrty_group_updated", "scrty_group_deleted",
+				"scrty_organization_created", "scrty_organization_updated", "scrty_organization_deleted"),
 		},
 		{
 			name: "the constants carry the names",
@@ -146,6 +147,8 @@ func TestNames_IncludesAdministration(t *testing.T) {
 					event.UserCreated, event.UserUpdated, event.UserArchived, event.UserDeleted,
 					event.PrivilegePermissionsChanged, event.AuthzChange, event.AuthzAdmin,
 					event.UserReactivated, event.UserImported, event.IdentifierConflict, event.ActiveRoleSwitched,
+					event.GroupCreated, event.GroupUpdated, event.GroupDeleted,
+					event.OrganizationCreated, event.OrganizationUpdated, event.OrganizationDeleted,
 				} {
 					assert.Contains(t, names, c)
 				}
