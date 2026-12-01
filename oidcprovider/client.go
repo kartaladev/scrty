@@ -166,7 +166,12 @@ type Client struct {
 	// default.
 	PostLogoutRedirectURIs []string
 	// BackChannelLogoutURI must be https. It is empty by default, and the client then
-	// gets no back-channel logout.
+	// gets no back-channel logout. The check is on the URL alone: a private or
+	// loopback host is accepted, and delivery is confined by the URL, not by the
+	// address it resolves to. To refuse such targets, give a client whose
+	// transport's dialer does so through
+	// WithLogoutOutbound(outbound.WithHTTPClient(...)), or replace delivery with
+	// WithLogoutDelivery.
 	BackChannelLogoutURI string
 
 	// Scopes are those the client may ask for. There are none by default.

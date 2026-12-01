@@ -44,6 +44,10 @@ var (
 		"ES256", "ES384", "ES512", "EdDSA",
 	}
 	symmetricAlgs = []string{"HS256", "HS384", "HS512"}
+
+	// minHMACKeyBytes is the shortest key, in bytes, each symmetric algorithm
+	// accepts: the size of its hash output (RFC 7518 section 3.2).
+	minHMACKeyBytes = map[string]int{"HS256": 32, "HS384": 48, "HS512": 64}
 )
 
 // Provider is one OpenID provider the application trusts to log users in.
@@ -74,7 +78,10 @@ type Provider struct {
 
 	// ClientSecret authenticates the client at the token endpoint and, only
 	// when a symmetric algorithm is listed in SigningAlgs, is the key that
-	// verifies the provider's tokens. It never appears in an error or a log.
+	// verifies the provider's tokens, and then must be at least as long as the
+	// algorithm's hash: 32 bytes for HS256, 48 for HS384 and 64 for HS512
+	// (RFC 7518 section 3.2). A shorter secret fails NewRegistry with ErrConfig.
+	// It never appears in an error or a log.
 	ClientSecret string
 
 	// RedirectURL is the application's callback URL: an absolute URL with no
@@ -126,7 +133,10 @@ type Provider struct {
 	// tokens. Nil means RS256 only; an empty non-nil list is refused. "none"
 	// is always refused. A symmetric algorithm (HS256, HS384, HS512) is
 	// accepted only when listed here, then uses ClientSecret as the key, and
-	// so requires a non-empty ClientSecret.
+	// so requires a ClientSecret at least as long as the algorithm's hash:
+	// 32 bytes for HS256, 48 for HS384 and 64 for HS512. A shorter one fails
+	// NewRegistry with ErrConfig, because a short key makes the signature
+	// cheap to guess offline.
 	SigningAlgs []string
 }
 
@@ -278,6 +288,9 @@ func validateProvider(p Provider) error {
 			}
 			if slices.Contains(symmetricAlgs, alg) && p.ClientSecret == "" {
 				return refuse("signing algorithm %q needs a client secret as its key", alg)
+			}
+			if need := minHMACKeyBytes[alg]; need > len(p.ClientSecret) {
+				return refuse("signing algorithm %q needs a client secret of at least %d bytes as its key", alg, need)
 			}
 		}
 	}

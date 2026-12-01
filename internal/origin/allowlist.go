@@ -222,7 +222,7 @@ func validateDeclaredOrigin(declared, originOption string) error {
 	switch scheme := ascii.ToLower(u.Scheme); {
 	case scheme == "https":
 		return nil
-	case scheme == "http" && isLoopback(u.Hostname()):
+	case scheme == "http" && IsLoopback(ascii.ToLower(u.Hostname())):
 		return nil
 	case scheme == "http":
 		return fmt.Errorf(
@@ -234,10 +234,20 @@ func validateDeclaredOrigin(declared, originOption string) error {
 	}
 }
 
-// isLoopback reports whether host is one a request never leaves the machine
-// for: the name "localhost", or a loopback IP literal. It is the one place
+// IsLoopback reports whether host is one a request never leaves the machine
+// for: the name "localhost", or a loopback IP literal (127.0.0.0/8, ::1, and
+// their IPv4-mapped forms such as ::ffff:127.0.0.1). It is the one place
 // cleartext is permitted, because there is no network hop to protect.
-func isLoopback(host string) bool {
+//
+// host is a bare host, without brackets or a port, compared exactly: the
+// caller lower-cases it first if it must ignore case. The check is on the
+// literal text and never consults DNS, so a name merely resolving to a loopback
+// address, a subdomain of localhost ("dev.localhost"), "localhost." with its
+// trailing dot, and shorthand IPv4 forms ("127.1") are not loopback. It is the
+// definition for the chain's cleartext refusals and the origin allowlists, so
+// they share one notion of loopback. Passkeys (which also accept "*.localhost")
+// and the OIDC provider keep their own checks.
+func IsLoopback(host string) bool {
 	if host == "localhost" {
 		return true
 	}

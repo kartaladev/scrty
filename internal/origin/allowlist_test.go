@@ -173,6 +173,11 @@ func TestAllowlistConstruction(t *testing.T) {
 			assert:   accepted,
 		},
 		{
+			name:     "cleartext is accepted on an upper-case loopback name",
+			declared: []string{"http://LOCALHOST:3000"},
+			assert:   accepted,
+		},
+		{
 			name:     "a declared origin may carry a lone trailing slash",
 			entries:  []string{"https://partner.example.com/landing"},
 			declared: []string{"https://partner.example.com/"},

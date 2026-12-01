@@ -144,7 +144,7 @@ func (p *IdentityProvider) Issuer() string { return p.srv.URL }
 // agree with what a caller was handed here.
 func (p *IdentityProvider) Provider(name string, auth oidc.ClientAuthMethod) oidc.Provider {
 	clientID := "client-" + name
-	secret := "secret-" + name
+	secret := clientSecretFor(name)
 
 	p.mu.Lock()
 	p.clientSecrets[clientID] = secret
@@ -741,4 +741,15 @@ func unsignedJWS(t *testing.T, kid string, payload []byte) string {
 
 	enc := base64.RawURLEncoding
 	return enc.EncodeToString(h) + "." + enc.EncodeToString(payload) + "."
+}
+
+// clientSecretPadding pads a client secret to the length the longest HMAC
+// algorithm (HS512) requires of one.
+const clientSecretPadding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// clientSecretFor is the deterministic client secret of provider name: the
+// name plus padding, always at least 64 bytes, so a registry accepts it for
+// HS256, HS384 and HS512 alike.
+func clientSecretFor(name string) string {
+	return "secret-" + name + "-" + clientSecretPadding
 }

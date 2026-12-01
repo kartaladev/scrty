@@ -76,6 +76,10 @@ Loopback is decided on the normalised host, by the helper the magic-link and OID
 
 | Failure | State | What the caller sees |
 |---|---|---|
+| The published `test/oidc` identity provider's client secret is shorter than HS256 needs | Handled, tested (review fix): the kit's secret is at least 64 bytes, so `NewRegistry` accepts it for every HMAC algorithm | A consumer's HS256 test builds |
+| `http://LOCALHOST` is judged differently by the redirect allowlists and by CORS/CSRF | Handled, tested (review fix): every caller lower-cases the host before `origin.IsLoopback` | One answer per host on one chain |
+| `*.localhost` (passkeys) and the provider's own loopback check differ from `origin.IsLoopback` | Accepted, documented (review): those checks predate this change and serve other rules; `IsLoopback` covers the chain's cleartext refusals and allowlists only | `http://app.localhost` passes for passkeys but needs `WithCleartextOrigins` for CSRF trust |
+| An IPv4-mapped loopback origin (`http://[::ffff:127.0.0.1]`) | Accepted, documented (review): it builds, but browsers send the compressed form (`[::ffff:7f00:1]`) and the allowlist compares strings, so it never matches | Configure `http://127.0.0.1` instead |
 | Credentialed CORS with a cleartext origin or pattern | Handled, tested (1.1) | `ErrConfig` naming the origin and the option |
 | CSRF trust of a cleartext origin, listed or inherited | Handled, tested (1.2) | `ErrConfig` naming the origin and both options |
 | `WithCleartextOrigins()` given before or after `EnableCORS` | Handled, tested (1.1) | The same result either way: the checks run after all options |
@@ -89,7 +93,7 @@ Loopback is decided on the normalised host, by the helper the magic-link and OID
 | Look-alike loopback (`localhost.example.com`, `127.0.0.1.example.com`) | Handled, tested (1.1) | Refused, because it is not loopback |
 | `http://LOCALHOST:3000` (case) | Handled, tested (1.1) | Accepted: the check runs after normalisation |
 | `http://0.0.0.0` | Handled, tested (1.1) | Refused: not loopback |
-| `http://[::ffff:127.0.0.1]` | Handled, tested (1.1) | Accepted: an IPv4-mapped loopback address is loopback (`IsLoopback`), as in the existing allowlists |
+| `http://[::ffff:127.0.0.1]` | Handled, tested (1.1) | Not refused: an IPv4-mapped loopback address is loopback (`IsLoopback`), as in the existing allowlists. It never matches a browser's Origin, though (see the review row above) |
 | An IdP whose generated secret is shorter than HS384 or HS512 need | Handled, tested (2.1) | Refused; the error names the required length. List HS256 or an asymmetric algorithm, or rotate the secret |
 | `localhost` resolving elsewhere through a hostile resolver | Accepted: the browser decides what `localhost` is; the server only compares the `Origin` text | No server-side DNS |
 | Short HMAC secret | Handled, tested (2.1) | `ErrConfig` naming the provider and the required byte length |
