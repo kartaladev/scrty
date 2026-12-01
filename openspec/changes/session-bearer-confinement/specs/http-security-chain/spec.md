@@ -2,95 +2,87 @@
 
 ## MODIFIED Requirements
 
-### Requirement: Session-reference bearers authenticate against a live session and a live user
-When enabled, session-reference authentication SHALL handle requests whose `Authorization` header uses the configured scheme, `Bearer` by default, matched without regard to case, and SHALL treat the presented value as a session identifier with no signed token. On a request where session references are accepted, it SHALL refuse a malformed value before any store lookup, load the session, reload its user by the user reference the session records, never by username, then publish and evaluate exactly as signed bearer tokens are.
+### Requirement: Unknown session references are throttled per source
+The session-reference bearer SHALL, by default, refuse a request before any store lookup when its source has recorded too many refused references within the window, and SHALL record a failure for the source whenever it refuses a presented reference: malformed, unknown, expired, unreadable, reused, or whose user is gone, is not the user the session records, or is not active. A policy refusal of a valid session SHALL NOT be recorded. A load that fails as a dependency failure, such as a session store, cipher or user store outage, and a load the request's own context ended, SHALL NOT be recorded, because no refusal was reached. A reference refused because the request is outside the requests confinement accepts SHALL NOT be recorded, since no reference was judged. The default SHALL be 100 failures per source per minute, in its own limiter namespace.
 
-#### Scenario: Live session reference
-- **WHEN** a request to an endpoint the chain answers carries `Authorization: Bearer <session identifier>` for a live session of a live user
-- **THEN** the handler runs with the principal and session in the context
+#### Scenario: Flood of unknown references
+- **WHEN** one source presents 100 well-formed unknown references within a minute, and then a live one
+- **THEN** the 101st request is refused without a store lookup
 
-#### Scenario: Malformed reference refused without lookup
-- **WHEN** a request carries a bearer value that is not a well-formed session identifier
-- **THEN** it is refused with the authentication-required error and the session store is not called
+#### Scenario: Valid sessions spend nothing
+- **WHEN** one source makes 1,000 requests with a live reference
+- **THEN** none is refused by the guard
 
-#### Scenario: User reloaded by reference
-- **WHEN** a session's user has been renamed since the session was created, and its old username now belongs to another user
-- **THEN** the request authenticates as the session's own user
+#### Scenario: An outage spends nothing
+- **WHEN** one source presents a live reference 101 times within a minute while the session store fails every load with an error that is not a refusal
+- **THEN** each request fails as a dependency failure, and none is refused by the guard
 
-#### Scenario: Reused reference
-- **WHEN** a request presents a session identifier superseded by a renewal whose window has ended
-- **THEN** it is refused with an error identifiable as both the authentication-required and the reused-session error
-
-#### Scenario: Consumer scheme
-- **WHEN** the consumer sets the scheme to `Session` and a request to an endpoint the chain answers carries `Authorization: session <live identifier>`
-- **THEN** the request is authenticated
+#### Scenario: Confinement refusals spend nothing
+- **WHEN** confinement is configured and one source sends 500 session references to requests outside the accepted ones within one minute
+- **THEN** every request is refused as outside the accepted requests, and none is refused by the guard
 
 ## ADDED Requirements
 
-### Requirement: Session references authenticate only on the chain's own endpoints by default
-By default, a session reference SHALL authenticate only on a request whose path is that of an endpoint the chain lists as answering, at its resolved path and with its match kind and path parameters honoured, for any method. On every other request a presented session reference SHALL NOT authenticate. Requests that carry no session reference SHALL be unaffected.
+### Requirement: Session references authenticate on every request unless the consumer confines them
+By default a session reference SHALL authenticate on any request. A consumer SHALL be able to confine session references by giving a request matcher: a reference SHALL then authenticate only on a request the chain answers, matched by the endpoint's listed path and one of its listed methods, and on a request the matcher matches. A missing matcher SHALL fail construction with a configuration error.
 
-#### Scenario: Resume accepts the reference
-- **WHEN** the OpenID Provider is enabled and the login page posts a parked request's handle to the resume endpoint with `Authorization: Bearer <live session identifier>`
-- **THEN** the resume is authenticated as the session's user
+#### Scenario: Default
+- **WHEN** confinement is not configured and a live session reference is sent to the consumer route `GET /api/v1/vessels`
+- **THEN** the request is authenticated
 
-#### Scenario: Consumer route refuses the reference
-- **WHEN** a request to the consumer's own route `/api/v1/vessels` carries `Authorization: Bearer <live session identifier>`
-- **THEN** the request is not authenticated by the reference
+#### Scenario: Confined to the chain's own endpoints
+- **WHEN** the consumer confines with a matcher that matches nothing, and a live session reference is sent to the resume endpoint and to `GET /api/v1/vessels`
+- **THEN** the resume is authenticated and the consumer route is refused as outside the accepted requests
 
-#### Scenario: Path parameters and subtrees are honoured
-- **WHEN** a request `DELETE /oauth2/consents/web-app` carries a live session reference
-- **THEN** the request is authenticated, because the consent revocation endpoint is listed with a client path parameter
-
-#### Scenario: The default follows the base path
-- **WHEN** the chain is built with base path `/api/v1/auth` and a live session reference is sent to `/api/v1/auth/sessions` and to `/sessions`
-- **THEN** the request to `/api/v1/auth/sessions` is authenticated and the request to `/sessions` is not authenticated by the reference
-
-#### Scenario: Other credentials are unaffected
-- **WHEN** a request to the consumer's route `/api/v1/vessels` carries an access token the chain's resource server accepts
-- **THEN** the request is authenticated by that token as before
-
-#### Scenario: Endpoints disabled in the chain are not covered
-- **WHEN** the chain is built without session management and a live session reference is sent to `/sessions`
-- **THEN** the request is not authenticated by the reference
-
-### Requirement: A session reference outside the accepted requests is refused without lookup
-A request that carries a session reference where references are not accepted SHALL be refused with the authentication-required error, identifiable as a session reference presented outside the requests that accept it, before any session or user store call. The refusal SHALL NOT be charged to the per-source guard and SHALL NOT reveal whether the reference names a live session.
-
-#### Scenario: No store call
-- **WHEN** a live session reference is sent to a consumer route outside the accepted requests
-- **THEN** the response is the authentication-required refusal and neither the session store nor the user store is called
-
-#### Scenario: Not charged to the source
-- **WHEN** one source sends 500 session references to consumer routes outside the accepted requests within one minute
-- **THEN** every request is refused as outside the accepted requests, and none is refused as throttled
-
-#### Scenario: Live and unknown references look alike
-- **WHEN** a live session reference and an unknown well-formed identifier are each sent to a consumer route outside the accepted requests
-- **THEN** both receive the same refusal with the same status, headers and body
-
-#### Scenario: Sender-bound reference
-- **WHEN** DPoP is enabled and a request to a consumer route outside the accepted requests carries a session reference with a valid DPoP proof
-- **THEN** the request is refused as outside the accepted requests, without checking the proof
-
-### Requirement: The consumer names further requests on which session references authenticate
-A consumer SHALL be able to give session-reference authentication a request matcher naming further requests on which a session reference authenticates. The chain's own endpoints SHALL remain accepted whatever the matcher answers. A missing matcher SHALL fail construction with a configuration error.
-
-#### Scenario: Consumer widens to its API
-- **WHEN** the consumer gives a matcher for the path prefix `/api/v1` and a live session reference is sent to `/api/v1/vessels` and to `/internal/jobs`
+#### Scenario: Consumer admits its API
+- **WHEN** the consumer confines with a matcher for the path prefix `/api/v1`, and a live session reference is sent to `/api/v1/vessels` and to `/internal/jobs`
 - **THEN** the request to `/api/v1/vessels` is authenticated and the request to `/internal/jobs` is refused as outside the accepted requests
 
-#### Scenario: Previous behaviour restored
-- **WHEN** the consumer gives a matcher that matches every request
-- **THEN** a live session reference authenticates on every path, as before this change
-
-#### Scenario: Built-in endpoints stay accepted
-- **WHEN** the consumer gives a matcher that matches nothing the chain answers, and a live session reference is sent to the session renewal endpoint
-- **THEN** the renewal is authenticated
-
 #### Scenario: Missing matcher
-- **WHEN** a chain is built with session-reference authentication and a nil request matcher
+- **WHEN** a chain is built with session-reference authentication and a nil confinement matcher
 - **THEN** construction fails with an error identifiable as a configuration error
+
+### Requirement: Confinement matches the chain's endpoints by path and method
+Under confinement, a request SHALL count as one the chain answers only when its path equals an endpoint's listed path, with each path parameter matching one non-empty segment and subtree endpoints matching beneath their path, and its method is one the endpoint lists, a `GET` endpoint also accepting `HEAD`. Paths SHALL be compared as the chain's endpoints compare them, resolved under the base path. An endpoint the chain does not enable SHALL NOT count.
+
+#### Scenario: Path parameter
+- **WHEN** confinement is configured and `DELETE /oauth2/consents/web-app` carries a live session reference
+- **THEN** the request is authenticated
+
+#### Scenario: Other method on a built-in path
+- **WHEN** confinement is configured, form login answers `POST /sign-in/password`, and a live session reference is sent with `GET /sign-in/password` to the consumer's page at that path
+- **THEN** the request is refused as outside the accepted requests
+
+#### Scenario: Base path
+- **WHEN** confinement is configured with base path `/api/v1/auth`, and a live session reference is sent to `GET /api/v1/auth/sessions` and to `GET /sessions`
+- **THEN** the first is authenticated and the second is refused as outside the accepted requests
+
+#### Scenario: Disabled endpoint
+- **WHEN** confinement is configured, session management is not enabled, and a live session reference is sent to `GET /sessions`
+- **THEN** the request is refused as outside the accepted requests
+
+#### Scenario: HEAD on a GET endpoint
+- **WHEN** confinement is configured and `HEAD /session/signals` carries a live session reference
+- **THEN** the request is not refused as outside the accepted requests
+
+### Requirement: A confined reference outside the accepted requests is refused without lookup
+Under confinement, a request carrying a session reference outside the accepted requests SHALL be refused with an error identifiable both as the authentication-required error and as a session reference not accepted on that request, before any session or user store call and before any sender-constraint proof is checked. Live, unknown and malformed references SHALL receive the same answer. The refusal SHALL be logged through the chain's sampled refusal log without the reference.
+
+#### Scenario: No store call
+- **WHEN** a live session reference is sent outside the accepted requests
+- **THEN** the response is 401 and neither the session store nor the user store is called
+
+#### Scenario: Live and unknown look alike
+- **WHEN** a live session reference and an unknown well-formed identifier are each sent outside the accepted requests
+- **THEN** both receive the same status, headers and body
+
+#### Scenario: Sender-bound reference
+- **WHEN** DPoP is enabled and a session reference with a valid DPoP proof is sent outside the accepted requests
+- **THEN** it is refused as outside the accepted requests without checking the proof
+
+#### Scenario: Other credentials unaffected
+- **WHEN** confinement is configured and a request to `/api/v1/vessels` carries an access token the chain's resource server accepts, or carries no credential
+- **THEN** the request is handled as without confinement
 
 ### Requirement: The session cookie mode is not confined
 Confinement SHALL apply to session references presented as bearer values only. A session presented as the chain's session cookie SHALL be judged as before, on every request.

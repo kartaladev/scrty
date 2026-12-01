@@ -4,182 +4,191 @@
 
 See proposal.md for the motivation. The current state:
 
-- **Where a session reference is judged.** `EnableSessionBearer` registers one interceptor at `OrderBearerToken` (500), after the resource server (425). `sessionBearer.Intercept` (`httpsec/session_bearer.go:127-170`) reads only the `Authorization` header:
+- **Where a session reference is judged.** `EnableSessionBearer` registers one interceptor at `OrderBearerToken` (500), after the resource server (425). `sessionBearer.Intercept` (`httpsec/session_bearer.go:124-163`) reads only the `Authorization` header:
   - it passes on when the resource server already claimed the request, or when the scheme is not its own;
-  - otherwise it resolves the value through the shared session-reference pipeline: source throttle, shape check, session load, user reload, per-request policy;
+  - otherwise it resolves the value through the shared session-reference pipeline (source throttle, shape check, session load, user reload, per-request policy);
   - it reads no path.
-- **Why a reference reaches every path.** The resource server passes on any value it does not recognise:
-  - an opaque session identifier is neither a JWT nor a provider token, so `resourceServer.route` returns no source and no refusal (`resource_server_route.go:149-171`);
-  - this holds inside a resource server's prefix too (`resource_server.go:521-567`).
-- **What already lists the chain's own endpoints.**
-  - `Chain.Endpoints()` (`httpsec/endpoints.go:372`) returns every endpoint the chain answers, at its resolved path under `WithBasePath`, with a `Match` kind (exact, segment, subtree) and `{name}` path parameters.
-  - Disabled built-ins are absent. The consumer's own pages and interceptors are never listed.
-- **Who needs a session reference.** The endpoints whose `Requires` is a session or an authenticated caller:
-  - OIDC resume and consents; session renewal, signals and management;
-  - password change; reauthentication; passkeys; recovery codes; sign-out;
-  - the MFA pending and enrolment endpoints.
 
-  `Chain.SwitchActiveRole` is a method that a consumer's own handler calls, not an endpoint.
-- **The matcher type does not exist yet.**
-  - `httpsec.RequestMatcher` is delivered by the `request-matchers` change, which is planned but not built.
-  - This change uses its type and built-ins (`AnyRequest`, `RequestWithPathPrefix`, …) and adds none.
-- **The cookie mode is separate.**
-  - `EnableSessionCookie` and `EnableSessionBearer` cannot both be enabled (`session_cookie.go:601-609`).
-  - The cookie is HttpOnly and guarded by the chain's cross-site checks.
+  The existing test `TestSessionBearer/a_live_reference_authenticates` authenticates a live reference on `GET /orders`.
+- **Why a reference reaches every path.** An opaque identifier is neither a JWT nor a provider token. `resourceServer.route` therefore returns no source and no refusal (`resource_server_route.go:149-171`), even inside a resource server's prefix. The introspection guard already keeps references from being sent to third parties (`resource_source_introspect.go:246-263`).
+- **The mode's documented use.** `httpsec/doc.go:84-99` says native clients and APIs use the token chain, and browsers the cookie chain. So the default must stay as it is. Confinement is for deployments that hand a reference to page scripts.
+- **What lists the chain's own endpoints.**
+  - `Chain.Endpoints()` (`httpsec/endpoints.go:372`) is collected before wiring (`options.go:789` vs `:882`).
+  - Each `Endpoint` carries `Methods`, `Path` resolved under `WithBasePath`, `Match` (exact, segment, subtree) and `{name}` parameters.
+  - Many built-ins pass other methods on to the consumer (`OtherMethodsPassThrough`): login, session management, reauthentication, MFA, password change.
+  - Built-ins compare the raw `Request.Path()` (`session_management.go:288-296`, `signals.go:514`).
+- **Matcher type.** `httpsec.RequestMatcher`, `AnyRequest()` and the method `Not()` come from `request-matchers`, which is planned and not yet built.
+- **Cookie mode.** It is separate and exclusive with the session bearer (`session_cookie.go:601-609`). The cookie is HttpOnly.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- A session reference given to page scripts cannot be replayed against the consumer's API by default.
-- The chain's own endpoints keep working with no configuration, under any base path.
-- One override, typed with the shared matcher, that restores the old behaviour in one line.
-- A refusal outside the accepted requests costs no store call and reveals nothing about the reference.
+- A deployment that hands a reference to page scripts can confine it, with one option.
+- Under confinement, the chain's own endpoints keep working under any base path, and nothing a consumer serves at a built-in path is reached by method pass-through.
+- A confinement refusal costs no store call, reveals nothing about the reference, and is visible in logs.
 
 **Non-Goals:**
 
-- **Confining signed bearer tokens or provider access tokens.** Their audience and sender binding already restrict them.
-- **Confining the session cookie** (D5).
-- **Per-endpoint method checks.** The endpoint itself answers a wrong method; confinement is by path (D1).
-- **Changing what issuing endpoints return.** Login still returns the reference; where the consumer keeps it is theirs to decide.
+- **Changing the default.** It stays as documented for native clients (D1).
+- **Confining signed bearer tokens.** They are audience-bound, and DPoP binds them when enabled. A consumer who also hands signed tokens to scripts restricts them with central authorization rules. This is recorded as accepted.
+- **Confining the session cookie** (D6).
+- **Narrowing the built-in set.** The chain's own endpoints that need a session must accept it (D5).
 
 ## Decisions
 
-### D1. The default is every endpoint the chain lists, by path, for any method
+### D1. Confinement is opt-in, and the default is unchanged
 
-**Choice.** A session reference authenticates on a request whose decoded, canonical path matches the path of an endpoint in `Chain.Endpoints()`, with the endpoint's `Match` kind and `{name}` segments honoured. The method is not compared.
+**Choice.** Without `WithSessionBearerRequests`, behaviour is exactly as today.
+
+**Why (decided with the user, 2026-12-02).**
+- The mode's documented main use is native clients calling the consumer's API.
+- A confining default would break that use in order to protect a deployment the docs steer to the cookie chain.
+- The audit showed that the earlier "breaking default" plan would also have flipped about twenty existing tests.
+
+**Library-design rule 1 (safe default).** It is met by documenting in `doc.go` and in the option's godoc that a deployment giving references to page scripts must confine them.
+
+**Alternatives considered:**
+- **Confine by default.** Rejected for the reasons above.
+- **Confine both bearer modes by default.** Rejected: more breakage, for a threat the docs already steer away from.
+
+### D2. One option: the consumer's further requests, which turns confinement on
+
+**Choice.** `WithSessionBearerRequests(matcher RequestMatcher) SessionBearerOption`.
+
+**Giving it:**
+- turns confinement on;
+- accepts the chain's own endpoints (D3) plus the requests `matcher` matches.
+
+**Typical matchers:**
+- `httpsec.AnyRequest().Not()` gives the built-ins only;
+- `httpsec.RequestWithPathPrefix("/api/v1")` gives the built-ins and that API.
+
+**Construction and wiring:**
+- a nil matcher fails `New` with `ErrConfig`;
+- the last option wins;
+- the matcher is never called during construction.
+
+**Why not two options**, such as "confine" plus "also allow". One option names what it governs, and a matcher that matches nothing already says "built-ins only". A second option would be sugar.
 
 ```
-                      Authorization: Bearer <opaque value>
-                                     |
-            +------------------------v-------------------------+
-            | resource server (425): JWT / provider token?     |
-            |   recognised  -> accept or refuse                |
-            |   opaque      -> pass on  ---------------------+ |
-            +------------------------------------------------|-+
-                                                             |
-            +------------------------------------------------v-+
-            | session bearer (500)                             |
-            |  scheme not ours ............... pass on         |
-            |  path in accepted set? ---- no --> 401 refused   |
-            |        |                          (no lookup,    |
-            |       yes                          not charged)  |
-            |        v                                         |
-            |  throttle -> shape -> session -> user -> policy  |
-            +--------------------------------------------------+
+                     Authorization: Bearer <opaque value>
+                                    |
+           +------------------------v-------------------------+
+           | resource server (425): JWT / provider token?     |
+           |   recognised -> accept or refuse                 |
+           |   opaque     -> pass on --------------------+    |
+           +---------------------------------------------|----+
+                                                         |
+           +---------------------------------------------v----+
+           | session bearer (500)                             |
+           |  scheme not ours .............. pass on          |
+           |  confinement configured?                         |
+           |     no  -----------------------------------+     |
+           |     yes: accepted(request)? -- no --> 401  |     |
+           |            |                (no lookup,    |     |
+           |           yes                not charged,  |     |
+           |            |                 sampled log)  |     |
+           |            v                               v     |
+           |  throttle -> shape -> session -> user -> policy  |
+           +--------------------------------------------------+
 
-   accepted set  =  Chain.Endpoints() paths   (always, follows base path)
-                 OR consumer matcher          (WithSessionBearerRequests, optional)
+  accepted(r) = r matches a listed endpoint by path AND method (HEAD ~ GET)
+                OR consumer matcher(r)
 ```
 
-**Why the whole list, not only the endpoints that require a session.**
-- Some endpoints declared `RequiresNothing` still read a sign-in when one is present. Examples: the OIDC cancel and end-session endpoints, and logout confirmation.
-- The whole list is one rule a consumer can predict from `Chain.Endpoints()`. "Endpoints whose requirement is X" depends on internal declarations that may change.
+### D3. Built-in endpoints match by path and method
 
-**Why by path only.** A request with the wrong method on a built-in path is answered by that endpoint (405 or pass-through as today). Comparing methods would add a second source of truth for no gain.
+**Choice.** A request counts as one the chain answers when both of these hold:
+- **The path.** It equals an endpoint's `Path` as the chain compares it: the raw `Request.Path()`, exact. `{name}` matches one non-empty segment. `MatchSubtree` matches the path and anything beneath it, by whole segments.
+- **The method.** It is in the endpoint's `Methods`, with `HEAD` accepted for `GET`.
 
-**Alternatives considered:**
-- **Only `RequiresSession`/`RequiresAuthentication` endpoints.** Rejected: it would break the optional-sign-in endpoints above.
-- **No default, the consumer must list paths.** Rejected: built-in endpoints would break with no configuration, against library-design rule 1.
+The predicate is built once, during the chain's wiring, from `Chain.Endpoints()`. Exact paths go in a map keyed by method and path; parameter and subtree endpoints are kept as segment lists. Matching allocates nothing.
 
-### D2. The override widens the default and never narrows it
+**Why the method.** Built-ins pass other methods on to the consumer. Without the method check, `GET /sign-in/password` (the consumer's login page) or `PUT /sessions` would reach consumer handlers authenticated.
 
-**Choice.** `WithSessionBearerRequests(matcher httpsec.RequestMatcher) SessionBearerOption`. A reference authenticates where the built-in set matches **or** the consumer's matcher matches. A nil matcher, typed nil included, fails `New` with an error matching `ErrConfig`. Giving the option twice keeps the last, as other options do.
-
-**Default:** no consumer matcher, so the chain's own endpoints only.
-
-**Override:**
-- `WithSessionBearerRequests(httpsec.RequestWithPathPrefix("/api/v1"))` widens to one API.
-- `WithSessionBearerRequests(httpsec.AnyRequest)` restores the previous behaviour.
+**Why the raw path.** Built-ins answer the raw path. A canonicalised form would accept spellings such as `//sessions` that no built-in answers.
 
 **Alternatives considered:**
-- **A replacing matcher.** Rejected: the consumer cannot easily rebuild the built-in set (resolved paths, match kinds, parameters). A replacement that forgot one endpoint would break it silently.
-- **A list of path strings.** Rejected: it duplicates `RequestMatcher`, which already decides prefixes, segments and patterns.
+- **Path only.** Rejected for the method pass-through reason above.
+- **Only endpoints declared as requiring a session.** Rejected: harder to predict from `Chain.Endpoints()`. Listing an endpoint that never reaches the bearer (one answered earlier in the chain) is harmless under the method rule.
 
-### D3. Outside the accepted requests the reference is refused, before any lookup
+### D4. Outside the accepted requests: refused, not looked up, not charged, logged
 
 **Choice.**
-- **The refusal.** The interceptor returns `errors.Join(ErrAuthenticationRequired, ErrSessionReferenceNotAccepted)`, a new exported sentinel, without calling the source guard, the session store or the user store. The response is the chain's usual authentication-required answer.
-- **When it runs.** The check comes after the scheme test and before the throttle and the shape check. So an out-of-scope value is refused the same way whether it is live, unknown or malformed.
-- **Throttling.** It is not charged: the refusal reflects where the reference was sent, not a guess at a secret.
-- **DPoP.** The proof is not checked: the reference is refused anyway.
+- **Sentinel.** `var ErrSessionReferenceNotAccepted = fmt.Errorf("httpsec: session reference not accepted on this request: %w", ErrAuthenticationRequired)`. It maps to 401 on its own, like the `ErrOIDC*` sentinels, and gets an entry in the status table and in `errors_test.go`'s registered list.
+- **Placement.** The check runs after the scheme test and before the throttle, the shape check and DPoP.
+- **Logging.** The refusal goes to the chain's sampled refusal log as `session-reference-not-accepted`, without the value.
+- **Throttling.** It is not charged. The throttling requirement is modified to say so.
+
+**Why 401, not 403.**
+- It is a presented credential the endpoint does not accept, and the answer must not depend on whether the reference is live.
+- The loop risk (a client that signs out on 401 and signs in again) exists only for a consumer who confined and then calls an unaccepted route. That is their own configuration, and the distinct sentinel lets their error renderer say so.
 
 **Alternatives considered:**
-- **Pass on unauthenticated.** Rejected:
-  - a public route would then answer a request that presented a credential as if none were sent;
-  - a misconfiguration would surface as a confusing 403 or as data served anonymously;
-  - refusing fails closed and names the cause.
-- **Charge the source.** Rejected: a correctly built page that calls a consumer route by mistake would throttle its own users. Nothing is guessed, so nothing needs throttling.
+- **Pass on unauthenticated.** Rejected: a public route would treat a request that presented a credential as anonymous, and a misconfiguration would be silent.
 
-### D4. The accepted set is built once, after every option has run
+### D5. The built-in set cannot be narrowed
 
-**Choice.**
-- `New` builds an internal predicate from `Chain.Endpoints()` after the base path and every endpoint option are resolved, then combines it with the consumer's matcher.
-- The predicate matches the canonical decoded path, the same form the chain routes by. Exact paths go in a map. Segment and subtree endpoints are kept as segment lists, and parameter segments match any one non-empty segment.
-- Matching allocates nothing per request.
+**Choice.** The consumer can widen but not remove built-ins.
 
-**Why.** The endpoint list is fixed once the chain is built. Computing it per request would repeat work and could race with nothing. Computing it before the base path is applied would accept the wrong paths.
+**Why.** Built-ins that need a session (resume, consents, renewal, signals, session management, reauthentication, passkeys, recovery codes, password change, sign-out, MFA) would break silently if removed. A consumer who does not want one leaves that endpoint disabled.
 
-**Collision.** None: confinement adds no endpoint, so `Chain.Endpoints()` and the collision check are unchanged.
+**Accepted risk.** A stolen, fresh reference still reaches the built-in account endpoints: recovery-code regeneration, passkey registration, ending sign-ins, revoking consents. The mitigation is DPoP-binding the reference (`sender-constrained-tokens`). The option's godoc states this.
 
-### D5. The session cookie is not confined
+### D6. The session cookie is not confined
 
-**Choice.** `EnableSessionCookie` is unchanged.
-- The cookie is HttpOnly, so page scripts cannot read and replay it.
-- Cross-site use is already guarded by the chain's CSRF checks.
-- A cookie chain is meant to authenticate the consumer's whole site.
+**Choice.** `EnableSessionCookie` is unchanged. The cookie is HttpOnly, guarded by the chain's cross-site checks, and meant to authenticate the consumer's whole site.
 
-Confining it would break every cookie consumer for no gain against the threat in the proposal.
-
-**Override.** None needed. A consumer who wants a cookie limited to some paths sets the cookie's path, a separate concern.
-
-### D6. Where the change lands, and the dependency
+### D7. Where the change lands, and the dependency
 
 **Code:**
-- `httpsec/session_bearer.go` gets the option, the predicate and the check.
-- `httpsec/errors.go` gets `ErrSessionReferenceNotAccepted`, with godoc stating that it always comes joined with `ErrAuthenticationRequired`.
+- `httpsec/session_bearer.go`: the option, the predicate and the check.
+- `httpsec/errors.go`: the sentinel and its status.
+- `httpsec/doc.go`: when to confine.
 
-**Order:**
-- Tasks start only after `request-matchers` has merged to `main`.
-- If `request-matchers` changes the matcher's name before landing, this change follows the landed name.
+**Order:** the tasks start after `request-matchers` has merged, and follow its landed names.
 
 ## Failure modes
 
 | Failure | State | What the caller sees |
 |---|---|---|
-| Live reference sent to a consumer route | Handled, tested | 401 authentication required; no store call |
-| Unknown or malformed reference sent to a consumer route | Handled, tested | The same 401, indistinguishable from a live one |
-| Many out-of-scope references from one source | Handled, tested | Each refused; never throttled, never charged |
-| Reference sent to a built-in endpoint moved by `WithBasePath` | Handled, tested | Accepted at the moved path, refused at the old one |
-| Reference sent to an endpoint with a path parameter or subtree | Handled, tested | Accepted |
-| Endpoint disabled in this chain | Handled, tested | Not in the list, so refused |
-| Nil consumer matcher | Handled, tested | `New` fails with `ErrConfig` |
-| Consumer matcher panics on a request | Accepted | The panic propagates as from any consumer predicate in the chain (the same rule as authorization rules); the chain's recovery, if any, answers it |
-| Consumer relied on the old behaviour (own routes, `SwitchActiveRole` from own handler) | Accepted, documented | 401 on those routes after upgrading; `CHANGELOG.md` and the option godoc give the one-line fix |
-| DPoP-bound reference sent out of scope | Handled, tested | 401 as out of scope; the proof is not checked |
-| Cookie chain | Not affected | Unchanged behaviour |
+| No option given | Handled, tested (existing tests) | Unchanged behaviour |
+| Live, unknown or malformed reference outside the accepted requests | Handled, tested | Identical 401 (`ErrSessionReferenceNotAccepted`); no store call |
+| Many out-of-scope references from one source | Handled, tested | Each refused; never throttled or charged |
+| Reference to a built-in path with an unlisted method (consumer handler behind it) | Handled, tested | 401 as out of scope |
+| Built-in moved by `WithBasePath`; path parameters; subtree | Handled, tested | Accepted at the resolved path only |
+| `HEAD` on a `GET` built-in | Handled, tested | Accepted |
+| Disabled endpoint | Handled, tested | Not in the set, so refused |
+| Nil matcher | Handled, tested | `New` fails with `ErrConfig` |
+| Consumer matcher panics on a request | Accepted | Propagates as from any consumer predicate in the chain |
+| DPoP-bound reference out of scope | Handled, tested | 401 as out of scope; the proof is not checked |
+| Stolen fresh reference used on built-in account endpoints | Accepted, documented | Accepted, as the built-ins need it (D5); mitigation is DPoP |
+| `SwitchActiveRole` called from a consumer route that is not admitted | Accepted, documented | 401; the consumer admits that route in the matcher. Construction cannot know which route calls it |
+| Client signs out on every 401 and the consumer forgot to admit a route | Accepted, documented | Visible as a distinct sentinel and a sampled log line |
+| Cookie chain | Not affected | Unchanged |
 
 ## Risks / Trade-offs
 
-- **[Silent break for consumers who used the reference as their API credential]** → the refusal carries `ErrSessionReferenceNotAccepted`, so the cause appears in logs and in error mapping. The changelog entry and the option godoc name the fix.
-- **[A consumer widens with `AnyRequest` and keeps the exposure]** → that is their explicit choice. The option godoc states what it gives up, per library-design rule 4.
-- **[A future built-in endpoint that is not listed by `Chain.Endpoints()`]** → it would refuse references. This is caught by the existing rule that every endpoint is declared, and by a test that walks every listed endpoint with a reference.
+- **[A login-page deployment does not know it should confine]** → `doc.go` and the godoc of `EnableSessionBearer` and `WithSessionBearerRequests` say when to.
+- **[The consumer widens with `AnyRequest()`]** → that equals the default. The godoc states that confinement is then off in effect.
 
 ## Migration Plan
 
-1. Land `request-matchers`, then this change, in one release (the next minor). Record it under the release's **BREAKING** notes in `CHANGELOG.md`.
-2. Consumers who send session references to their own routes add `httpsec.WithSessionBearerRequests(<matcher for those routes>)` to `EnableSessionBearer`.
-3. Rollback: `WithSessionBearerRequests(httpsec.AnyRequest)` restores the old behaviour without downgrading.
+1. Release in the next minor as *Added*, after `request-matchers`.
+2. Login-page deployments add `httpsec.WithSessionBearerRequests(httpsec.AnyRequest().Not())`, or a matcher for the routes that need the reference.
+3. Rollback: remove the option.
 
 ## References
 
 ### Researched (accessed 2026-12-02)
 
-- **D1–D3: restricting where a credential is accepted.**
-  - [RFC 6750 §5, Bearer Token Usage: Security Considerations](https://www.rfc-editor.org/rfc/rfc6750#section-5): token redirect and audience restriction, "scoping their use to the intended relying party".
-  - [RFC 9700 §2.3, OAuth 2.0 Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-2.3): the privileges of an access token "SHOULD be restricted to the minimum required", and audience-restricted.
-- **D5: why the cookie mode stays as it is.** [OWASP Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html): session identifiers exchanged through cookies; exposure of identifiers outside cookies.
+- **D1–D4: restricting where a credential is accepted.**
+  - [RFC 6750 §5, Bearer Token Usage: Security Considerations](https://www.rfc-editor.org/rfc/rfc6750#section-5): token redirect, and audience restriction "scoping their use to the intended relying party".
+  - [RFC 9700 §2.3, OAuth 2.0 Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-2.3): token privileges "SHOULD be restricted to the minimum required".
+- **D6: why the cookie mode stays as it is.** [OWASP Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html): session identifiers exchanged through cookies; exposure outside cookies.
 
 ### Primary documentation
 
-- **D1, D4: how the matcher reads the path.** The design of `request-matchers` (`openspec/changes/request-matchers/design.md`): the `RequestMatcher` type, its built-ins, and path matching on the decoded path.
+- **D2, D3: the matcher.** The design of `request-matchers` (`openspec/changes/request-matchers/design.md`): `RequestMatcher`, `AnyRequest()`, `Not()`, `RequestWithPathPrefix`.
+- **D1: the mode's documented use.** `httpsec/doc.go`, which steers native clients and APIs to the token chain and browsers to the cookie chain.

@@ -10,91 +10,100 @@ Every task is test-first:
 
 Table tests follow the `table-test` skill. Each task states how completion is verified.
 
-**Prerequisite.** `request-matchers` has merged to `main`: `httpsec.RequestMatcher` and its built-ins exist. Work starts on a branch from that `main`.
+**Prerequisite.** `request-matchers` has merged to `main`: `httpsec.RequestMatcher`, `AnyRequest()`, `Not()` and `RequestWithPathPrefix` exist.
 
-**Scoped verification** (`test-scope.md`). The packages that import `httpsec`:
+**Reproduction.** The exposure is already pinned. `go test -run 'TestSessionBearer$/a_live_reference_authenticates' ./httpsec/` passes on `main`: a live reference authenticates on the consumer route `GET /orders`. The red steps below are those of the new, opt-in behaviour.
 
-- root module:
+**Scoped verification** (`test-scope.md`). Everything that imports `httpsec`, or `test/httpsecconformance`:
+
+- root:
   - `go test -race -count=1 ./httpsec/... ./authenticate/oidc/... ./authenticate/passkey/... ./oidcprovider/... ./policy/... ./store/sqlstore/...`
 - nested modules:
   - `(cd httpsec/ginsec && go test -race -count=1 ./...)`
   - `(cd httpsec/fibersec && go test -race -count=1 ./...)`
   - `(cd httpsec/prblmsec && go test -race -count=1 ./...)`
-- test module: `(cd test && go test -race -count=1 . ./httpsecconformance/... ./cmd/conformanceop/... ./oidc/...)`
+  - `(cd store/pgxstore && go test -race -count=1 ./...)`
+- test module, which needs Docker:
+  - `(cd test && go test -race -count=1 . ./httpsecconformance/... ./cmd/conformanceop/... ./oidc/... ./crossbackend/... ./sqlstore/... ./pgxstore/... ./gormstore/...)`
 - `go vet ./httpsec/...` and `test -z "$(gofmt -l httpsec)"`
 
-## 1. Reproduce the exposure
+## 1. The sentinel and the accepted-request predicate
 
-- [ ] 1.1 Add `TestSessionBearer_ReferenceIsNotAcceptedOnConsumerRoutes` in `httpsec/session_bearer_test.go`:
-  - set-up: a chain with `EnableSessionBearer` and a consumer handler on `/api/v1/vessels`, called with a live session reference;
-  - assert: the handler does not run and the response is 401;
-  - red: run it on today's code and record the failing output (the handler ran with a principal). If it passes, stop: the premise is wrong, so report and drop the change;
-  - verified by: the recorded red output.
+- [ ] 1.1 Add `ErrSessionReferenceNotAccepted`, declared as wrapping `ErrAuthenticationRequired` (D4). Add its status entry, and register it in `httpsec/errors_test.go`'s table of exported errors.
+  - Red: the registered-errors test fails for the unregistered sentinel, then the status test fails while the entry is missing.
+  - Verified by: `go test -run 'TestErr|TestStatusForError' ./httpsec/`.
+- [ ] 1.2 Build the predicate from `Chain.Endpoints()` during wiring (D3). Its test is `TestSessionBearerAcceptedRequests`, a table in an `_internal_test.go` file because the builder is unexported. Each row gives a method and path and the expected result:
+  - `POST /oauth2/authorize/resume` → true;
+  - `GET /oauth2/consents` → true;
+  - `DELETE /oauth2/consents/web-app` → true;
+  - `DELETE /oauth2/consents/` (empty parameter) → false;
+  - `DELETE /oauth2/consents/a/b` → false;
+  - `POST /session/renewal` → true;
+  - `GET /session/signals` → true;
+  - `HEAD /session/signals` → true;
+  - `PUT /sessions` → false;
+  - `GET /sign-in/password` → false (a pass-through method);
+  - `//sessions` → false;
+  - `/sessions` with session management disabled → false;
+  - `GET /api/v1/auth/sessions` under base path `/api/v1/auth` → true, and `/sessions` there → false;
+  - a chain with no session endpoints → false everywhere, and construction succeeds.
 
-## 2. Default confinement to the chain's own endpoints
+  Verified by: the test passing.
 
-- [ ] 2.1 Add `ErrSessionReferenceNotAccepted` to `httpsec/errors.go`, with godoc saying it always comes joined with `ErrAuthenticationRequired`. Red test: a stubbed refusal does not match the new sentinel. Verified by `go test -run TestSessionBearer_ReferenceIsNotAcceptedOnConsumerRoutes` asserting `errors.Is` for both sentinels.
-- [ ] 2.2 Build the accepted-path predicate from `Chain.Endpoints()` after the chain's options have run (D4):
-  - exact paths in a map;
-  - segment and subtree endpoints as segment lists;
-  - `{name}` segments matching one non-empty segment.
+## 2. The option and the check
 
-  Verified by a table test `TestSessionBearerAcceptedPaths`, which covers each case below:
-  - resume, renewal, signals, sessions list, `DELETE /oauth2/consents/{client}`, sign-out, the MFA and passkey endpoints;
-  - a trailing slash, an extra segment, an empty parameter segment;
-  - a disabled endpoint (absent);
-  - the endpoint's path in different letter case, which follows the chain's own path rule;
-  - `HEAD` on a `GET` endpoint.
-- [ ] 2.3 Check confinement in `sessionBearer.Intercept`, after the scheme test and before the throttle and the shape check (D3). Verified by a table test `TestSessionBearerConfinement`, which covers:
-  - a live, an unknown and a malformed reference to a consumer route, giving identical responses, with no session-store or user-store call (mocks with `Times(0)`);
-  - a live reference to a built-in endpoint, which is accepted;
-  - a request with no `Authorization`, and one with another scheme, which are unaffected.
-- [ ] 2.4 Out-of-scope refusals are never charged or throttled. Verified by `TestSessionBearerConfinement_NotCharged`: 500 out-of-scope requests from one source under a 100-per-minute limiter all get the out-of-scope refusal, and the limiter records no failure.
-- [ ] 2.5 The default follows `WithBasePath`. Verified by `TestSessionBearerConfinement_BasePath`: a reference is accepted at `/api/v1/auth/sessions` and refused at `/sessions`.
-- [ ] 2.6 A DPoP-bound reference out of scope is refused without checking the proof. Verified by `TestSessionBearerConfinement_DPoP`, which uses a proof verifier that would fail the test if called.
-- [ ] 2.7 Coexistence with a resource server. Verified by `TestSessionBearerConfinement_ResourceServer`:
-  - a provider access token on `/api/v1/vessels` under a resource-server prefix is accepted;
-  - a session reference on the same path is refused as out of scope.
+- [ ] 2.1 Add `WithSessionBearerRequests(matcher RequestMatcher) SessionBearerOption` (D2). A nil matcher fails `New` with `ErrConfig`, the last option wins, and the matcher is never called during construction. Add the check in `Intercept` after the scheme test and before the throttle (D4). Verified by the table test `TestSessionBearerConfinement`:
+  - **no option**, a live reference to `GET /api/v1/vessels`: authenticated (the default is unchanged);
+  - **`AnyRequest().Not()`**:
+    - a resume is authenticated;
+    - a live, an unknown and a malformed reference to `/api/v1/vessels` each get an identical 401 matching `ErrSessionReferenceNotAccepted`, with the session-store and user-store mocks at `Times(0)`;
+  - **`RequestWithPathPrefix("/api/v1")`**: `/api/v1/vessels` authenticated, `/internal/jobs` refused;
+  - **unaffected requests**: no `Authorization`, and a `Basic` scheme;
+  - **a lower-case `bearer`** scheme outside the accepted requests: refused;
+  - **a nil matcher**: `ErrConfig`;
+  - **a counting matcher**: count 0 after `New`.
+- [ ] 2.2 Confinement refusals are never charged, and are logged. Verified by `TestSessionBearerConfinement_NotChargedAndLogged`:
+  - 500 out-of-scope requests under a limiter mock expecting `RecordFailure` `Times(0)` all get the out-of-scope refusal, none throttled;
+  - a captured sampled log records `session-reference-not-accepted` without the reference value.
+- [ ] 2.3 DPoP and the resource server. Verified by `TestSessionBearerConfinement_DPoPAndResourceServer`:
+  - a DPoP-bound reference out of scope is refused, with a proof verifier that fails the test if called;
+  - a provider access token under a resource-server prefix is accepted while a reference on the same path is refused.
 
-## 3. The consumer override
+## 3. The cookie mode stays unconfined
 
-- [ ] 3.1 Add `WithSessionBearerRequests(matcher RequestMatcher) SessionBearerOption` (D2), with godoc naming the default it replaces and what `AnyRequest` gives up. Red test: the stub ignores its matcher. Verified by a table test `TestWithSessionBearerRequests`, which covers:
-  - a prefix matcher: accepted under the prefix, refused elsewhere;
-  - `AnyRequest`: accepted on every path;
-  - a matcher matching nothing: built-in endpoints are still accepted;
-  - the option given twice: the last one wins.
-- [ ] 3.2 Construction refuses a missing matcher. Verified by a test in `TestSessionBearerConstruction`: nil and typed-nil matchers fail `New` with an error matching `ErrConfig`.
+- [ ] 3.1 Add `TestSessionCookie_NotConfined`: a live session cookie on `/account` authenticates.
+  - Red: inside the test, temporarily run the confinement predicate on the cookie path and confirm the assertion fails, then remove that line. No production file is edited for the red step.
+  - Verified by: the test passing.
 
-## 4. The cookie mode stays unconfined
+## 4. Adapters and the conformance scenarios
 
-- [ ] 4.1 Add `TestSessionCookie_NotConfined` in `httpsec/session_cookie_test.go`. A live session cookie on the consumer route `/account` authenticates. Red step: invert the implementation temporarily (apply confinement to the cookie path) and confirm the test fails. Verified by the test passing on the real code.
-
-## 5. Adapters, the test module and the conformance scenarios
-
-- [ ] 5.1 Update `httpsec/ginsec/integration_test.go` and `httpsec/fibersec/integration_test.go` (`TestSessionReferenceBearer`):
-  - add a case where a consumer route refuses the reference by default;
-  - add a case where `WithSessionBearerRequests` accepts it.
+- [ ] 4.1 Add a confined case to `TestSessionReferenceBearer` in `httpsec/ginsec/integration_test.go` and `httpsec/fibersec/integration_test.go`:
+  - a consumer route is refused;
+  - an admitted route is accepted;
+  - the resume endpoint is accepted.
 
   Verified by the nested modules' scoped runs.
-- [ ] 5.2 Update the `test` module:
-  - `TestSessionBearerGin`, `TestSessionBearerFiber` and their flooded-source variants;
-  - the scenarios in `test/httpsecconformance` that send references to consumer routes (`subject_scenarios.go`, `resource_server_scenarios.go`, `basepath_scenarios.go`), plus `test/cmd/conformanceop/op.go`;
-  - each one either adds `WithSessionBearerRequests` or asserts the default refusal.
+- [ ] 4.2 Add one scenario in `test/httpsecconformance` (`session_bearer_confinement_scenarios.go`): confined to built-ins, under a base path, across adapters. Verified by `(cd test && go test -race -count=1 ./httpsecconformance/...)`.
 
-  Verified by `(cd test && go test -race -count=1 . ./httpsecconformance/... ./cmd/conformanceop/...)`.
+## 5. Documentation
 
-## 6. Documentation
+- [ ] 5.1 Update the godoc of `EnableSessionBearer` and `WithSessionBearerRequests`. It must say:
+  - when to confine (references handed to page scripts);
+  - the accepted set, including path and method;
+  - that the refusal is not charged;
+  - that built-ins cannot be narrowed;
+  - the DPoP mitigation;
+  - `SwitchActiveRole` routes.
 
-- [ ] 6.1 Update the godoc of `EnableSessionBearer` and `SessionBearerDeps` to describe the accepted set, the refusal and the override. Verified by `go doc ./httpsec EnableSessionBearer` showing the new text, and by `go vet ./httpsec/...`.
-- [ ] 6.2 Add an `ExampleWithSessionBearerRequests` example test. Verified by `go test -run ExampleWithSessionBearerRequests ./httpsec/`.
-- [ ] 6.3 Under `## [Unreleased]` in `CHANGELOG.md`, add a **BREAKING** entry: the default confinement, the sentinel, the one-line migration and `AnyRequest` as rollback. Update the session-bearer section of `README.md`. Verified by review against D2 and D3.
+  Add the confinement paragraph to `httpsec/doc.go` and an `ExampleWithSessionBearerRequests` with `// Output:`. Verified by `go test -run ExampleWithSessionBearerRequests ./httpsec/` and `go vet ./httpsec/...`.
+- [ ] 5.2 Add an *Added* entry under `## [Unreleased]` in `CHANGELOG.md`, and a README paragraph. Verified by review against D1–D7.
 
-## 7. Integration
+## 6. Integration
 
-- [ ] 7.1 Run the scoped verification above and read its output. Verified by every command exiting zero.
-- [ ] 7.2 Final gate before the whole-branch review: `make check` and `make spec-check`. Verified by both exiting zero, with output read after the last code edit.
+- [ ] 6.1 Run the scoped verification above and read its output. Verified by every command exiting zero.
+- [ ] 6.2 Final gate before the whole-branch review: `make check` and `make spec-check`. Verified by both exiting zero, with output read after the last code edit.
 
 ## Workflow follow-up
 
 - Run the whole-branch review against every requirement of `specs/http-security-chain/spec.md`.
-- Archive the change after review, then confirm the main `http-security-chain` spec carries the new requirements.
+- Archive the change after review.
