@@ -12,83 +12,119 @@ Table tests follow the `table-test` skill. Store doubles come from `use-mockgen`
 
 **Scoped verification** (`test-scope.md`):
 
-- root: `go test -race -count=1 ./admin/... ./event/... ./store/migrate/... ./store/sqlstore/... ./internal/pgschema/...`
-- nested: `(cd store/pgxstore && go test -race -count=1 ./...)` and `(cd store/gormstore && go test -race -count=1 ./...)`
-- test module, needs Docker: `(cd test && go test -race -count=1 ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/... ./identity/... .)`
-- `go vet` and `gofmt -l` over `admin`, `event`, `internal/pgschema` and the three stores
+- **root:** `go test -race -count=1 ./admin/... ./event/... ./httpsec/... ./authenticate/... ./session/... ./oidcprovider/... ./recovery/... ./store/migrate/... ./store/sqlstore/... ./internal/pgschema/... ./internal/storekit/...`
+  - `event` gains names, and its dependents include `httpsec`, `authenticate`, `session`, `oidcprovider` and `recovery`.
+- **nested modules:**
+  - `(cd store/pgxstore && go test -race -count=1 ./...)`
+  - `(cd store/gormstore && go test -race -count=1 ./...)`
+  - `(cd httpsec/ginsec && go test -race -count=1 ./...)`
+  - `(cd httpsec/fibersec && go test -race -count=1 ./...)`
+- **test module**, which needs Docker:
+  - `(cd test && go test -race -count=1 . ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/... ./identity/... ./crossbackend/... ./httpsecconformance/...)`
+  - `go test -tags admin_stub ./test/admin/...`
+- `go vet` and `gofmt -l` over the touched packages.
 
 ## 1. Schema
 
-- [ ] 1.1 Add the identity migration from D2: the version columns and the two indexes, with `Down`.
-  - Red: extend the migration test in `store/migrate` so that, after `Up`, both version columns and both indexes exist; it fails before the file exists.
-  - Verified by: the migration test.
-  - Also verified by a populated-database test, `TestIdentityMigration_GroupOrganizationVersionsOnPopulatedDatabase`, in `test/sqlstore`: rows inserted at the baseline load with version 1 after `Up`, and `Down` leaves them readable.
-- [ ] 1.2 Update the identity-set test that asserted "exactly one applied migration" so it expects the baseline followed by the new file. Verified by `go test ./store/migrate/...`.
+- [ ] 1.1 Add the migration from D7. Verified by:
+  - the identity migration test in `store/migrate` asserting the two columns and both indexes after `Up`, which fails before the file exists;
+  - `TestIdentityMigration_GroupOrganizationVersionsOnPopulatedDatabase` in `test/sqlstore`:
+    - baseline rows load with version 1 after `Up`;
+    - a second `Up` changes nothing;
+    - `Down` leaves the rows readable;
+    - `Down` twice succeeds (`IF EXISTS`);
+  - `Down` running under the lock timeout, by the existing `TestMigrationRollback_LockBound` extended to the new file.
+- [ ] 1.2 Update the identity-set version test to expect the baseline plus the new file. Update `test/schema_inventory_test.go`, and the "one baseline" godocs in `store/migrate/migrate.go` and the three identity stores. Verified by `go test ./store/migrate/...` and `(cd test && go test -run Inventory .)`.
 
-## 2. Service layer (`admin`)
+## 2. Service layer (`admin`, `event`)
 
-- [ ] 2.1 Add the records (`Group`, `Organization`), changes, filters, and the `GroupStore`/`OrganizationStore` ports with `//go:generate` lines. Generate the typed mocks.
-  - Red: a compile-only stub service returning nil, plus a test expecting `NewGroups(nil)` to fail with `ErrConfig`.
-  - Verified by: `TestNewGroups_Construction` and `TestNewOrganizations_Construction`.
-- [ ] 2.2 `Groups.Create`, `Get`, `Update` and `Delete`, with actor, validation, events and audit (D1, D5). Verified by a table test `TestGroups`, which covers:
-  - generated and given ID;
+- [ ] 2.1 Add:
+  - the records, changes and filters (D2, D6);
+  - the ports with `//go:generate` lines, and the generated mocks;
+  - the constructors;
+  - the widened option interface that `WithPageSize` and `WithIDGenerator` return (D1).
+
+  Verified by:
+  - `TestNewGroups_Construction` and `TestNewOrganizations_Construction`: a nil or typed-nil store gives `ErrConfig`, and `WithPageSize`/`WithIDGenerator` are accepted;
+  - `TestUsersOptionsStillCompile`, which stores both options in a `[]admin.UsersOption`.
+- [ ] 2.2 Implement `Groups` (D2, D5). Verified by the table test `TestGroups`:
+  - generated and given identifiers;
+  - a generator error;
   - blank, too-long and NUL names;
-  - malformed ID;
+  - an identifier above the bound or with NUL, rejected with no store call;
+  - a store-reported `ErrInvalidInput` for an unrepresentable identifier;
   - no actor;
-  - stale update and stale delete (the store mock returns `ErrStaleUpdate`);
-  - a no-op update (no store call, no event);
-  - each event's fields carrying no name value;
-  - an audit failure logged and the change kept.
-- [ ] 2.3 `Organizations` with the same coverage, plus:
-  - a group reference: an empty group means none, and a malformed one is refused service-side;
-  - store-reported `ErrInvalidInput` for an unknown group passed through;
-  - `ErrStillAssigned` from the store passed through.
+  - an empty change: `ErrInvalidInput` with no store call;
+  - a stale update and a stale delete;
+  - re-sent values: an event with no fields;
+  - event names and fields, with no values;
+  - an audit failure logged and the change kept;
+  - a search above `MaxSearchBytes` or with NUL;
+  - page size above the bound;
+  - a cursor of another kind;
+  - a read of an unknown identifier: `ErrNotFound`.
+- [ ] 2.3 Implement `Organizations` with the same coverage, plus:
+  - group references: empty means none;
+  - a store `ErrInvalidInput` for an unknown group;
+  - a store `ErrStillAssigned`.
 
   Verified by `TestOrganizations`.
-- [ ] 2.4 Add the event constants to `event` and list them in the package godoc. Verified by `go test ./event/...` and by `TestGroups`/`TestOrganizations` asserting the names.
-- [ ] 2.5 `UserFilter.Organization` and `UserFilter.Group`: service-side validation (malformed is `ErrInvalidInput`), passed to the store for `List` and `Count`. Verified by `TestUsers_ListFiltersByOrganizationAndGroup`, using the store mock.
+- [ ] 2.4 Add the six event constants (D5) to `event` and its godoc list, and add them to `reportedElsewhere` in `httpsec/events_emitted_test.go`. Verified by `go test ./event/... ./httpsec/ -run 'Names|EventsEmitted'`.
+- [ ] 2.5 Pass `UserFilter.Organization` and `UserFilter.Group` through to `UserQuery`. The service checks length and NUL; representability is the store's. Update the `CountUsers` godoc. Verified by `TestUsers_ListFiltersByOrganizationAndGroup` with the store mock.
+- [ ] 2.6 Widen the `ErrStillAssigned` godoc to roles, groups and organizations. Verified by `go doc ./admin ErrStillAssigned` and `go vet ./admin/...`.
 
-## 3. Store layer (`internal/pgschema` and the three stores)
+## 3. Store layer
 
-- [ ] 3.1 Add the statements to `internal/pgschema`:
-  - insert, select, update and delete with version for groups and organizations;
-  - `ShareGroup`;
-  - the reference counts;
-  - list with search and cursor;
-  - the user-filter fragments.
+- [ ] 3.1 In `internal/pgschema`, add:
+  - the group and organization statements, including `ShareGroup` and `NoKeyUpdate*` locks;
+  - the reference checks;
+  - the lists with the escaped search and keyed cursor.
 
-  Also add the lock order to the D11 comment. Verified by the store tests in 3.2–3.4.
-- [ ] 3.2 Implement the two ports in `store/sqlstore`, including the delete-time `requireReadCommitted` guard. Verified by `(cd test && go test -race -count=1 -run 'Admin' ./sqlstore/...)` once 4.1 exists.
-- [ ] 3.3 Implement them in `store/pgxstore`. Verified by the same suite for pgx.
-- [ ] 3.4 Implement them in `store/gormstore`. Verified by the same suite for gorm.
-- [ ] 3.5 Make `ListUsers` and `CountUsers` honour the organization and group filters in all three stores. Verified by the user-filter conformance cases in 4.1.
+  Extend `ListAdminUsers` and `CountAdminUsers` with the organization and group predicates, update their pinned text in `internal/pgschema/admin_test.go`, and rewrite the lock-order comment (D3). Verified by `go test ./internal/pgschema/...`.
+- [ ] 3.2 Implement both ports in `store/sqlstore`, plus the user filters, the delete-time `requireReadCommitted`, and the `ErrIsolationTooStrong` godoc. Red: `test/sqlstore/admin_groups_store_test.go`, covering:
+  - a referenced delete refused;
+  - an unknown group;
+  - an unrepresentable identifier;
+  - a repeatable-read delete refused.
+
+  The test fails before the implementation. Verified by `(cd test && go test -race -count=1 -run 'Group|Organization|Isolation' ./sqlstore/...)`.
+- [ ] 3.3 Do the same in `store/pgxstore`. Red: the same store test for pgx fails first. Verified by the pgx run.
+- [ ] 3.4 Do the same in `store/gormstore`. Red: the same store test for gorm fails first. Verified by the gorm run.
 
 ## 4. Conformance
 
-- [ ] 4.1 Add `RunGroupSuite` and `RunOrganizationSuite` to `test/admin`, called from `RunConformanceSuite`, and extend the `Fixture` and `test/internal/adminfix` (D8). Cases:
-  - create with and without an ID; duplicate ID;
-  - stale update and stale delete; no-op;
-  - unknown group;
-  - referenced deletes refused; delete allowed when only soft-deleted users remain;
-  - list order, search and filter;
-  - user filters by organization and group, including an unknown ID;
-  - a delete inside a REPEATABLE READ caller transaction refused with `ErrIsolationTooStrong`.
+- [ ] 4.1 Add the organization and group filter cases, including filters that do not meet and an unknown identifier, to `RunUserSuite`. Red: the `admin_stub` toy store ignoring the filters fails. Verified by the three harnesses.
+- [ ] 4.2 Add `GroupFixture`, and `RunGroupSuite` and `RunOrganizationSuite`, with the `ErrHookUnsupported` preflight (D9). Implement the interface in `test/internal/adminfix`, and extend the `admin_stub` stub fixture. Cases:
+  - create with and without an identifier, and a duplicate;
+  - stale update and stale delete;
+  - an empty change, and re-sent values;
+  - an unknown group;
+  - referenced deletes, including a live user alongside a deleted one;
+  - a delete allowed when only deleted users remain;
+  - list order, search, group filter, and another list's cursor;
+  - a change visible on the next user load.
 
-  Red: run against a deliberately wrong toy store under the `admin_stub` tag (deletes despite references) and confirm the case fails. Verified by the three backend harnesses passing.
-- [ ] 4.2 Add the race cases with `together` and `raceRounds`:
-  - organization delete vs. a user being assigned to it;
-  - group delete vs. an organization being created with it.
+  Red: the toy store that ignores references fails the referenced-delete case. Verified by the three harnesses and the stub run.
+- [ ] 4.3 Add the race cases with `together` and `raceRounds`:
+  - deleting an organization while a user is assigned to it;
+  - deleting a group while an organization is created with it.
 
-  Each round asserts exactly one success and no dangling reference. Red step: run against the toy store without locks and confirm a failure. Verified by `(cd test && go test -race -count=1 -run 'Race' ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/...)`.
+  Each round asserts exactly one success, and no dangling reference via `ListUsers{Organization: deletedID}`. Red: the toy store with a pause hook between check and write fails deterministically. Verified by `(cd test && go test -race -count=1 -run Race ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/...)`.
 
 ## 5. Documentation
 
-- [ ] 5.1 Godoc for both services, every method, every port method and each filter field, naming defaults (generated ID, page size) and the no-force rule. Add `ExampleNewOrganizations`. Verified by `go test -run Example ./admin/` and `go vet ./admin/...`.
-- [ ] 5.2 Under `## [Unreleased]` in `CHANGELOG.md`, add:
-  - *Added*: the services, ports, filters and events;
-  - *Changed*: the identity set gains a migration; consumers of the whole conformance suite must implement the new ports.
+- [ ] 5.1 Add godoc for both services and every method, port method and filter field, naming:
+  - the defaults;
+  - the no-force rule;
+  - the identity-port exception;
+  - identifier reuse.
 
-  Also update `README.md`'s administration section. Verified by review against D1–D8.
+  Add `ExampleNewOrganizations`. Verified by `go test -run Example ./admin/` and `go vet ./admin/...`.
+- [ ] 5.2 Under `## [Unreleased]` in `CHANGELOG.md`:
+  - *Added*: the services, ports, filters and events;
+  - *Changed*: the migration, with its maintenance-window note; `UserStore` implementers must honour the filters; the widened option types.
+
+  Update `README.md`. Verified by review against D1–D9.
 
 ## 6. Integration
 

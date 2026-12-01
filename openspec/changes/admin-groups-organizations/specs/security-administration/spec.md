@@ -25,12 +25,16 @@ Listing users SHALL accept a search text, an active filter, a role filter, an at
 - **WHEN** organizations `acme` and `initech` belong to group `suppliers`, and the list is filtered to group `suppliers`
 - **THEN** exactly the live users of `acme` and `initech` are listed
 
-#### Scenario: Unknown organization or group filter
+#### Scenario: Organization and group that do not meet
+- **WHEN** the list is filtered to organization `acme` and to group `surveyors`, which `acme` is not in
+- **THEN** the list is empty and the call succeeds
+
+#### Scenario: Unknown organization filter
 - **WHEN** the list is filtered to an organization identifier that names no organization
 - **THEN** the list is empty and the call succeeds
 
-#### Scenario: Malformed filter identifier
-- **WHEN** the list is filtered to an organization identifier that is not a valid identifier for the store
+#### Scenario: Identifier the store cannot represent
+- **WHEN** the list is filtered to an organization identifier the store cannot represent
 - **THEN** the call fails with the invalid-input error
 
 ### Requirement: Matching users can be counted
@@ -51,7 +55,7 @@ The service SHALL count the live users that match a filter's search, active, rol
 ## ADDED Requirements
 
 ### Requirement: Groups and organizations are administered as services
-The library SHALL offer a group service and an organization service that create, read, update and delete records. A group SHALL carry an identifier, a name and whether it is internal; an organization SHALL carry an identifier, a name and an optional group. Each record SHALL carry a version. Every write SHALL name its actor, as every administrative call does.
+The library SHALL offer a group service and an organization service that create, read, list, update and delete records. A group SHALL carry an identifier, a name and whether it is internal; an organization SHALL carry an identifier, a name and an optional group. Each record SHALL carry a version. Every write SHALL name its actor. Identifiers SHALL be opaque to the services; the store decides which it can represent.
 
 #### Scenario: Create a group
 - **WHEN** an administrator creates a group named `Suppliers` that is not internal, giving no identifier
@@ -64,6 +68,10 @@ The library SHALL offer a group service and an organization service that create,
 #### Scenario: Identifier taken
 - **WHEN** an administrator creates a group with an identifier another group already has
 - **THEN** the call fails with the already-exists error naming the identifier field and nothing is written
+
+#### Scenario: Identifier the store cannot represent
+- **WHEN** an organization is created with the identifier `acme-1` on a store whose identifiers are UUIDs
+- **THEN** the call fails with the invalid-input error and nothing is written
 
 #### Scenario: Read an unknown record
 - **WHEN** a group is read by an identifier no group has
@@ -81,16 +89,24 @@ The library SHALL offer a group service and an organization service that create,
 - **WHEN** two organizations are created with the name `Acme`
 - **THEN** both are stored with distinct identifiers
 
+#### Scenario: Consumer identifier generator and page bounds
+- **WHEN** the consumer gives the services its own identifier generator and page bounds
+- **THEN** created records use the generator's identifiers and lists use those bounds
+
 ### Requirement: Group and organization updates are conditional on the version the caller read
-Every update or delete of a group or an organization SHALL name the version the caller read. When the stored version differs, the call SHALL change nothing and fail with the stale-update error. A committed update SHALL raise the version by one; an update that changes no field SHALL succeed without a write or an event.
+Every update or delete of a group or an organization SHALL name the version the caller read. When the stored version differs, the call SHALL change nothing and fail with the stale-update error. An update that names no field SHALL fail with the invalid-input error. A committed update SHALL raise the version by one, and when it changed no stored value SHALL emit its event with no changed field.
 
 #### Scenario: Stale rename
 - **WHEN** two administrators read group `Suppliers` at version 3 and both rename it
 - **THEN** the first rename succeeds at version 4 and the second fails with the stale-update error
 
-#### Scenario: Nothing changed
-- **WHEN** an organization is updated with its current name and group
-- **THEN** the call succeeds, the version is unchanged and no event is emitted
+#### Scenario: Empty change
+- **WHEN** an organization is updated with a change that names no field
+- **THEN** the call fails with the invalid-input error and nothing is written
+
+#### Scenario: Same values re-sent
+- **WHEN** an organization at version 2 is updated with its current name and group
+- **THEN** the call succeeds at version 3 and one organization-updated event names no field
 
 ### Requirement: An organization names only an existing group
 Creating or updating an organization with a group SHALL succeed only when that group exists at the time of the write; an empty group SHALL mean none. A group that does not exist SHALL fail the call with the invalid-input error and change nothing.
@@ -104,11 +120,15 @@ Creating or updating an organization with a group SHALL succeed only when that g
 - **THEN** `acme` is stored with no group, and a user of `acme` loads with an organization that has no group
 
 ### Requirement: A group or organization still referenced cannot be deleted
-Deleting a group that a stored organization names, or an organization that a live user names, SHALL fail with the still-assigned error and change nothing. A user that is soft-deleted SHALL NOT count as a reference. Deletion SHALL remove the record; there is no forced deletion.
+Deleting a group that a stored organization names, or an organization that a live user names, SHALL fail with the still-assigned error and change nothing. A soft-deleted user SHALL NOT count as a reference. Deletion SHALL remove the record; there is no forced deletion.
 
 #### Scenario: Organization with users
 - **WHEN** an administrator deletes organization `acme` while live user `ada` belongs to it
 - **THEN** the call fails with the still-assigned error and `acme` still exists
+
+#### Scenario: Organization with live and deleted users
+- **WHEN** organization `acme` has one soft-deleted user and one live user, and it is deleted
+- **THEN** the call fails with the still-assigned error
 
 #### Scenario: Group with organizations
 - **WHEN** an administrator deletes group `suppliers` while organization `acme` names it
@@ -123,7 +143,7 @@ Deleting a group that a stored organization names, or an organization that a liv
 - **THEN** reading it fails with the not-found error and one organization-deleted event was emitted
 
 ### Requirement: Groups and organizations can be listed with search and bounded pages
-Listing groups and listing organizations SHALL accept a search text matching the name, ignoring case, with wildcard characters taken literally, and a page size bounded as user pages are, continued by an opaque cursor. Listing organizations SHALL also accept a group filter. Lists SHALL be returned in a stable order.
+Listing groups and listing organizations SHALL accept a search text matching the name, ignoring case, with wildcard characters taken literally and bounded as user searches are, and a page size bounded as user pages are, continued by an opaque cursor that only the same kind of list accepts. Listing organizations SHALL also accept a group filter. Lists SHALL be returned in a stable order.
 
 #### Scenario: Organizations of a group
 - **WHEN** organizations `acme` and `initech` belong to `suppliers` and `globex` to `surveyors`, and organizations are listed filtered to `suppliers`
@@ -135,6 +155,10 @@ Listing groups and listing organizations SHALL accept a search text matching the
 
 #### Scenario: Page size above the bound
 - **WHEN** groups are listed with a page size above the service's maximum
+- **THEN** the call fails with the invalid-input error
+
+#### Scenario: Cursor of another list
+- **WHEN** a cursor returned by a group list is given to the organization list
 - **THEN** the call fails with the invalid-input error
 
 ### Requirement: Group and organization changes reach signed-in users on their next request
