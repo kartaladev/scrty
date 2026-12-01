@@ -8,66 +8,90 @@ Every task is test-first:
 4. Implement.
 5. Re-run the test.
 
-Table tests follow the `table-test` skill, and revoker doubles use the generated `MockSessionRevoker` (`use-mockgen`). Each task states how completion is verified.
+Table tests follow the `table-test` skill, and revoker doubles use the generated typed mocks (`use-mockgen`). Each task states how completion is verified.
 
 **Scoped verification** (`test-scope.md`). `admin` and its dependents:
 
 - `go test -race -count=1 ./admin/...`
-- `(cd test && go test -race -count=1 ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/... .)`, which runs the admin conformance suite, the end-to-end admin tests and the rename-sessions test against PostgreSQL. Needs Docker.
+- `(cd test && go test -race -count=1 ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/... .)`, which needs Docker
 - `go vet ./admin/...` and `test -z "$(gofmt -l admin)"`
 
 ## 1. Reproduce the gaps
 
-- [ ] 1.1 Add `TestUsers_AccountChangesRevokeSessions` in `admin/users_revocation_test.go`, a table over deactivate, delete and administrator's set-password, each with a revoker mock expecting `DeleteByUser(userID)` once.
-  - Red: run it on today's code and record the failing output (the expected call never happens).
-  - If any row passes, that claim was wrong: drop that row's change and record why in the design.
+- [ ] 1.1 Add `TestUsers_AccountChangesRevokeSessions` in `admin/users_revocation_test.go`. It is a table over deactivate, delete, and a password set by `root` for `ada`, each with a session-revoker mock expecting `DeleteByUser(ada)` once.
+  - Red: run it on today's code and record the failure (the expected call is missing).
+  - If any row passes, drop that row's change and record why.
   - Verified by: the recorded red output.
 
-## 2. One post-commit revocation step
+## 2. One post-commit step
 
-- [ ] 2.1 Refactor the rename revocation into one helper, `revokeAfterCommit`, used by `Update` (D1).
-  - Red step: not needed for a refactor covered by existing tests. Instead run `TestUpdate_SessionRevocation` and `TestUpdate_SessionRevocationDetached` before and after.
-  - Verified by: both tests passing unchanged.
-- [ ] 2.2 Deactivation revokes after a committed write. Turns 1.1's deactivate row green. Verified by a table test `TestUsers_DeactivateRevocation`, which covers:
-  - committed deactivation: revoker called once;
-  - repeat deactivation: not called, no event;
-  - stale version: not called;
-  - reactivation: not called;
-  - no revoker configured: nothing happens;
-  - revoker error: the inactive user is returned with `ErrSessionsNotRevoked` and the cause, and one `UserArchived` event is emitted.
-- [ ] 2.3 Deletion revokes after a committed soft delete. Turns 1.1's delete row green. Verified by `TestUsers_DeleteRevocation`, which covers:
+- [ ] 2.1 Refactor the rename revocation into `endSignIns` (D1), used by `Update` with grants off.
+  - This is a behaviour-preserving extraction, so no new red step.
+  - Verified by: `TestUpdate_SessionRevocation` and `TestUpdate_SessionRevocationDetached` passing before and after.
+  - Mutation check: make the helper skip the call and confirm both fail. Then restore.
+- [ ] 2.2 Deactivation ends sessions after a committed write. Verified by the table test `TestUsers_DeactivateRevocation`:
   - committed: called once;
-  - already deleted (`ErrNotFound`): not called;
+  - repeat: not called, no event;
   - stale: not called;
-  - revoker error: only `ErrSessionsNotRevoked` is returned, the user loads as not found, and one `UserDeleted` event is emitted.
-- [ ] 2.4 An administrator's password set revokes; a self-service one does not (D2). Turns 1.1's set-password row green. Verified by `TestUsers_SetPasswordRevocation`, which covers:
-  - actor `root` setting `ada`: called once;
-  - actor `ada` setting her own: not called;
-  - system actor: called;
-  - password refused by the policy: not called;
+  - not found: not called;
+  - reactivate: not called;
+  - no revoker: no panic;
+  - no actor: `ErrNoActor` and no store call;
+  - revoker error: the inactive user is returned with `ErrSessionsNotRevoked` and the cause, and one `UserArchived` event is emitted.
+- [ ] 2.3 Deletion ends sessions after a committed soft delete. Verified by `TestUsers_DeleteRevocation`:
+  - committed: called once;
+  - `ErrNotFound`: not called;
+  - stale: not called;
+  - no actor;
+  - revoker error: only `ErrSessionsNotRevoked`, the user loads as not found, and one `UserDeleted` event is emitted.
+- [ ] 2.4 Password set: an administrator's revokes, a self-service one does not (D2). Verified by `TestUsers_SetPasswordRevocation`:
+  - principal `root` setting `ada`'s password: called once;
+  - principal `ada` setting her own: not called;
+  - `WithSystemActor("migrate")`: called;
+  - principal `ADA` against target `ada`: called, because IDs are compared exactly;
+  - policy refusal: not called;
   - stale: not called;
   - revoker error: `ada` is returned with `ErrSessionsNotRevoked`, the new hash is stored, and one `AuthnPasswordChange` event is emitted.
-- [ ] 2.5 Every new revocation is detached and bounded. Verified by `TestUsers_AccountChangeRevocationDetached`, a table over deactivate, delete and administrator's set-password, which covers:
-  - a caller context cancelled after the commit: the revoker still runs on a context that is live and has a deadline;
-  - a revoker blocking until its context ends: the call returns within the bound with `ErrSessionsNotRevoked` and `context.DeadlineExceeded`.
+- [ ] 2.5 Add `GrantRevoker` and `WithGrantRevocation` (D4), and wire them into `endSignIns` with the causes in D1's table. Generate the mock.
+  - Red: a stub option that never calls the revoker.
+  - Verified by the table test `TestUsers_GrantRevocation`:
+    - deactivate, delete and the administrator's password set call `RevokeUserGrants(ada, <cause>)` once each;
+    - rename, self-service password set and reactivate never call it;
+    - a grant revoker alone (no session revoker) works;
+    - a revoker error gives `ErrSessionsNotRevoked`;
+    - nil and typed-nil values fail `NewUsers` with `ErrConfig`.
+- [ ] 2.6 Every new revocation is detached and bounded. Verified by `TestUsers_AccountChangeRevocationDetached`, a table over deactivate, delete and the administrator's password set, for both revokers, under `testing/synctest`:
+  - a caller context cancelled after the commit: the revoker sees a live context with a deadline;
+  - a revoker blocking on `<-ctx.Done()`: the call returns at the bound with `context.DeadlineExceeded`.
 
-  The test uses a fake clock or the injectable bound, never a 10 s sleep.
+  Mutation check: call the revoker on the caller's context and confirm the test fails.
 
-## 3. End to end with a real session manager
+## 3. End to end
 
-- [ ] 3.1 Extend `test/sqlstore/rename_sessions_test.go` (or add `account_state_sessions_test.go` beside it) with a real `*session.Sessions` and the sqlstore identity store:
-  - deactivate `ada`: none of her sessions loads, even after reactivation;
-  - delete her: none loads;
-  - set her password as `root`: none loads;
-  - set it as `ada`: hers still load.
+- [ ] 3.1 Add `test/sqlstore/account_state_sessions_test.go`, using a real `*session.Sessions`, the sqlstore identity store and a real OpenID Provider:
+  - deactivating `ada` leaves no session loading, even after reactivation, and her offline refresh token is refused;
+  - deleting her leaves none;
+  - setting her password as `root` leaves none;
+  - setting it as `ada` leaves hers loading.
 
-  Red step: the deactivation case fails on today's code. Verified by `(cd test && go test -race -count=1 -run 'AccountState|RenameSessions' ./sqlstore/...)`.
+  Red: written and run first against the pre-change tree (task 1.1's commit); the deactivation row fails. Verified by `(cd test && go test -race -count=1 -run 'AccountState|RenameSessions' ./sqlstore/...)`.
 
 ## 4. Documentation
 
-- [ ] 4.1 Update the godoc of `WithSessionRevocation` (every revoking change, the self-service rule, the transaction caveat), `ErrSessionsNotRevoked`, `Users.Deactivate`, `Users.Delete` and `Users.SetPassword`. Verified by `go doc ./admin WithSessionRevocation` showing the new text, and by `go vet ./admin/...`.
-- [ ] 4.2 Extend `ExampleWithSessionRevocation` (`admin/example_rename_test.go`) with a deactivation. Verified by `go test -run ExampleWithSessionRevocation ./admin/`.
-- [ ] 4.3 Under `## [Unreleased]` in `CHANGELOG.md`, add a *Changed* entry for the widened revocation and for `Delete` returning `ErrSessionsNotRevoked` after a committed deletion. Verified by review against D1–D3.
+- [ ] 4.1 Change `ErrSessionsNotRevoked`'s text and godoc (D3). Update the godoc of `WithSessionRevocation` and `WithGrantRevocation`, covering:
+  - the table in D1;
+  - the self-service and system-actor rules;
+  - the transaction caveat;
+  - retrying through the revoker directly;
+  - the users deactivated before the upgrade.
+
+  Also update `Deactivate`, `Delete` and `SetPassword`. Verified by `go doc` showing the text, by `go vet ./admin/...`, and by `TestErrors` asserting the new message.
+- [ ] 4.2 Extend `ExampleWithSessionRevocation` with a deactivation, printing `0` sessions left. Verified by `go test -run ExampleWithSessionRevocation ./admin/`.
+- [ ] 4.3 Under `## [Unreleased]` in `CHANGELOG.md`:
+  - *Changed*: the widened revocation, `Delete`'s error, and the error text;
+  - *Added*: `WithGrantRevocation`.
+
+  Verified by review against D1–D4.
 
 ## 5. Integration
 

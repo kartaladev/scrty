@@ -2,155 +2,119 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Task numbers are `tasks.md`'s numbers.
 
-**Goal:** with `WithSessionRevocation` configured, `admin.Users` ends a user's sessions after these committed changes:
+**Goal:** with the revocation options configured, `admin.Users` ends sign-ins after these committed changes:
 - a deactivation;
 - a deletion;
-- a password set by an actor other than that user.
+- a password set by someone other than the user.
+
+Sessions are ended through `WithSessionRevocation`, and every provider grant through the new `WithGrantRevocation`.
 
 **Architecture:**
-- The existing post-commit rename revocation in `Users.Update` is extracted into one helper.
-- `setActive`, `Delete` and `SetPassword` call that helper after their event is reported.
-- A failure returns `ErrSessionsNotRevoked` wrapping the cause, exactly as for a rename.
+- A single post-commit helper, `endSignIns`, extracted from the rename path, runs both revokers on one detached, bounded context.
+- `setActive`, `Delete` and `SetPassword` call it after reporting their event.
+- Failures surface as `ErrSessionsNotRevoked`.
 
-**Tech Stack:** Go 1.27, testify, the `table-test` form, the generated typed `MockSessionRevoker` (`admin/sessionrevoker_mock_test.go`), and `internal/detach`.
+**Tech Stack:** Go 1.27, testify, the `table-test` form, typed mocks for `SessionRevoker` and `GrantRevoker`, `testing/synctest`, and `internal/detach`.
 
 **Spec:**
 - `openspec/changes/account-state-enforcement/specs/security-administration/spec.md`
-- `openspec/changes/account-state-enforcement/design.md`: D1–D3 and the Failure modes table.
+- `openspec/changes/account-state-enforcement/design.md`: D1–D4 and the Failure modes table.
 
 ## Global Constraints
 
-- **No new option, port method or error.** The `SessionRevoker` interface is unchanged.
-- **Revocation runs after the event and audit.** It uses `detach.Bounded(ctx, detach.RevocationTimeout)`, so the caller's cancellation does not stop it.
-- **A self-service password set** (`ActorFrom(ctx) == userID`) never revokes. A `system:` actor counts as an administrator.
-- **Error text** never contains a username or email.
-- **Test-first:** the red step fails on an assertion.
-- **Commits** end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, with no session link.
+- **Revokers run after the event and audit**, on `detach.Bounded(ctx, detach.RevocationTimeout)`.
+- **Self-service** means `identity.PrincipalFromContext(ctx)` returns a principal whose `ID == userID`, compared exactly. A system actor is never self-service.
+- **Grant causes:** `admin_deactivation`, `admin_deletion`, `admin_password_set`. Rename revokes no grants.
+- **`ErrSessionsNotRevoked`'s text** is `admin: the user's sign-ins were not ended`. No error text contains a username or email.
+- **Test-first:** the red step fails on an assertion. Use `synctest` for time, never sleeps.
+- **Git is the main session's job.** Dispatches do not commit.
 
 ## Review Focus
 
-1. **Deactivate on a user deleted between read and write.** Expected: the store's `ErrNotFound` is returned and nothing is revoked. Covered by a row in Task 2.2.
-2. **The actor ID differs from the target only in case.** Expected: IDs are compared exactly, as `identity.UserID` is opaque, so the call counts as an administrator's and revokes. Covered by a row in Task 2.4.
-3. **The revoker panics.** Expected: the panic propagates, as from the rename path, and is not swallowed. Accepted, and documented in the godoc. No test.
-4. **No revoker and a deactivation.** Expected: unchanged behaviour, with no nil dereference. Covered by a row in Task 2.2.
-5. **A context with no actor.** Expected: `ErrNoActor` before any write, and no revocation. Covered by a row in Tasks 2.2, 2.3 and 2.4.
+1. **Deactivate on a user deleted between read and write.** Expected: `ErrNotFound`, and nothing revoked. Covered by a row in 2.2.
+2. **An actor ID that differs from the target only in case.** Expected: counts as an administrator. Covered by a row in 2.4.
+3. **Both revokers configured, the session revoker fails and the grant revoker succeeds.** Expected: grants still revoked, and the error wraps the session cause. Covered by a row in 2.5.
+4. **A context with no actor.** Expected: `ErrNoActor` before any write. Covered by rows in 2.2–2.4.
+5. **A revoker that panics.** Expected: it propagates, as from the rename path. Accepted. No test.
 
 ## Lanes and dispatches
 
 | Dispatch | Tasks | Files owned | Model | Why |
 |---|---|---|---|---|
-| A | 1.1, 2.1–2.5, 4.1, 4.2 | `admin/users.go`, `admin/users_options.go`, `admin/errors.go`, `admin/users_revocation_test.go` (new), `admin/example_rename_test.go` | Sonnet | the pattern exists (rename); the plan decides every case |
-| B (after A) | 3.1, 4.3 | `test/sqlstore/account_state_sessions_test.go` (new), `CHANGELOG.md` | Sonnet | an end-to-end test over existing helpers |
+| A | 1.1, 2.1, 2.2, 2.3 | `admin/users.go`, `admin/users_revocation_test.go` (new) | Opus | behaviour-preserving extraction of shared code (2.1) plus the first callers |
+| B (after A) | 2.4, 2.5, 2.6, 4.1, 4.2 | `admin/users.go`, `admin/users_options.go`, `admin/ports.go`, `admin/errors.go`, `admin/grantrevoker_mock_test.go` (generated), `admin/users_revocation_test.go`, `admin/example_rename_test.go`, `admin/errors_test.go` | Sonnet | the pattern is fixed by A; the plan decides every case |
+| C (after B) | 3.1, 4.3 | `test/sqlstore/account_state_sessions_test.go` (new), `CHANGELOG.md` | Sonnet | end to end over existing helpers |
 
-Each dispatch gets a Sonnet reviewer, and the main session runs the scoped verification after each one.
+The main session runs the scoped verification and commits after each dispatch. Reviewers: Opus for A, Sonnet for B and C.
 
 ---
 
 ### Task 1.1: Reproduce
 
-**Files:**
-- Test: `admin/users_revocation_test.go`
+- [ ] **Step 1:** Write `TestUsers_AccountChangesRevokeSessions`. There are three rows, each building `NewUsers(store, WithSessionRevocation(rev))` with `rev.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("ada")).Times(1)`.
+- [ ] **Step 2:** Run `go test -run TestUsers_AccountChangesRevokeSessions -count=1 ./admin/`. Expected: FAIL with missing calls. Record the output. The main session commits this red test alone (with `t.Skip` removed in 2.2), so task 3.1 can run against it.
 
-- [ ] **Step 1: Write `TestUsers_AccountChangesRevokeSessions`.** It is a table with three rows: deactivate, delete, and `SetPassword` with actor `root` and target `ada`. Each row builds `NewUsers(storeMock, WithSessionRevocation(revokerMock))`, expects `revokerMock.EXPECT().DeleteByUser(gomock.Any(), identity.UserID("ada")).Return(nil).Times(1)`, and calls the method.
-- [ ] **Step 2: Run** `go test -run TestUsers_AccountChangesRevokeSessions -count=1 ./admin/`. Expected: FAIL with "missing call(s) to DeleteByUser" on every row. Record the output.
-
-### Task 2.1: Extract the helper
-
-**Files:**
-- Modify: `admin/users.go`
+### Task 2.1: Extract `endSignIns`
 
 **Interfaces:**
-- Produces: `func (u *Users) revokeAfterCommit(ctx context.Context, userID identity.UserID) error`. It returns nil when no revoker is configured. Otherwise it returns nil, `fmt.Errorf("%w: %w", ErrSessionsNotRevoked, err)`, or the existing bound-reached variant.
+- Produces: `func (u *Users) endSignIns(ctx context.Context, userID identity.UserID, cause string, grants bool) error`. It returns nil when nothing is configured, and otherwise the joined failures wrapped as `fmt.Errorf("%w: %w", ErrSessionsNotRevoked, errors.Join(...))`, or the bound-reached variant.
 
-- [ ] **Step 1: Run** `go test -run 'TestUpdate_SessionRevocation' -count=1 ./admin/`. Expected: PASS before the change.
-- [ ] **Step 2: Move** the body at `users.go:402-420` into the helper, and call it from `Update` under the unchanged rename condition.
-- [ ] **Step 3: Run it again.** Expected: PASS, unchanged.
+- [ ] **Step 1:** Run `go test -run 'TestUpdate_SessionRevocation' -count=1 ./admin/`. Expected: PASS.
+- [ ] **Step 2:** Move `users.go:402-420` into the helper. `Update` calls it with `grants=false` under the unchanged rename condition.
+- [ ] **Step 3:** Run it again. Expected: PASS. Then run the mutation check (skip the call: FAIL), and restore.
 
-### Task 2.2: Deactivation
+### Tasks 2.2–2.3: Deactivation and deletion
 
-**Files:**
-- Modify: `admin/users.go` (`setActive`)
-- Test: `admin/users_revocation_test.go`
-
-- [ ] **Step 1: Write `TestUsers_DeactivateRevocation`.** It is a table whose rows each have an `assert` closure:
-  - committed: revoker called once;
-  - already inactive (store reports no write): `Times(0)`, no event;
-  - stale (`ErrStaleUpdate`): `Times(0)`;
-  - not found: `Times(0)` (Review Focus 1);
-  - reactivate: `Times(0)`;
-  - no revoker: no panic (Review Focus 4);
-  - no actor: `ErrNoActor`, no store call (Review Focus 5);
-  - revoker error: `errors.Is(err, ErrSessionsNotRevoked)`, `errors.Is(err, cause)`, the returned user has `Active == false`, and the event sink holds one `UserArchived`.
-- [ ] **Step 2: Run it.** Expected: FAIL on the committed and revoker-error rows.
-- [ ] **Step 3: Implement.** In `setActive`, after reporting, call `u.revokeAfterCommit` only when `active == false` and the store reported a write.
-- [ ] **Step 4: Run it.** Expected: PASS.
-
-### Task 2.3: Deletion
-
-- [ ] **Step 1: Write `TestUsers_DeleteRevocation`.** Rows:
-  - committed: called once;
-  - `ErrNotFound`: `Times(0)`;
-  - stale: `Times(0)`;
-  - no actor;
-  - revoker error: only `ErrSessionsNotRevoked` is returned and one `UserDeleted` event was emitted.
-- [ ] **Step 2: Run it.** Expected: FAIL.
-- [ ] **Step 3: Implement.** In `Delete`, after reporting, `return u.revokeAfterCommit(ctx, userID)`.
-- [ ] **Step 4: Run it.** Expected: PASS.
+- [ ] **Step 1:** Write `TestUsers_DeactivateRevocation` and `TestUsers_DeleteRevocation` with the rows from tasks.md.
+- [ ] **Step 2:** Run them. Expected: FAIL on the committed rows.
+- [ ] **Step 3:** In `setActive`, when `active == false` and the store wrote, call `u.endSignIns(ctx, id, "admin_deactivation", true)`. In `Delete`, call `return u.endSignIns(ctx, id, "admin_deletion", true)`.
+- [ ] **Step 4:** Run them, together with 1.1's test. Expected: PASS.
 
 ### Task 2.4: Password set
 
-- [ ] **Step 1: Write `TestUsers_SetPasswordRevocation`.** Rows, each by actor:
-  - `root` → called once;
-  - `ada` → `Times(0)`;
-  - `system:migrate` → called once;
-  - `ADA` → called once (Review Focus 2);
-  - policy refusal → `Times(0)`;
-  - stale → `Times(0)`;
-  - no actor → `ErrNoActor`;
-  - revoker error → the user is returned, `ErrSessionsNotRevoked`, the store mock saw the new hash, and one `AuthnPasswordChange` event.
-- [ ] **Step 2: Run it.** Expected: FAIL.
-- [ ] **Step 3: Implement.** After the event: `if actor != string(userID) { return updated, u.revokeAfterCommit(ctx, userID) }`. Use the actor string `ActorFrom` returns, compared exactly.
-- [ ] **Step 4: Run it, plus Task 1.1's test.** Expected: PASS.
+- [ ] **Step 1:** Write `TestUsers_SetPasswordRevocation` with the rows from tasks.md. Set principals with `identity.ContextWithPrincipal`, and the system actor with `admin.WithSystemActor`.
+- [ ] **Step 2:** Run it. Expected: FAIL.
+- [ ] **Step 3:** After the event:
 
-### Task 2.5: Detached and bounded
+  ```go
+  if p, ok := identity.PrincipalFromContext(ctx); !ok || p.ID != userID || isSystem(ctx) {
+      return updated, u.endSignIns(ctx, userID, "admin_password_set", true)
+  }
+  return updated, nil
+  ```
 
-- [ ] **Step 1: Write `TestUsers_AccountChangeRevocationDetached`.** It is a table over the three calls with two cases each:
-  - cancel the caller's context inside the store mock's write; the revoker mock asserts `ctx.Err() == nil` and that the context has a deadline;
-  - the revoker blocks on `<-ctx.Done()`.
+  `isSystem` reads the same context value `ActorFrom` uses.
+- [ ] **Step 4:** Run it. Expected: PASS.
 
-  Shrink the bound through the package's existing test seam (the one `TestUpdate_SessionRevocationDetached` uses). Assert a return within the shortened bound with `errors.Is(err, context.DeadlineExceeded)`.
-- [ ] **Step 2: Run it.** Expected: PASS if 2.2–2.4 used the helper. Otherwise FAIL, and route the call through the helper.
-- [ ] **Step 3: Verify.** Run `go test -race -count=1 ./admin/...`, `go vet ./admin/...` and `gofmt -l admin`. Expected: all pass.
+### Task 2.5: Grant revoker
 
-### Tasks 4.1–4.2: Godoc and example
+**Interfaces:**
+- Produces:
+  - `type GrantRevoker interface{ RevokeUserGrants(ctx context.Context, user identity.UserID, cause string) error }`
+  - `func WithGrantRevocation(revoker GrantRevoker) UsersOption`
 
-- [ ] **Step 1: Extend `ExampleWithSessionRevocation`** with a deactivation, printing the number of sessions left, `0`. Run it. Expected: FAIL until the example's revoker counts calls; then PASS.
-- [ ] **Step 2: Rewrite the godoc** of `WithSessionRevocation`, `ErrSessionsNotRevoked`, `Deactivate`, `Delete` and `SetPassword`. It covers:
-  - the revoking-change table from D1;
-  - the self-service rule;
-  - the system-actor rule;
-  - the transaction caveat;
-  - `Delete`'s committed-but-error case.
-- [ ] **Step 3: Commit:** `fix(admin): session revocation covers deactivation, deletion and administrator password sets`.
+- [ ] **Step 1:** Add the port with `//go:generate mockgen -typed` and run `go generate ./admin/`. Write `TestUsers_GrantRevocation` with the rows from tasks.md plus Review Focus 3. Add `var _ admin.GrantRevoker = (*oidcprovider.Provider)(nil)` in an external test file to pin compatibility.
+- [ ] **Step 2:** Run it. Expected: FAIL.
+- [ ] **Step 3:** Implement the option (nil and typed nil give `ErrConfig`) and the call in `endSignIns`.
+- [ ] **Step 4:** Run it. Expected: PASS.
+
+### Task 2.6: Detached and bounded
+
+- [ ] **Step 1:** Write `TestUsers_AccountChangeRevocationDetached` with `synctest.Test`, following `TestUpdate_SessionRevocationDetached`.
+- [ ] **Step 2:** Run it. Expected: PASS. Then run the mutation check (use the caller's context: FAIL), and restore.
+- [ ] **Step 3:** Run `go test -race -count=1 ./admin/...`, `go vet ./admin/...` and `gofmt -l admin`. Expected: clean.
+
+### Tasks 4.1–4.2: Error text, godoc, example
+
+- [ ] **Step 1:** Assert the new message in `TestErrors`. Run it. Expected: FAIL.
+- [ ] **Step 2:** Change the text and every godoc listed in tasks.md 4.1, and extend the example. Run `go test -run 'TestErrors|ExampleWithSessionRevocation' ./admin/`. Expected: PASS.
 
 ### Task 3.1: End to end
 
-**Files:**
-- Create: `test/sqlstore/account_state_sessions_test.go`
-
-**Interfaces:**
-- Consumes: the helpers in `test/sqlstore/rename_sessions_test.go` (PostgreSQL helper, identity store, `*session.Sessions`).
-
-- [ ] **Step 1: Write `TestAccountStateSessions`.** It is a table whose rows each create `ada` with two sessions, then act:
-  - deactivate, then reactivate: zero sessions load;
-  - delete: zero load;
-  - `SetPassword` as `root`: zero load;
-  - `SetPassword` as `ada`: two load.
-- [ ] **Step 2: Run it against today's code** (stash nothing; run before A merges, or on `main`). Expected: FAIL on the deactivate row.
-- [ ] **Step 3: Run it after A.** Run `(cd test && go test -race -count=1 -run 'AccountState|RenameSessions' ./sqlstore/...)`. Expected: PASS.
-- [ ] **Step 4: Update `CHANGELOG.md`.** Under `## [Unreleased]`, add a *Changed* entry. Then commit.
+- [ ] **Step 1:** Write `TestAccountStateSessions` with the rows from tasks.md. It uses the provider test helpers already used by the `test` module's OIDC tests to mint an offline refresh token.
+- [ ] **Step 2:** Run it on 1.1's commit. Expected: FAIL on the deactivation row. Run it after B. Expected: PASS.
+- [ ] **Step 3:** Add the `CHANGELOG.md` entries.
 
 ### Task 5: Gate
 
-- [ ] The main session runs the scoped commands, then `make check` and `make spec-check`. Expected: exit 0.
-- [ ] Whole-branch review (Sonnet) against the delta spec.
+- [ ] The main session runs the scoped commands, then `make check` and `make spec-check`. Expected: exit 0. Then the whole-branch review (Opus) against the delta spec.
