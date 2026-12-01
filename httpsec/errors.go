@@ -92,6 +92,18 @@ var (
 	// both and does not have to know which stage refused.
 	ErrAuthenticationRequired = errors.New("httpsec: authentication required")
 
+	// ErrSessionReferenceNotAccepted refuses a session reference presented on
+	// a request that confinement (WithSessionBearerRequests) does not accept
+	// it on. It is returned before the reference is parsed or looked up, so
+	// a live, an unknown and a malformed reference are refused alike, and it
+	// is not counted against the source.
+	//
+	// It wraps ErrAuthenticationRequired and maps to 401, so a consumer
+	// matching that refusal reaches it; a consumer that wants to tell a route
+	// it forgot to admit from a signed-out caller matches this one.
+	ErrSessionReferenceNotAccepted = fmt.Errorf("httpsec: session reference not accepted on this request: %w",
+		ErrAuthenticationRequired)
+
 	// ErrCredentialsMissing refuses a login that carried no credentials, or a
 	// JSON body that could not be decoded. It is the client's mistake, so it
 	// maps to 400, and it says nothing about the account.
@@ -360,6 +372,10 @@ type statusRow struct {
 }
 
 var statusTable = []statusRow{
+	// A session reference outside the requests confinement accepts. It wraps
+	// ErrAuthenticationRequired, so the row below would answer it alike; it
+	// has its own row because it is a stable contract of its own.
+	{ErrSessionReferenceNotAccepted, http.StatusUnauthorized},
 	{ErrAuthenticationRequired, http.StatusUnauthorized},
 	{authorize.ErrAuthenticationRequired, http.StatusUnauthorized},
 

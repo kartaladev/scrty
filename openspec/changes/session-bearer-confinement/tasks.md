@@ -29,10 +29,10 @@ Table tests follow the `table-test` skill. Each task states how completion is ve
 
 ## 1. The sentinel and the accepted-request predicate
 
-- [ ] 1.1 Add `ErrSessionReferenceNotAccepted`, declared as wrapping `ErrAuthenticationRequired` (D4). Add its status entry, and register it in `httpsec/errors_test.go`'s table of exported errors.
+- [x] 1.1 Add `ErrSessionReferenceNotAccepted`, declared as wrapping `ErrAuthenticationRequired` (D4). Add its status entry, and register it in `httpsec/errors_test.go`'s table of exported errors.
   - Red: the registered-errors test fails for the unregistered sentinel, then the status test fails while the entry is missing.
   - Verified by: `go test -run 'TestErr|TestStatusForError' ./httpsec/`.
-- [ ] 1.2 Build the predicate from `Chain.Endpoints()` during wiring (D3). Its test is `TestSessionBearerAcceptedRequests`, a table in an `_internal_test.go` file because the builder is unexported. Each row gives a method and path and the expected result:
+- [x] 1.2 Build the predicate from `Chain.Endpoints()` during wiring (D3). Its test is `TestSessionBearerAcceptedRequests`, a table in an `_internal_test.go` file because the builder is unexported. Each row gives a method and path and the expected result:
   - `POST /oauth2/authorize/resume` → true;
   - `GET /oauth2/consents` → true;
   - `DELETE /oauth2/consents/web-app` → true;
@@ -52,7 +52,7 @@ Table tests follow the `table-test` skill. Each task states how completion is ve
 
 ## 2. The option and the check
 
-- [ ] 2.1 Add `WithSessionBearerRequests(matcher RequestMatcher) SessionBearerOption` (D2). A nil matcher fails `New` with `ErrConfig`, the last option wins, and the matcher is never called during construction. Add the check in `Intercept` after the scheme test and before the throttle (D4). Verified by the table test `TestSessionBearerConfinement`:
+- [x] 2.1 Add `WithSessionBearerRequests(matcher RequestMatcher) SessionBearerOption` (D2). A nil matcher fails `New` with `ErrConfig`, the last option wins, and the matcher is never called during construction. Add the check in `Intercept` after the scheme test and before the throttle (D4). Verified by the table test `TestSessionBearerConfinement`:
   - **no option**, a live reference to `GET /api/v1/vessels`: authenticated (the default is unchanged);
   - **`AnyRequest().Not()`**:
     - a resume is authenticated;
@@ -62,10 +62,10 @@ Table tests follow the `table-test` skill. Each task states how completion is ve
   - **a lower-case `bearer`** scheme outside the accepted requests: refused;
   - **a nil matcher**: `ErrConfig`;
   - **a counting matcher**: count 0 after `New`.
-- [ ] 2.2 Confinement refusals are never charged, and are logged. Verified by `TestSessionBearerConfinement_NotChargedAndLogged`:
+- [x] 2.2 Confinement refusals are never charged, and are logged. Verified by `TestSessionBearerConfinement_NotChargedAndLogged`:
   - 500 out-of-scope requests under a limiter mock expecting `RecordFailure` `Times(0)` all get the out-of-scope refusal, none throttled;
   - a captured sampled log records `session-reference-not-accepted` without the reference value.
-- [ ] 2.3 DPoP and the resource server. Verified by `TestSessionBearerConfinement_DPoPAndResourceServer`:
+- [x] 2.3 DPoP and the resource server. Verified by `TestSessionBearerConfinement_DPoPAndResourceServer`:
   - a DPoP-bound reference out of scope is refused, with a proof verifier that fails the test if called;
   - a provider access token under a resource-server prefix is accepted while a reference on the same path is refused.
 
