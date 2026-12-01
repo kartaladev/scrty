@@ -478,7 +478,20 @@ type OrganizationPage struct {
 // is a super role or grants the privilege with scope all (an empty scope or
 // exactly "all"). That is how the default authorizer, loading stored roles,
 // judges a request. A consumer privilege-name comparer, a consumer role
-// loader and roles synchronised from claims are not mirrored.
+// loader and roles synchronised from claims are not mirrored, and two
+// privilege rows for one resource that differ only in spelling may be
+// judged differently from the request-time judgement.
+//
+// There is no default: no privilege is protected unless the consumer lists
+// it in the identity store's WithProtectedPrivileges. The writes judged are
+// those that can remove a holder: replacing a role's grants, clearing a
+// role's super flag, a forced role delete, removing or re-marking an
+// assignment, adding a primary assignment, deactivating or deleting a user,
+// import, and an identity-port update that names roles. Holders are judged
+// when a change is made, so an assignment end date that later passes is not
+// refused by anything; keep one holder on an assignment with no end date, or
+// on a super role. Configure every store instance that writes the same
+// tables, and run judged writes in short transactions of their own.
 type ProtectedPrivilege struct {
 	Group     string
 	Resource  string

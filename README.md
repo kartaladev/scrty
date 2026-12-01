@@ -4547,6 +4547,55 @@ A failing or panicking audit sink is logged with the action and target only, and
 succeeds. Events and audit records are delivered after the commit, so a crash between the two
 loses them. If you need them transactionally, put an outbox behind the audit sink.
 
+### Protecting the last holder of a privilege
+
+A deactivated, deleted or reassigned administrator can leave nobody able to manage roles. Tell the
+identity store which privileges must always keep a holder, and it refuses the change that would
+remove the last one:
+
+```go
+store, err := sqlstore.NewIdentityStore(db,
+	sqlstore.WithProtectedPrivileges(admin.ProtectedPrivilege{
+		Group: "settings", Resource: "roles", Privilege: "update",
+	}),
+)
+```
+
+`pgxstore` and `gormstore` have the same option. Only `NewIdentityStore` honours it.
+
+- **Default:** nothing is protected and no extra statement runs.
+- **Who is a holder:** counted as the default authorizer, with stored roles, judges a request at the
+  store's clock time (`WithClock`): an active, not deleted user whose first in-force primary
+  assignment has a non-blank role that is a super role or grants the privilege with scope all.
+- **Judged writes:** replacing a role's grants, clearing a role's super flag, a forced role delete,
+  removing or re-marking an assignment, adding a primary assignment, deactivating or deleting a user,
+  import, and an identity-port update that names roles. Other writes never wait.
+- **The refusal:** an error matching `admin.ErrLastHolder`, naming the privilege and never a user;
+  nothing is written. Map it to 409 Conflict in your administration API:
+
+  ```go
+  if errors.Is(err, admin.ErrLastHolder) {
+  	http.Error(w, "this would leave nobody holding a protected privilege", http.StatusConflict)
+  	return
+  }
+  ```
+
+- **No holder yet:** an installation with no holder is not blocked. The store logs
+  `last-holder: protected privilege has no holder` once per privilege, so a misspelt privilege is
+  visible. `WithLogger` replaces where it goes.
+- **Limits:**
+  - Configure every store instance that writes the identity tables. Writes through an unprotected
+    instance, or that bypass the store, are not guarded.
+  - Judged writes of one privilege are serialised, and a lock wait is bounded only by the caller's
+    context. Run them in their own short transactions. A caller transaction stricter than READ
+    COMMITTED is refused with `ErrIsolationTooStrong`; at READ COMMITTED, row locks taken earlier can
+    deadlock two judged writes (SQLSTATE `40P01`, a storage error). Bulk imports are slower while
+    protection is on.
+  - Holders are judged when a change is made. An assignment end date that passes is not refused by
+    anything: keep one holder on an assignment with no end date, or on a super role.
+  - A consumer privilege-name comparer, a consumer role loader, roles synchronised from claims and
+    never stored, and two privilege rows for one resource spelled differently are not mirrored.
+
 ## Resources, privileges and scopes
 
 A grant says which role may do what to which resource, and with which scope.

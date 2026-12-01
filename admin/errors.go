@@ -108,6 +108,14 @@ func (e AlreadyExistsError) Is(target error) bool { return target == ErrAlreadyE
 // WithProtectedPrivileges), not on the services, which pass the error through
 // unchanged. With no protection configured, which is the default, no call
 // returns it. Map it to 409 Conflict.
+//
+// The guarantee has stated limits: it covers only writes made through a store
+// configured with the protection (several instances configured differently
+// guard only their own writes, and writes that bypass the store are not
+// guarded); it does not stop an assignment end date from passing; and the
+// holder count mirrors the default authorizer with stored roles, not a
+// consumer comparer, role loader or claim-synchronised roles. An
+// installation with no holder yet is not blocked.
 var ErrLastHolder = errors.New("admin: the change would leave no holder of a protected privilege")
 
 // LastHolderError returns an error wrapping ErrLastHolder that names p as

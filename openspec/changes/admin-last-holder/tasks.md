@@ -90,7 +90,7 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
 
 ## 4. Documentation
 
-- [ ] 4.1 Write godoc for `ProtectedPrivilege`, `ErrLastHolder` and each store's `WithProtectedPrivileges`, covering:
+- [x] 4.1 Write godoc for `ProtectedPrivilege`, `ErrLastHolder` and each store's `WithProtectedPrivileges`, covering:
   - the default;
   - the holder definition;
   - the judged writes;
@@ -100,7 +100,7 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
   - configuring every writing instance.
 
   Add `ExampleWithProtectedPrivileges` in `store/sqlstore`. Verified by `go test -run Example ./store/sqlstore/` and by `go vet`.
-- [ ] 4.2 Under `## [Unreleased]` in `CHANGELOG.md`, add an *Added* entry. Add a `README.md` section, including mapping `ErrLastHolder` to 409. Verified by review against D1–D7.
+- [x] 4.2 Under `## [Unreleased]` in `CHANGELOG.md`, add an *Added* entry. Add a `README.md` section, including mapping `ErrLastHolder` to 409. Verified by review against D1–D7.
 
 ## 5. Integration
 
