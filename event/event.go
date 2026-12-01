@@ -522,6 +522,13 @@ const (
 	// OrganizationDeleted is an organization deleted through the
 	// administration services. Target is the organization's identifier.
 	OrganizationDeleted = "scrty_organization_deleted"
+
+	// SessionCookieConflict is a request refused because it carried the
+	// session cookie more than once: a second party, such as a sibling host
+	// sharing the cookie's domain, wrote a cookie of the session's name. It
+	// names the client address only, never a cookie's value, and no user or
+	// session, since neither cookie was judged.
+	SessionCookieConflict = "scrty_session_cookie_conflict"
 )
 
 // Names returns every event name the library reports: the OWASP Logging
@@ -545,5 +552,6 @@ func Names() []string {
 		DeviceAuthorizationApproved, DeviceAuthorizationDenied, DeviceCodeExchanged, DeviceCodeReplayed,
 		UserCodeEntryThrottled, UserReactivated, UserImported, IdentifierConflict, ActiveRoleSwitched,
 		GroupCreated, GroupUpdated, GroupDeleted, OrganizationCreated, OrganizationUpdated, OrganizationDeleted,
+		SessionCookieConflict,
 	}
 }

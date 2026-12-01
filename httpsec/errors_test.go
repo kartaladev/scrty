@@ -71,6 +71,11 @@ func TestStatusForError(t *testing.T) {
 			err:  httpsec.ErrSessionReferenceNotAccepted,
 			want: 401,
 		},
+		{
+			name: "a session cookie presented more than once",
+			err:  httpsec.ErrDuplicateSessionCookie,
+			want: 401,
+		},
 		{name: "authentication failed", err: authenticate.ErrAuthenticationFailed, want: 401},
 		{name: "a role switch to a role not held is a denial", err: httpsec.ErrRoleNotHeld, want: 403},
 		{name: "role switching not enabled is not a refusal", err: httpsec.ErrRoleSwitchingDisabled, want: 500},
@@ -614,6 +619,7 @@ var sentinelRegistry = map[string]map[string]error{
 	"github.com/kartaladev/scrty/httpsec": {
 		"httpsec.ErrAuthenticationRequired":          httpsec.ErrAuthenticationRequired,
 		"httpsec.ErrSessionReferenceNotAccepted":     httpsec.ErrSessionReferenceNotAccepted,
+		"httpsec.ErrDuplicateSessionCookie":          httpsec.ErrDuplicateSessionCookie,
 		"httpsec.ErrConfig":                          httpsec.ErrConfig,
 		"httpsec.ErrStreamingStarted":                httpsec.ErrStreamingStarted,
 		"httpsec.ErrStreamingUnsupported":            httpsec.ErrStreamingUnsupported,
@@ -1096,6 +1102,18 @@ func TestErrSessionReferenceNotAcceptedIsAnAuthenticationRefusal(t *testing.T) {
 	require.ErrorIs(t, httpsec.ErrSessionReferenceNotAccepted, httpsec.ErrAuthenticationRequired)
 	assert.NotErrorIs(t, httpsec.ErrAuthenticationRequired, httpsec.ErrSessionReferenceNotAccepted)
 	assert.Contains(t, httpsec.ErrSessionReferenceNotAccepted.Error(), "httpsec: ")
+}
+
+// TestErrDuplicateSessionCookieIsAnAuthenticationRefusal pins that the
+// duplicated-cookie refusal wraps ErrAuthenticationRequired, so a consumer
+// matching the general refusal reaches it, and that the general refusal does
+// not match it, so a consumer can tell a planted twin from a signed-out caller.
+func TestErrDuplicateSessionCookieIsAnAuthenticationRefusal(t *testing.T) {
+	t.Parallel()
+
+	require.ErrorIs(t, httpsec.ErrDuplicateSessionCookie, httpsec.ErrAuthenticationRequired)
+	assert.NotErrorIs(t, httpsec.ErrAuthenticationRequired, httpsec.ErrDuplicateSessionCookie)
+	assert.Contains(t, httpsec.ErrDuplicateSessionCookie.Error(), "httpsec: ")
 }
 
 // TestReuseRefusalIsDistinguishable pins the refusal a superseded session

@@ -107,9 +107,11 @@ func TestExchange_CookieHeaderSurvivesForwardedRemoval(t *testing.T) {
 }
 
 // TestSessionCookie_TrustedProxiesKeepRawCookies pins that a duplicated or a
-// quoted session cookie is refused, with the cookie expired, the same with and
-// without EnableTrustedProxies: the chain removes the forwarded headers it
-// consumed, and that must not clean up the cookie it is about to judge.
+// quoted session cookie is refused the same with and without
+// EnableTrustedProxies: the chain removes the forwarded headers it consumed,
+// and that must not clean up the cookie it is about to judge. A quoted value
+// is judged malformed and expired; a duplicate is refused unjudged and left in
+// place.
 func TestSessionCookie_TrustedProxiesKeepRawCookies(t *testing.T) {
 	t.Parallel()
 
@@ -132,6 +134,15 @@ func TestSessionCookie_TrustedProxiesKeepRawCookies(t *testing.T) {
 		assert.Contains(t, strings.ToLower(setCookie[0]), "max-age=0")
 	}
 
+	// duplicated is the duplicate refusal: 401, and no cookie expired, since an
+	// expiry would delete the legitimate cookie and leave a planted twin.
+	duplicated := func(t *testing.T, status int, setCookie []string) {
+		t.Helper()
+
+		assert.Equal(t, http.StatusUnauthorized, status, "a duplicate is refused on every adapter")
+		assert.Empty(t, setCookie, "a duplicate is not expired")
+	}
+
 	cases := []testCase{
 		{
 			name:   "a clean cookie authenticates",
@@ -142,8 +153,8 @@ func TestSessionCookie_TrustedProxiesKeepRawCookies(t *testing.T) {
 				assert.Empty(t, setCookie)
 			},
 		},
-		{name: "a duplicate without trusted proxies", cookie: duplicate, assert: refused},
-		{name: "a duplicate with trusted proxies", proxies: true, cookie: duplicate, assert: refused},
+		{name: "a duplicate without trusted proxies", cookie: duplicate, assert: duplicated},
+		{name: "a duplicate with trusted proxies", proxies: true, cookie: duplicate, assert: duplicated},
 		{name: "a quoted value without trusted proxies", cookie: quoted, assert: refused},
 		{name: "a quoted value with trusted proxies", proxies: true, cookie: quoted, assert: refused},
 	}

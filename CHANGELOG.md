@@ -43,6 +43,10 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
 
 ### Security
 
+- `httpsec`: a request that carries the session cookie more than once is now refused with 401 (`httpsec.ErrDuplicateSessionCookie`, matching `ErrAuthenticationRequired`) before any session lookup, and the cookie is no longer expired. Before, the duplicate was judged malformed, charged to the source and answered with an expiry of the victim's cookie, so a sibling subdomain that planted a twin cookie under a shared `WithSessionCookieDomain` could sign the user out. The refusal is not charged to the throttle and reports the new `event.SessionCookieConflict` (`scrty_session_cookie_conflict`), naming the client address and no cookie value. What a consumer sees:
+  - a planted twin locks the user out while it lives, logout included, until it expires or the user clears cookies; watch the event to spot it;
+  - three refusals still come first, each with no conflict event: an unsafe cross-site request is refused by CSRF, a duplicate beside `Authorization` by the cookie guard, and a duplicate beside a caller another authenticator already published (an API key header, a client certificate) by the cookie session;
+  - when changing the cookie's domain, rename the cookie too, or the old cookie reads as a duplicate.
 - `httpsec`: a deny rule could be bypassed on a router that collapses repeated slashes. With gin's `RemoveExtraSlash` on and a rule denying the prefix `/admin`, `GET //admin/users` and `GET /%2Fadmin/users` reached the `/admin/users` handler with 200, because the rule judged the path as sent while gin served the single-slash route. The chain now refuses any path holding an empty segment, as sent or decoded once, with 400 before any rule runs (see *Changed*). Reproduced on v0.7.0; it affects applications whose router serves a path with `//` as the single-slash route, such as gin with `RemoveExtraSlash`.
 
 ## [0.7.0] - 2026-12-01
