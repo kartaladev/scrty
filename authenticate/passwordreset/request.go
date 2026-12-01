@@ -129,12 +129,17 @@ func (r *Resets) send(ctx context.Context, msg notify.Message, to, failed string
 	// Forced, whatever the renderer returned: a renderer is for wording, and
 	// one that could choose the recipient could mail a live credential for one
 	// account to another address.
-	msg.To = to
-
-	err := r.sender.Send(ctx, msg)
-	if err = r.sanitize(ctx, err); err != nil {
+	if err := r.deliver(ctx, msg, to); err != nil {
 		r.logFailure(ctx, err, failed, "sender")
 	}
+}
+
+// deliver forces the recipient to to, sends msg and returns the sender's
+// sanitized failure, unlogged.
+func (r *Resets) deliver(ctx context.Context, msg notify.Message, to string) error {
+	msg.To = to
+
+	return r.sanitize(ctx, r.sender.Send(ctx, msg))
 }
 
 // logFailure records a dependency failure by reason and Go type, at ERROR, or

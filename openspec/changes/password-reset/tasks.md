@@ -73,12 +73,12 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
 
 ## 4. Invitations
 
-- [ ] 4.1 `Invite` (D8 of the spec's invitation requirement). Verified by `TestInvite` (table):
+- [x] 4.1 `Invite` (D8 of the spec's invitation requirement). Verified by `TestInvite` (table):
   - no password: an invitation with the invitation purpose and a 72 h lifetime;
   - has a password, inactive, no verified email, or refused by a check: `ErrInvitationNotAllowed` with the reason, nothing issued;
   - unknown: `ErrUserNotFound`;
   - a send failure: returned under synchronous delivery, logged otherwise.
-- [ ] 4.2 Accepting an invitation, and the second invitation. Verified by `TestRedeem_Invitation`:
+- [x] 4.2 Accepting an invitation, and the second invitation. Verified by `TestRedeem_Invitation`:
   - redeeming sets the first password;
   - a second invitation is then `ErrInvalidReset`;
   - a 71-hour-old invitation redeems;
@@ -86,7 +86,7 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
 
 ## 5. Expiry
 
-- [ ] 5.1 `ExpiryTasks(r)` returns one task per purpose. Verified by `TestExpiryTasks`: expired tokens are removed and the in-window issuance count is unchanged (fake clock, in-memory store).
+- [x] 5.1 `ExpiryTasks(r)` returns one task per purpose. Verified by `TestExpiryTasks`: expired tokens are removed and the in-window issuance count is unchanged (fake clock, in-memory store).
 
 ## 6. Chain endpoints (`httpsec`)
 

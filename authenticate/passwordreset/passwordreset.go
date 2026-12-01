@@ -133,6 +133,7 @@ type Resets struct {
 	issuanceLimit int
 	checks        []Check
 	grantsDecided bool
+	syncDelivery  bool
 
 	resetRenderer      LinkRenderer
 	invitationRenderer LinkRenderer
@@ -187,6 +188,7 @@ func New(deps Deps, opts ...Option) (*Resets, error) {
 		issuanceLimit:      c.issuanceLimit,
 		checks:             c.checks,
 		grantsDecided:      c.grantsSet || c.keepGrants,
+		syncDelivery:       c.syncDelivery,
 		resetRenderer:      c.resetRenderer,
 		invitationRenderer: c.invitationRenderer,
 		noticeRenderer:     c.noticeRenderer,
