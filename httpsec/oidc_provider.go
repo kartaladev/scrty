@@ -532,6 +532,13 @@ func (op *oidcEndpoints) wire(ch *Chain) {
 //   - A password change keeps them. Default: kept. WithPasswordChangeGrantRevocation
 //     revokes them all before the new password is written, and fails the change
 //     when the revocation fails.
+//   - A completed password reset or accepted invitation (EnablePasswordReset)
+//     revokes them all with cause "password_reset" when the manager is built with
+//     passwordreset.WithGrantRevoker(provider). There is no default: a chain with
+//     a provider refuses a manager given neither that nor
+//     passwordreset.WithoutGrantRevocation, which keeps them. A revocation that
+//     fails does not undo the reset; it is logged and reported as
+//     scrty_grant_revoke_failed.
 //
 // A passkey manager takes a session manager, not a store: passkey.Deps.Sessions
 // must report whether its ends reach the provider, which a bare session.Store

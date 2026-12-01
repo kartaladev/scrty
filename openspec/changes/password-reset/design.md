@@ -305,3 +305,8 @@ Made while implementing tasks 1.1–3.3, within the decisions above:
 - **Contradictory options fail construction:** `WithGrantRevoker` together with `WithoutGrantRevocation` is `ErrConfig` (`library-design.md`, rule 6). A page path containing `#` is refused.
 - **Bounds after the consume:** the password change runs detached, bounded at 10 s; the notice is sent detached, bounded at 30 s, the built-in SMTP sender's own bound.
 - **Renderers** receive the link and expiry (`LinkRenderer`) or the change time (`NoticeRenderer`), never user details, so no message can carry more than the library decided to put in it.
+- **Events, with the existing vocabulary.** `event.Event` has no attribute map and no "sessions not ended" name, so the chain reports D5's outcomes without new event names:
+  - success is `AuthnPasswordChange` (success) naming the user, with `Cause` `password_reset` or `invitation` carrying the "via";
+  - a grant revocation failure is `GrantRevokeFailed` naming the user, as the recovery flow reports it;
+  - a session revocation failure is `SignInEnded` with a failure outcome, naming the user, with the same `Cause`.
+- **The request endpoint is in the default automation-challenge selection** (`ChallengeFlowPasswordResetRequest`), as magic-link and recovery start are (D4). Request order: source guard (a throttled or unattributable source gets 202 with no lookup), body bound (413), challenge, count, then `Request` detached from the client's cancellation. The redeem endpoint sets `Referrer-Policy: no-referrer` and `Cache-Control: no-store` before anything else; `ErrInvalidReset` is always charged, a policy refusal unless `WithPasswordResetCountRefusals(false)`, nothing else.

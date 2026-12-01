@@ -2094,6 +2094,7 @@ func builtInSlots() []namedSlot {
 		{"OIDCProvider", httpsec.OrderOIDCProvider},
 		{"FormLogin", httpsec.OrderFormLogin},
 		{"MagicLink", httpsec.OrderMagicLink},
+		{"PasswordReset", httpsec.OrderPasswordReset},
 		{"AccountRecoveryEndpoints", httpsec.OrderAccountRecoveryEndpoints},
 		{"PasskeyLogin", httpsec.OrderPasskeyLogin},
 		{"BasicAuth", httpsec.OrderBasicAuth},

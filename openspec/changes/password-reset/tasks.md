@@ -90,13 +90,13 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
 
 ## 6. Chain endpoints (`httpsec`)
 
-- [ ] 6.1 `EnablePasswordReset` and its options (D8, D6). Verified by `TestEnablePasswordReset_Construction` (table):
+- [x] 6.1 `EnablePasswordReset` and its options (D8, D6). Verified by `TestEnablePasswordReset_Construction` (table):
   - default and consumer paths, and the base path, in `Chain.Endpoints()`;
   - a collision with form login: `ErrConfig`;
   - enabled twice: `ErrConfig`;
   - an undecided manager on a provider chain: `ErrConfig`;
   - an undecided manager on a chain without the provider: accepted.
-- [ ] 6.2 The request endpoint. Verified by `TestPasswordReset_RequestEndpoint` (table):
+- [x] 6.2 The request endpoint. Verified by `TestPasswordReset_RequestEndpoint` (table):
   - known and unknown: an identical 202, empty, with `Cache-Control: no-store`;
   - a form body and a JSON body;
   - a malformed body: 202;
@@ -105,7 +105,7 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
   - a throttled source: 202 and `Users` not called;
   - a `Host` header of `evil.example` does not change the link;
   - with an automation challenge configured, a failing challenge is refused.
-- [ ] 6.3 The redeem endpoint. Verified by `TestPasswordReset_RedeemEndpoint` (table):
+- [x] 6.3 The redeem endpoint. Verified by `TestPasswordReset_RedeemEndpoint` (table):
   - success: 204, no credential, `Referrer-Policy: no-referrer`, the lockout cleared in each attempt store, `AuthnPasswordChange` with `via`, and `credential_changed` raised;
   - an invalid token: 400 `invalid-request`, charged;
   - a token only in the query: 400, unspent;
@@ -117,7 +117,7 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
   - `GET` passes on;
   - a request with no `Authorization` is processed;
   - a sessions-not-ended event on a revocation failure.
-- [ ] 6.4 Map `ErrInvalidReset` to 400 and `identity.ErrNotUpdated` to 409 in `httpsec/errors.go`, registered in `errors_test.go`. Add password reset to the grant-revoking list in `oidc_provider.go`'s godoc. Verified by `go test -run 'TestErr|TestStatusForError' ./httpsec/`.
+- [x] 6.4 Map `ErrInvalidReset` to 400 and `identity.ErrNotUpdated` to 409 in `httpsec/errors.go`, registered in `errors_test.go`. Add password reset to the grant-revoking list in `oidc_provider.go`'s godoc. Verified by `go test -run 'TestErr|TestStatusForError' ./httpsec/`.
 
 ## 7. Adapters and end to end
 
