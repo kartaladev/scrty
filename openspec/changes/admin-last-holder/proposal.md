@@ -17,8 +17,9 @@ An application can check before calling the service, but two administrators acti
   - `WithProtectedPrivileges(...admin.ProtectedPrivilege)` on the sqlstore, pgxstore and gormstore identity stores;
   - a protected privilege names a group, a resource and a privilege.
 - **Who counts as a holder:**
-  - an active, live user whose primary assignment is in force now, and whose role either grants the privilege with scope all or is a super role;
-  - this mirrors exactly how the privilege authorizer judges a request.
+  - an active, live user whose first primary assignment is in force at the store's clock time, and whose role either grants the privilege with scope all or is a super role;
+  - names are compared with the default authorizer's ASCII fold.
+  - This mirrors the default authorizer with stored roles. A consumer comparer, a consumer role loader and claim-based role sync are documented exceptions.
 - **What is refused:** any store write that would take a protected privilege's holder count from at least one to zero fails with the new `admin.ErrLastHolder` and changes nothing. This covers:
   - grant replacement;
   - a role's super flag being cleared;

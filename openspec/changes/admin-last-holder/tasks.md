@@ -10,72 +10,97 @@ Every task is test-first:
 
 Table tests follow the `table-test` skill. PostgreSQL comes from the existing `use-testcontainers` helpers. Each task states how completion is verified.
 
-**Prerequisite.** `admin-groups-organizations` has merged. This change extends its lock-order comment and the same admin store files.
+**Prerequisite.** `admin-groups-organizations` has merged: its lock-order comment and store files are extended here.
 
 **Scoped verification** (`test-scope.md`):
 
-- root: `go test -race -count=1 ./admin/... ./internal/pgschema/... ./store/sqlstore/...`
-- nested: `(cd store/pgxstore && go test -race -count=1 ./...)` and `(cd store/gormstore && go test -race -count=1 ./...)`
-- test module, needs Docker: `(cd test && go test -race -count=1 ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/... ./identity/... .)`
-- `go vet` and `gofmt -l` over the touched packages
+- root: `go test -race -count=1 ./admin/... ./internal/pgschema/... ./internal/storekit/... ./internal/pglimiter/... ./store/sqlstore/...`
+- nested modules:
+  - `(cd store/pgxstore && go test -race -count=1 ./...)`
+  - `(cd store/gormstore && go test -race -count=1 ./...)`
+- test module (needs Docker):
+  - `(cd test && go test -race -count=1 . ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/... ./identity/... ./crossbackend/...)`
+  - `go test -tags admin_stub ./test/admin/...`
+- `go vet` and `gofmt -l` over the touched packages.
 
 ## 1. Types and the error
 
-- [ ] 1.1 Add `admin.ProtectedPrivilege` and `admin.ErrLastHolder` (D7). Add a helper building the wrapped error, which names the privilege and no user.
-  - Red: `TestErrLastHolder` expects `errors.Is` for the sentinel, no match with every other administration reason, and text naming the privilege; a stub returns a plain error.
-  - Verified by: `go test -run TestErrLastHolder ./admin/`.
+- [ ] 1.1 Add `admin.ProtectedPrivilege`, `admin.ErrLastHolder` and `admin.LastHolderError` (D7).
+  - Red: `TestErrLastHolder` expects:
+    - `errors.Is` matches `ErrLastHolder`;
+    - no match with every other administration reason, `ErrConfig` included;
+    - text naming `settings/roles/update`.
+  - Verified by `go test -run TestErrLastHolder ./admin/`.
 
-## 2. The holder count and the lock
+## 2. The check, the lock and the sqlstore protection
 
-- [ ] 2.1 Add `pgschema.CountProtectedHolders` and the advisory-lock statement and key builder (D2, D3), and update the D11 lock-order comment. Verified by the store tests in 2.2, which run the statement against PostgreSQL with a table of fixtures:
+- [ ] 2.1 Add the following to `internal/pgschema`:
+  - `ProtectedHoldersExist(at, group, resource, privilege)`, built from the existing `asciiFold*` expressions, with exact scope and role-name comparison and the first in-force primary per user (D2);
+  - `lastHolderLockClass` and the two-integer lock statement;
+  - the rewritten lock-order comment (D3).
+
+  Verified by 2.2's fixture table.
+- [ ] 2.2 In `store/sqlstore`, add the following:
+  - `WithProtectedPrivileges` with an identity-only option kind, failing on a blank field and collapsing folded duplicates;
+  - the judged-write wrapper: lock first, check before, write, check after;
+  - the D4 call sites;
+  - `requireReadCommitted`;
+  - the sampled no-holder log;
+  - the store's clock for `$at`.
+
+  Red: `TestIdentityStore_LastHolder` (`test/sqlstore/last_holder_test.go`), a fixed-clock table that fails before the wrapper. Rows:
   - super role;
-  - scope all;
-  - scope own;
+  - scope all, scope `''`, scope own, scope `ALL`;
   - non-primary assignment;
-  - assignment not yet started;
-  - assignment ended;
-  - inactive user;
-  - deleted user;
-  - case- and space-folded names.
-- [ ] 2.2 In `store/sqlstore`, add `WithProtectedPrivileges`, with blank fields failing construction and folded duplicates collapsed, and the reducing-write wrapper:
-  - take the locks first, then count before, write, count after;
-  - refuse a change from at least one holder to zero;
-  - require Read Committed.
+  - two primaries, where the first by position decides;
+  - blank role;
+  - end equal to `at`, and start equal to `at`;
+  - inactive user, and deleted user;
+  - `Update\t`, and a non-ASCII look-alike;
+  - each D4 path;
+  - the option given to a non-identity store;
+  - a repeatable-read caller transaction.
 
-  Wire it into every judged write of D4.
-  - Red: `TestIdentityStore_LastHolder` in `test/sqlstore` fails on deactivating the only holder before the wrapper exists.
-  - Verified by: `(cd test && go test -race -count=1 -run LastHolder ./sqlstore/...)`.
-- [ ] 2.3 Do the same in `store/pgxstore`. Verified by the same test for pgx.
-- [ ] 2.4 Do the same in `store/gormstore`. Verified by the same test for gorm.
+  Verified by `(cd test && go test -race -count=1 -run LastHolder ./sqlstore/...)`.
+- [ ] 2.3 Do the same in `store/pgxstore`, with `test/pgxstore/last_holder_test.go`. Red: that test fails first. Verified by the pgx run.
+- [ ] 2.4 Do the same in `store/gormstore`, with `test/gormstore/last_holder_test.go`. Red: that test fails first. Verified by the gorm run.
 
 ## 3. Conformance
 
-- [ ] 3.1 Add the last-holder cases to `test/admin`, behind a fixture hook that builds a store with protected privileges. Cases:
-  - one row per D4 path, refused when it removes the last holder and allowed when another holder remains;
-  - an unrelated change allowed;
-  - the default with no protection;
-  - a fresh installation with no holder;
-  - the holder definition table from 2.1, through the services;
-  - the error carrying no username;
-  - a caller transaction at REPEATABLE READ refused.
+- [ ] 3.1 Add the optional `ProtectionFixture{ WithProtection(ps ...admin.ProtectedPrivilege) (Fixture, error) }`, with the `ErrHookUnsupported` preflight, and `RunLastHolderSuite`. Implement it in `test/internal/adminfix` and in the three harness files (`test/{sqlstore,pgxstore,gormstore}/admin_test.go`). Give the toy stub a full in-memory protection, and add its rows to `TestAdminSuiteIsLoadBearing`.
+  - Each case protects a privilege name of its own, because cases run in parallel on one database.
+  - Cases:
+    - one row per D4 path, refused or allowed;
+    - same grants re-sent;
+    - protected and unprotected privileges;
+    - the second of two protected privileges;
+    - a fresh installation;
+    - an already-inactive last holder deleted;
+    - a display-name change that does not wait;
+    - error text with no username.
 
-  Red: run against the `admin_stub` toy store with a check that counts only after the write, and confirm the fresh-installation case fails. Verified by the three backend harnesses passing.
-- [ ] 3.2 Add the race case with `together` and `raceRounds`: deactivate one of the last two holders while removing the other's holding assignment, and alternate the pair of operations across rounds. Every round must have exactly one success, one `ErrLastHolder`, and at least one holder remaining.
-  - Red: the toy store without the advisory lock fails within the rounds.
-  - Verified by: `(cd test && go test -race -count=1 -run 'LastHolder.*Race' ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/...)`.
+  Red: the stub variant that checks only after the write fails the fresh-installation case. Verified by the three harnesses and the stub run.
+- [ ] 3.2 Add the race case:
+  - deactivate one of the last two holders while removing the other's holding assignment;
+  - the pair of operations alternates across rounds;
+  - a barrier makes sure both writes are in flight before either commits (`awaitAdvisoryWaiter`-style);
+  - every round asserts one success, one `ErrLastHolder`, and a holder remaining.
+
+  Red: the stub without the lock fails deterministically. Verified by `(cd test && go test -race -count=1 -run 'LastHolder.*Race' ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/...)`.
 
 ## 4. Documentation
 
-- [ ] 4.1 Godoc for `ProtectedPrivilege`, `ErrLastHolder` and each store's `WithProtectedPrivileges`, covering:
+- [ ] 4.1 Write godoc for `ProtectedPrivilege`, `ErrLastHolder` and each store's `WithProtectedPrivileges`, covering:
   - the default;
   - the holder definition;
   - the judged writes;
-  - expiry not prevented (D6);
-  - the database clock;
-  - the isolation requirement.
+  - every Accepted row of the failure table;
+  - the clock;
+  - the isolation and short-transaction advice;
+  - configuring every writing instance.
 
-  Add `ExampleWithProtectedPrivileges` in one store module. Verified by `go test -run Example` in that module and by `go vet`.
-- [ ] 4.2 Under `## [Unreleased]` in `CHANGELOG.md`, add an *Added* entry. Add a section to `README.md`'s administration part, including mapping `ErrLastHolder` to 409. Verified by review against D1–D7.
+  Add `ExampleWithProtectedPrivileges` in `store/sqlstore`. Verified by `go test -run Example ./store/sqlstore/` and by `go vet`.
+- [ ] 4.2 Under `## [Unreleased]` in `CHANGELOG.md`, add an *Added* entry. Add a `README.md` section, including mapping `ErrLastHolder` to 409. Verified by review against D1–D7.
 
 ## 5. Integration
 
@@ -85,4 +110,4 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
 ## Workflow follow-up
 
 - Run the whole-branch review against every requirement in both delta specs.
-- Archive the change after review.
+- Archive the change after review, rebasing the error-reasons block onto `account-state-enforcement`'s if that one archived first (D7).

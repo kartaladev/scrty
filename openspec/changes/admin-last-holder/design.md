@@ -4,177 +4,214 @@
 
 See proposal.md for the motivation. The current state:
 
-- **How a request is judged.**
-  - The privilege authorizer looks only at `subject.ActiveRole` (`authorize/privilege.go:121`), the first primary grant kept by `PrincipalFromDetailsAt`, which keeps only grants with `ValidAt(now)`. A non-primary grant gives nothing.
-  - A super role passes every privilege with scope all (`privilege.go:~147`).
-  - A grant counts when it is granted and its effective scope is accepted. Empty means all (`authorize/scope.go:59-90`).
-  - Names are compared after ASCII trim and case fold (`equalNamesFolded`).
-- **Admin writes** run in READ COMMITTED transactions, or under a savepoint in a caller's transaction. The SQL is shared in `internal/pgschema`, and each write locks its role or user row `FOR UPDATE` with a version check. The lock order (D11, `internal/pgschema/admin_roles.go:9-22`) is: role rows, user rows in id order, advisory locks last. `admin-groups-organizations` adds group and organization rows ahead of users.
-- **Reducing writes per store port:**
-  - `ReplaceGrants`;
-  - `UpdateRole` when the super flag changes (`copySuperRole`);
-  - `DeleteRole` with force;
-  - `RemoveAssignment`, `SetPrimary`, and `AddAssignment` with primary;
-  - `SetActive(false)`;
-  - `DeleteUser`;
-  - import;
-  - the identity port's update that rebuilds grants ("Naming roles rebuilds grants", `default-identity-store`).
-- **No in-memory admin store exists.** Durable stores are PostgreSQL only.
-- **Existing serialisation precedents:** `pg_advisory_xact_lock(hashtextextended(...))` keyed per subject (`OneTimeLockSubject`, `LockImportIdentifier`), and `requireReadCommitted` (`store/sqlstore/tx.go:171`), which refuses a stricter caller isolation with `ErrIsolationTooStrong`.
+- **How the default authorizer judges a request.** It looks only at `subject.ActiveRole` (`authorize/privilege.go:128`): the first primary grant kept by `PrincipalFromDetailsAt`, which keeps only grants with `ValidAt(at)`.
+  - The window is inclusive at the start and exclusive at the end, and a non-primary grant is never promoted.
+  - A blank role name is refused, even for a super role.
+  - A super role passes every privilege with scope all.
+  - `entryFor` takes the first entry whose group and resource match.
+  - Names are compared by `ascii.EqualFold(ascii.TrimSpace(...))`, which trims ASCII whitespace and folds ASCII letters only.
+  - A scope counts when it is empty or exactly `all`.
+  - A consumer can replace the comparer (`WithPrivilegeNameComparer`) and the role loader. Broker role sync builds roles from claims that are never stored.
+- **SQL that already folds like the authorizer.** `internal/pgschema/admin_roles.go:120-141`: `asciiSpace`, `asciiUpper`, `asciiLower`, and `asciiFoldResourceGroup`/`asciiFoldResource` built from `translate(btrim(x, asciiSpace), …)`. The comment there warns that `lower()` folds beyond ASCII.
+- **Admin writes** run in READ COMMITTED transactions, or under a savepoint inside a caller's transaction. They lock role and user rows `FOR UPDATE` with a version check.
+- **Advisory locks today:**
+  - the import lock comes first, before every other lock (`LockImportIdentifier`, a two-integer class form, `pgschema/admin.go:162`);
+  - the identifier locks (`LockIdentifierKey`, a single 64-bit key from `hashtextextended(lower(value),0)`) come after the user row in `UpdateUser`.
+- **Clock.** The stores already take `WithClock` for the decisions they judge themselves, such as username reservations. The conformance fixture has `PortsAt` for fixed-time cases.
+- **Store options.** `sqlstore.Option` is shared by every store. Option kinds restrict which constructor honours an option (`options.go`, `applies()`).
+- **Conformance.**
+  - Optional capabilities use optional interfaces.
+  - A missing hook fails before any case (`ErrHookUnsupported`), and cases are never skipped.
+  - Cases run in parallel on one database.
+  - The toy stub (`admin_stub`) and `TestAdminSuiteIsLoadBearing` prove the cases can fail.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- No sequence of administrative calls, concurrent or not, through a store that enforces the protection can take a protected privilege from some holders to none.
-- One configuration point, so no reducing path can be left unguarded by a forgotten option.
-- Holders counted exactly as the authorizer would judge them at the moment of the change.
+- Through a store that enforces the protection, no sequence of administrative calls, concurrent or not, can take a protected privilege from some holders to none.
+- One configuration point, honoured by every write path through the identity store.
+- Holders counted as the **default** authorizer, with stored roles, would judge them at the store's clock time.
 
 **Non-Goals:**
 
 - **Preventing expiry over time** (D6).
-- **Guarding writes that bypass the store** (raw SQL, another application).
-- **An in-memory implementation.** None exists for these ports.
-- **Choosing which privileges matter.** The consumer names them.
+- **Mirroring a consumer's own comparer or role loader, or claim-based role sync** (D2, accepted).
+- **Guarding writes that bypass the store.**
+- **An in-memory implementation.**
 
 ## Decisions
 
 ### D1. Configured once, on the identity store
 
-**Choice.** Each shipped identity store gains `WithProtectedPrivileges(privileges ...admin.ProtectedPrivilege) Option`. `admin.ProtectedPrivilege{Group, Resource, Privilege string}` lives in `admin` beside `ErrLastHolder`.
+**Choice.**
+- Each shipped store module gets `WithProtectedPrivileges(privileges ...admin.ProtectedPrivilege) Option`, of an option kind that only `NewIdentityStore` honours. Any other store constructor refuses it with the configuration error.
+- `admin.ProtectedPrivilege{Group, Resource, Privilege string}` and `admin.ErrLastHolder` live in `admin`.
+- A blank field fails construction. Entries equal under ASCII trim and fold collapse into one.
 
-**Default:** none, so nothing is protected.
+**Default:** none.
 
-**Validation at construction:**
-- a blank field fails with the store's configuration error;
-- entries equal under trim and ASCII fold collapse into one.
+**Why the store and not the services.**
+- Five services and the identity ports can each remove a holder.
+- A per-service option forgotten on one service would degrade the guarantee silently (library-design rule 4).
+- The check must run inside the store's transaction anyway.
 
-**Why the store and not the services.** Five services and the identity ports can each remove a holder.
-- A per-service option would guard only the services it was given to, and forgetting one would degrade the guarantee silently (library-design rule 4).
-- The store is the one object every one of those writes passes through, and the check must run inside its transaction anyway.
+**Departure, recorded.** The consumer suggested `admin.WithLastHolder` on the services. Its precedent is `admin.WithUsernameReservation`, a service option. This design departs from both for the reason above, decided with the user (2026-12-02).
 
-**Alternatives considered:**
-- **`admin.WithLastHolder` on each service, as the consumer asked.** Rejected for the silent-gap reason above. It would also add a parameter to every write port method.
-- **A port method `CountHolders` called by services before writing.** Rejected: it is not race-safe without a lock held across the write, which a port call cannot hold.
+**Accepted.** Several store instances over the same tables, configured differently, guard only the writes made through the protected instance. The godoc says to configure every instance that writes identities.
 
-### D2. Holders are counted by one statement mirroring the authorizer
+### D2. Holders are counted by one statement that mirrors the default authorizer
 
-**Choice.** `pgschema.CountProtectedHolders` counts distinct users `u` joined to `scrty_assigned_roles a` where all of these hold:
-- `u.active` and `u.deleted_at IS NULL`;
-- `a.is_primary`;
-- `(a.start_date IS NULL OR a.start_date <= now())` and `(a.valid_until IS NULL OR a.valid_until > now())`;
-- either `a.super_role`, or `EXISTS` a row in `scrty_resource_privileges` for `a.role_name` that is granted, has scope `all` or empty, and whose group, resource and privilege equal the protected ones after `lower(btrim(...))`.
+**Choice.** `pgschema.ProtectedHoldersExist(at, group, resource, privilege)` is an `EXISTS`, not a count. The judged condition is "at least one holder", so existence answers it at lower cost. It runs in three steps:
 
-`now()` is the database transaction's clock. The services' clock does not reach the stores. The conformance cases use dates far from today, so the two clocks cannot disagree in a test.
+1. **Resolve the granting roles.** Find the `role_name` values from `scrty_resource_privileges` where:
+   - `granted`;
+   - `scope IN ('', 'all')`, exactly;
+   - group and resource match through the existing `asciiFold*` expressions;
+   - the privilege matches through the same `translate(btrim(...))` fold.
+2. **Add the super roles.** Super roles come from `scrty_assigned_roles.super_role`.
+3. **Check for a live holder whose active grant is one of those roles.** For each active, non-deleted user, take the **first in-force primary** assignment, `DISTINCT ON (user_id) … ORDER BY user_id, position, id`, filtered by:
+   - `is_primary`;
+   - `role_name <> ''` after trim;
+   - `start_date IS NULL OR start_date <= $at`;
+   - `valid_until IS NULL OR valid_until > $at`.
+
+   Return true when that assignment is super, or its `role_name` (compared exactly) is a granting role.
+
+`$at` is `storekit.Time(s.c.clock.Now())`, taken once per write and passed to both checks.
 
 ```
-  holder(P)  :=  user active, not deleted
-             AND primary assignment in force now
-             AND ( role.super  OR  role grants P with scope all )
+  holder(P, at) :=  user active AND not deleted
+               AND  a := first primary assignment in force at `at` (order: position, id)
+               AND  a.role non-blank
+               AND  ( a.super  OR  a.role IN granting(P) )
 
-                                          counted?
-  root   [primary, admin, no dates]       yes
-  ops    [primary, ops-role: P scope own]  no  (own scope)
-  eve    [non-primary, admin]              no  (not primary)
-  bob    [primary, admin, ended 2025]      no  (not in force)
-  sys    [primary, super role]            yes
+  granting(P)   :=  roles with a row: granted, scope in ('', 'all'),
+                    asciiFold(group, resource, privilege) = asciiFold(P)
+
+  examples at `at`               holder?
+  root  primary admin, no dates    yes
+  ops   primary ops (P scope own)  no   (own scope)
+  eve   non-primary admin          no   (not primary)
+  bob   primary admin, ends = at   no   (end is exclusive)
+  new   primary admin, starts = at yes  (start is inclusive)
+  sys   primary super role         yes
+  "Update\t" row  -> folds to update -> counts
+  "Ｕpdate" row    -> not ASCII     -> does not count
 ```
+
+**Accepted mismatches, documented in the godoc and the failure table:**
+- a consumer comparer or role loader;
+- broker role sync from claims;
+- two privilege rows for one resource that differ only in spelling, where `entryFor` takes the first.
 
 ### D3. One serialisation point per protected privilege, taken first
 
-**Choice.** A reducing write with protection configured does these steps in order:
+**Choice.** With protection configured, a judged write does these steps:
 
-1. As the first statement of its transaction or savepoint, take `pg_advisory_xact_lock(hashtextextended('scrty:last-holder:' || folded group/resource/privilege, 0))` for every protected privilege, in sorted key order.
-2. Count the holders of each (the "before" count).
-3. Perform its own locks and writes as today.
-4. Count again (the "after" count).
-5. If any privilege went from at least one to zero, roll back and return `ErrLastHolder`.
+1. **Lock.** As the first statement of its transaction, or of its savepoint inside a caller's transaction, take `pg_advisory_xact_lock(<lastHolderLockClass>, hashtext(<folded group/resource/privilege>))` for every protected privilege, in sorted order. `lastHolderLockClass` is a new constant, distinct from the import class, so identifier and import keys can never collide with it.
+2. **Check before:** `exists`.
+3. **Write:** its own locks and writes, as today.
+4. **Check after:** `exists`.
+5. **Decide:** if any privilege went from true to false, return `admin.LastHolderError(p)` and roll back.
 
-Writes that cannot reduce holders take no lock.
+Writes that cannot reduce holders take no lock and never wait.
 
 ```
   T1: Users.Deactivate(root)              T2: Assignments.Remove(ops, admin)
-  ---------------------------             ----------------------------------
-  advisory lock P        (granted)
-  before = 2
-                                          advisory lock P  ... waits on T1
+  advisory(P)            (granted)
+  before = true
+                                          advisory(P) ... waits on T1
   lock root, set inactive
-  after  = 1  -> ok, COMMIT  ------------> (granted)
-                                          before = 1
+  after  = true (ops) -> COMMIT  -------> (granted)
+                                          before = true (ops)
                                           lock ops, delete grant
-                                          after = 0  -> ErrLastHolder, ROLLBACK
+                                          after  = false -> ErrLastHolder, ROLLBACK
 ```
 
-**Why first, not last.** The before count must see the state the write starts from. Taken last, as D11 places advisory locks today, two writers could each read before = 2 without the lock.
+**Lock order, rewritten in the `pgschema` comment:**
+1. protected-privilege locks;
+2. the import lock;
+3. group, then organization, then role rows;
+4. user rows, in id order;
+5. identifier locks.
 
-**Why no deadlock is added:**
-- Every holder of P's lock takes it before any row lock.
-- Writes that do not take it never wait for it.
-- Locks on several privileges are taken in one sorted order.
+The comment also corrects "advisory locks last", which import already contradicted.
 
-The D11 comment is updated to: protected-privilege advisory locks first, then group, organization, role and user rows, then the other advisory locks.
+**Isolation.** With protection configured, judged writes call `requireReadCommitted`, and refuse a stricter caller isolation with `ErrIsolationTooStrong`.
 
-**Why before and after, not only after.** It lets an installation with no holder be administered (D5), and it refuses only the change that does the removing.
+**Accepted, inside a caller's transaction:**
+- Statements the caller ran earlier may already hold row locks, so a judged write can deadlock with another judged write. PostgreSQL detects this and aborts one transaction with SQLSTATE `40P01`, which the caller sees as a storage error.
+- The lock is held until the caller commits, so every judged write of that privilege waits that long.
+- The godoc tells consumers to run judged writes in their own short transactions.
 
-**Isolation.** Under a caller's REPEATABLE READ transaction, the before count would read the snapshot taken before the lock was granted. Reducing writes therefore call `requireReadCommitted` when protection is configured, and refuse a stricter isolation with `ErrIsolationTooStrong`.
-
-**Alternatives considered:**
-- **Lock every current holder's user row.** Rejected: the holder set changes as other transactions write, so the lock set itself races.
-- **SERIALIZABLE transactions.** Rejected: the repository never uses them, the stores run READ COMMITTED by contract, and callers would have to retry serialisation failures.
+**Wait bound.** Only the caller's context bounds the wait. This is documented.
 
 ### D4. Which writes are judged
 
 | Port / path | Judged when |
 |---|---|
-| `ReplaceGrants` | always (it can remove a grant or downgrade a scope) |
-| `UpdateRole` | the super flag changes |
-| `DeleteRole` | with force (without force, an assigned role is refused anyway) |
-| `RemoveAssignment` | always |
-| `AddAssignment` | primary is true |
-| `SetPrimary` | always |
-| `SetActive` | to inactive |
-| `DeleteUser` | always |
-| Import | always (it may write inactive or replace grants) |
-| Identity-port update | it names roles (rebuilds grants) |
-| Every other write | never |
+| `ReplaceGrants` | always |
+| `UpdateRole` | `change.SuperRole != nil && !*change.SuperRole`, known before any lock |
+| `DeleteRole` | `force` |
+| `RemoveAssignment`, `SetPrimary` | always |
+| `AddAssignment` | `as.Primary` |
+| `SetActive` | `active == false` |
+| `DeleteUser`, import | always |
+| Identity-port `Update` | it names roles |
+| Everything else | never |
 
-### D5. An empty holder set does not block
+### D5. An empty holder set does not block, and is visible
 
-**Choice.** A write is refused only when before ≥ 1 and after = 0. A fresh installation, or one already locked out, can be administered back into a protected state.
+**Choice.**
+- A write is refused only when the check goes from true before to false after.
+- When the before check is false, the store logs `last-holder: protected privilege has no holder`, naming the privilege and no user, sampled once per privilege per process.
+- A misspelt protected privilege therefore shows up in logs instead of silently protecting nothing.
 
-### D6. Expiry is accepted, not prevented
+### D6. Expiry is accepted
 
-**Choice.** Holders are counted at the time of each change. An assignment that later stops being in force, because its `valid_until` passes, is not something any write can refuse. The godoc of `WithProtectedPrivileges` says to keep at least one holder through an assignment with no end date, or through a super role. The consumer's own screen may warn about end dates.
+**Choice.** Holders are judged at each change. An end date that passes is not refused by anything. The godoc says to keep one holder on an assignment with no end date, or on a super role.
 
 ### D7. The error
 
-**Choice.** `ErrLastHolder = errors.New("admin: the change would leave no holder of a protected privilege")`. The store wraps it with the privilege's group, resource and privilege names, never a user. The admin services pass it through unchanged, and it matches no other administration reason.
+**Choice.**
+- `ErrLastHolder = errors.New("admin: the change would leave no holder of a protected privilege")`.
+- `LastHolderError(p)` wraps it with `group/resource/privilege` and no user.
+- The services pass it through unchanged.
+- The error-reasons requirement is modified to list it.
+
+**Archive order.** `account-state-enforcement` modifies the same requirement block. Whichever change archives second rebases its block onto the other's archived text, so both reasons stay listed.
 
 ## Failure modes
 
 | Failure | State | What the caller sees |
 |---|---|---|
-| Change removes the last holder | Handled, tested | `ErrLastHolder`; nothing changed, version unchanged |
-| Two concurrent changes each remove one of the last two holders | Handled, tested (race suite) | One succeeds; the other gets `ErrLastHolder` |
-| Holder judged by a non-primary or expired assignment, or own scope | Handled, tested | Not counted, as the authorizer would not |
-| No holder yet | Handled, tested | Not blocked |
-| Blank protected privilege | Handled, tested | Store construction fails with a configuration error |
-| Reducing write in a caller's REPEATABLE READ transaction | Handled, tested | `ErrIsolationTooStrong` |
-| Assignment end date passes | Accepted, documented | No refusal; the holder count can reach zero over time |
+| Change removes the last holder | Handled, tested | `ErrLastHolder`; nothing changed |
+| Two concurrent changes remove the last two holders | Handled, tested (race suite, barrier) | One succeeds; one gets `ErrLastHolder` |
+| Non-primary, out-of-window, own-scope, blank-role or second-primary grants | Handled, tested | Not counted, as the default authorizer would not |
+| Names with ASCII whitespace or case differences; non-ASCII look-alikes | Handled, tested | Folded as the authorizer folds |
+| No holder yet, or a misspelt protected privilege | Handled, tested | Not blocked; a sampled log line names the privilege |
+| Blank protected privilege, or option given to another store | Handled, tested | Construction fails with the configuration error |
+| Judged write in a caller's REPEATABLE READ transaction | Handled, tested | `ErrIsolationTooStrong` |
+| Judged write in a caller's READ COMMITTED transaction holding earlier row locks | Accepted, documented | Possible `40P01` deadlock as a storage error; the lock is held to the caller's commit |
+| Consumer comparer, consumer role loader, broker role sync, duplicate resource spellings | Accepted, documented | The holder judgement may differ from the request-time one |
+| Several store instances, configured differently | Accepted, documented | Only writes through the protected instance are guarded |
+| Assignment end date passes | Accepted, documented | No refusal; holders can drop to zero over time |
 | Writes bypassing the store | Accepted, documented | Not guarded |
-| Consumer's own store without the protection | Accepted, documented | Not guarded; the conformance cases show whether a store claims it correctly |
-| Lock wait under load | Accepted | Reducing writes of one protected privilege run one at a time; they are rare administrative writes |
+| Lock wait | Accepted, documented | Bounded by the caller's context only |
 
 ## Risks / Trade-offs
 
-- **[Database clock vs service clock]** → windows are judged with `now()`. The conformance cases avoid boundary dates, and the godoc states the clock used.
-- **[Serialising all reducing writes behind one lock]** → acceptable for administrative traffic. Only configured privileges take a lock.
-- **[Departure from the consumer's suggested API]** → recorded in D1 with the reason.
+- **[Two `EXISTS` checks per judged write, under one shared lock]** → the granting roles are resolved first through the `role_name` index, so each check is small. Judged writes are rare administrative calls.
+- **[Imports serialise behind the lock when protection is on]** → bulk imports are slower, which is documented.
 
 ## Migration Plan
 
-1. Release in the next minor, after `admin-groups-organizations`. It is opt-in, so no consumer is affected until they configure it.
-2. To adopt: pass `WithProtectedPrivileges(admin.ProtectedPrivilege{...})` to the identity store and map `admin.ErrLastHolder` to a 409 in error rendering.
+1. Release in the next minor, after `admin-groups-organizations`. It is opt-in.
+2. To adopt:
+   - pass `WithProtectedPrivileges(...)` to every identity store that writes;
+   - map `admin.ErrLastHolder` to 409;
+   - watch for the no-holder log line.
 3. Rollback: remove the option.
 
 ## References
@@ -182,11 +219,11 @@ The D11 comment is updated to: protected-privilege advisory locks first, then gr
 ### Researched (accessed 2026-12-02)
 
 - **D1, D7: precedent for refusing to remove the last member.**
-  - [FreeIPA issue 9489](https://pagure.io/freeipa/issue/9489): a `LastMemberError` refusing to remove the last member of a protected group.
-  - [MarkLogic SEC-LASTADMIN](https://docs.marklogic.com/messages/SEC-en/SEC-LASTADMIN): a refusal to remove the last administrator.
-  - No official Keycloak or Auth0 guard was found; community reports of lockouts after removing the last tenant owner motivate the default being explicit.
-- **D3: the advisory transaction lock, and what Read Committed sees.** [PostgreSQL 18 documentation, Explicit Locking: Advisory Locks](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS). Read Committed statements see rows committed before each statement began.
+  - [FreeIPA issue 9489](https://pagure.io/freeipa/issue/9489): a `LastMemberError`.
+  - [MarkLogic SEC-LASTADMIN](https://docs.marklogic.com/messages/SEC-en/SEC-LASTADMIN): refusal to remove the last administrator.
+  - No official Keycloak or Auth0 guard was found; community reports of lockouts motivate making the protection explicit.
+- **D3: advisory transaction locks and deadlock detection.** [PostgreSQL 18 documentation, Explicit Locking: Advisory Locks and Deadlocks](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS). Read Committed statements see rows committed before each statement began.
 
 ### Primary documentation
 
-- **D2: who counts as a holder.** Reasoned from scrty's own settled specs, `authorization` (active role, primary grant, validity window, super role, scope), and from the established design, which had no last-holder protection to depart from.
+- **D2: who counts as a holder.** Reasoned from scrty's own settled specs, `authorization` (active role, primary grant, validity window, super role, scope, name comparison), and from the existing ASCII-fold SQL in `internal/pgschema`. The established design had no last-holder protection.
