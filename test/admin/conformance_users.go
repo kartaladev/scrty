@@ -1104,12 +1104,12 @@ func runOrganizationGroupFilterCases(t *testing.T, newFixture Factory) {
 	ctx := t.Context()
 	f := newFixture(t)
 
-	suppliers := &identity.Group{ID: string(newUserID(t)), Name: "Suppliers " + tag(t)}
-	surveyors := &identity.Group{ID: string(newUserID(t)), Name: "Surveyors " + tag(t)}
-	acme := &identity.Organization{ID: string(newUserID(t)), Name: "Acme " + tag(t), Group: suppliers}
-	initech := &identity.Organization{ID: string(newUserID(t)), Name: "Initech " + tag(t), Group: suppliers}
-	globex := &identity.Organization{ID: string(newUserID(t)), Name: "Globex " + tag(t), Group: surveyors}
-	solo := &identity.Organization{ID: string(newUserID(t)), Name: "Solo " + tag(t)}
+	suppliers := &identity.Group{ID: newRef(t), Name: "Suppliers " + tag(t)}
+	surveyors := &identity.Group{ID: newRef(t), Name: "Surveyors " + tag(t)}
+	acme := &identity.Organization{ID: newRef(t), Name: "Acme " + tag(t), Group: suppliers}
+	initech := &identity.Organization{ID: newRef(t), Name: "Initech " + tag(t), Group: suppliers}
+	globex := &identity.Organization{ID: newRef(t), Name: "Globex " + tag(t), Group: surveyors}
+	solo := &identity.Organization{ID: newRef(t), Name: "Solo " + tag(t)}
 
 	for _, o := range []*identity.Organization{acme, initech, globex, solo} {
 		require.NoError(t, f.SeedOrganization(ctx, o), "the case could not seed the organization it needs")
@@ -1149,8 +1149,8 @@ func runOrganizationGroupFilterCases(t *testing.T, newFixture Factory) {
 		{"organization within its group", admin.UserQuery{Organization: acme.ID, Group: suppliers.ID}, []int{0}},
 		{"organization and group that do not meet", admin.UserQuery{Organization: acme.ID, Group: surveyors.ID}, nil},
 		{"organization in no group, with a group", admin.UserQuery{Organization: solo.ID, Group: suppliers.ID}, nil},
-		{"unknown organization", admin.UserQuery{Organization: string(newUserID(t))}, nil},
-		{"unknown group", admin.UserQuery{Group: string(newUserID(t))}, nil},
+		{"unknown organization", admin.UserQuery{Organization: newRef(t)}, nil},
+		{"unknown group", admin.UserQuery{Group: newRef(t)}, nil},
 		{"group and search", admin.UserQuery{Group: suppliers.ID, Search: username(t, 3)}, []int{3}},
 	}
 

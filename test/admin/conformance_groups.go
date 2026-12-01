@@ -930,27 +930,35 @@ func runOrganizationDeleteRaceCase(t *testing.T, newFixture Factory) {
 
 			return err
 		})
-		deleteErr, assignErr := errs[0], errs[1]
-
-		exactlyOne := assert.True(t, (deleteErr == nil) != (assignErr == nil),
-			"round %d: exactly one of the deletion and the assignment must succeed; deletion: %v (%s), assignment: %v (%s)",
-			round, deleteErr, reasonOf(deleteErr), assignErr, reasonOf(assignErr))
-
-		switch {
-		case !exactlyOne:
-		case deleteErr == nil:
-			assert.ErrorIs(t, assignErr, admin.ErrInvalidInput,
-				"round %d: an assignment to an organization deleted first is invalid input", round)
-		default:
-			assert.ErrorIs(t, deleteErr, admin.ErrStillAssigned,
-				"round %d: a deletion after the assignment finds the user", round)
-		}
+		assertOneWinner(t, round, "assignment", errs[0], errs[1])
 
 		assertNoDanglingMember(ctx, t, f, gf, o.ID, round)
 
 		if t.Failed() {
 			return
 		}
+	}
+}
+
+// assertOneWinner checks one round of a deletion racing a write that refers to
+// what is deleted (named by write: an assignment, a creation): exactly one
+// succeeds. A deletion that won leaves the write invalid input, and a write
+// that won leaves the deletion refused as still assigned.
+func assertOneWinner(t *testing.T, round int, write string, deleteErr, writeErr error) {
+	t.Helper()
+
+	exactlyOne := assert.True(t, (deleteErr == nil) != (writeErr == nil),
+		"round %d: exactly one of the deletion and the %s must succeed; deletion: %v (%s), %s: %v (%s)",
+		round, write, deleteErr, reasonOf(deleteErr), write, writeErr, reasonOf(writeErr))
+
+	switch {
+	case !exactlyOne:
+	case deleteErr == nil:
+		assert.ErrorIs(t, writeErr, admin.ErrInvalidInput,
+			"round %d: a %s naming what was deleted first is invalid input", round, write)
+	default:
+		assert.ErrorIs(t, deleteErr, admin.ErrStillAssigned,
+			"round %d: a deletion after the %s finds the reference", round, write)
 	}
 }
 
@@ -996,21 +1004,7 @@ func runGroupDeleteRaceCase(t *testing.T, newFixture Factory) {
 
 			return err
 		})
-		deleteErr, createErr := errs[0], errs[1]
-
-		exactlyOne := assert.True(t, (deleteErr == nil) != (createErr == nil),
-			"round %d: exactly one of the deletion and the creation must succeed; deletion: %v (%s), creation: %v (%s)",
-			round, deleteErr, reasonOf(deleteErr), createErr, reasonOf(createErr))
-
-		switch {
-		case !exactlyOne:
-		case deleteErr == nil:
-			assert.ErrorIs(t, createErr, admin.ErrInvalidInput,
-				"round %d: a creation naming a group deleted first is invalid input", round)
-		default:
-			assert.ErrorIs(t, deleteErr, admin.ErrStillAssigned,
-				"round %d: a deletion after the creation finds the organization", round)
-		}
+		assertOneWinner(t, round, "creation", errs[0], errs[1])
 
 		_, err := gf.Groups().GetGroup(ctx, g.ID)
 		if errors.Is(err, admin.ErrNotFound) {
