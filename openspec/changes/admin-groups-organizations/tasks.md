@@ -26,7 +26,7 @@ Table tests follow the `table-test` skill. Store doubles come from `use-mockgen`
 
 ## 1. Schema
 
-- [ ] 1.1 Add the migration from D7. Verified by:
+- [x] 1.1 Add the migration from D7. Verified by:
   - the identity migration test in `store/migrate` asserting the two columns and both indexes after `Up`, which fails before the file exists;
   - `TestIdentityMigration_GroupOrganizationVersionsOnPopulatedDatabase` in `test/sqlstore`:
     - baseline rows load with version 1 after `Up`;
@@ -34,7 +34,7 @@ Table tests follow the `table-test` skill. Store doubles come from `use-mockgen`
     - `Down` leaves the rows readable;
     - `Down` twice succeeds (`IF EXISTS`);
   - `Down` running under the lock timeout, by the existing `TestMigrationRollback_LockBound` extended to the new file.
-- [ ] 1.2 Update the identity-set version test to expect the baseline plus the new file. Update `test/schema_inventory_test.go`, and the "one baseline" godocs in `store/migrate/migrate.go` and the three identity stores. Verified by `go test ./store/migrate/...` and `(cd test && go test -run Inventory .)`.
+- [x] 1.2 Update the identity-set version test to expect the baseline plus the new file. Update `test/schema_inventory_test.go`, and the "one baseline" godocs in `store/migrate/migrate.go` and the three identity stores. Verified by `go test ./store/migrate/...` and `(cd test && go test -run Inventory .)`.
 
 ## 2. Service layer (`admin`, `event`)
 

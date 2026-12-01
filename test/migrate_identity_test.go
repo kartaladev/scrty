@@ -178,6 +178,7 @@ var identityColumns = map[string][]column{
 		defaulted("internal", colBoolean, "false"),
 		required("created_at", colTimestamptz),
 		required("updated_at", colTimestamptz),
+		defaulted("version", colBigint, "1"),
 	},
 	"scrty_organizations": {
 		required("id", colUUID),
@@ -185,6 +186,7 @@ var identityColumns = map[string][]column{
 		optional("group_id", colUUID),
 		required("created_at", colTimestamptz),
 		required("updated_at", colTimestamptz),
+		defaulted("version", colBigint, "1"),
 	},
 	"scrty_roles": {
 		required("id", colUUID),
@@ -273,6 +275,7 @@ var identityIndexes = map[string][]string{
 	},
 	"scrty_organizations": {
 		"CREATE UNIQUE INDEX scrty_organizations_pkey ON scrty_organizations USING btree (id)",
+		"CREATE INDEX scrty_organizations_group_id ON scrty_organizations USING btree (group_id)",
 	},
 	"scrty_roles": {
 		"CREATE UNIQUE INDEX scrty_roles_pkey ON scrty_roles USING btree (id)",
@@ -283,6 +286,7 @@ var identityIndexes = map[string][]string{
 		"CREATE UNIQUE INDEX scrty_users_username_key ON scrty_users USING btree (username)",
 		"CREATE UNIQUE INDEX scrty_users_email_live ON scrty_users USING btree (lower(email)) WHERE ((deleted_at IS NULL) AND (email IS NOT NULL))",
 		"CREATE INDEX scrty_users_username_lower ON scrty_users USING btree (lower(username), id)",
+		"CREATE INDEX scrty_users_organization_live ON scrty_users USING btree (organization_id) WHERE (deleted_at IS NULL)",
 	},
 	"scrty_user_attributes": {
 		"CREATE UNIQUE INDEX scrty_user_attributes_pkey ON scrty_user_attributes USING btree (user_id, name)",
@@ -569,14 +573,18 @@ func TestIdentifierLockKeys(t *testing.T) {
 // migration.
 const versionIdentityBaseline int64 = 20261201000000
 
+// versionIdentityGroupOrganizationVersions is the version of the migration after
+// the baseline, which adds the group and organization versions and two indexes.
+const versionIdentityGroupOrganizationVersions int64 = 20261202000000
+
 // identityMigrationCount is how many migrations the identity set holds.
-const identityMigrationCount = 1
+const identityMigrationCount = 2
 
 // identityBaselineVersionTable is the version table the baseline records into
 // by default; it is spelled out so a changed default is caught here.
 const identityBaselineVersionTable = "scrty_identity_migrate"
 
-// TestIdentityBaseline pins how the identity set applies to a database: one
+// TestIdentityBaseline pins how the identity set's baseline applies to a database: one
 // recorded migration, beside a consumer's own users table, atomically when its
 // last relation already exists, and with the email and privilege-scope rules
 // the identity store depends on.
@@ -738,7 +746,7 @@ func TestIdentityBaseline(t *testing.T) {
 			}
 			p := provider(t, db, set.FS(), set.Dir, tc.versionTable)
 
-			_, err := p.Up(t.Context())
+			_, err := p.UpTo(t.Context(), versionIdentityBaseline)
 			tc.assert(t, db, err)
 		})
 	}

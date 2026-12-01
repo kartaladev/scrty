@@ -12,7 +12,8 @@ import (
 )
 
 // TestIdentitySet pins the identity set's directory, its default version
-// table and its single baseline file, and that no identity table declares a
+// table, its baseline file followed by the migration that adds group and
+// organization versions, what that migration adds and removes, and that no identity table declares a
 // foreign key (the identity migration set is independent of security state).
 func TestIdentitySet(t *testing.T) {
 	t.Parallel()
@@ -32,8 +33,32 @@ func TestIdentitySet(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	assert.Equal(t, []string{"20261201000000_identity.sql"}, names,
-		"the identity set is one baseline migration")
+	assert.Equal(t, []string{
+		"20261201000000_identity.sql",
+		"20261202000000_group_organization_versions.sql",
+	}, names, "the identity set is the baseline followed by the version migration")
+
+	later, err := fs.ReadFile(sub, "20261202000000_group_organization_versions.sql")
+	require.NoError(t, err)
+	up, down, found := strings.Cut(string(later), "-- +goose Down")
+	require.True(t, found, "the migration has a Down section")
+	for _, want := range []string{
+		"ALTER TABLE scrty_groups ADD COLUMN version bigint NOT NULL DEFAULT 1",
+		"ALTER TABLE scrty_organizations ADD COLUMN version bigint NOT NULL DEFAULT 1",
+		"CREATE INDEX scrty_organizations_group_id ON scrty_organizations (group_id)",
+		"CREATE INDEX scrty_users_organization_live ON scrty_users (organization_id) WHERE deleted_at IS NULL",
+	} {
+		assert.Contains(t, up, want)
+	}
+	for _, want := range []string{
+		"SET LOCAL lock_timeout = '5s'",
+		"DROP INDEX IF EXISTS scrty_users_organization_live",
+		"DROP INDEX IF EXISTS scrty_organizations_group_id",
+		"ALTER TABLE scrty_organizations DROP COLUMN IF EXISTS version",
+		"ALTER TABLE scrty_groups DROP COLUMN IF EXISTS version",
+	} {
+		assert.Contains(t, down, want)
+	}
 
 	for _, name := range names {
 		data, err := fs.ReadFile(sub, name)
