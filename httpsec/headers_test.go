@@ -450,7 +450,7 @@ func TestSecurityHeaders_Nonce(t *testing.T) {
 		},
 		{
 			name: "no nonce on an API route",
-			opts: []httpsec.HeaderOption{httpsec.WithHeaderProfile(httpsec.APIHeaders(), httpsec.PathPrefix("/api/"))},
+			opts: []httpsec.HeaderOption{httpsec.WithHeaderProfile(httpsec.APIHeaders(), httpsec.RequestWithPathPrefix("/api/"))},
 			path: "/api/orders",
 			assert: func(t *testing.T, run headerRun) {
 				assert.True(t, run.handlerRan)
@@ -511,17 +511,24 @@ func TestSecurityHeaders_Nonce(t *testing.T) {
 	})
 }
 
+func TestSecurityHeaders_ProfilePrefixMustBeRooted(t *testing.T) {
+	t.Parallel()
+
+	requireConfigPanic(t, func() { httpsec.RequestWithPathPrefix("api") }, "RequestWithPathPrefix")
+}
+
 func TestSecurityHeaders_Profiles(t *testing.T) {
 	t.Parallel()
 
 	custom := httpsec.WithHeaderProfile(
-		httpsec.APIHeaders(), httpsec.PathPrefix("/api/"))
+		httpsec.APIHeaders(), httpsec.RequestWithPathPrefix("/api/"))
 
 	adminOnly := httpsec.HeaderProfile{}
 
 	type testCase struct {
 		name   string
 		opts   []httpsec.HeaderOption
+		method string // default GET
 		path   string
 		assert func(t *testing.T, h http.Header, err error)
 	}
@@ -550,9 +557,17 @@ func TestSecurityHeaders_Profiles(t *testing.T) {
 		{name: "a sibling segment sharing the prefix's letters does not", opts: []httpsec.HeaderOption{custom}, path: "/apix", assert: isDocument},
 		{name: "a path outside every prefix gets the document set", opts: []httpsec.HeaderOption{custom}, path: "/page", assert: isDocument},
 		{
-			name: "a prefix without a leading slash is read as rooted",
-			opts: []httpsec.HeaderOption{httpsec.WithHeaderProfile(httpsec.APIHeaders(), httpsec.PathPrefix("api"))},
+			name: "a composed matcher selects by method and path",
+			opts: []httpsec.HeaderOption{httpsec.WithHeaderProfile(httpsec.APIHeaders(),
+				httpsec.RequestWithPathPrefix("/api/").And(httpsec.RequestWithMethod("GET")))},
 			path: "/api/orders", assert: isAPI,
+		},
+		{
+			name: "a composed matcher leaves a request of another method on the document set",
+			opts: []httpsec.HeaderOption{httpsec.WithHeaderProfile(httpsec.APIHeaders(),
+				httpsec.RequestWithPathPrefix("/api/").And(httpsec.RequestWithMethod("GET")))},
+			method: http.MethodPost,
+			path:   "/api/orders", assert: isDocument,
 		},
 		{
 			name: "a function matcher selects by the request",
@@ -565,7 +580,7 @@ func TestSecurityHeaders_Profiles(t *testing.T) {
 		{
 			name: "the first matching profile wins",
 			opts: []httpsec.HeaderOption{
-				httpsec.WithHeaderProfile(adminOnly, httpsec.PathPrefix("/api/admin/")),
+				httpsec.WithHeaderProfile(adminOnly, httpsec.RequestWithPathPrefix("/api/admin/")),
 				custom,
 			},
 			path: "/api/admin/users",
@@ -577,7 +592,7 @@ func TestSecurityHeaders_Profiles(t *testing.T) {
 		{
 			name: "a later profile applies to what the first does not select",
 			opts: []httpsec.HeaderOption{
-				httpsec.WithHeaderProfile(adminOnly, httpsec.PathPrefix("/api/admin/")),
+				httpsec.WithHeaderProfile(adminOnly, httpsec.RequestWithPathPrefix("/api/admin/")),
 				custom,
 			},
 			path:   "/api/orders",
@@ -605,9 +620,14 @@ func TestSecurityHeaders_Profiles(t *testing.T) {
 				return
 			}
 
+			req := getRequest(t, tc.path)
+			if tc.method != "" {
+				req.Method = tc.method
+			}
+
 			rec := httptest.NewRecorder()
 			chain.Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
-				ServeHTTP(rec, getRequest(t, tc.path))
+				ServeHTTP(rec, req)
 
 			tc.assert(t, rec.Header(), nil)
 		})
