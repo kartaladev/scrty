@@ -11,7 +11,8 @@ import (
 
 // ExampleWithSessionRevocation renames a user who is signed in, with the
 // application's own session manager as the revoker, which ends her session.
-// Re-sending her new username afterwards ends nothing.
+// Re-sending her new username afterwards ends nothing. Deactivating her ends
+// the session she then holds.
 func ExampleWithSessionRevocation() {
 	store, err := session.NewMemoryStore()
 	if err != nil {
@@ -70,7 +71,24 @@ func ExampleWithSessionRevocation() {
 
 	fmt.Println(ada.Username, "sessions:", live)
 
+	if _, err := sessions.Create(ctx, ada.ID); err != nil {
+		panic(err)
+	}
+
+	ada, err = users.Deactivate(ctx, ada.ID, ada.Version)
+	if err != nil {
+		panic(err)
+	}
+
+	live, err = sessions.CountActiveByUser(ctx, ada.ID)
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println("deactivated, sessions:", live)
+
 	// Output:
 	// ada.lovelace sessions: 0
 	// ada.lovelace sessions: 1
+	// deactivated, sessions: 0
 }

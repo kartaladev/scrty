@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"time"
 
@@ -11,8 +12,18 @@ import (
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/detach"
+	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/nilcheck"
+	"github.com/kartaladev/scrty/internal/porterr"
 	"github.com/kartaladev/scrty/pkg/id"
+)
+
+// The causes endSignIns records with a grant revocation, one per account
+// change that ends the user's sign-ins.
+const (
+	causeDeactivation = "admin_deactivation"
+	causeDeletion     = "admin_deletion"
+	causePasswordSet  = "admin_password_set"
 )
 
 // Bounds the service enforces before the store is called.
@@ -399,25 +410,112 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 	// A store that reports a rename for a change naming no username is wrong,
 	// and ending sessions on its word alone would sign the user out of a
 	// profile edit, so the change must name a username too.
-	if change.Username != nil && renamed && u.cfg.revoker != nil {
-		// The revoker runs on a context the caller's cancellation does not
-		// reach, bounded so a hung revoker cannot hold the caller: a caller
-		// that hangs up after the commit must not leave the old sessions alive.
-		bc, cancel := detach.Bounded(ctx, detach.RevocationTimeout)
-		defer cancel()
-
-		if err := u.cfg.revoker.DeleteByUser(bc, userID); err != nil {
-			// The bound's own failure says so, in fixed text; it still
-			// matches context.DeadlineExceeded through err.
-			if detach.BoundReached(bc) {
-				return updated, fmt.Errorf("%w before its time limit passed: %w", ErrSessionsNotRevoked, err)
-			}
-
-			return updated, fmt.Errorf("%w: %w", ErrSessionsNotRevoked, err)
-		}
+	if change.Username != nil && renamed {
+		return updated, u.endSignIns(ctx, signOut{actor: actor, user: userID, sessions: true}) // a rename revokes no grant
 	}
 
 	return updated, nil
+}
+
+// signOut is what endSignIns ends after a committed change.
+type signOut struct {
+	// actor is the change's actor, named on a failure's event.
+	actor string
+	user  identity.UserID
+	// sessions ends the user's sessions, when a session revoker is configured.
+	sessions bool
+	// grants revokes the user's provider grants with cause (causeDeactivation,
+	// ...), when a grant revoker is configured.
+	grants bool
+	cause  string
+}
+
+// Logged when a revocation fails after the change committed. The record names
+// the failed revoker and the error's type, never its text, the user or the
+// actor: the change's own event names those.
+const (
+	msgSessionsFailed = "admin: the user's sessions could not be ended; the change is committed"
+	msgGrantsFailed   = "admin: the user's application grants could not be revoked; the change is committed"
+)
+
+// endSignIns ends the user's sign-ins after a committed change: it revokes
+// every session of the user when o.sessions is set and a session revoker is
+// configured, then, when o.grants is set and a grant revoker is configured,
+// every provider grant of the user, recording o.cause. A failed session
+// revocation does not stop the grant revocation.
+//
+// Each revocation runs on a context of its own that the caller's cancellation
+// does not reach, bounded to detach.RevocationTimeout, so a caller that hangs
+// up after the commit cannot leave the sign-ins alive, a hung revoker cannot
+// hold the caller, and a session revoker that uses up its bound does not leave
+// the grant revoker none. Each revoker's error is sanitised before it joins
+// the result, so the caller can inspect the result whatever the revoker's
+// chain does. A failure is logged at error level, and a failed grant
+// revocation is also reported as event.GrantRevokeFailed.
+//
+// It returns nil when nothing is configured or every revocation succeeded, and
+// otherwise an error matching ErrSessionsNotRevoked and each failure's cause;
+// when a bound ended a revocation, the text says so.
+func (u *Users) endSignIns(ctx context.Context, o signOut) error {
+	var (
+		errs    []error
+		limited bool
+	)
+
+	if o.sessions && u.cfg.revoker != nil {
+		bound, err := u.revocationStep(ctx, func(bc context.Context) error {
+			return u.cfg.revoker.DeleteByUser(bc, o.user)
+		})
+		if err != nil {
+			u.cfg.logger.LogAttrs(ctx, slog.LevelError, msgSessionsFailed, diag.Failure("session-revoker", err)...)
+			errs, limited = append(errs, err), limited || bound
+		}
+	}
+
+	if o.grants && u.cfg.grants != nil {
+		bound, err := u.revocationStep(ctx, func(bc context.Context) error {
+			return u.cfg.grants.RevokeUserGrants(bc, o.user, o.cause)
+		})
+		if err != nil {
+			u.cfg.logger.LogAttrs(ctx, slog.LevelError, msgGrantsFailed, diag.Failure("grant-revoker", err)...)
+			u.cfg.events.Report(ctx, event.Event{
+				Name: event.GrantRevokeFailed, At: u.cfg.clock.Now(), Outcome: event.OutcomeFailure,
+				User: o.user, Actor: o.actor,
+			}, u.cfg.logger)
+
+			errs, limited = append(errs, err), limited || bound
+		}
+	}
+
+	if len(errs) == 0 {
+		return nil
+	}
+
+	err := errors.Join(errs...)
+
+	// The bound's own failure says so, in fixed text; it still matches
+	// context.DeadlineExceeded through err.
+	if limited {
+		return fmt.Errorf("%w before its time limit passed: %w", ErrSessionsNotRevoked, err)
+	}
+
+	return fmt.Errorf("%w: %w", ErrSessionsNotRevoked, err)
+}
+
+// revocationStep runs step on a context detached from ctx's cancellation and
+// bounded to detach.RevocationTimeout, and returns whether the bound is what
+// ended it and its sanitised error. ctx only tags the abort record of an
+// error that cannot be inspected.
+func (u *Users) revocationStep(ctx context.Context, step func(context.Context) error) (bool, error) {
+	bc, cancel := detach.Bounded(ctx, detach.RevocationTimeout)
+	defer cancel()
+
+	err := porterr.SanitizeTo(ctx, u.cfg.logger, step(bc), porterr.ErrUnwalkable)
+	if err == nil {
+		return false, nil
+	}
+
+	return detach.BoundReached(bc), err
 }
 
 func (u *Users) validateChange(c UserChange) error {
@@ -460,7 +558,13 @@ func (u *Users) validateChange(c UserChange) error {
 }
 
 // Deactivate clears the active flag, conditional on version. A user already
-// inactive succeeds without a write.
+// inactive succeeds without a write and revokes nothing.
+//
+// After the commit and its event, Deactivate ends the user's sign-ins through
+// the revokers WithSessionRevocation and WithGrantRevocation configure (cause
+// "admin_deactivation"), on a detached, bounded context. When that fails it
+// returns the inactive user with an error matching ErrSessionsNotRevoked; the
+// deactivation stands, and the caller calls the revokers directly to retry.
 func (u *Users) Deactivate(ctx context.Context, userID identity.UserID, version int64) (User, error) {
 	return u.setActive(ctx, userID, version, false)
 }
@@ -511,12 +615,26 @@ func (u *Users) setActive(ctx context.Context, userID identity.UserID, version i
 
 	u.cfg.report(ctx, report)
 
+	// The deactivation has committed and been reported; a failed revocation
+	// cannot undo it, so the caller gets the inactive user and an error to
+	// retry on. A reactivation ends nothing.
+	if !active {
+		return got, u.endSignIns(ctx, signOut{actor: actor, user: userID, sessions: true, grants: true, cause: causeDeactivation})
+	}
+
 	return got, nil
 }
 
 // Delete soft-deletes the user, conditional on version: the record and its
 // username stay, the email is released, and the attributes and password
 // history are removed. Deleting a deleted user is ErrNotFound.
+//
+// After the commit and its event, Delete ends the user's sign-ins through the
+// revokers WithSessionRevocation and WithGrantRevocation configure (cause
+// "admin_deletion"), on a detached, bounded context. An error matching
+// ErrSessionsNotRevoked therefore means the user is deleted and the
+// revocation is pending: call the revokers directly, since a second Delete is
+// ErrNotFound.
 func (u *Users) Delete(ctx context.Context, userID identity.UserID, version int64) error {
 	actor, err := ActorFrom(ctx)
 	if err != nil {
@@ -543,7 +661,9 @@ func (u *Users) Delete(ctx context.Context, userID identity.UserID, version int6
 
 	u.cfg.report(ctx, report)
 
-	return nil
+	// The deletion has committed and been reported; a failed revocation
+	// cannot undo it, so only ErrSessionsNotRevoked comes back.
+	return u.endSignIns(ctx, signOut{actor: actor, user: userID, sessions: true, grants: true, cause: causeDeletion})
 }
 
 // SetPassword sets the user's password, conditional on version, through the
@@ -560,6 +680,17 @@ func (u *Users) Delete(ctx context.Context, userID identity.UserID, version int6
 // Retiring and writing are two calls. When the store's write fails after the
 // retire, the history holds a copy of the still-current hash; a retry does not
 // count it twice (password.History.RetirePassword).
+//
+// After the commit and its event, SetPassword ends the user's sign-ins through
+// the revokers WithSessionRevocation and WithGrantRevocation configure (cause
+// "admin_password_set"). When the principal in ctx is the user, it skips the
+// session revoker, which would end her own sign-in; ending her other sessions
+// is the self-service flow's job. It still revokes her provider grants, so an
+// offline refresh token taken before the change stops working; her own
+// applications may ask her to consent again. A system actor is never the user,
+// so it signs the user out of both. When a revocation fails it returns the
+// updated user with an error matching ErrSessionsNotRevoked; the password
+// stands.
 //
 // SetPassword does not modify or retain plain: the caller owns it and wipes
 // it. The policy and the encoder take a string, so a copy of the password
@@ -642,7 +773,23 @@ func (u *Users) SetPassword(ctx context.Context, userID identity.UserID, version
 
 	u.cfg.report(ctx, report)
 
-	return updated, nil
+	// The password set has committed and been reported. Ending the user's
+	// sessions would end a self-service caller's own; only that caller knows
+	// which session is current, so it ends the others itself. Grants carry no
+	// such ambiguity, and an offline grant outlives every session, so they are
+	// revoked whoever set the password.
+	return updated, u.endSignIns(ctx, signOut{
+		actor: actor, user: userID, sessions: !selfService(ctx, userID), grants: true, cause: causePasswordSet,
+	})
+}
+
+// selfService reports whether the caller's principal is the user, compared
+// exactly: identifiers are opaque. A system actor is never the user, whatever
+// the user's identifier, because it carries no principal.
+func selfService(ctx context.Context, userID identity.UserID) bool {
+	p, ok := identity.PrincipalFromContext(ctx)
+
+	return ok && p.ID != "" && p.ID == userID
 }
 
 func (l *attributeLimits) validateAttributes(attrs map[string]string) error {

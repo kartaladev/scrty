@@ -168,16 +168,38 @@ type UserStore interface {
 //go:generate mockgen -destination=sessionrevoker_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin SessionRevoker
 
 // SessionRevoker ends every session of a user. WithSessionRevocation gives
-// one to Users, which calls it after a committed rename. *session.Sessions
+// one to Users, which calls it after a committed rename, deactivation,
+// deletion or administrator's password set. *session.Sessions
 // satisfies it as it is, so this package needs no import of session and no
 // adapter.
 //
 // Default: none; Users revokes no session unless WithSessionRevocation gives
 // a revoker.
 type SessionRevoker interface {
-	// DeleteByUser removes every session of the user. It runs on the context
-	// Users.Update was called with.
+	// DeleteByUser removes every session of the user. It runs on a context
+	// detached from the caller's cancellation (its values are kept) and
+	// bounded to the library's revocation limit, after each change that
+	// revokes: a rename, a deactivation, a deletion and an administrator's
+	// password set.
 	DeleteByUser(ctx context.Context, user identity.UserID) error
+}
+
+//go:generate mockgen -destination=grantrevoker_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin GrantRevoker
+
+// GrantRevoker revokes every provider grant of a user, offline grants
+// included, recording cause. WithGrantRevocation gives one to Users, which
+// calls it after a committed deactivation, deletion or administrator's
+// password set. *oidcprovider.Provider satisfies it as it is, so this package
+// needs no import of oidcprovider and no adapter.
+//
+// Default: none; Users revokes no grant unless WithGrantRevocation gives a
+// revoker.
+type GrantRevoker interface {
+	// RevokeUserGrants revokes every grant of user, recording cause: one of
+	// "admin_deactivation", "admin_deletion" and "admin_password_set". It runs
+	// on a context detached from the caller's cancellation and bounded to the
+	// library's revocation limit.
+	RevokeUserGrants(ctx context.Context, user identity.UserID, cause string) error
 }
 
 //go:generate mockgen -destination=importstore_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin ImportStore

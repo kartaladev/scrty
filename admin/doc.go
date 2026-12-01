@@ -48,9 +48,11 @@
 // fields, never a value. A refused or failed call, and a call that wrote
 // nothing, reports nothing. An update naming only the current username is
 // still a write: it is reported, with no changed field. A committed change
-// whose follow-up session revocation fails is the exception: it still emits
-// its event and returns ErrSessionsNotRevoked. The default is no sink; on a request whose chain
-// reports security events, the services report through the chain.
+// whose follow-up session or grant revocation fails is the exception: it still
+// emits its event and returns ErrSessionsNotRevoked, and a failed grant
+// revocation is also reported as event.GrantRevokeFailed. The default is no
+// sink; on a request whose chain reports security events, the services report
+// through the chain.
 //
 // WithAudit adds an audit sink that receives each committed change with the
 // records before and after it (Change), which have no password hash field.
@@ -83,11 +85,11 @@
 // Every failure an application can act on matches exactly one of ErrNotFound,
 // ErrAlreadyExists, ErrStillAssigned, ErrStaleUpdate, ErrUnknownPrivilege,
 // ErrInvalidInput, ErrNoActor, ErrConfig and ErrSessionsNotRevoked.
-// ErrSessionsNotRevoked reports a committed rename whose
-// opted-in session revocation failed; the error also wraps the revoker's cause,
-// so the change is stored and only the sign-out is in doubt. A storage failure
-// matches none of them. Error text never contains a username, an email, an
-// attribute value or a password hash.
+// ErrSessionsNotRevoked reports a committed rename, deactivation, deletion or
+// administrator password set whose opted-in session or grant revocation failed;
+// the error also wraps the revoker's cause, so the change is stored and only the
+// sign-out is in doubt. A storage failure matches none of them. Error text never
+// contains a username, an email, an attribute value or a password hash.
 //
 // # Stores
 //

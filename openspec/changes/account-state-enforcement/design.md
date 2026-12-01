@@ -64,7 +64,7 @@ The rename path moves onto it, with `grants=false`, without any change in behavi
 | `Update` | the stored username changed | never | – |
 | `Deactivate` | active became inactive | the same | `admin_deactivation` |
 | `Delete` | the soft delete committed | the same | `admin_deletion` |
-| `SetPassword` | written, and the caller's principal is not the user | the same | `admin_password_set` |
+| `SetPassword` | written, and the caller's principal is not the user | written, including a self-service set (D2, amended after review) | `admin_password_set` |
 | `Reactivate`, import, other updates | never | never | – |
 
 **Alternatives considered:**
@@ -80,6 +80,15 @@ The rename path moves onto it, with `grants=false`, without any change in behavi
 **Why.** `DeleteByUser` would end the caller's own sign-in. `admin` cannot tell which session that is: it does not depend on `httpsec`, where the current session lives. Ending the user's *other* sign-ins after a self-service change belongs to the flow that holds the current session, through `session.Sessions.EndOtherSignIns`.
 
 **Consequence, documented.** A consumer job that sets a user's password under `WithSystemActor`, such as a recovery flow, now signs that user out.
+
+**Amended after review (2026-12-02): grants are revoked on a self-service set too.** The reason above
+concerns sessions only: `admin` cannot tell which session is the caller's. Grants carry no such
+ambiguity, and a user who changes her password after a compromise expects an attacker's offline
+refresh token to stop working. `session.Sessions.EndOtherSignIns` does not reach offline grants, so
+skipping them would leave that token live with no library path to end it. A self-service
+`SetPassword` therefore skips the session revoker and still calls the grant revoker. The user's own
+relying-party sign-ins may need to consent again; that is the safe default (`library-design.md`), and
+a consumer who wants otherwise omits `WithGrantRevocation` and revokes grants in its own flow.
 
 ### D3. `ErrSessionsNotRevoked` covers every revoking call
 
@@ -101,6 +110,11 @@ The rename path moves onto it, with `grants=false`, without any change in behavi
 
 | Failure | State | What the caller sees |
 |---|---|---|
+| A slow session revoker uses the whole bound, leaving the grant revoker an expired context | Handled, tested (review fix): each revoker gets its own detached, bounded context | Grants are still revoked; a session failure is reported in `ErrSessionsNotRevoked` |
+| A consumer revoker returns an error with a cyclic, panicking or over-wide unwrap chain | Handled, tested (review fix): each revoker error is sanitised (`porterr.SanitizeTo`) before it joins the chain | Walking the returned error's chain ends and does not panic |
+| A consumer revoker returns an error whose own `Is` or `As` method panics | Accepted: sanitising walks `Unwrap` only, as `porterr` documents; the error's methods are the consumer's code | The panic surfaces where the caller calls `errors.Is`/`As` |
+| A revocation fails after the change committed | Handled (review fix): logged at error level and reported as `event.GrantRevokeFailed` where grants failed, as the recovery flow does | The failure is visible to operators even when the caller discards the error |
+| A revoker that sets its own bound (the OpenID Provider's 10 s revocation budget) | Accepted, documented: the library cannot shorten a bound the revoker sets for itself | The call can take up to the sum of both bounds |
 | Session or grant revoker fails after a committed deactivation, deletion or administrator's password set | Handled, tested | Result (where returned) plus `ErrSessionsNotRevoked` wrapping the cause; event emitted; change committed |
 | A revoker hangs | Handled, tested (`synctest`) | Return within the 10 s bound with `ErrSessionsNotRevoked` and `context.DeadlineExceeded`. Latency up to 10 s is accepted |
 | Caller cancels after the commit | Handled, tested | Revocation still runs, detached |

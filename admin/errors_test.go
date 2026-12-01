@@ -81,3 +81,9 @@ func TestAlreadyExistsError_NoIdentifierInText(t *testing.T) {
 		})
 	}
 }
+
+func TestErrSessionsNotRevoked_Text(t *testing.T) {
+	t.Parallel()
+
+	assert.EqualError(t, admin.ErrSessionsNotRevoked, "admin: the user's sign-ins were not ended")
+}
