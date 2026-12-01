@@ -29,6 +29,10 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
   - a URL carried inside one path segment (`/proxy/https%3A%2F%2Fexample.com`) decodes to a path with `//` and answers 400. Carry the URL in the query, which is not read;
   - a single trailing slash and `/` are still served.
 
+### Fixed
+
+- `magiclink.New` built a link base URL with a doubled pair of brackets for an IPv6 origin that carries a port, so `http://[::1]:8080` produced links on `http://[[::1]]:8080`. The brackets are now written once.
+
 ### Security
 
 - `httpsec`: a deny rule could be bypassed on a router that collapses repeated slashes. With gin's `RemoveExtraSlash` on and a rule denying the prefix `/admin`, `GET //admin/users` and `GET /%2Fadmin/users` reached the `/admin/users` handler with 200, because the rule judged the path as sent while gin served the single-slash route. The chain now refuses any path holding an empty segment, as sent or decoded once, with 400 before any rule runs (see *Changed*). Reproduced on v0.7.0; it affects applications whose router serves a path with `//` as the single-slash route, such as gin with `RemoveExtraSlash`.
