@@ -145,7 +145,7 @@ func (r *Resets) admit(ctx context.Context, tok onetime.Token, invitation bool, 
 	}
 
 	err = r.policy.Check(ctx, details, candidate)
-	if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
+	if err = r.sanitize(ctx, err); err != nil {
 		return nil, err
 	}
 
@@ -163,7 +163,7 @@ func issuedAfter(issued, event time.Time) bool {
 // username or address, which are reusable handles.
 func (r *Resets) load(ctx context.Context, user identity.UserID) (*identity.Details, error) {
 	details, err := r.users.LoadByUserID(ctx, user)
-	err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
+	err = r.sanitize(ctx, err)
 
 	switch {
 	case errors.Is(err, identity.ErrUserNotFound):
@@ -243,7 +243,7 @@ func (r *Resets) change(ctx context.Context, details *identity.Details, candidat
 	}
 
 	err := r.policy.Change(cctx, details, candidate, write)
-	if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
+	if err = r.sanitize(ctx, err); err != nil {
 		level := slog.LevelError
 		if errors.Is(err, identity.ErrNotUpdated) {
 			level = slog.LevelWarn
@@ -266,7 +266,7 @@ func (r *Resets) write(ctx context.Context, user *identity.Details, hash []byte,
 	got, err := r.users.Update(ctx, user.Username,
 		identity.WithUserPasswordChange(hash, changedAt),
 		identity.WithUserPasswordIf(user.Password))
-	if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
+	if err = r.sanitize(ctx, err); err != nil {
 		return err
 	}
 
@@ -290,28 +290,35 @@ func (r *Resets) write(ctx context.Context, user *identity.Details, hash []byte,
 // does not undo it.
 func (r *Resets) endSignIns(ctx context.Context, user identity.UserID, res *Result) {
 	if r.sessions != nil {
-		err := bounded(ctx, func(c context.Context) error { return r.sessions.DeleteByUser(c, user) })
-		if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
-			r.logger.LogAttrs(ctx, slog.LevelError,
-				"passwordreset: the password was set and the user's sessions could not be ended",
-				diag.Failure("session-store", err)...)
-
-			res.SessionsNotEnded = true
-		}
+		res.SessionsNotEnded = r.revoke(ctx,
+			"passwordreset: the password was set and the user's sessions could not be ended", "session-store",
+			func(c context.Context) error { return r.sessions.DeleteByUser(c, user) })
 	}
 
 	if r.grants != nil {
-		err := bounded(ctx, func(c context.Context) error {
-			return r.grants.RevokeUserGrants(c, user, grantRevocationCause)
-		})
-		if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
-			r.logger.LogAttrs(ctx, slog.LevelError,
-				"passwordreset: the password was set and the user's grants could not be revoked",
-				diag.Failure("grant-revoker", err)...)
-
-			res.GrantsNotRevoked = true
-		}
+		res.GrantsNotRevoked = r.revoke(ctx,
+			"passwordreset: the password was set and the user's grants could not be revoked", "grant-revoker",
+			func(c context.Context) error { return r.grants.RevokeUserGrants(c, user, grantRevocationCause) })
 	}
+}
+
+// revoke runs call detached and bounded, logs a failure under msg and reports
+// whether it failed.
+func (r *Resets) revoke(ctx context.Context, msg, port string, call func(context.Context) error) bool {
+	err := r.sanitize(ctx, bounded(ctx, call))
+	if err == nil {
+		return false
+	}
+
+	r.logger.LogAttrs(ctx, slog.LevelError, msg, diag.Failure(port, err)...)
+
+	return true
+}
+
+// sanitize reduces an error a port returned to what the library may log and
+// return, recording a hostile one.
+func (r *Resets) sanitize(ctx context.Context, err error) error {
+	return porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
 }
 
 // bounded runs call on a context that keeps ctx's values, outlives its

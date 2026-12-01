@@ -132,7 +132,6 @@ type Resets struct {
 	pagePath      string
 	issuanceLimit int
 	checks        []Check
-	keepSessions  bool
 	grantsDecided bool
 
 	resetRenderer      LinkRenderer
@@ -187,7 +186,6 @@ func New(deps Deps, opts ...Option) (*Resets, error) {
 		pagePath:           c.pagePath,
 		issuanceLimit:      c.issuanceLimit,
 		checks:             c.checks,
-		keepSessions:       c.keepSessions,
 		grantsDecided:      c.grantsSet || c.keepGrants,
 		resetRenderer:      c.resetRenderer,
 		invitationRenderer: c.invitationRenderer,

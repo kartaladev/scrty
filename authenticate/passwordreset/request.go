@@ -9,7 +9,6 @@ import (
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/hangup"
-	"github.com/kartaladev/scrty/internal/porterr"
 	"github.com/kartaladev/scrty/notify"
 	"github.com/kartaladev/scrty/token/onetime"
 )
@@ -71,7 +70,7 @@ func (r *Resets) lookup(ctx context.Context, address string) (*identity.Details,
 	details, err := r.users.LoadByEmail(ctx, address)
 	// Before the not-found check: a hostile chain that wraps ErrUserNotFound is
 	// an outage, never an unknown address.
-	err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
+	err = r.sanitize(ctx, err)
 
 	switch {
 	case errors.Is(err, identity.ErrUserNotFound):
@@ -101,7 +100,7 @@ func (r *Resets) lookup(ctx context.Context, address string) (*identity.Details,
 func (r *Resets) runChecks(ctx context.Context, details *identity.Details) error {
 	for _, check := range r.checks {
 		err := check(ctx, cloneDetails(details))
-		if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
+		if err = r.sanitize(ctx, err); err != nil {
 			return err
 		}
 	}
@@ -133,7 +132,7 @@ func (r *Resets) send(ctx context.Context, msg notify.Message, to, failed string
 	msg.To = to
 
 	err := r.sender.Send(ctx, msg)
-	if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
+	if err = r.sanitize(ctx, err); err != nil {
 		r.logFailure(ctx, err, failed, "sender")
 	}
 }
