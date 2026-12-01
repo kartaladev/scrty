@@ -7,7 +7,7 @@ When password reset is enabled, the chain SHALL list its request and confirm end
 
 #### Scenario: Listed endpoints
 - **WHEN** password reset is enabled under base path `/api/v1/auth`
-- **THEN** the endpoint list includes `POST /api/v1/auth/password-reset` and `POST /api/v1/auth/password-reset/confirm`, each requiring nothing
+- **THEN** the endpoint list includes `POST /api/v1/auth/password-reset` and `POST /api/v1/auth/password-reset/redeem`, each requiring nothing
 
 #### Scenario: Collision
 - **WHEN** the consumer sets the reset request path to `/sign-in/password` while form login uses that path
@@ -18,5 +18,5 @@ When password reset is enabled, the chain SHALL list its request and confirm end
 - **THEN** construction fails with a configuration error
 
 #### Scenario: Session reference not needed
-- **WHEN** a reset is confirmed with no `Authorization` header
-- **THEN** the confirmation is processed as for any caller
+- **WHEN** a reset is redeemed with no `Authorization` header
+- **THEN** the redemption is processed as for any caller
