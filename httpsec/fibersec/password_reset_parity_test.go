@@ -205,6 +205,21 @@ func staticValues(v url.Values) func(*testing.T, *resetParityWorld) url.Values {
 	return func(*testing.T, *resetParityWorld) url.Values { return v }
 }
 
+// requestResetFor asks for a reset of email's account.
+func requestResetFor(email string) resetParityRequest {
+	return resetParityForm(httpsec.DefaultPasswordResetRequestPath,
+		staticValues(url.Values{"email": {email}}))
+}
+
+// assertAcceptedEmpty is the uniform answer to a reset request.
+func assertAcceptedEmpty(t *testing.T, a parityAnswer) {
+	t.Helper()
+
+	assert.Equal(t, http.StatusAccepted, a.status)
+	assert.Empty(t, a.body)
+	assert.Equal(t, []string{"no-store"}, a.header["Cache-Control"])
+}
+
 // redeemWithSentToken redeems the token the world's sender was given.
 func redeemWithSentToken(pw string) resetParityRequest {
 	return resetParityForm(httpsec.DefaultPasswordResetRedeemPath,
@@ -221,28 +236,14 @@ var resetParityRows = []struct {
 	assert   func(t *testing.T, a parityAnswer)
 }{
 	{
-		name: "a request for an address with an account is answered 202, empty and uncacheable",
-		requests: []resetParityRequest{resetParityForm(httpsec.DefaultPasswordResetRequestPath,
-			staticValues(url.Values{"email": {resetParityEmail}}))},
-		assert: func(t *testing.T, a parityAnswer) {
-			t.Helper()
-
-			assert.Equal(t, http.StatusAccepted, a.status)
-			assert.Empty(t, a.body)
-			assert.Equal(t, []string{"no-store"}, a.header["Cache-Control"])
-		},
+		name:     "a request for an address with an account is answered 202, empty and uncacheable",
+		requests: []resetParityRequest{requestResetFor(resetParityEmail)},
+		assert:   assertAcceptedEmpty,
 	},
 	{
-		name: "a request for an address with no account is answered as for one with an account",
-		requests: []resetParityRequest{resetParityForm(httpsec.DefaultPasswordResetRequestPath,
-			staticValues(url.Values{"email": {"nobody@example.com"}}))},
-		assert: func(t *testing.T, a parityAnswer) {
-			t.Helper()
-
-			assert.Equal(t, http.StatusAccepted, a.status)
-			assert.Empty(t, a.body)
-			assert.Equal(t, []string{"no-store"}, a.header["Cache-Control"])
-		},
+		name:     "a request for an address with no account is answered as for one with an account",
+		requests: []resetParityRequest{requestResetFor("nobody@example.com")},
+		assert:   assertAcceptedEmpty,
 	},
 	{
 		name: "a redemption of an unknown token is refused as invalid",
@@ -258,7 +259,7 @@ var resetParityRows = []struct {
 	{
 		name: "a redemption of the emailed token succeeds with 204",
 		requests: []resetParityRequest{
-			resetParityForm(httpsec.DefaultPasswordResetRequestPath, staticValues(url.Values{"email": {resetParityEmail}})),
+			requestResetFor(resetParityEmail),
 			redeemWithSentToken(resetParityPassword),
 		},
 		assert: func(t *testing.T, a parityAnswer) {
@@ -272,7 +273,7 @@ var resetParityRows = []struct {
 	{
 		name: "a second redemption of the same token is refused as invalid",
 		requests: []resetParityRequest{
-			resetParityForm(httpsec.DefaultPasswordResetRequestPath, staticValues(url.Values{"email": {resetParityEmail}})),
+			requestResetFor(resetParityEmail),
 			redeemWithSentToken(resetParityPassword),
 			redeemWithSentToken(resetParityPassword),
 		},
@@ -285,7 +286,7 @@ var resetParityRows = []struct {
 	{
 		name: "a password the policy refuses is answered 422",
 		requests: []resetParityRequest{
-			resetParityForm(httpsec.DefaultPasswordResetRequestPath, staticValues(url.Values{"email": {resetParityEmail}})),
+			requestResetFor(resetParityEmail),
 			redeemWithSentToken("x"),
 		},
 		assert: func(t *testing.T, a parityAnswer) {
