@@ -144,7 +144,7 @@ The full suite runs once, in group 6.
 
 ## 4. Header profiles take a RequestMatcher; RouteMatcher and PathPrefix removed (BREAKING)
 
-- [ ] 4.1 In `httpsec/headers.go`:
+- [x] 4.1 In `httpsec/headers.go`:
   - change `WithHeaderProfile` and `routedProfile` to `RequestMatcher`;
   - delete `RouteMatcher` and `PathPrefix`;
   - migrate `headers_test.go` and `headers_edit_test.go` to `RequestWithPathPrefix`.
@@ -163,7 +163,7 @@ The full suite runs once, in group 6.
   Verified by the focused run, then
   `rg -n --glob '!.claude/.legacy' --glob '!openspec/**' '\bRouteMatcher\b|httpsec\.PathPrefix\(|\bPathPrefix\(' -- '*.go'`
   returning only `WithPathPrefix` and `checkPathPrefix` hits.
-- [ ] 4.2 Migrate the other callers to `RequestWithPathPrefix`:
+- [x] 4.2 Migrate the other callers to `RequestWithPathPrefix`:
   - `test/httpsecconformance/headers_scenarios.go`;
   - `httpsec/ginsec/pathdiff_test.go`;
   - `httpsec/fibersec/pathdiff_test.go`.
@@ -171,7 +171,7 @@ The full suite runs once, in group 6.
   Each migrated test must still pass with unchanged assertions, which is the evidence that
   `RequestWithPathPrefix` keeps `PathPrefix`'s behaviour. Verified by group 4's nested-module
   scoped runs.
-- [ ] 4.3 Pin the accepted path divergences (design Failure modes) in both `pathdiff_test.go`
+- [x] 4.3 Pin the accepted path divergences (design Failure modes) in both `pathdiff_test.go`
   suites. Add these rule targets:
   - `/files/a%2Fb` against a `/files/*` deny rule followed by a permit-all;
   - the same target against a `/files/**` deny rule;
@@ -181,7 +181,7 @@ The full suite runs once, in group 6.
   Write the expected outcome from the design table, run it, and confirm it is the outcome
   observed. If a framework disagrees with the design, stop and report: it is a design question,
   not a test to bend. Verified by the ginsec and fibersec scoped runs.
-- [ ] 4.4 Documentation:
+- [x] 4.4 Documentation:
   - the `EnableAuthorization` godoc names the built-in matchers and the D5 caveats;
   - a `doc.go` example uses them in a rule set;
   - `README.md`: the two `PathPrefix` examples become `RequestWithPathPrefix`, and a short "Request
