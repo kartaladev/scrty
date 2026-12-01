@@ -39,6 +39,28 @@ func (o Option) applyImporter(c *importerConfig) error { return o.apply(&c.commo
 func (o Option) applyRoles(c *common) error            { return o.apply(c) }
 func (o Option) applyGrants(c *common) error           { return o.apply(c) }
 func (o Option) applyAssignments(c *common) error      { return o.apply(c) }
+func (o Option) applyGroups(c *recordsConfig) error    { return o.apply(&c.common) }
+func (o Option) applyOrganizations(c *recordsConfig) error {
+	return o.apply(&c.common)
+}
+
+// GroupsOption configures NewGroups. Every Option, such as WithEventSink, is
+// one, and so are WithPageSize and WithIDGenerator.
+type GroupsOption interface {
+	applyGroups(c *recordsConfig) error
+}
+
+// OrganizationsOption configures NewOrganizations. Every Option, such as
+// WithEventSink, is one, and so are WithPageSize and WithIDGenerator.
+type OrganizationsOption interface {
+	applyOrganizations(c *recordsConfig) error
+}
+
+// recordsConfig is the configuration of Groups and Organizations.
+type recordsConfig struct {
+	common
+	listConfig
+}
 
 // WithClock sets the clock that stamps events and a password change. A nil
 // clock fails the constructor with an error matching ErrConfig.
@@ -60,8 +82,9 @@ func WithClock(clk clock.Clock) Option {
 // names of package event (event.UserCreated, event.AuthzAdmin, ...), with the
 // actor, the target and the names of the changed fields, never a value. A
 // refused or failed call, and a call that wrote nothing, reports nothing; an
-// update naming only the current username is still a write, reported with no
-// changed field.
+// update naming only the current username, or re-sending a group's or an
+// organization's stored values, is still a write, reported with no changed
+// field.
 //
 // The sink is called synchronously after the store call returned, with a
 // context from which the caller's cancellation has been removed; a panic in it

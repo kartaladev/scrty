@@ -21,10 +21,11 @@ import (
 //
 // A user identifier argument the store cannot represent (scrty's stores hold
 // them as UUIDs) names no user: the store answers ErrNotFound, never a storage
-// error. A cursor's AfterID or an Organization.ID it cannot represent is
-// ErrInvalidInput instead (see ListUsers). Error text never carries a value: a store does not pass on a
-// driver's detail, such as a unique violation's DETAIL line, which quotes the
-// conflicting username or email.
+// error. A cursor's AfterID, an Organization.ID, or an organization or group
+// filter it cannot represent is ErrInvalidInput instead (see ListUsers). Error
+// text never carries a value: a store does not pass on a driver's detail, such
+// as a unique violation's DETAIL line, which quotes the conflicting username
+// or email.
 type UserStore interface {
 	// ListUsers returns up to query.Limit live users ordered by
 	// (lower(username), id). When query.AfterUsername is not empty it returns
@@ -35,9 +36,17 @@ type UserStore interface {
 	// query.Search matches username, display name and email as a substring,
 	// ignoring case, and is literal: a store that searches with LIKE escapes
 	// its %, _ and \ characters. query.AfterID and an Organization.ID come
-	// from caller input the service only bounds: a store that cannot represent
-	// such a value (scrty's stores hold identifiers as UUIDs) answers an error
-	// matching ErrInvalidInput, never a storage error.
+	// from caller input the service only bounds, as do query.Organization and
+	// query.Group: a store that cannot represent such a value (scrty's stores
+	// hold identifiers as UUIDs) answers an error matching ErrInvalidInput,
+	// never a storage error.
+	//
+	// A non-empty query.Organization keeps only users whose organization has
+	// that identifier, and a non-empty query.Group only users whose
+	// organization belongs to that group; given together, both must hold. An
+	// identifier no record has matches nothing and is no error. A store that
+	// ignores either filter lists more users than asked for, and fails the
+	// conformance suite's user cases.
 	//
 	// A non-zero query.Offset skips that many users, in the same order, before
 	// the page: one listing serves the cursor and the offset page, so the two
@@ -50,7 +59,7 @@ type UserStore interface {
 	ListUsers(ctx context.Context, query UserQuery) ([]User, error)
 
 	// CountUsers returns how many live users match query's Search, Active,
-	// Role and Attribute, by the rules of ListUsers. It ignores query.Limit,
+	// Role, Attribute, Organization and Group, by the rules of ListUsers. It ignores query.Limit,
 	// query.Offset and the After fields, which describe a page, not a match. A
 	// soft-deleted user is never counted. The count is a read of its own: it
 	// is not taken in the same snapshot as a page, and the service refuses a
@@ -333,4 +342,142 @@ type AssignmentStore interface {
 	// not primary, and returns the user's new version. An unknown grant is
 	// ErrNotFound.
 	SetPrimary(ctx context.Context, id identity.UserID, version int64, grantID string) (int64, error)
+}
+
+//go:generate mockgen -destination=groupstore_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin GroupStore
+//go:generate mockgen -destination=organizationstore_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin OrganizationStore
+
+// GroupStore is the storage the group administration service writes through.
+//
+// Identifiers are opaque to the service, which bounds them (MaxTextBytes, no
+// NUL) and passes them on. A store that cannot represent an identifier, in an
+// argument, a Group, a query or a cursor (scrty's stores require a canonical
+// UUID), answers an error matching ErrInvalidInput, never a storage error and
+// never ErrNotFound.
+//
+// Every method that takes a version changes nothing and returns ErrStaleUpdate
+// when the stored version differs, and ErrNotFound when no group has the
+// identifier. Every write increases the version, a write of the stored values
+// included. The service validates input before calling; a store need not
+// repeat those checks. Error text never carries a value: a store does not pass
+// on a driver's detail, which may quote a name or an identifier.
+type GroupStore interface {
+	// ListGroups returns up to query.Limit groups ordered by (lower(name),
+	// id). When query.AfterID is not empty it returns only groups strictly
+	// after the pair (lower(AfterName), AfterID) in that order. AfterName is
+	// the name as stored: the store lower-cases both sides in its own query,
+	// so the order and the comparison agree.
+	//
+	// query.Search matches the name as a substring, ignoring case, and is
+	// literal: a store that searches with LIKE escapes its %, _ and \
+	// characters. A query.AfterID the store cannot represent is
+	// ErrInvalidInput.
+	ListGroups(ctx context.Context, query GroupQuery) ([]Group, error)
+
+	// GetGroup returns the group with the identifier, or ErrNotFound.
+	GetGroup(ctx context.Context, id string) (Group, error)
+
+	// CreateGroup stores the group at version one under group.ID, which the
+	// service set: generated, or given by the caller. Version, CreatedAt and
+	// UpdatedAt arrive zero; the store sets them. An identifier any group
+	// holds is an AlreadyExistsError with FieldID, decided by the write, so
+	// concurrent creations of one identifier store one group. Names are not
+	// unique. A deleted group's identifier is free: a group created under it
+	// is a new group.
+	CreateGroup(ctx context.Context, group Group) (Group, error)
+
+	// UpdateGroup applies the fields the change names, in one write under the
+	// version check and the group's row lock, and increases the version. It
+	// returns the group as written (updated) and as it was before the write
+	// (previous), both read under that lock, never from an earlier read: the
+	// service compares the two to name the fields whose value changed. A
+	// change re-sending the stored values is still a write: the version
+	// increases and previous equals updated in every field but Version and
+	// UpdatedAt.
+	//
+	// A rename or a change of Internal does not block a concurrent write that
+	// assigns the group (scrty's stores take FOR NO KEY UPDATE, which FOR KEY
+	// SHARE does not conflict with).
+	UpdateGroup(ctx context.Context, id string, version int64, change GroupChange) (updated, previous Group, err error)
+
+	// DeleteGroup removes the group, conditional on version. While any
+	// organization names the group it is ErrStillAssigned and nothing
+	// changes; there is no forced deletion.
+	//
+	// The refusal must hold against a concurrent organization write naming
+	// the group (OrganizationStore.CreateOrganization and
+	// UpdateOrganization): of the two, exactly one succeeds, and the other
+	// fails with ErrStillAssigned (the deletion) or ErrInvalidInput (the
+	// organization write). scrty's stores lock the group row FOR UPDATE, then
+	// check for a referencing organization in a separate statement, while an
+	// organization write holds FOR KEY SHARE on the group. A store may refuse
+	// a deletion inside a caller's transaction whose isolation would hide a
+	// concurrent reference from that check.
+	DeleteGroup(ctx context.Context, id string, version int64) error
+}
+
+// OrganizationStore is the storage the organization administration service
+// writes through.
+//
+// Identifiers, versions and error text follow GroupStore's rules: an
+// identifier the store cannot represent, in an argument, an Organization, a
+// query or a cursor, is ErrInvalidInput; a version that differs is
+// ErrStaleUpdate and changes nothing; an unknown organization is ErrNotFound;
+// every write increases the version.
+type OrganizationStore interface {
+	// ListOrganizations returns up to query.Limit organizations ordered by
+	// (lower(name), id), continued after (lower(AfterName), AfterID) when
+	// query.AfterID is not empty, and matched by query.Search, as
+	// GroupStore.ListGroups does. When query.Group is not empty, only the
+	// organizations of that group are listed; a group identifier no group has
+	// lists nothing and is no error.
+	ListOrganizations(ctx context.Context, query OrganizationQuery) ([]Organization, error)
+
+	// GetOrganization returns the organization with the identifier, or
+	// ErrNotFound.
+	GetOrganization(ctx context.Context, id string) (Organization, error)
+
+	// CreateOrganization stores the organization at version one under
+	// organization.ID, which the service set, as GroupStore.CreateGroup
+	// stores a group: a taken identifier is an AlreadyExistsError with
+	// FieldID, and a deleted organization's identifier is free. A non-empty
+	// organization.Group must name an existing group at the time of the
+	// write, or the call is ErrInvalidInput and nothing is written; the store
+	// holds the group (FOR KEY SHARE in scrty's stores) until it commits, so
+	// a concurrent GroupStore.DeleteGroup cannot remove it in between.
+	CreateOrganization(ctx context.Context, organization Organization) (Organization, error)
+
+	// UpdateOrganization applies the fields the change names, in one write
+	// under the version check and the organization's row lock, and increases
+	// the version. It returns the organization as written (updated) and as
+	// it was before the write (previous), both read under that lock, as
+	// GroupStore.UpdateGroup does; re-sent values are still a write. A change
+	// naming a non-empty group must name an existing group, held as
+	// CreateOrganization holds it, or the call is ErrInvalidInput and
+	// nothing changes; a change naming the empty group leaves the
+	// organization in none.
+	UpdateOrganization(
+		ctx context.Context, id string, version int64, change OrganizationChange,
+	) (updated, previous Organization, err error)
+
+	// DeleteOrganization removes the organization, conditional on version.
+	// While a live user names it it is ErrStillAssigned and nothing changes;
+	// a soft-deleted user is not a reference. There is no forced deletion.
+	//
+	// The refusal must hold against a concurrent administrative user write
+	// naming the organization (UserStore.CreateUser and UpdateUser): of the
+	// two, exactly one succeeds, and the other fails with ErrStillAssigned
+	// (the deletion) or ErrInvalidInput (the user write). scrty's stores lock
+	// the organization row FOR UPDATE, then check for a live referencing user
+	// in a separate statement, while a user write holds FOR KEY SHARE on the
+	// organization. A store may refuse a deletion inside a caller's
+	// transaction whose isolation would hide a concurrent reference from that
+	// check.
+	//
+	// The identity port's writes (identity.UserProvisioner.Provision and
+	// Update with identity.WithUserOrganization) are outside this guarantee:
+	// they take no lock and check no organization, so a user they write may
+	// name an organization deleted at the same time, and that reference
+	// loads as no organization.
+	DeleteOrganization(ctx context.Context, id string, version int64) error
 }

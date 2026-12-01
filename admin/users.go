@@ -15,7 +15,6 @@ import (
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/internal/porterr"
-	"github.com/kartaladev/scrty/pkg/id"
 )
 
 // The causes endSignIns records with a grant revocation, one per account
@@ -70,8 +69,7 @@ func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 	}
 
 	cfg := usersConfig{
-		pageDefault: DefaultPageSize, pageMax: DefaultMaxPageSize,
-		attributeLimits: defaultAttributeLimits(), offsetMax: DefaultMaxListOffset,
+		listConfig: defaultListConfig(), attributeLimits: defaultAttributeLimits(), offsetMax: DefaultMaxListOffset,
 	}
 
 	for _, opt := range opts {
@@ -114,9 +112,7 @@ func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 		cfg.policy = p
 	}
 
-	if cfg.ids == nil {
-		cfg.ids = id.NewV7Generator()
-	}
+	cfg.fillDefaults()
 
 	return &Users{store: store, cfg: cfg}, nil
 }
@@ -172,8 +168,8 @@ func (u *Users) List(ctx context.Context, filter UserFilter) (UserPage, error) {
 	return page, nil
 }
 
-// Count returns how many live users match the filter's Search, Active, Role
-// and Attribute, validated as List validates them. PageSize, Offset and Cursor
+// Count returns how many live users match the filter's Search, Active, Role,
+// Attribute, Organization and Group, validated as List validates them. PageSize, Offset and Cursor
 // describe a page, not a match, so they are ignored and never refuse a count.
 // A store answering below zero is an error matching no administration reason.
 // The count and a page are separate reads: users created or deleted between
@@ -210,13 +206,9 @@ func (u *Users) Count(ctx context.Context, filter UserFilter) (int64, error) {
 
 // query validates a filter and turns it into the store's query.
 func (u *Users) query(f UserFilter) (UserQuery, error) {
-	limit := f.PageSize
-
-	switch {
-	case limit == 0:
-		limit = u.cfg.pageDefault
-	case limit < 0 || limit > u.cfg.pageMax:
-		return UserQuery{}, invalid("page size must be between 1 and %d", u.cfg.pageMax)
+	limit, err := pageLimit(f.PageSize, u.cfg.pageDefault, u.cfg.pageMax)
+	if err != nil {
+		return UserQuery{}, err
 	}
 
 	switch {
@@ -246,8 +238,19 @@ func (u *Users) query(f UserFilter) (UserQuery, error) {
 		}
 	}
 
+	// Organization and group identifiers are opaque: the service bounds them,
+	// and the store decides which it can represent.
+	if err := recordRef("organization filter", f.Organization); err != nil {
+		return UserQuery{}, err
+	}
+
+	if err := recordRef("group filter", f.Group); err != nil {
+		return UserQuery{}, err
+	}
+
 	q := UserQuery{
-		Search: f.Search, Active: f.Active, Role: f.Role, Attribute: f.Attribute, Limit: limit, Offset: f.Offset,
+		Search: f.Search, Active: f.Active, Role: f.Role, Attribute: f.Attribute,
+		Organization: f.Organization, Group: f.Group, Limit: limit, Offset: f.Offset,
 	}
 
 	if f.Cursor != "" {

@@ -244,3 +244,13 @@ The index on `scrty_users` is built inside the migration's transaction, which bl
   - the identity conformance suite's dangling-reference rule.
 
   The established design had no group or organization administration.
+
+## Implementation decisions (2026-12-02)
+
+Made while implementing group 2, within the decisions above:
+
+- **`Update*` returns `(updated, previous)`, both read under the row lock.** With only the updated record, the service cannot tell which fields a write changed without its own earlier read, which D2 rules out. The event names a field only when the change names it and its value differs between `previous` and `updated`, so re-sent values give an event with no fields.
+- **Names refuse every control character**, not only NUL, through the existing `nonBlank` check, as users' display names already do.
+- **An identifier the store cannot represent is `ErrInvalidInput` on reads too** (D5), unlike `UserStore.GetUser`, which answers `ErrNotFound`. Each list's cursor carries its own kind byte (`'g'`, `'o'`; users keep theirs), so a cursor from another list is refused.
+- **`WithPageSize` and `WithIDGenerator` return `ListOption`**, accepted by `NewUsers`, `NewGroups` and `NewOrganizations` (D1).
+

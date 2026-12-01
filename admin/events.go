@@ -13,9 +13,11 @@ type changeReport struct {
 	actor string
 	// name is the event name, and the audit record's action.
 	name string
-	// user is the user the change concerns, empty for a role.
+	// user is the user the change concerns, empty for a role, a group or an
+	// organization.
 	user identity.UserID
-	// target is the user's identifier or the role's name.
+	// target is the user's, group's or organization's identifier, or the
+	// role's name.
 	target string
 	// changed names the changed fields, never their values.
 	changed []string

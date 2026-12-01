@@ -36,6 +36,48 @@ type UsersOption interface {
 	applyUsers(c *usersConfig) error
 }
 
+// ListOption is the option WithPageSize and WithIDGenerator return. NewUsers,
+// NewGroups and NewOrganizations all accept it, so one value configures every
+// service that lists and creates records. It is a UsersOption, so a
+// []UsersOption holds it as before.
+type ListOption interface {
+	UsersOption
+	GroupsOption
+	OrganizationsOption
+}
+
+// listConfig is what a ListOption sets.
+type listConfig struct {
+	pageDefault, pageMax int
+	ids                  id.Generator
+}
+
+func defaultListConfig() listConfig {
+	return listConfig{pageDefault: DefaultPageSize, pageMax: DefaultMaxPageSize}
+}
+
+// fillDefaults fills in the defaults the options left.
+func (c *listConfig) fillDefaults() {
+	if c.ids == nil {
+		c.ids = id.NewV7Generator()
+	}
+}
+
+// listOption is a ListOption.
+type listOption func(*listConfig) error
+
+func (o listOption) apply(c *listConfig) error {
+	if o == nil {
+		return nil
+	}
+
+	return o(c)
+}
+
+func (o listOption) applyUsers(c *usersConfig) error           { return o.apply(&c.listConfig) }
+func (o listOption) applyGroups(c *recordsConfig) error        { return o.apply(&c.listConfig) }
+func (o listOption) applyOrganizations(c *recordsConfig) error { return o.apply(&c.listConfig) }
+
 // usersOption is a UsersOption only NewUsers accepts.
 type usersOption func(*usersConfig) error
 
@@ -50,13 +92,12 @@ func (o usersOption) applyUsers(c *usersConfig) error {
 type usersConfig struct {
 	common
 	attributeLimits
+	listConfig
 
-	pageDefault, pageMax int
 	// offsetMax bounds UserFilter.Offset.
 	offsetMax int
 	encoder   password.Encoder
 	policy    *password.Policy
-	ids       id.Generator
 	revoker   SessionRevoker
 	grants    GrantRevoker
 	// reserve is how long a renamed-away username is reserved; zero is off.
@@ -97,11 +138,12 @@ func (o AttributeLimitsOption) apply(l *attributeLimits) error {
 
 // WithPageSize sets the page size of a list that names none, and the largest
 // page it may name. Both must be at least one and def must not exceed maxSize, or
-// NewUsers fails with an error matching ErrConfig.
+// the constructor fails with an error matching ErrConfig. NewUsers, NewGroups
+// and NewOrganizations accept it; each service keeps the bounds it is given.
 //
 // Default: DefaultPageSize and DefaultMaxPageSize.
-func WithPageSize(def, maxSize int) UsersOption {
-	return usersOption(func(c *usersConfig) error {
+func WithPageSize(def, maxSize int) ListOption {
+	return listOption(func(c *listConfig) error {
 		if def < 1 || maxSize < 1 || def > maxSize {
 			return fmt.Errorf("%w: page sizes need 1 <= default <= maximum", ErrConfig)
 		}
@@ -183,14 +225,17 @@ func WithPasswordPolicy(policy *password.Policy) UsersOption {
 	})
 }
 
-// WithIDGenerator sets the generator of user identifiers. A nil generator fails
-// NewUsers with an error matching ErrConfig. The identifier is stored in a
+// WithIDGenerator sets the generator of the identifiers a service creates
+// records under: users for NewUsers, groups for NewGroups, organizations for
+// NewOrganizations. A group or organization created with an identifier the
+// caller gives keeps it, and calls no generator. A nil generator fails the
+// constructor with an error matching ErrConfig. The identifier is stored in a
 // column of the store's type: the default store's is a UUID, which the default
 // generator's text form satisfies.
 //
 // Default: id.NewV7Generator.
-func WithIDGenerator(generator id.Generator) UsersOption {
-	return usersOption(func(c *usersConfig) error {
+func WithIDGenerator(generator id.Generator) ListOption {
+	return listOption(func(c *listConfig) error {
 		if nilcheck.IsNil(generator) {
 			return fmt.Errorf("%w: identifier generator is nil", ErrConfig)
 		}

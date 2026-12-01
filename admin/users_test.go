@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -960,6 +961,91 @@ func TestUsers_UpdateEmailVerification(t *testing.T) {
 			_, err := newUsers(t, store).Update(actorCtx(t), "u-1", 1, tc.change)
 			require.NoError(t, err)
 			tc.assert(t, got)
+		})
+	}
+}
+
+// TestUsers_ListFiltersByOrganizationAndGroup pins that the organization and
+// group filters reach the store's list and count, are bounded before the store
+// is called, and that representability is the store's to decide.
+func TestUsers_ListFiltersByOrganizationAndGroup(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		setup  func(s *MockUserStore)
+		call   func(ctx context.Context, u *admin.Users) error
+		assert func(t *testing.T, err error)
+	}
+
+	list := func(f admin.UserFilter) func(ctx context.Context, u *admin.Users) error {
+		return func(ctx context.Context, u *admin.Users) error {
+			_, err := u.List(ctx, f)
+			return err
+		}
+	}
+	count := func(f admin.UserFilter) func(ctx context.Context, u *admin.Users) error {
+		return func(ctx context.Context, u *admin.Users) error {
+			_, err := u.Count(ctx, f)
+			return err
+		}
+	}
+	ok := func(t *testing.T, err error) { require.NoError(t, err) }
+	invalid := func(t *testing.T, err error) { require.ErrorIs(t, err, admin.ErrInvalidInput) }
+	noCall := func(*MockUserStore) {}
+	tooLong := strings.Repeat("o", admin.MaxTextBytes+1)
+
+	cases := []testCase{
+		{
+			name: "organization reaches the list",
+			setup: func(s *MockUserStore) {
+				s.EXPECT().ListUsers(gomock.Any(), admin.UserQuery{Organization: orgID, Limit: 50}).Return(nil, nil)
+			},
+			call: list(admin.UserFilter{Organization: orgID}), assert: ok,
+		},
+		{
+			name: "group reaches the list",
+			setup: func(s *MockUserStore) {
+				s.EXPECT().ListUsers(gomock.Any(), admin.UserQuery{Group: groupID, Limit: 50}).Return(nil, nil)
+			},
+			call: list(admin.UserFilter{Group: groupID}), assert: ok,
+		},
+		{
+			name: "both reach the list together",
+			setup: func(s *MockUserStore) {
+				s.EXPECT().ListUsers(gomock.Any(), admin.UserQuery{Organization: orgID, Group: groupID, Limit: 50}).Return(nil, nil)
+			},
+			call: list(admin.UserFilter{Organization: orgID, Group: groupID}), assert: ok,
+		},
+		{
+			name: "both reach the count",
+			setup: func(s *MockUserStore) {
+				s.EXPECT().CountUsers(gomock.Any(), admin.UserQuery{Organization: orgID, Group: groupID}).Return(int64(7), nil)
+			},
+			call: count(admin.UserFilter{Organization: orgID, Group: groupID, PageSize: 10}), assert: ok,
+		},
+		{
+			name: "an identifier the store cannot represent is the store's invalid input",
+			setup: func(s *MockUserStore) {
+				s.EXPECT().ListUsers(gomock.Any(), admin.UserQuery{Organization: "acme-1", Limit: 50}).
+					Return(nil, fmt.Errorf("store: %w", admin.ErrInvalidInput))
+			},
+			call: list(admin.UserFilter{Organization: "acme-1"}), assert: invalid,
+		},
+		{name: "organization with NUL", setup: noCall, call: list(admin.UserFilter{Organization: "o\x00"}), assert: invalid},
+		{name: "organization above the bound", setup: noCall, call: count(admin.UserFilter{Organization: tooLong}), assert: invalid},
+		{name: "group with NUL", setup: noCall, call: count(admin.UserFilter{Group: "\x00g"}), assert: invalid},
+		{name: "group above the bound", setup: noCall, call: list(admin.UserFilter{Group: tooLong}), assert: invalid},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := NewMockUserStore(gomock.NewController(t))
+			tc.setup(store)
+
+			tc.assert(t, tc.call(t.Context(), newUsers(t, store)))
 		})
 	}
 }

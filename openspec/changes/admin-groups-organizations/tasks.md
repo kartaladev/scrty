@@ -38,7 +38,7 @@ Table tests follow the `table-test` skill. Store doubles come from `use-mockgen`
 
 ## 2. Service layer (`admin`, `event`)
 
-- [ ] 2.1 Add:
+- [x] 2.1 Add:
   - the records, changes and filters (D2, D6);
   - the ports with `//go:generate` lines, and the generated mocks;
   - the constructors;
@@ -47,7 +47,7 @@ Table tests follow the `table-test` skill. Store doubles come from `use-mockgen`
   Verified by:
   - `TestNewGroups_Construction` and `TestNewOrganizations_Construction`: a nil or typed-nil store gives `ErrConfig`, and `WithPageSize`/`WithIDGenerator` are accepted;
   - `TestUsersOptionsStillCompile`, which stores both options in a `[]admin.UsersOption`.
-- [ ] 2.2 Implement `Groups` (D2, D5). Verified by the table test `TestGroups`:
+- [x] 2.2 Implement `Groups` (D2, D5). Verified by the table test `TestGroups`:
   - generated and given identifiers;
   - a generator error;
   - blank, too-long and NUL names;
@@ -63,15 +63,15 @@ Table tests follow the `table-test` skill. Store doubles come from `use-mockgen`
   - page size above the bound;
   - a cursor of another kind;
   - a read of an unknown identifier: `ErrNotFound`.
-- [ ] 2.3 Implement `Organizations` with the same coverage, plus:
+- [x] 2.3 Implement `Organizations` with the same coverage, plus:
   - group references: empty means none;
   - a store `ErrInvalidInput` for an unknown group;
   - a store `ErrStillAssigned`.
 
   Verified by `TestOrganizations`.
-- [ ] 2.4 Add the six event constants (D5) to `event` and its godoc list, and add them to `reportedElsewhere` in `httpsec/events_emitted_test.go`. Verified by `go test ./event/... ./httpsec/ -run 'Names|EventsEmitted'`.
-- [ ] 2.5 Pass `UserFilter.Organization` and `UserFilter.Group` through to `UserQuery`. The service checks length and NUL; representability is the store's. Update the `CountUsers` godoc. Verified by `TestUsers_ListFiltersByOrganizationAndGroup` with the store mock.
-- [ ] 2.6 Widen the `ErrStillAssigned` godoc to roles, groups and organizations. Verified by `go doc ./admin ErrStillAssigned` and `go vet ./admin/...`.
+- [x] 2.4 Add the six event constants (D5) to `event` and its godoc list, and add them to `reportedElsewhere` in `httpsec/events_emitted_test.go`. Verified by `go test ./event/... ./httpsec/ -run 'Names|EventsEmitted'`.
+- [x] 2.5 Pass `UserFilter.Organization` and `UserFilter.Group` through to `UserQuery`. The service checks length and NUL; representability is the store's. Update the `CountUsers` godoc. Verified by `TestUsers_ListFiltersByOrganizationAndGroup` with the store mock.
+- [x] 2.6 Widen the `ErrStillAssigned` godoc to roles, groups and organizations. Verified by `go doc ./admin ErrStillAssigned` and `go vet ./admin/...`.
 
 ## 3. Store layer
 
