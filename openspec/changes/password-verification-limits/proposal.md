@@ -22,24 +22,23 @@ Finding F5 is the companion. During a parameter migration, a stored hash with ol
 
 ## What Changes
 
-- **Verification slots, on by default.** The built-in password authenticator holds `runtime.GOMAXPROCS(0)` slots, at least 1, read at construction.
-  - It offers them through a new optional port, `authenticate.VerificationSlots`. `FirstOf` forwards it to its first delegate that offers it.
-  - An attempt that cannot get a slot within the wait bound (2 s by default, or sooner if its context ends) is refused with the new `authenticate.ErrVerificationBusy`.
+- **Derivations bounded, on by default.** The built-in password authenticator runs at most `runtime.GOMAXPROCS(0)` derivations at once, at least 1, read at construction. That covers verifications, decoys and the encode of a hash upgrade. Inside the authenticator, a derivation without a held slot **waits** for one, bounded only by its context, and is never refused. This keeps memory bounded for every caller, without letting a busy answer depend on what the authenticator found.
+- **Busy exists only at acquisition.** The new optional port `authenticate.VerificationSlots` takes a slot ahead of an attempt. It waits at most the acquisition wait (2 s by default) and otherwise refuses with the new `authenticate.ErrVerificationBusy`.
+  - `FirstOf` offers the port through the member that decides passwords. When none offers slots, it grants one at once.
   - Override: `authenticate.WithPasswordVerificationLimit(slots int, maxWait time.Duration)`. Slots below 1 or a negative wait is a configuration error.
-- **The slot is taken before anything account-specific.**
-  - Form login, Basic auth and re-proof take it right after the source check, before the identifier is resolved or the lock judged.
-  - Account recovery takes it before the codes are checked.
-  - The slot is held through the verification and any hash-upgrade encode.
-  - So a busy answer is the same for every account and every account state (locked, unknown, held), and costs no user-store load.
-  - A direct caller of `Authenticate` gets the slot taken inside the authenticator. The decoy takes one only when none is held, waiting on its context alone, so it always does its work.
+- **Where the chain takes the slot.**
+  - Form login, Basic auth and re-proof take it after the source check and the automation challenge, before the identifier is resolved or the lock judged. They release it when the password judgement returns.
+  - The recovery endpoint takes it before the user is loaded, only when the completion carries a password proof.
+  - A busy answer is therefore the same for every account and account state, and costs no user-store load.
 - **How the chain answers a busy refusal.**
-  - Form login, Basic auth, re-proof and the recovery endpoint answer 503 with `Retry-After: 1`.
-  - Nothing is recorded against the source, the username or the recovery limit, because nothing was judged.
-  - No refusal event is emitted, and the refusal is logged through the sampled refusal log.
+  - 503 with `Retry-After: 1`, set by each flow on the writer.
+  - Nothing is recorded against the source, the username or the recovery limit, and no refusal event is emitted.
+  - It is logged through the sampled refusal log, apart from a caller that hung up.
+- **The status table and the public error list gain the busy error** (http-error-propagation, MODIFIED).
 - **Documentation.**
   - Correct the `NewArgon2idEncoder` sizing paragraph.
   - Document the F5 migration window next to `Upgrader`.
-  - Say that a consumer's own authenticator gets no slots unless it offers the port.
+  - Advise wrappers to forward `VerificationSlots`. Without it there is no busy answer, only waiting.
 
 ## Capabilities
 
@@ -49,19 +48,22 @@ None.
 
 ### Modified Capabilities
 
-- `authentication`: new requirements bound concurrent verifications by default and define the slot port.
+- `authentication`: new requirements bound derivations by default and define the slot port, where only acquisition can refuse as busy.
 - `http-security-chain`: a new requirement takes the slot before resolution in the password flows and answers busy with 503, recording nothing.
-- `account-recovery`: a new requirement takes the slot before the codes are checked, and answers busy without counting or marking.
+- `account-recovery`: a new requirement takes the slot before the user is loaded, for a completion with a password proof.
+- `http-error-propagation`: the status table gains the 503 row, and the stable public error list gains the busy error.
 
 ## Impact
 
 - **Code:**
-  - `authenticate/password.go`, `authenticate/authenticate.go` and `authenticate/firstof.go`: the slots, the port, the sentinel and the option;
+  - `authenticate/password.go`, `authenticate/password_upgrade.go`, `authenticate/authenticate.go` and `authenticate/firstof.go`: the slots, the port, the sentinel, the option and the upgrade-encode slot;
   - `httpsec/login.go`, `httpsec/basic.go`, `httpsec/reauth_password.go`, `httpsec/recovery.go` and `httpsec/errors.go`: acquire, answer and status;
-  - `recovery/recover_complete.go` and `recovery/recover.go`: acquire before the codes are checked; busy is neither counted nor marked;
+  - `recovery/recover.go`: busy from a password check is neither counted nor marked;
   - godoc in `authenticate/password/argon2id.go` and the encoder doc.
 - **Behaviour change:** a legitimate burst beyond the slots and the wait now gets 503 instead of waiting without bound. Recorded under **Security** and *Changed* in `CHANGELOG.md`.
 - **Unchanged:** source guards, lockout, the decoy's signature, and the rate-limiting spec.
 - **Dependencies:** no behavioural dependency. Shared files need a rebase in whichever order the changes land:
-  - `httpsec/errors.go` and `errors_test.go` with `session-cookie-duplicates`, `session-bearer-confinement` and `password-reset`;
+  - `httpsec/errors.go`, `errors_test.go` and the http-error-propagation table with `session-cookie-duplicates`, `session-bearer-confinement` and `password-reset`, which add rows or sentinels;
   - `httpsec/login.go` with `session-bearer-confinement`.
+
+  `password-reset` makes `Policy.Change` reachable by a reset-token holder. Its derivations are not bounded by these slots (Failure modes).
