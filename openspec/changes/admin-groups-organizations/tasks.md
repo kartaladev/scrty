@@ -113,14 +113,14 @@ Table tests follow the `table-test` skill. Store doubles come from `use-mockgen`
 
 ## 5. Documentation
 
-- [ ] 5.1 Add godoc for both services and every method, port method and filter field, naming:
+- [x] 5.1 Add godoc for both services and every method, port method and filter field, naming:
   - the defaults;
   - the no-force rule;
   - the identity-port exception;
   - identifier reuse.
 
   Add `ExampleNewOrganizations`. Verified by `go test -run Example ./admin/` and `go vet ./admin/...`.
-- [ ] 5.2 Under `## [Unreleased]` in `CHANGELOG.md`:
+- [x] 5.2 Under `## [Unreleased]` in `CHANGELOG.md`:
   - *Added*: the services, ports, filters and events;
   - *Changed*: the migration, with its maintenance-window note; `UserStore` implementers must honour the filters; the widened option types.
 

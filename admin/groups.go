@@ -26,8 +26,11 @@ const (
 // without one, before the store is called. Each committed write is reported as
 // event.GroupCreated, event.GroupUpdated or event.GroupDeleted, and delivered
 // to the audit sink when one is given (WithAudit). A change reaches a signed-in
-// user from the next load of her identity; no session is ended. A Groups is
-// safe for concurrent use when its store is.
+// user from the next load of her identity; no session is ended.
+//
+// A group an organization names cannot be deleted: there is no forced
+// deletion (Groups.Delete). The identifier of a deleted group may be given to
+// Groups.Create again. A Groups is safe for concurrent use when its store is.
 type Groups struct {
 	store GroupStore
 	cfg   recordsConfig

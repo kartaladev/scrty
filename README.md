@@ -4394,7 +4394,7 @@ h := prblm.NewHandler(prblm.WithNamespace("/probs"), prblm.WithMappers(lockPage)
 
 ## Administration
 
-The `admin` package offers the administration of users, roles, grants and role assignments as
+The `admin` package offers the administration of users, roles, grants, role assignments, groups and organizations as
 services your application calls. scrty serves no administration endpoint: you decide which of your
 routes reach a service, and you guard them with the requirements in [Per-route
 guards](#per-route-guards).
@@ -4406,6 +4406,8 @@ guards](#per-route-guards).
 | `admin.Roles` | list, read, create, update, delete roles; a role's name is its immutable key, a "rename" changes its display name | `admin.NewRoles(store)` |
 | `admin.Grants` | read a role's grants and replace them per resource, checked against your catalogue | `admin.NewGrants(store, catalogue)` |
 | `admin.Assignments` | list a user's role grants, add and remove one, mark one primary; a grant may carry a start and an end | `admin.NewAssignments(store)` |
+| `admin.Groups` | list, read, create, update, delete groups, which organizations belong to | `admin.NewGroups(store)` |
+| `admin.Organizations` | list, read, create, update, delete organizations, which users belong to and which may belong to a group | `admin.NewOrganizations(store)` |
 
 scrty's identity stores implement the store ports; your own store behind the same ports works too.
 The rules a service enforces before the store (input bounds, catalogue, actor, events, audit) stay
@@ -4447,6 +4449,57 @@ ada, err = users.Update(ctx, ada.ID, ada.Version, admin.UserChange{Name: &name})
 - **A list cursor is opaque, not signed.** `UserPage` hands back a cursor to pass to the next
   `List`. A caller who edits one only moves where a list starts, in a list it may already read in
   full, so a cursor needs no protection; it is not an access token and grants nothing.
+
+### Groups and organizations
+
+A user belongs to at most one organization, and an organization to at most one group
+(`admin.UserChange.Organization`, `admin.Organization.Group`). `admin.Groups` and
+`admin.Organizations` administer those records over `admin.GroupStore` and `admin.OrganizationStore`,
+which scrty's identity stores implement. Both are built from a store alone and take the options
+`admin.Users` takes, `admin.WithPageSize` and `admin.WithIDGenerator` included. Every record carries
+a version, and an update or a delete names the version the caller read.
+
+```go
+groups, err := admin.NewGroups(store)
+orgs, err := admin.NewOrganizations(store)
+
+ctx := admin.WithSystemActor(ctx, "onboarding")
+
+partners, err := groups.Create(ctx, admin.Group{Name: "Partners"})
+acme, err := orgs.Create(ctx, admin.Organization{Name: "Acme", Group: partners.ID})
+
+// Users of one organization, or of every organization of a group:
+page, err := users.List(ctx, admin.UserFilter{Organization: acme.ID})
+page, err = users.List(ctx, admin.UserFilter{Group: partners.ID})
+```
+
+- **There is no forced deletion.** A group an organization names, and an organization a live user
+  names, is refused with `admin.ErrStillAssigned`; move or delete the referencing records first. The
+  refusal holds against a concurrent administrative write that names the record.
+- **The identity port is the exception.** Writes through `identity.UserProvisioner` take no lock and
+  check no organization, so a user it writes may name an organization deleted at the same time; that
+  reference loads as no organization.
+- **A reference must exist when it is written.** An organization naming a group, or an administrative
+  user write naming an organization, that does not exist is `admin.ErrInvalidInput`.
+- **An identifier may be reused.** The identifier of a deleted group or organization may be given to
+  a create again, and the record created is a new one; users that named the old organization name the
+  new one.
+- **A change is visible from the next identity load.** No session is ended.
+- **A `UserStore` of your own must honour the filters.** `ListUsers` and `CountUsers` apply
+  `UserQuery.Organization` and `UserQuery.Group`, and a user write naming a missing organization is
+  `ErrInvalidInput`; `RunUserSuite` checks both.
+- **Lists are paged by cursor, ordered by name.** A cursor from another list is `ErrInvalidInput`.
+
+Events are `scrty_group_created`, `scrty_group_updated`, `scrty_group_deleted` and the same three for
+`organization`, each with the actor, the target and the changed field names. Upgrading needs the
+`group_organization_versions` identity migration, which builds an index on `scrty_users` and blocks
+writes to it meanwhile: apply it in a maintenance window on a large user table.
+
+| Behaviour | Default | Override |
+|---|---|---|
+| Page size of a group or organization list | `admin.DefaultPageSize` (50), at most `admin.DefaultMaxPageSize` | `admin.WithPageSize` |
+| Identifier of a created record | a version 7 UUID | `admin.WithIDGenerator`, or an `ID` on the record |
+| Deleting a referenced record | refused | none: move or delete the referencing records |
 
 ### Renaming a user and reserving the old username
 
@@ -4773,6 +4826,8 @@ relation, with nothing applied, and succeeds on retry.
 release. A binary against a database that was not migrated is refused when the rate-limiter factory
 is verified (`Verify` returns an error wrapping `ratelimit.ErrConfig` that names
 `scrty_rate_limit_buckets`), instead of failing at its first request.
+
+**Later migrations.** `migrate.Identity()` is the baseline followed by `20261202000000_group_organization_versions`, which adds a `version` column to `scrty_groups` and `scrty_organizations` and two indexes. The index on `scrty_users` is built inside the migration's transaction and blocks writes to that table while it builds, so apply it in a maintenance window on a large user table.
 
 **Earlier databases are not upgraded.** The baselines do not look for an earlier history. A database
 migrated by an earlier release, v0.6.0 included, must be dropped and recreated: against `scrty_` relations

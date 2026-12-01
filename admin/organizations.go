@@ -19,7 +19,12 @@ import (
 // reported as event.OrganizationCreated, event.OrganizationUpdated or
 // event.OrganizationDeleted, and delivered to the audit sink when one is given
 // (WithAudit). A change reaches a signed-in user from the next load of her
-// identity; no session is ended. An Organizations is safe for concurrent use
+// identity; no session is ended.
+//
+// An organization a live user names cannot be deleted: there is no forced
+// deletion, and the identity port's writes are outside that guarantee
+// (Organizations.Delete). The identifier of a deleted organization may be given
+// to Organizations.Create again. An Organizations is safe for concurrent use
 // when its store is.
 type Organizations struct {
 	store OrganizationStore

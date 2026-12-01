@@ -26,6 +26,20 @@ import (
 // text never carries a value: a store does not pass on a driver's detail, such
 // as a unique violation's DETAIL line, which quotes the conflicting username
 // or email.
+//
+// A user write that names an organization (CreateUser, and UpdateUser with
+// change.Organization naming one) must name one that exists when the store
+// writes: otherwise the call is ErrInvalidInput and nothing is written. The
+// store holds the organization until the write commits (FOR KEY SHARE in
+// scrty's stores), so a concurrent OrganizationStore.DeleteOrganization cannot
+// remove it in between. Clearing the organization is always allowed. The
+// identity port's writes are the exception: they take no lock and check
+// nothing, and a dangling reference loads as no organization.
+//
+// An implementer must honour UserQuery.Organization and UserQuery.Group in
+// both ListUsers and CountUsers. A store that ignores either lists and counts
+// more users than asked for, and fails the user and organization cases of the
+// conformance suite.
 type UserStore interface {
 	// ListUsers returns up to query.Limit live users ordered by
 	// (lower(username), id). When query.AfterUsername is not empty it returns
