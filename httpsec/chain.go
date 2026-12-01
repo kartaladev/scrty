@@ -414,8 +414,9 @@ func (c *Chain) Assemble(terminal Next) Next {
 			return err
 		}
 
-		// A path with a dot segment, or one that does not decode, is refused
-		// before any interceptor runs: a router may resolve it to a path
+		// A path with a dot segment or an empty segment ("//"), as sent or
+		// decoded once, or one that does not decode, is refused before any
+		// interceptor runs: a router may resolve it to a path
 		// other than the one the rules, the guards and the cool-down judge.
 		// It is refused after client resolution, which reads no path, so the
 		// 400 carries the headers the resolved request earns, those sent only
@@ -744,7 +745,8 @@ func (s gateSet) covers(other gateSet) bool { return other&^s == 0 }
 
 // refuseAtEntry prepares the response to a refusal decided at the chain's
 // entry, before the first interceptor: a host client resolution does not
-// allow, or, once client resolution has answered, a path with a dot segment.
+// allow, or, once client resolution has answered, a path with a dot segment or
+// an empty segment.
 // Either way the headers are chosen against the resolved request, so a
 // request a trusted proxy made secure gets the secure-only headers. No
 // interceptor runs for it, the

@@ -100,7 +100,7 @@ func TestCSRF_Exemptions(t *testing.T) {
 		{name: "a wildcard matches an encoded segment", csrf: events, method: http.MethodPost, path: "/webhooks/str%69pe/events", assert: exempt},
 		{name: "a wildcard matches one segment", csrf: events, method: http.MethodPost, path: "/webhooks/stripe/events", assert: exempt},
 		{name: "a wildcard does not match two segments", csrf: events, method: http.MethodPost, path: "/webhooks/a/b/events", assert: judged},
-		{name: "a wildcard does not match an empty segment", csrf: events, method: http.MethodPost, path: "/webhooks//events", assert: judged},
+		{name: "an empty segment under a wildcard is refused at the entry", csrf: events, method: http.MethodPost, path: "/webhooks//events", assert: refusedAtEntry},
 		{name: "a dot segment under a wildcard is refused at the entry", csrf: events, method: http.MethodPost, path: "/webhooks/../events", assert: refusedAtEntry},
 		{name: "a current-directory segment under a wildcard is refused at the entry", csrf: events, method: http.MethodPost, path: "/webhooks/./events", assert: refusedAtEntry},
 		{name: "a wildcard pattern does not match a trailing slash", csrf: events, method: http.MethodPost, path: "/webhooks/stripe/events/", assert: judged},
