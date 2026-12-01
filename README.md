@@ -258,6 +258,10 @@ provisioning with `oidc.WithBrokerJIT`); `tokens` and `sessions` are the `token.
 deployment supplies durable stores instead. Every constructor's godoc names its remaining defaults,
 and every option names the default it replaces.
 
+A provider that lists `SigningAlgs: []string{"HS256"}` (or `HS384`, `HS512`) verifies tokens with
+`ClientSecret` as the HMAC key, and `oidc.NewRegistry` refuses a secret shorter than the hash: 32, 48
+and 64 bytes. The default, RS256, uses the provider's published keys and needs no such secret.
+
 ### Endpoints
 
 | Default path | Method | Purpose | Replace with |
@@ -3378,6 +3382,15 @@ fewer than two labels after its wildcard (`https://*.com`), and a `MaxAge`
 below one second or set beside `WithoutPreflightCaching()`. scrty holds no
 public-suffix list, so `https://*.co.uk` is accepted like
 `https://*.example.com`; do not name a pattern under a public suffix.
+
+With `AllowCredentials`, an origin or pattern on cleartext http is refused too,
+because anyone on the network path to that page could act for the user; so is a
+cleartext origin that CSRF protection would trust, through
+`WithCSRFTrustedOrigins` or the CORS list. An http origin on a loopback host
+(`localhost`, a loopback IP literal) is exempt, and an http origin without
+credentials is accepted. Serve the origin over https, or give
+`httpsec.WithCleartextOrigins()` for a frontend on plain http inside a network
+you trust: it gives up that protection.
 
 `ResponseWriter` requires `AddHeader(name, value)`, which keeps the values
 already set (net/http's `Header().Add`). An adapter of your own must implement

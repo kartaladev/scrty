@@ -30,6 +30,13 @@ type CORSPolicy struct {
 	// scheme://host[:port] with an http or https scheme, or "*" alone for every
 	// origin. There is no default: at least one origin, here or through
 	// WithOriginPattern, is required.
+	//
+	// With AllowCredentials, an origin or pattern on cleartext http is refused
+	// at construction with ErrConfig, because anyone on the network path to
+	// that page could act for the user. An http origin on a loopback host
+	// ("localhost" or a loopback IP literal) is exempt. WithCleartextOrigins
+	// accepts the rest, and gives up the protection the refusal provides. An
+	// http origin is accepted without AllowCredentials.
 	AllowedOrigins []string
 
 	// AllowedMethods are the methods a preflight may ask for, compared

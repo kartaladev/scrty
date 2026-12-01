@@ -66,7 +66,7 @@ Table tests follow `table-test`.
 
 ## 3. Documentation
 
-- [ ] 3.1 Update:
+- [x] 3.1 Update:
   - the `WithCleartextOrigins` godoc, stating what it gives up;
   - the `CORSPolicy.AllowedOrigins` and `WithCSRFTrustedOrigins` godoc, naming the refusal and loopback;
   - the `Provider.SigningAlgs` godoc, naming the key lengths;

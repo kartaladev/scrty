@@ -392,6 +392,13 @@ func sameOriginAsRequest(origin string, req Request) bool {
 // well-formed origin: "null" is shared by sandboxed documents and local files,
 // and trusting every origin is turning the protection off, which
 // WithoutCSRFProtection says plainly.
+//
+// An origin on cleartext http is also refused with ErrConfig, because anyone on
+// the network path to that page could send requests that pass the check as the
+// user. The same holds for an http origin the CORS layer lists and this layer
+// inherits. An http origin on a loopback host ("localhost" or a loopback IP
+// literal) is exempt. WithCleartextOrigins accepts the rest, and gives up the
+// protection the refusal provides.
 func WithCSRFTrustedOrigins(origins ...string) CSRFOption {
 	const option = "WithCSRFTrustedOrigins"
 
