@@ -174,7 +174,10 @@ No option is added, because a function is the override.
 - an argument that is empty;
 - an argument that does not start with `/`;
 - an argument that holds a `.` or `..` segment, which can never match, since the chain refuses
-  such paths.
+  such paths;
+- an argument that holds an empty segment (`//`, including a prefix ending in `//`), which can
+  never match either, since the chain refuses such paths (D13). A prefix's single trailing `/`
+  is not an empty segment (D6).
 
 This is a departure from today's `PathPrefix`, which read `api` as `/api`. A relative argument is
 more often a typo than intent, and D3 refuses rather than guesses.
@@ -255,7 +258,9 @@ allowed `*` inside a segment. This design matches whole segments only:
 - **Parsing.** `net.SplitHostPort` runs when the argument has a port, which handles bracketed IPv6.
 - **Normalising.** The host is lowercased and one trailing `.` is dropped.
 - **Refused at build:** an empty argument, or one holding `/`, `@`, `://`, whitespace or a control
-  character.
+  character. Also refused, because none can ever equal a resolved host: an empty, non-numeric or
+  out-of-range port, a missing name or a bare `.`, an unbracketed IPv6 address, and an unclosed
+  bracket.
 
 **Matching.** The matcher normalises `Request.Host()` the same way, then:
 
@@ -366,6 +371,10 @@ every request it judges.
 | `HEAD` request against a rule written for `GET` | Handled, tested (3.1) | Matches, so the rule covers what `ServeMux` serves |
 | Encoded segment (`/ad%6Din`) | Handled, tested (3.2) | Matches `/admin`: the comparison is on the decoded path |
 | Encoded slash (`/files/a%2Fb`) where `ServeMux` keeps one segment | Accepted, pinned (4.3): matching the router's segmentation would need per-framework logic the chain does not have | `/files/*` does not match. A protect rule written as `/files/**` or as a prefix covers it. The godoc says so |
+| Encoded slash under a **permit** rule: `RequestWithPath("/public/report")` permits `GET /public%2Freport`, which `ServeMux` routes as one segment to another handler (for example `/{doc}`) | Accepted, documented (godoc, `EnableAuthorization`): the decoded comparison is the one that keeps protect rules from under-matching (D5), and no single comparison is right in both directions | The permit applies. A consumer who permits exact paths on a router that keeps `%2F` in one segment pairs the permit with `Not` of a predicate on `EscapedPath` containing `%2F`, or uses deny rules for what must stay protected. Open question for the owner: refuse `%2F` in paths at the chain, as D13 does for `//` |
+| Path argument holding `?` or `#`, or written still percent-encoded | Accepted, documented (godoc): a decoded path can legitimately hold `?` (sent as `%3F`) or `%` (sent as `%25`), so the argument cannot be refused without refusing those | The matcher matches only a path that decodes to exactly those bytes |
+| `RequestWithHeader` on `Host` or `Transfer-Encoding`, which `net/http` removes from the header map while fasthttp keeps them | Handled, tested (review fix) | Panic at build with an `ErrConfig` error pointing at `RequestWithHost` |
+| Header value or host argument that can never equal a received one: leading or trailing SP/HTAB in a header value; a port with a leading zero; a non-ASCII host name | Handled, tested (review fix) | Panic at build with an `ErrConfig` error |
 | A path with `//` (as sent or decoded), which a slash-collapsing router such as gin with `RemoveExtraSlash` serves as the single-slash route | Handled, tested (5.1, 5.2), D13 | 400 before any rule or handler runs |
 | A URL carried inside a path segment (`/proxy/https%3A%2F%2F…`) | Accepted by owner decision (D13), documented and pinned (5.1) | 400. Carry the URL in the query |
 | A client that sends `//` from a careless base-URL join, which `ServeMux` used to redirect with 307 | Accepted, documented under *Changed* | 400 in place of the redirect |

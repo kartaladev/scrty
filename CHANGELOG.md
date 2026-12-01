@@ -12,6 +12,22 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
 
 ## [Unreleased]
 
+### Added
+
+- `httpsec.RequestMatcher`, a composable predicate over a request, with `And`, `Or` and `Not`, and eight built-ins: `AnyRequest`, `RequestWithMethod`, `RequestWithPath`, `RequestWithPathPrefix`, `RequestWithPathPattern`, `RequestWithHost`, `RequestWithHeader` and `SecureRequest`. It chooses the requests an authorization rule decides and the requests a header profile applies to. A built-in given an argument that cannot work, a path argument holding `//` included, panics when it is built, with an error wrapping `httpsec.ErrConfig`: a `Host` or `Transfer-Encoding` header name, a header value with leading or trailing space or tab, and a host with a leading-zero port or a non-ASCII name are refused too. The path matchers compare the decoded path, case-sensitively, and `RequestWithMethod("GET")` also matches `HEAD`.
+
+### Changed
+
+- **BREAKING:** `httpsec.RouteMatcher` and `httpsec.PathPrefix` are removed. Use `httpsec.RequestMatcher` and `httpsec.RequestWithPathPrefix`, whose prefix must start with `/`: `PathPrefix("api")` read as `/api`, and `RequestWithPathPrefix("api")` panics at build. `WithHeaderProfile` now takes a `RequestMatcher`; function literals are unaffected.
+- `httpsec`: a request whose path holds an empty segment (`//`), as sent or decoded once, is now refused with 400 (`httpsec.ErrMalformedRequest`) before any interceptor, rule or handler runs, beside the existing dot-segment refusal. There is no option to turn it off. What a consumer sees:
+  - a path with `//` anywhere (`//admin`, `/a//b`, `/a//`), or with an encoded slash next to another slash (`/%2Fadmin`, `/a%2F/b`), answers 400. A client that builds such a path from a careless base-URL join, which net/http's `ServeMux` used to redirect with 307 to the cleaned path, now gets 400 instead;
+  - a URL carried inside one path segment (`/proxy/https%3A%2F%2Fexample.com`) decodes to a path with `//` and answers 400. Carry the URL in the query, which is not read;
+  - a single trailing slash and `/` are still served.
+
+### Security
+
+- `httpsec`: a deny rule could be bypassed on a router that collapses repeated slashes. With gin's `RemoveExtraSlash` on and a rule denying the prefix `/admin`, `GET //admin/users` and `GET /%2Fadmin/users` reached the `/admin/users` handler with 200, because the rule judged the path as sent while gin served the single-slash route. The chain now refuses any path holding an empty segment, as sent or decoded once, with 400 before any rule runs (see *Changed*). Reproduced on v0.7.0; it affects applications whose router serves a path with `//` as the single-slash route, such as gin with `RemoveExtraSlash`.
+
 ## [0.7.0] - 2026-12-01
 
 ### Added

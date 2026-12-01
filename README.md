@@ -3138,6 +3138,59 @@ type, and no `WWW-Authenticate` header on a Basic refusal. It governs form login
 up one thing: whoever holds an account's password learns the account is inactive, which is no more
 than that the password is right. A wrong password for an inactive account is never disclosed.
 
+## Request matchers
+
+`httpsec.RequestMatcher` is a predicate over a request. It chooses which requests an authorization
+rule decides (`httpsec.EnableAuthorization`) and which a header profile applies to
+(`httpsec.WithHeaderProfile`); any `func(httpsec.Request) bool` is one, so a function literal works
+wherever a matcher is taken.
+
+| Matcher | Selects |
+|---|---|
+| `AnyRequest()` | every request |
+| `RequestWithMethod(methods...)` | a request whose method is one of those named |
+| `RequestWithPath(path)` | exactly that path |
+| `RequestWithPathPrefix(prefix)` | the prefix and everything under it, by whole segments |
+| `RequestWithPathPattern(pattern)` | a path matching a pattern with whole-segment `*` and `**` |
+| `RequestWithHost(host)` | a request for that host |
+| `RequestWithHeader(name, value)` | a request carrying that header with that value |
+| `SecureRequest()` | a request that arrived over TLS, or that a trusted proxy says did |
+
+`And`, `Or` and `Not` combine them:
+
+```go
+reports := httpsec.RequestWithMethod("GET").And(httpsec.RequestWithPathPattern("/reports/**"))
+
+chain, err := httpsec.New(
+    httpsec.EnableAuthorization(authorizer,
+        authorize.Rule[httpsec.Request]{Match: reports, Require: authorize.PermitAll()},
+        authorize.Rule[httpsec.Request]{Match: httpsec.RequestWithPathPrefix("/admin/"), Require: authorize.DenyAll()},
+        authorize.Rule[httpsec.Request]{Match: httpsec.AnyRequest(), Require: authorize.PermitAll()},
+    ),
+)
+```
+
+- **A mistake panics when the matcher is built**, not when a request arrives: no method, a path that
+  is empty, relative, or holds a `.` or `..` segment, a partial-segment wildcard, a malformed host
+  (a leading-zero port or a non-ASCII name included) or a bad header name (`Host` and
+  `Transfer-Encoding` included) or a header value with leading or trailing space or tab. The panic value is an error that wraps `httpsec.ErrConfig`, and its message
+  names the function and the argument. Build matchers at startup, not from request data. A matcher
+  built in a package-level `var` panics at program start.
+- **A path argument holding `//` is refused at build** with the same panic, and the chain refuses a
+  request path holding an empty segment (`//`) with 400 before any rule runs, so such a path could
+  never match.
+- **The path matchers compare the decoded path, case-sensitively.** Write the argument decoded
+  (`/café`, not `/caf%C3%A9`). An encoded slash (`%2F`) decodes to a separator, where `ServeMux`
+  keeps it inside one segment, and fiber routes letter case and a trailing slash to one handler by
+  default. A rule that protects routes should therefore use a prefix or a `**` pattern, and on fiber
+  cover the other spellings or turn on strict routing.
+- **`RequestWithMethod("GET")` also matches `HEAD`**, because a router such as `ServeMux` answers
+  `HEAD` from a `GET` route and a rule for `GET` must cover what is served. For `GET` alone, write
+  `func(r httpsec.Request) bool { return r.Method() == http.MethodGet }`.
+
+`RequestWithHost`, `RequestWithHeader` and `SecureRequest` read what the client sent unless a
+trusted proxy or the server pins it; see their godoc.
+
 ## Security headers
 
 `httpsec.EnableSecurityHeaders` is off until you enable it. Once enabled, with no
@@ -3167,7 +3220,7 @@ yours at or after the layer's slot to have its responses marked.
 chain, err := httpsec.New(
     httpsec.EnableSecurityHeaders(
         httpsec.WithCSP(httpsec.StrictCSP(httpsec.CSPDirective("img-src", "'self'", "data:"))),
-        httpsec.WithHeaderProfile(httpsec.APIHeaders(), httpsec.PathPrefix("/api/")),
+        httpsec.WithHeaderProfile(httpsec.APIHeaders(), httpsec.RequestWithPathPrefix("/api/")),
     ),
 )
 ```
@@ -3246,7 +3299,7 @@ httpsec.WithHeaderProfile(
         httpsec.WithHeader("X-Content-Type-Options", "nosniff"),
         httpsec.WithHeader("Referrer-Policy", "strict-origin-when-cross-origin"),
     ),
-    httpsec.PathPrefix("/app/"),
+    httpsec.RequestWithPathPrefix("/app/"),
 )
 ```
 

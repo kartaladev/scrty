@@ -79,8 +79,8 @@ func TestFiber_AuthorizationRuleSeesRoutedPath(t *testing.T) {
 	t.Parallel()
 
 	publicThenAdmin := []authorize.Rule[httpsec.Request]{
-		{Match: httpsec.PathPrefix("/public"), Require: authorize.PermitAll()},
-		{Match: httpsec.PathPrefix("/admin"), Require: authorize.DenyAll()},
+		{Match: httpsec.RequestWithPathPrefix("/public"), Require: authorize.PermitAll()},
+		{Match: httpsec.RequestWithPathPrefix("/admin"), Require: authorize.DenyAll()},
 		{Match: func(httpsec.Request) bool { return true }, Require: authorize.DenyAll()},
 	}
 
@@ -204,6 +204,72 @@ func TestFiber_RecoveryCooldownSeesRoutedPath(t *testing.T) {
 
 			tc.assert(t, sendRawTarget(t, app, &reached, http.MethodPost, tc.target,
 				"Authorization: Bearer "+presentedToken+"\r\n"))
+		})
+	}
+}
+
+// TestPathDiff_RequestMatchers pins the path divergences the request matchers
+// document, on fiber behind the chain: an encoded slash decodes to a separator
+// for the matchers, and a rule written for GET also covers HEAD. Targets are
+// sent as written over a real connection.
+func TestPathDiff_RequestMatchers(t *testing.T) {
+	t.Parallel()
+
+	type rule = authorize.Rule[httpsec.Request]
+
+	type testCase struct {
+		name   string
+		rules  []rule
+		method string
+		target string
+		assert func(t *testing.T, status int)
+	}
+
+	refused := func(t *testing.T, status int) {
+		t.Helper()
+		assert.Equal(t, http.StatusForbidden, status)
+	}
+	notRefused := func(t *testing.T, status int) {
+		t.Helper()
+		assert.NotEqual(t, http.StatusForbidden, status, "the deny rule matched")
+	}
+
+	filesStar := []rule{
+		{Match: httpsec.RequestWithPathPattern("/files/*"), Require: authorize.DenyAll()},
+		{Match: httpsec.AnyRequest(), Require: authorize.PermitAll()},
+	}
+	filesStarStar := []rule{
+		{Match: httpsec.RequestWithPathPattern("/files/**"), Require: authorize.DenyAll()},
+		{Match: httpsec.AnyRequest(), Require: authorize.PermitAll()},
+	}
+	adminGET := []rule{
+		{Match: httpsec.RequestWithMethod("GET").And(httpsec.RequestWithPathPrefix("/admin")), Require: authorize.DenyAll()},
+		{Match: httpsec.AnyRequest(), Require: authorize.PermitAll()},
+	}
+
+	cases := []testCase{
+		{"encoded slash is two segments to a single star", filesStar, http.MethodGet, "/files/a%2Fb", notRefused},
+		{"encoded slash is covered by a double star", filesStarStar, http.MethodGet, "/files/a%2Fb", refused},
+		{"HEAD is covered by a GET rule", adminGET, http.MethodHead, "/admin/users", refused},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			chain := newChain(t, httpsec.EnableAuthorization(NewMockAuthorizer(gomock.NewController(t)), tc.rules...))
+
+			var reached atomic.Bool
+
+			app := fiber.New(fiber.Config{ErrorHandler: fibersec.ErrorHandler})
+			app.Use(fibersec.Middleware(chain))
+			app.Get("/files/:name", func(c fiber.Ctx) error { reached.Store(true); return c.SendString("file") })
+			app.Get("/admin/users", func(c fiber.Ctx) error { reached.Store(true); return c.SendString("admin") })
+
+			r := sendRawTarget(t, app, &reached, tc.method, tc.target, "")
+
+			t.Logf("%-8s %-16s -> %d (reached %v)", tc.method, tc.target, r.status, r.reached)
+			tc.assert(t, r.status)
 		})
 	}
 }

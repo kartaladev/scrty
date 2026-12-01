@@ -318,11 +318,35 @@ func authenticationRequired(cause error) error {
 // abstraction every interceptor reads, so one rule set is written once and
 // applies behind whichever framework the chain is mounted on.
 //
+// A matcher is a RequestMatcher, or any function of the request. The built-ins
+// are AnyRequest, RequestWithMethod, RequestWithPath, RequestWithPathPrefix,
+// RequestWithPathPattern, RequestWithHost, RequestWithHeader and SecureRequest,
+// and And, Or and Not compose them. A built-in panics at build, with an error
+// wrapping ErrConfig, on an argument that cannot work, so a mistake surfaces
+// when the rules are written and not when a request arrives.
+//
 // A matcher judges the path as sent, which is not always the path a router
-// serves. On fiber, letter case and a trailing slash reach one route by
-// default, so a rule must cover those spellings, and a predicate written for
-// GET must also cover HEAD, which a router may answer from a GET route. A path
-// with a "." or ".." segment never reaches a rule: the chain refuses it first.
+// serves. The path matchers compare the decoded path, case-sensitively:
+//   - on fiber, letter case and a trailing slash reach one route by default,
+//     so a rule must cover those spellings, and an exact path does not match
+//     a trailing slash;
+//   - an encoded slash ("%2F") decodes to a separator for the matchers, while
+//     net/http's ServeMux keeps it inside one segment, so a protecting rule is
+//     written as a prefix or a "**" pattern, which cover both readings;
+//   - a rule for GET also covers HEAD when written with RequestWithMethod, and
+//     a predicate of the consumer's own must cover HEAD itself, which a router
+//     may answer from a GET route;
+//   - the encoded slash also works in the permit direction:
+//     RequestWithPath("/public/report") matches "GET /public%2Freport", which
+//     ServeMux routes as one segment to another handler. A permit on exact
+//     paths, on a router that keeps "%2F" inside one segment, is paired with a
+//     deny for what must stay protected, or with Not of a predicate on
+//     Request.EscapedPath containing "%2F";
+//   - a path argument holding "?", "#" or a percent-escape matches only a path
+//     that decodes to exactly those bytes, so write arguments decoded.
+//
+// A path with a "." or ".." segment, or an empty segment ("//"), never reaches
+// a rule: the chain refuses it first.
 func EnableAuthorization(az authorize.Authorizer, rules ...authorize.Rule[Request]) Option {
 	const option = "EnableAuthorization"
 

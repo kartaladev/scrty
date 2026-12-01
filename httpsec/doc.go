@@ -28,6 +28,19 @@
 // be attributed refused — the convenient answer is the option, never the
 // starting point.
 //
+// # Request matchers
+//
+// A RequestMatcher is a predicate over a Request. It selects the requests an
+// authorization rule decides (EnableAuthorization) and the requests a header
+// profile applies to (WithHeaderProfile), and any func(Request) bool is one.
+// The built-ins are AnyRequest, RequestWithMethod, RequestWithPath,
+// RequestWithPathPrefix, RequestWithPathPattern, RequestWithHost,
+// RequestWithHeader and SecureRequest, and And, Or and Not compose them. A
+// built-in given an argument that cannot work panics when it is built, with an
+// error wrapping ErrConfig. The path matchers compare the decoded path,
+// case-sensitively; a rule for GET also covers HEAD. ExampleRequestMatcher
+// writes a rule set with them.
+//
 // # Writing a first factor of your own
 //
 // An interceptor a consumer registers has everything a built-in has, including

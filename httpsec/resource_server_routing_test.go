@@ -206,12 +206,15 @@ func TestResourceServer_Routing(t *testing.T) {
 			},
 		},
 		{
-			name:   "repeated slashes do not leave the covering resource server",
+			name:   "repeated slashes are refused at the entry, before any resource server",
 			path:   "//orders//1",
 			header: "Bearer " + ordersToken,
 			assert: func(t *testing.T, out rsRoute, s sources) {
-				accepted(t, out)
-				assert.Equal(t, 1, s.orders.Offered())
+				require.ErrorIs(t, out.err, httpsec.ErrMalformedRequest)
+				assert.Equal(t, http.StatusBadRequest, httpsec.StatusForError(out.err))
+				assert.False(t, out.handlerRan)
+				assert.False(t, out.laterRan)
+				assert.Zero(t, s.orders.Offered(), "no resource server saw the token")
 			},
 		},
 		{

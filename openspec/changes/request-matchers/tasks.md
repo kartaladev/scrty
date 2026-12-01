@@ -36,7 +36,7 @@ The full suite runs once, in group 6.
 
 ## 1. The matcher type and the match-everything matcher
 
-- [ ] 1.1 Add `RequestMatcher` and `AnyRequest` in `httpsec/request_matcher.go`, with godoc covering:
+- [x] 1.1 Add `RequestMatcher` and `AnyRequest` in `httpsec/request_matcher.go`, with godoc covering:
   - D1: assignable to `authorize.Rule[Request].Match`;
   - D3: the panic contract;
   - D11: a predicate that reads the body buffers it.
@@ -51,7 +51,7 @@ The full suite runs once, in group 6.
 
 ## 2. Composition
 
-- [ ] 2.1 `And`, `Or` and `Not` (D2), as a table test over constant matchers:
+- [x] 2.1 `And`, `Or` and `Not` (D2), as a table test over constant matchers:
   - the truth table of each combinator;
   - a call-recording consumer predicate proves that `And` skips the right operand after a false
     left operand, and `Or` skips it after a true one.
@@ -59,7 +59,7 @@ The full suite runs once, in group 6.
   Spec scenarios: "And", "Or short-circuits" and "Not". Before the method and path built-ins land,
   the "And" and "Not" scenarios use consumer predicates; task 3.3 re-asserts them with built-ins.
   Verified by the focused run.
-- [ ] 2.2 Nil operand and nil receiver panic at build (D3). Table cases:
+- [x] 2.2 Nil operand and nil receiver panic at build (D3). Table cases:
   - `m.And(nil)`;
   - `m.Or(nil)`;
   - `nilM.And(m)`, `nilM.Or(m)` and `nilM.Not()`.
@@ -70,7 +70,7 @@ The full suite runs once, in group 6.
 
 ## 3. Built-in matchers
 
-- [ ] 3.1 `RequestWithMethod` (D4):
+- [x] 3.1 `RequestWithMethod` (D4):
   - `POST`/`PUT` match exactly, and `post` and `DELETE` do not;
   - `GET` matches `HEAD`, and `HEAD` alone does not match `GET`;
   - a consumer `GET`-only predicate does not match `HEAD` (the override scenario);
@@ -79,7 +79,7 @@ The full suite runs once, in group 6.
 
   Spec scenarios: "Exact name", "GET covers HEAD", "HEAD does not cover GET", "Consumer override for
   GET alone", "Invalid name" and "Refused argument". Verified by the focused run.
-- [ ] 3.2 The shared path-argument check, and `RequestWithPath` (D5):
+- [x] 3.2 The shared path-argument check, and `RequestWithPath` (D5):
   - `/api/ord%65rs` matches `/api/orders`;
   - `/ADMIN` does not match `/admin`;
   - `/orders` matches, and `/orders/` and `/orders/1` do not;
@@ -87,7 +87,7 @@ The full suite runs once, in group 6.
 
   Spec scenarios: "Percent-encoding is decoded", "Letter case", "Relative argument", "Dot segment
   argument" and "Exact". Verified by the focused run.
-- [ ] 3.3 `RequestWithPathPrefix` (D6):
+- [x] 3.3 `RequestWithPathPrefix` (D6):
   - `/api/` selects `/api` and `/api/orders`, and does not select `/apix`;
   - `/api` and `/api/` agree over a shared table of paths;
   - `/` matches everything;
@@ -98,7 +98,7 @@ The full suite runs once, in group 6.
 
   Spec scenarios: "Whole segments", "Trailing slash on the prefix", "Root" and "Built-in matcher in
   an authorization rule". Verified by the focused run.
-- [ ] 3.4 `RequestWithPathPattern` (D7):
+- [x] 3.4 `RequestWithPathPattern` (D7):
   - `/users/*/orders` matches `/users/42/orders`, and not `/users/42/7/orders` or `/users//orders`;
   - `/api/**` matches `/api`, `/api/a` and `/api/a/b/`;
   - `**` in the middle (`/a/**/z`) matches zero, one and many segments;
@@ -108,7 +108,7 @@ The full suite runs once, in group 6.
 
   Spec scenarios: "Single segment", "Any depth" and "Partial-segment wildcard refused". Verified by
   the focused run.
-- [ ] 3.5 `RequestWithHost` (D8):
+- [x] 3.5 `RequestWithHost` (D8):
   - `Example.COM` matches `example.com:8443` and not `api.example.com`;
   - `example.com:8443` requires the port;
   - a trailing dot is ignored on both sides;
@@ -117,7 +117,7 @@ The full suite runs once, in group 6.
 
   The godoc carries the client-controlled-`Host` caveat. Spec scenarios: "Case and port", "Port
   required" and "Not a host". Verified by the focused run.
-- [ ] 3.6 `RequestWithHeader` (D9):
+- [x] 3.6 `RequestWithHeader` (D9):
   - two lines `red` and `blue` match `blue`;
   - `Blue` does not match `blue`;
   - a name sent in a different case matches;
@@ -126,14 +126,14 @@ The full suite runs once, in group 6.
   - the name `X Tenant` and a value holding CR or LF panic with `ErrConfig`.
 
   Spec scenarios: "Any line", "Value is exact" and "Invalid name". Verified by the focused run.
-- [ ] 3.7 `SecureRequest` (D10), built through a chain:
+- [x] 3.7 `SecureRequest` (D10), built through a chain:
   - a plain HTTP request from a peer that is not trusted does not match;
   - with `EnableTrustedProxies` trusting the forwarded scheme, a trusted proxy's `https` forward
     matches;
   - with `WithHTTPSDeployment`, it matches.
 
   Spec scenarios: "Plain HTTP" and "Trusted proxy forwards HTTPS". Verified by the focused run.
-- [ ] 3.8 Concurrency and body (D11):
+- [x] 3.8 Concurrency and body (D11):
   - one composition of every built-in judges a table of requests from many goroutines under
     `-race`, and each answer equals the sequential answer;
   - over a request whose `Body` fails the test if read (a `NewHTTPRequest` over a reader that
@@ -144,7 +144,7 @@ The full suite runs once, in group 6.
 
 ## 4. Header profiles take a RequestMatcher; RouteMatcher and PathPrefix removed (BREAKING)
 
-- [ ] 4.1 In `httpsec/headers.go`:
+- [x] 4.1 In `httpsec/headers.go`:
   - change `WithHeaderProfile` and `routedProfile` to `RequestMatcher`;
   - delete `RouteMatcher` and `PathPrefix`;
   - migrate `headers_test.go` and `headers_edit_test.go` to `RequestWithPathPrefix`.
@@ -163,7 +163,7 @@ The full suite runs once, in group 6.
   Verified by the focused run, then
   `rg -n --glob '!.claude/.legacy' --glob '!openspec/**' '\bRouteMatcher\b|httpsec\.PathPrefix\(|\bPathPrefix\(' -- '*.go'`
   returning only `WithPathPrefix` and `checkPathPrefix` hits.
-- [ ] 4.2 Migrate the other callers to `RequestWithPathPrefix`:
+- [x] 4.2 Migrate the other callers to `RequestWithPathPrefix`:
   - `test/httpsecconformance/headers_scenarios.go`;
   - `httpsec/ginsec/pathdiff_test.go`;
   - `httpsec/fibersec/pathdiff_test.go`.
@@ -171,7 +171,7 @@ The full suite runs once, in group 6.
   Each migrated test must still pass with unchanged assertions, which is the evidence that
   `RequestWithPathPrefix` keeps `PathPrefix`'s behaviour. Verified by group 4's nested-module
   scoped runs.
-- [ ] 4.3 Pin the accepted path divergences (design Failure modes) in both `pathdiff_test.go`
+- [x] 4.3 Pin the accepted path divergences (design Failure modes) in both `pathdiff_test.go`
   suites. Add these rule targets:
   - `/files/a%2Fb` against a `/files/*` deny rule followed by a permit-all;
   - the same target against a `/files/**` deny rule;
@@ -181,7 +181,7 @@ The full suite runs once, in group 6.
   Write the expected outcome from the design table, run it, and confirm it is the outcome
   observed. If a framework disagrees with the design, stop and report: it is a design question,
   not a test to bend. Verified by the ginsec and fibersec scoped runs.
-- [ ] 4.4 Documentation:
+- [x] 4.4 Documentation:
   - the `EnableAuthorization` godoc names the built-in matchers and the D5 caveats;
   - a `doc.go` example uses them in a rule set;
   - `README.md`: the two `PathPrefix` examples become `RequestWithPathPrefix`, and a short "Request
@@ -194,14 +194,14 @@ The full suite runs once, in group 6.
 
 ## 5. Empty path segments refused (D13)
 
-- [ ] 5.1 Red first. Add rows to `TestChain_RefusesDotSegments` (`httpsec/path_canonical_test.go`):
+- [x] 5.1 Red first. Add rows to `TestChain_RefusesDotSegments` (`httpsec/path_canonical_test.go`):
   - `//admin/users`, `/%2Fadmin/users`, `/admin//users`, `/a//`, `/%2F` and `/proxy/https%3A%2F%2Fexample.com` → 400;
   - change the `repeated_slashes` row to 400;
   - `/admin/users/`, `/`, and `/search?next=//example.com` → not refused;
   - the 400 carries the security headers.
 
   Run `go test -run TestChain_RefusesDotSegments -count=1 ./httpsec/`. Expected: FAIL on the `//` rows. Then refuse empty segments in `httpsec/path_canonical.go`, and re-run.
-- [ ] 5.2 Adapter proof, red first.
+- [x] 5.2 Adapter proof, red first.
   - In `TestGin_NonCanonicalTargetsNeverReachTheHandler` (`httpsec/ginsec`), add a gin engine with `RemoveExtraSlash` and a rule denying the prefix `/admin`. `GET //admin/users` and `GET /%2Fadmin/users` must give 400 with the handler not run. Before 5.1's code these give 200, so write and run this row first, or keep the `repro/` test from the proposal and run it.
   - Add the fiber row for `//admin/users` in `httpsec/fibersec/integration_test.go`, and change its `two_trailing_slashes` row.
   - Update the tests listed in D13 Consequences.
@@ -210,13 +210,13 @@ The full suite runs once, in group 6.
   - `(cd httpsec/ginsec && go test -run TestGin_NonCanonicalTargetsNeverReachTheHandler -count=1 ./...)`
   - `(cd httpsec/fibersec && go test -run 'TestFiber_RecoveryCooldown|PathDiff' -count=1 ./...)`
   - `go test -count=1 -run 'Routing|CSRF_Exemptions|RecoveryCooldown|MFAVerify|BasePath|ProviderOnCookieChain' ./httpsec/`
-- [ ] 5.3 Documentation:
+- [x] 5.3 Documentation:
   - the `Request.Path` godoc in `httpsec/exchange.go` names what the chain refuses before any rule;
   - update the stale comments at `chain.go:747`, `path_canonical.go:20` and `resource_server_route.go:230`;
   - `CHANGELOG.md`: a **Security** entry, and a *Changed* entry for paths with `//`, an encoded URL in a segment, and `ServeMux`'s former 307.
 
   Verified by review against D13.
-- [ ] 5.4 Scoped run (`test-scope.md`):
+- [x] 5.4 Scoped run (`test-scope.md`):
   - root: `go test -race -count=1 ./...` in the root module;
   - `(cd httpsec/ginsec && go test -race -count=1 ./...)`
   - `(cd httpsec/fibersec && go test -race -count=1 ./...)`

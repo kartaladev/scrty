@@ -160,7 +160,7 @@ func securityHeadersAPIProfile() Scenario {
 		Build: func(*testing.T) ChainSpec {
 			return ChainSpec{
 				Options: []httpsec.Option{httpsec.EnableSecurityHeaders(
-					httpsec.WithHeaderProfile(httpsec.APIHeaders(), httpsec.PathPrefix("/api/")))},
+					httpsec.WithHeaderProfile(httpsec.APIHeaders(), httpsec.RequestWithPathPrefix("/api/")))},
 				Routes: headerRoute(),
 			}
 		},
@@ -274,7 +274,7 @@ func securityHeadersEditedAPIProfile() Scenario {
 				Options: []httpsec.Option{httpsec.EnableSecurityHeaders(
 					httpsec.WithHeaderProfile(
 						httpsec.APIHeaders(httpsec.WithHeader("Referrer-Policy", "same-origin")),
-						httpsec.PathPrefix("/api/")))},
+						httpsec.RequestWithPathPrefix("/api/")))},
 				Routes: headerRoute(),
 			}
 		},

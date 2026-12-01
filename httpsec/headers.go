@@ -489,31 +489,6 @@ func isHeaderToken(name string) bool {
 	})
 }
 
-// RouteMatcher selects the requests a header profile applies to. It reads the
-// request only: the layer never chooses a profile by inspecting the response.
-type RouteMatcher func(Request) bool
-
-// PathPrefix selects the requests whose path is under prefix, matching whole
-// path segments: "/api/" selects "/api" and "/api/orders" and not "/apix".
-// Matching is exact and case-sensitive. A prefix that does not start with "/"
-// is read as if it did.
-//
-// On fiber, letter case and a trailing slash reach one route by default, so a
-// prefix must cover those spellings, and a profile for GET must also cover
-// HEAD.
-func PathPrefix(prefix string) RouteMatcher {
-	base := strings.TrimRight(prefix, "/")
-	if !strings.HasPrefix(base, "/") && base != "" {
-		base = "/" + base
-	}
-
-	return func(r Request) bool {
-		path := r.Path()
-
-		return base == "" || path == base || strings.HasPrefix(path, base+"/")
-	}
-}
-
 // APIHeaders is the profile for routes that serve data, not pages:
 // Content-Security-Policy: default-src 'none'; frame-ancestors 'none',
 // X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer, and no
@@ -536,10 +511,12 @@ func APIHeaders(opts ...HeaderOption) HeaderProfile {
 	}}, opts)
 }
 
-// WithHeaderProfile gives the requests matcher selects the headers of profile instead of
-// the document set. Profiles are tried in the order given and the first whose
-// matcher selects a request applies; a request none selects gets the document
-// set.
+// WithHeaderProfile gives the requests matcher selects the headers of profile
+// instead of the document set. The matcher is a RequestMatcher: one of the
+// built-ins (RequestWithPathPrefix, RequestWithMethod and the others), a
+// composition of them with And, Or and Not, or a function of the request.
+// Profiles are tried in the order given and the first whose matcher selects a
+// request applies; a request none selects gets the document set.
 //
 // Default: no profile, so every request gets the document set. A nil matcher
 // fails construction: it would select nothing, and the profile would never
@@ -550,7 +527,7 @@ func APIHeaders(opts ...HeaderOption) HeaderProfile {
 // without the base path silently stops selecting that endpoint once a base path
 // moves it. Compare the resolved paths, which Chain.Endpoints lists
 // (WithoutBasePathRouteCheck covers only the routes given as paths).
-func WithHeaderProfile(profile HeaderProfile, matcher RouteMatcher) HeaderOption {
+func WithHeaderProfile(profile HeaderProfile, matcher RequestMatcher) HeaderOption {
 	return func(l *securityHeaders) error {
 		if err := l.layerWide("WithHeaderProfile"); err != nil {
 			return err
@@ -561,7 +538,7 @@ func WithHeaderProfile(profile HeaderProfile, matcher RouteMatcher) HeaderOption
 		}
 
 		if matcher == nil {
-			return newConfigError("WithHeaderProfile was given no route matcher, so its profile would never apply")
+			return newConfigError("WithHeaderProfile was given no request matcher, so its profile would never apply")
 		}
 
 		l.profiles = append(l.profiles, routedProfile{profile: profile, matches: matcher})
@@ -573,7 +550,7 @@ func WithHeaderProfile(profile HeaderProfile, matcher RouteMatcher) HeaderOption
 // routedProfile is a profile and the matcher choosing it.
 type routedProfile struct {
 	profile HeaderProfile
-	matches RouteMatcher
+	matches RequestMatcher
 }
 
 // profileFor is the first registered profile whose matcher selects r, or the

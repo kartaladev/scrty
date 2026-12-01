@@ -250,7 +250,9 @@ func TestBasePath_ResolvesCoreEndpoints(t *testing.T) {
 				name:     e.name + ": a base path with a trailing slash moves the default the same",
 				endpoint: e,
 				after:    []httpsec.Option{httpsec.WithBasePath("/auth/")},
-				assert:   answersAt("/auth"+e.defaultPath, e.defaultPath, "/auth/"+e.defaultPath),
+				// "/auth/"+e.defaultPath holds "//", which the chain refuses
+				// with 400 before any endpoint is considered.
+				assert: answersAt("/auth"+e.defaultPath, e.defaultPath),
 			},
 			testCase{
 				name:     e.name + ": the consumer's path answers within the base",
