@@ -36,7 +36,7 @@ The full suite runs once, in group 6.
 
 ## 1. The matcher type and the match-everything matcher
 
-- [ ] 1.1 Add `RequestMatcher` and `AnyRequest` in `httpsec/request_matcher.go`, with godoc covering:
+- [x] 1.1 Add `RequestMatcher` and `AnyRequest` in `httpsec/request_matcher.go`, with godoc covering:
   - D1: assignable to `authorize.Rule[Request].Match`;
   - D3: the panic contract;
   - D11: a predicate that reads the body buffers it.
@@ -51,7 +51,7 @@ The full suite runs once, in group 6.
 
 ## 2. Composition
 
-- [ ] 2.1 `And`, `Or` and `Not` (D2), as a table test over constant matchers:
+- [x] 2.1 `And`, `Or` and `Not` (D2), as a table test over constant matchers:
   - the truth table of each combinator;
   - a call-recording consumer predicate proves that `And` skips the right operand after a false
     left operand, and `Or` skips it after a true one.
@@ -59,7 +59,7 @@ The full suite runs once, in group 6.
   Spec scenarios: "And", "Or short-circuits" and "Not". Before the method and path built-ins land,
   the "And" and "Not" scenarios use consumer predicates; task 3.3 re-asserts them with built-ins.
   Verified by the focused run.
-- [ ] 2.2 Nil operand and nil receiver panic at build (D3). Table cases:
+- [x] 2.2 Nil operand and nil receiver panic at build (D3). Table cases:
   - `m.And(nil)`;
   - `m.Or(nil)`;
   - `nilM.And(m)`, `nilM.Or(m)` and `nilM.Not()`.
