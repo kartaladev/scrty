@@ -540,7 +540,19 @@ package).
 
   `docs(httpsec): document request matchers and the RouteMatcher removal`
 
-### Task 5.1: Final gate
+### Tasks 5.1–5.3: Empty path segments (D13)
+
+**Files:** `httpsec/path_canonical.go`, `httpsec/path_canonical_test.go`, `httpsec/resource_server_routing_test.go`, `httpsec/ginsec/pathdiff_test.go`, `httpsec/fibersec/pathdiff_test.go`, `httpsec/doc.go`, `CHANGELOG.md`.
+
+**Model:** Opus. This is refusal logic on every request, and a mistake here could pass the tests and still be wrong.
+
+- [ ] **Step 1:** Change the `/a//b` row to expect 400 and add the 5.1 rows. Run `go test -run TestPathCanonical -count=1 ./httpsec/`. Expected: FAIL, because `/a//b` is served.
+- [ ] **Step 2:** In `refuseDotSegments`'s caller, refuse when `strings.Contains(raw, "//")` or when the once-decoded path contains `//`. Reuse the decode the dot-segment check already does, and allocate nothing extra on the common path.
+- [ ] **Step 3:** Run the root scoped command. Expected: PASS.
+- [ ] **Step 4:** Write the gin `RemoveExtraSlash` row and the fiber row from 5.2, and update the routing test. Run the nested runs. Expected: PASS. Before step 2, the gin row gave 200.
+- [ ] **Step 5:** Write the docs and changelog lines from 5.3.
+
+### Task 6.1: Final gate
 
 - [ ] **Step 1:** Run `make check` and `make spec-check` once, after the last code edit. The main
   session reads the output, and both must pass.

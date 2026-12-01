@@ -19,6 +19,15 @@ Every place `httpsec` selects requests takes a bare `func(Request) bool`. Centra
 - **Mistakes fail when the matcher is built.** A nil operand or an invalid argument (no method, an empty or relative path, a malformed pattern) panics with an error that matches `ErrConfig`. It is never turned into a matcher that silently matches nothing.
 - **BREAKING:** `httpsec.RouteMatcher` and `httpsec.PathPrefix` are removed. `WithHeaderProfile` now takes a `RequestMatcher`, and `RequestWithPathPrefix` replaces `PathPrefix`. A function literal passed to `WithHeaderProfile` still compiles. Code that names `RouteMatcher`, or calls `PathPrefix`, must be updated.
 
+- **The chain refuses empty path segments** (`//`, as sent or decoded once) with 400, beside the
+  existing dot-segment refusal. A security audit of v0.7.0 reported that a deny-list rule could be
+  bypassed when the router collapses repeated slashes. REPRODUCED in a disposable export of v0.7.0
+  (`TestF8_GinAndServeMux_DenyListBypass`): with gin's `RemoveExtraSlash` on, `GET //admin/users`
+  reached the `/admin/users` handler while a rule denying the prefix `/admin` saw `//admin/users`
+  (status 200). On fiber defaults, net/http and gin defaults the same request was not served.
+  Matchers built here judge the path as sent (D5), so without this refusal the gap would carry into
+  every rule written with them. A trailing slash and `/` stay allowed.
+
 ## Capabilities
 
 ### New Capabilities
@@ -26,6 +35,9 @@ Every place `httpsec` selects requests takes a bare `func(Request) bool`. Centra
 - `http-request-matching`: the request matcher type, its composition (`And`, `Or`, `Not`), the built-in matchers and their matching rules, and how invalid construction is refused.
 
 ### Modified Capabilities
+
+- `http-security-chain`: the dot-segment requirement no longer exempts repeated slashes, and a new
+  requirement refuses a request path with an empty segment before the chain runs.
 
 - `security-headers`: the requirement "API responses get a minimal profile chosen by route" now selects routes with a request matcher from `http-request-matching`, in place of its own path-prefix matcher.
 

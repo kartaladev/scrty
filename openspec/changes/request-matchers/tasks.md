@@ -192,14 +192,35 @@ The full suite runs once, in group 5.
   Verified by `go vet ./httpsec/...`, by `go test -run Example -count=1 ./httpsec/` when an
   `Example` test is added, and by the 4.1 `rg` returning no stale reference in `README.md`.
 
-## 5. Final gate
+## 5. Empty path segments refused (D13)
 
-- [ ] 5.1 Run `make check` and `make spec-check` once after the last code edit, and read their
+- [ ] 5.1 In `httpsec/path_canonical.go`, refuse a path holding `//`, as sent or decoded once. Change the `/a//b` row of `httpsec/path_canonical_test.go` to expect 400, and add these rows:
+  - `//admin/users` and `/admin%2F/users` are refused;
+  - `/admin/users/` and `/` are allowed;
+  - the 400 carries the security headers.
+
+  Red: the changed `/a//b` row fails on today's code (served). Verified by `go test -run 'TestPathCanonical|TestRefuse' -count=1 ./httpsec/`.
+- [ ] 5.2 Adapter proof: in `httpsec/ginsec/pathdiff_test.go`, use a gin engine with `RemoveExtraSlash` and a rule denying the prefix `/admin`. `GET //admin/users` must give 400 with the handler not run.
+  - Red: before 5.1 the handler runs (200), as reproduced by the audit test.
+  - Also add a fiber row for `//admin/users` (400).
+  - Update the resource-server routing test at `httpsec/resource_server_routing_test.go:209` to expect 400 for a `//` path.
+
+  Verified by `(cd httpsec/ginsec && go test -run PathDiff -count=1 ./...)`, `(cd httpsec/fibersec && go test -run PathDiff -count=1 ./...)` and `go test -run Routing ./httpsec/`.
+- [ ] 5.3 Documentation:
+  - the `httpsec/doc.go` section on authorization rules names what the chain refuses before any rule;
+  - the `Request.Path` godoc;
+  - a `CHANGELOG.md` entry under **Security** and *Changed* (paths with `//` now get 400).
+
+  Verified by review against D13.
+
+## 6. Final gate
+
+- [ ] 6.1 Run `make check` and `make spec-check` once after the last code edit, and read their
   output in the main session. Then run the whole-branch review against every requirement in
   `specs/http-request-matching` and `specs/security-headers`. Verified by both targets passing, and
   by a review with no open findings. A finding fixed afterwards re-runs this task.
 
 ## Workflow follow-up
 
-- Archive with `/opsx:archive` after 5.1. That syncs `http-request-matching` as a new main spec and
+- Archive with `/opsx:archive` after 6.1. That syncs `http-request-matching` as a new main spec and
   applies the `security-headers` delta.

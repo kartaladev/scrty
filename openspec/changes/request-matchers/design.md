@@ -313,6 +313,33 @@ every request it judges.
   - `README.md` changes its two `PathPrefix` examples and adds a short matcher section.
   - `CHANGELOG.md` gets an *Added* entry and a *Changed* entry for the break.
 
+### D13. The chain refuses empty path segments
+
+**Choice.**
+
+- **What is refused.** Before any interceptor, the chain refuses with 400 (`ErrMalformedRequest`) a request whose path holds `//`, read as sent or decoded once. The check sits next to the existing dot-segment check in `httpsec/path_canonical.go`, and has no option to turn it off.
+- **What is allowed.** A single trailing slash and `/` are not refused.
+
+**Why.**
+
+- An audit of v0.7.0 reported this gap, and it was reproduced in a disposable export (`TestF8_GinAndServeMux_DenyListBypass`). With gin's `RemoveExtraSlash` on, `GET //admin/users` reached the `/admin/users` handler, while a rule denying `/admin` saw `//admin/users`.
+- Matchers judge the path as sent (D5), so they cannot fix this themselves.
+- Refusing is the one rule that holds for every router and every rule a consumer writes.
+- No mainstream router gives `//` a meaning of its own. `ServeMux` redirects it, and gin and fiber without that option answer 404.
+
+**Consequences.**
+
+- The existing test that pins `/a//b` as served (`httpsec/path_canonical_test.go`) changes to expect 400.
+- The resource server's `canonicalPath` collapse (`resource_server_route.go:233`) is no longer reached through `//`. It stays as defence in depth.
+- A built-in endpoint path never holds `//`, so no endpoint is affected.
+
+**Alternatives considered:**
+
+- **Collapse the slashes instead of refusing.** Rejected: that would change what the consumer's router receives, against D5's "judged as sent".
+- **Document the divergence only.** Rejected: the bypass is silent, and it reaches deny-list rules.
+
+**Departure.** This tightens a settled requirement, which explicitly said "Repeated slashes SHALL NOT be refused". It is recorded in the spec delta as MODIFIED.
+
 ## Failure modes
 
 | Failure | State | What the caller sees |
@@ -324,6 +351,7 @@ every request it judges.
 | `HEAD` request against a rule written for `GET` | Handled, tested (3.1) | Matches, so the rule covers what `ServeMux` serves |
 | Encoded segment (`/ad%6Din`) | Handled, tested (3.2) | Matches `/admin`: the comparison is on the decoded path |
 | Encoded slash (`/files/a%2Fb`) where `ServeMux` keeps one segment | Accepted, pinned (4.3): matching the router's segmentation would need per-framework logic the chain does not have | `/files/*` does not match. A protect rule written as `/files/**` or as a prefix covers it. The godoc says so |
+| A path with `//` (as sent or decoded), which a slash-collapsing router such as gin with `RemoveExtraSlash` serves as the single-slash route | Handled, tested (5.1, 5.2), D13 | 400 before any rule or handler runs |
 | fiber's case-insensitive and trailing-slash routing | Accepted, documented, pinned (4.3): the chain judges the request as sent | `/ADMIN` does not match `/admin`. The consumer covers the spellings or turns on fiber's strict routing |
 | Matching on a client-controlled `Host` | Accepted, documented (D8) | The matcher answers from the header the client sent, unless a trusted proxy or the server pins it |
 | Pathological pattern or long path (many `**`, thousands of segments) | Handled (D7 bound), tested (3.4) | A segment walk with one backtrack point, at worst O(path segments × pattern segments). No recursion, no allocation |
