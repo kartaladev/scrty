@@ -740,6 +740,8 @@ func TestChainEndpoints_PinsEveryOperation(t *testing.T) {
 		{httpsec.OperationSessionsEndOthers, "scrty.sessions.end-others", pinned(m(del), "/sessions", exact, pass, signedIn, "WithSessionManagementPrefix", "scrty.sessions")},
 		{httpsec.OperationSessionsEnd, "scrty.sessions.end", pinned(m(del), "/sessions/{handle}", segment, pass, signedIn, "WithSessionManagementPrefix", "scrty.sessions")},
 		{httpsec.OperationPasswordChange, "scrty.password.change", pinned(m(post), "/account/password", exact, pass, signedIn, "WithPasswordChangeEndpoint", "")},
+		{httpsec.OperationPasswordResetRequest, "scrty.password-reset.request", pinned(m(post), "/password-reset", exact, pass, nothing, "WithPasswordResetRequestPath", "")},
+		{httpsec.OperationPasswordResetRedeem, "scrty.password-reset.redeem", pinned(m(post), "/password-reset/redeem", exact, pass, nothing, "WithPasswordResetRedeemPath", "")},
 
 		{httpsec.OperationMFAChallenge, "scrty.mfa.challenge", pinned(m(post), "/mfa/challenge/{method}", subtree, pass, pendingMFA, "WithMFABeginPrefix", "")},
 		{httpsec.OperationMFAVerify, "scrty.mfa.verify", pinned(m(post), "/mfa/verify/{method}", subtree, pass, pendingMFA, "WithMFAVerifyPrefix", "")},

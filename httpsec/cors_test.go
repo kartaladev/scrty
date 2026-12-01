@@ -1098,3 +1098,196 @@ func TestCORS_VaryOnRefusalsBeforeTheSlot(t *testing.T) {
 		})
 	}
 }
+
+func TestCORS_RefusesCleartextCredentialedOrigin(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		opts   []httpsec.Option
+		assert func(t *testing.T, chain *httpsec.Chain, err error)
+	}
+
+	credentialed := func(o ...string) httpsec.Option {
+		return httpsec.EnableCORS(httpsec.CORSPolicy{AllowedOrigins: o, AllowCredentials: true})
+	}
+
+	credentialedPattern := func(p string) httpsec.Option {
+		return httpsec.EnableCORS(httpsec.CORSPolicy{AllowCredentials: true}, httpsec.WithOriginPattern(p))
+	}
+
+	// cleartext is the refusal of a cleartext origin: it names the origin,
+	// normalised, and the way to accept it.
+	cleartext := func(origin string) func(t *testing.T, _ *httpsec.Chain, err error) {
+		return func(t *testing.T, _ *httpsec.Chain, err error) {
+			require.ErrorIs(t, err, httpsec.ErrConfig)
+			assert.ErrorContains(t, err, `"`+origin+`"`)
+			assert.ErrorContains(t, err, "cleartext")
+			assert.ErrorContains(t, err, "WithCleartextOrigins")
+		}
+	}
+
+	// refusedOtherwise is a refusal for a reason that is not the cleartext
+	// check, which must keep its own message.
+	refusedOtherwise := func(names ...string) func(t *testing.T, _ *httpsec.Chain, err error) {
+		return func(t *testing.T, _ *httpsec.Chain, err error) {
+			require.ErrorIs(t, err, httpsec.ErrConfig)
+			assert.NotContains(t, err.Error(), "WithCleartextOrigins")
+
+			for _, n := range names {
+				assert.ErrorContains(t, err, n)
+			}
+		}
+	}
+
+	// allowed builds, and a request from origin is answered with it and, when
+	// credentials is set, with Access-Control-Allow-Credentials.
+	allowed := func(origin string, credentials bool) func(t *testing.T, chain *httpsec.Chain, err error) {
+		return func(t *testing.T, chain *httpsec.Chain, err error) {
+			require.NoError(t, err)
+
+			run := serveCORS(t, chain, corsRequest(t, http.MethodGet, origin))
+			assert.Equal(t, origin, run.rec.Header().Get("Access-Control-Allow-Origin"))
+
+			want := ""
+			if credentials {
+				want = "true"
+			}
+
+			assert.Equal(t, want, run.rec.Header().Get("Access-Control-Allow-Credentials"))
+		}
+	}
+
+	builds := func(t *testing.T, _ *httpsec.Chain, err error) { require.NoError(t, err) }
+
+	cases := []testCase{
+		{name: "a cleartext origin", opts: []httpsec.Option{credentialed("http://app.example.com")}, assert: cleartext("http://app.example.com")},
+		{
+			name:   "a cleartext origin in upper case",
+			opts:   []httpsec.Option{credentialed("HTTP://App.Example.com")},
+			assert: cleartext("http://app.example.com"),
+		},
+		{name: "a cleartext origin with a port", opts: []httpsec.Option{credentialed("http://app.example.com:8080")}, assert: cleartext("http://app.example.com:8080")},
+		{name: "a cleartext origin on port 443", opts: []httpsec.Option{credentialed("http://app.example.com:443")}, assert: cleartext("http://app.example.com:443")},
+		{
+			name:   "a cleartext origin beside a secure one",
+			opts:   []httpsec.Option{credentialed(allowedOrigin, "http://app.example.com")},
+			assert: cleartext("http://app.example.com"),
+		},
+		{name: "a secure origin", opts: []httpsec.Option{credentialed(allowedOrigin)}, assert: allowed(allowedOrigin, true)},
+		{
+			name:   "a secure origin in upper case with a port",
+			opts:   []httpsec.Option{credentialed("HTTPS://App.Example.com:8443")},
+			assert: allowed("https://app.example.com:8443", true),
+		},
+		{name: "a cleartext pattern", opts: []httpsec.Option{credentialedPattern("http://*.example.com")}, assert: cleartext("http://*.example.com")},
+		{
+			name:   "a cleartext pattern in upper case with a port",
+			opts:   []httpsec.Option{credentialedPattern("HTTP://*.Example.com:8080")},
+			assert: cleartext("http://*.example.com:8080"),
+		},
+		{name: "a cleartext pattern under localhost", opts: []httpsec.Option{credentialedPattern("http://*.dev.localhost")}, assert: cleartext("http://*.dev.localhost")},
+		{
+			name:   "a pattern with one label after its wildcard keeps its own refusal",
+			opts:   []httpsec.Option{credentialedPattern("http://*.localhost:8080")},
+			assert: refusedOtherwise(`"http://*.localhost:8080"`, "two labels"),
+		},
+		{name: "a secure pattern", opts: []httpsec.Option{credentialedPattern("https://*.example.com")}, assert: allowed("https://a.example.com", true)},
+
+		{name: "localhost", opts: []httpsec.Option{credentialed("http://localhost")}, assert: allowed("http://localhost", true)},
+		{name: "localhost with a port", opts: []httpsec.Option{credentialed("http://localhost:3000")}, assert: allowed("http://localhost:3000", true)},
+		{name: "localhost in upper case", opts: []httpsec.Option{credentialed("HTTP://LOCALHOST:3000")}, assert: allowed("http://localhost:3000", true)},
+		{name: "127.0.0.1", opts: []httpsec.Option{credentialed("http://127.0.0.1:5173")}, assert: allowed("http://127.0.0.1:5173", true)},
+		{name: "elsewhere in 127.0.0.0/8", opts: []httpsec.Option{credentialed("http://127.0.0.2")}, assert: allowed("http://127.0.0.2", true)},
+		{name: "IPv6 loopback", opts: []httpsec.Option{credentialed("http://[::1]:8080")}, assert: allowed("http://[::1]:8080", true)},
+		{name: "IPv4-mapped loopback", opts: []httpsec.Option{credentialed("http://[::ffff:127.0.0.1]")}, assert: allowed("http://[::ffff:127.0.0.1]", true)},
+
+		{name: "a subdomain of localhost", opts: []httpsec.Option{credentialed("http://dev.localhost")}, assert: cleartext("http://dev.localhost")},
+		{name: "a subdomain of localhost with a port", opts: []httpsec.Option{credentialed("http://dev.localhost:3000")}, assert: cleartext("http://dev.localhost:3000")},
+		{name: "localhost with a trailing dot", opts: []httpsec.Option{credentialed("http://localhost.")}, assert: cleartext("http://localhost.")},
+		{name: "a look-alike name", opts: []httpsec.Option{credentialed("http://localhost.example.com")}, assert: cleartext("http://localhost.example.com")},
+		{name: "a look-alike address", opts: []httpsec.Option{credentialed("http://127.0.0.1.example.com")}, assert: cleartext("http://127.0.0.1.example.com")},
+		{name: "the unspecified address", opts: []httpsec.Option{credentialed("http://0.0.0.0")}, assert: cleartext("http://0.0.0.0")},
+		{name: "the IPv6 unspecified address", opts: []httpsec.Option{credentialed("http://[::]")}, assert: cleartext("http://[::]")},
+		{name: "shorthand IPv4", opts: []httpsec.Option{credentialed("http://127.1")}, assert: cleartext("http://127.1")},
+		{name: "a decimal IPv4", opts: []httpsec.Option{credentialed("http://2130706433")}, assert: cleartext("http://2130706433")},
+
+		{
+			name:   "an origin without a scheme keeps its own refusal",
+			opts:   []httpsec.Option{credentialed("app.example.com")},
+			assert: refusedOtherwise(`"app.example.com"`, "http or https"),
+		},
+		{
+			name:   "localhost without a scheme keeps its own refusal",
+			opts:   []httpsec.Option{credentialed("localhost:3000")},
+			assert: refusedOtherwise(`"localhost:3000"`),
+		},
+		{
+			name:   "the wildcard with credentials keeps its own refusal",
+			opts:   []httpsec.Option{credentialed("*")},
+			assert: refusedOtherwise("AllowCredentials", `"*"`),
+		},
+		{
+			name:   "the wildcard without credentials",
+			opts:   []httpsec.Option{httpsec.EnableCORS(httpsec.CORSPolicy{AllowedOrigins: []string{"*"}})},
+			assert: builds,
+		},
+		{
+			name:   "a cleartext origin without credentials, CSRF off",
+			opts:   []httpsec.Option{httpsec.EnableCORS(httpsec.CORSPolicy{AllowedOrigins: []string{"http://app.example.com"}})},
+			assert: allowed("http://app.example.com", false),
+		},
+		{
+			name: "a cleartext pattern without credentials, CSRF off",
+			opts: []httpsec.Option{
+				httpsec.EnableCORS(httpsec.CORSPolicy{}, httpsec.WithOriginPattern("http://*.example.com")),
+			},
+			assert: allowed("http://a.example.com", false),
+		},
+
+		{
+			name:   "opted in after EnableCORS",
+			opts:   []httpsec.Option{credentialed("http://app.example.com"), httpsec.WithCleartextOrigins()},
+			assert: allowed("http://app.example.com", true),
+		},
+		{
+			name:   "opted in before EnableCORS",
+			opts:   []httpsec.Option{httpsec.WithCleartextOrigins(), credentialed("http://app.example.com")},
+			assert: allowed("http://app.example.com", true),
+		},
+		{
+			name:   "opted in for a pattern",
+			opts:   []httpsec.Option{httpsec.WithCleartextOrigins(), credentialedPattern("http://*.example.com")},
+			assert: allowed("http://a.example.com", true),
+		},
+		{
+			name:   "opted in with no cleartext origin to apply to",
+			opts:   []httpsec.Option{httpsec.WithCleartextOrigins(), credentialed(allowedOrigin)},
+			assert: allowed(allowedOrigin, true),
+		},
+		{
+			name:   "opted in with CSRF protection alone",
+			opts:   []httpsec.Option{httpsec.WithCleartextOrigins(), httpsec.EnableCSRFProtection()},
+			assert: builds,
+		},
+		{
+			name: "opted in with neither CORS nor CSRF protection",
+			opts: []httpsec.Option{httpsec.WithCleartextOrigins()},
+			assert: func(t *testing.T, _ *httpsec.Chain, err error) {
+				require.ErrorIs(t, err, httpsec.ErrConfig)
+				assert.ErrorContains(t, err, "WithCleartextOrigins")
+				assert.ErrorContains(t, err, "EnableCORS")
+				assert.ErrorContains(t, err, "EnableCSRFProtection")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			chain, err := httpsec.New(tc.opts...)
+			tc.assert(t, chain, err)
+		})
+	}
+}

@@ -58,7 +58,7 @@ type sessionCookieGuard struct {
 // Intercept refuses a request carrying both credentials, unless its path is
 // one the guard exempts, and passes every other through untouched.
 func (g sessionCookieGuard) Intercept(ex *Exchange, next Next) error {
-	if _, claimed := presentedCookie(ex.Request, g.cookie.name); claimed &&
+	if _, claimed, _ := presentedCookie(ex.Request, g.cookie.name); claimed &&
 		len(ex.Request.HeaderValues("Authorization")) > 0 && !g.cookie.guardExempts(ex.Request) {
 		return errors.Join(ErrAuthenticationRequired, errCookieBesideAuthorization)
 	}

@@ -920,7 +920,7 @@ func TestManagerPrefetch(t *testing.T) {
 		gone := httptest.NewTLSServer(nil)
 		gone.Close()
 		return oidc.Provider{
-			Name: name, Issuer: gone.URL, ClientID: "client-" + name, ClientSecret: "secret-" + name,
+			Name: name, Issuer: gone.URL, ClientID: "client-" + name, ClientSecret: testSecret(name),
 			RedirectURL: "https://app.example/sso/callback/" + name,
 		}
 	}

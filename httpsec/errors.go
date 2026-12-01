@@ -15,7 +15,9 @@ import (
 	"github.com/kartaladev/scrty/authenticate/oidc"
 	"github.com/kartaladev/scrty/authenticate/passkey"
 	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/authorize"
+	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/errwalk"
 	"github.com/kartaladev/scrty/internal/porterr"
@@ -102,6 +104,19 @@ var (
 	// matching that refusal reaches it; a consumer that wants to tell a route
 	// it forgot to admit from a signed-out caller matches this one.
 	ErrSessionReferenceNotAccepted = fmt.Errorf("httpsec: session reference not accepted on this request: %w",
+		ErrAuthenticationRequired)
+
+	// ErrDuplicateSessionCookie refuses a request that carries the session
+	// cookie (EnableSessionCookie) more than once. Neither value is judged:
+	// taking either would let whoever planted the other choose the session.
+	// It is returned before any lookup, the cookie is not expired, since an
+	// expiry would delete the legitimate cookie and leave the planted one,
+	// and the refusal is not counted against the source.
+	//
+	// It wraps ErrAuthenticationRequired and maps to 401, so a consumer
+	// matching that refusal reaches it; a consumer that wants to tell a
+	// planted twin from a signed-out caller matches this one.
+	ErrDuplicateSessionCookie = fmt.Errorf("httpsec: session cookie presented more than once: %w",
 		ErrAuthenticationRequired)
 
 	// ErrCredentialsMissing refuses a login that carried no credentials, or a
@@ -376,6 +391,9 @@ var statusTable = []statusRow{
 	// ErrAuthenticationRequired, so the row below would answer it alike; it
 	// has its own row because it is a stable contract of its own.
 	{ErrSessionReferenceNotAccepted, http.StatusUnauthorized},
+	// A session cookie presented more than once, refused unjudged. It wraps
+	// ErrAuthenticationRequired too, and has its own row for the same reason.
+	{ErrDuplicateSessionCookie, http.StatusUnauthorized},
 	{ErrAuthenticationRequired, http.StatusUnauthorized},
 	{authorize.ErrAuthenticationRequired, http.StatusUnauthorized},
 
@@ -418,6 +436,13 @@ var statusTable = []statusRow{
 	// throttled source are one indistinguishable refusal, and the client is
 	// asked to authenticate again.
 	{magiclink.ErrInvalidLink, http.StatusUnauthorized},
+
+	// A refused password-reset redemption: a wrong, spent, expired or
+	// superseded token, a user who is gone or inactive, and a throttled source
+	// are one indistinguishable refusal. The caller is not asked to
+	// authenticate, which a reset never does, so it is a bad request, answered
+	// with the invalid-request problem type.
+	{passwordreset.ErrInvalidReset, http.StatusBadRequest},
 
 	// A DPoP proof that is missing, does not verify or does not fit its
 	// token: the client is asked to present a credential with a valid proof.
@@ -502,6 +527,12 @@ var statusTable = []statusRow{
 	// authentic, but in conflict with the record's state. A client can retry
 	// once the hold is over, which a 403 would not say.
 	{recovery.ErrNotYetCompletable, http.StatusConflict},
+
+	// A conditional password write that found the stored password changed
+	// since it was loaded (identity.WithUserPasswordIf): the request was
+	// valid, and lost to a concurrent change. A password reset answers it
+	// with its token already spent.
+	{identity.ErrNotUpdated, http.StatusConflict},
 
 	// The OpenID Provider's refusals its endpoints do not answer themselves. The
 	// provider's own sentinels are the rows, so the chain's, which wrap them, and

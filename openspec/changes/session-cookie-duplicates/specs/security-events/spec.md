@@ -10,5 +10,5 @@ When the chain refuses a request because it carries the session cookie more than
 - **THEN** the sink receives `scrty_session_cookie_conflict` with the client address and no cookie value
 
 #### Scenario: Earlier refusal reports its own event
-- **WHEN** an unsafe request carrying two session cookies and no CSRF token is refused by CSRF protection
+- **WHEN** a cross-site unsafe request carrying two session cookies is refused by CSRF protection
 - **THEN** the sink receives `malicious_csrf` and no session-cookie-conflict event
