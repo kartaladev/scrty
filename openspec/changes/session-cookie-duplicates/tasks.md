@@ -54,7 +54,7 @@ Table tests follow the `table-test` skill.
 
 ## 3. Adapters
 
-- [ ] 3.1 Add a duplicate scenario to `test/httpsecconformance/session_cookie_scenarios.go`, run across net/http, gin and fiber. Verified by `(cd test && go test -race -count=1 ./httpsecconformance/...)`.
+- [x] 3.1 Add a duplicate scenario to `test/httpsecconformance/session_cookie_scenarios.go`, run across net/http, gin and fiber. Verified by `(cd test && go test -race -count=1 ./httpsecconformance/...)`.
 
 ## 4. Documentation
 

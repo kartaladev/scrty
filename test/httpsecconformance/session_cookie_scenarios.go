@@ -24,11 +24,13 @@ func SessionCookieScenarioNames() []string {
 
 // sessionCookieScenarios is every behaviour of a cookie chain that must be
 // identical on every adapter: the cookie a sign-in sets and its attributes,
-// the expiry of a cookie no session answers to, and the expiry a logout writes.
+// the expiry of a cookie no session answers to, the refusal of a duplicated
+// cookie that leaves the victim's own untouched, and the expiry a logout writes.
 func sessionCookieScenarios() []Scenario {
 	return []Scenario{
 		sessionCookieSignInSetsTheCookie(),
 		sessionCookieRefusedValueIsExpired(),
+		sessionCookieDuplicateIsRefusedUnjudged(),
 		sessionCookieLogoutExpiresIt(),
 	}
 }
@@ -152,6 +154,50 @@ func sessionCookieLogoutExpiresIt() Scenario {
 			assertExpiredCookie(t, cookies[0])
 
 			assert.Equal(t, 0, res.Effects.ActiveSessions(t), "the session was ended")
+		},
+	}
+}
+
+func sessionCookieDuplicateIsRefusedUnjudged() Scenario {
+	name := httpsec.DefaultSessionCookieName
+
+	return Scenario{
+		Name: "session cookie: a duplicated cookie is refused 401 without expiring the victim's cookie",
+		Build: func(t *testing.T) ChainSpec {
+			effects := newEffects(t)
+			liveSession(t, effects)
+
+			return ChainSpec{
+				Options: sessionCookieOptions(effects),
+				Effects: effects,
+				Routes:  plainRoute(),
+			}
+		},
+		Steps: func(t *testing.T, spec ChainSpec, send func(RequestSpec) Result) {
+			request := func(cookie string) RequestSpec {
+				return RequestSpec{
+					Method:        http.MethodGet,
+					Path:          RoutePath,
+					Header:        map[string]string{"Cookie": cookie},
+					ClientAddress: ClientAddress,
+				}
+			}
+
+			// The victim's cookie and a planted twin of the same name.
+			dup := send(request(name + "=" + spec.Effects.SessionID + "; " + name + "=planted"))
+
+			require.ErrorIs(t, dup.Refusal, httpsec.ErrDuplicateSessionCookie)
+			assert.Equal(t, http.StatusUnauthorized, dup.Status)
+			assert.False(t, dup.RouteRan, "the route behind the chain did not run")
+			assert.Empty(t, dup.Header.Values("Set-Cookie"), "a duplicate expires nothing: the expiry would remove the victim's cookie")
+
+			// The victim's own cookie, sent alone, still authenticates.
+			own := send(request(name + "=" + spec.Effects.SessionID))
+
+			require.NoError(t, own.Refusal)
+			assert.Equal(t, http.StatusOK, own.Status)
+			assert.True(t, own.RouteRan)
+			assert.Equal(t, spec.Effects.SessionID, own.SessionID)
 		},
 	}
 }
