@@ -71,7 +71,7 @@ func TestGin_RemoveExtraSlashNeverReachesADeniedHandler(t *testing.T) {
 			t.Parallel()
 
 			chain := newChain(t, httpsec.EnableAuthorization(NewMockAuthorizer(gomock.NewController(t)),
-				authorize.Rule[httpsec.Request]{Match: httpsec.PathPrefix("/admin"), Require: authorize.DenyAll()},
+				authorize.Rule[httpsec.Request]{Match: httpsec.RequestWithPathPrefix("/admin"), Require: authorize.DenyAll()},
 				authorize.Rule[httpsec.Request]{Match: func(httpsec.Request) bool { return true }, Require: authorize.PermitAll()},
 			))
 

@@ -24,7 +24,7 @@ func TestSecurityHeaders_EditedProfiles(t *testing.T) {
 	}
 
 	api := func(opts ...httpsec.HeaderOption) httpsec.HeaderOption {
-		return httpsec.WithHeaderProfile(httpsec.APIHeaders(opts...), httpsec.PathPrefix("/api/"))
+		return httpsec.WithHeaderProfile(httpsec.APIHeaders(opts...), httpsec.RequestWithPathPrefix("/api/"))
 	}
 
 	cases := []testCase{
@@ -89,7 +89,7 @@ func TestSecurityHeaders_EditedProfiles(t *testing.T) {
 		{
 			name: "a consumer profile starts empty and sends only what it is given",
 			opts: []httpsec.HeaderOption{httpsec.WithHeaderProfile(
-				httpsec.NewHeaderProfile(httpsec.WithHeader("X-Robots-Tag", "noindex")), httpsec.PathPrefix("/private/"))},
+				httpsec.NewHeaderProfile(httpsec.WithHeader("X-Robots-Tag", "noindex")), httpsec.RequestWithPathPrefix("/private/"))},
 			path: "/private/x",
 			assert: func(t *testing.T, h http.Header, err error) {
 				require.NoError(t, err)
@@ -306,11 +306,11 @@ func TestWithCSP_RefusesPolicyWithNoDirectives(t *testing.T) {
 	}
 
 	api := func(p httpsec.CSPPolicy) httpsec.HeaderOption {
-		return httpsec.WithHeaderProfile(httpsec.APIHeaders(httpsec.WithCSP(p)), httpsec.PathPrefix("/api/"))
+		return httpsec.WithHeaderProfile(httpsec.APIHeaders(httpsec.WithCSP(p)), httpsec.RequestWithPathPrefix("/api/"))
 	}
 
 	own := func(p httpsec.CSPPolicy) httpsec.HeaderOption {
-		return httpsec.WithHeaderProfile(httpsec.NewHeaderProfile(httpsec.WithCSP(p)), httpsec.PathPrefix("/own/"))
+		return httpsec.WithHeaderProfile(httpsec.NewHeaderProfile(httpsec.WithCSP(p)), httpsec.RequestWithPathPrefix("/own/"))
 	}
 
 	cases := []testCase{
@@ -342,7 +342,7 @@ func TestWithCSP_RefusesPolicyWithNoDirectives(t *testing.T) {
 		{
 			name: "an APIHeaders profile with its CSP removed builds",
 			opts: []httpsec.HeaderOption{httpsec.WithHeaderProfile(
-				httpsec.APIHeaders(httpsec.WithoutHeader("Content-Security-Policy")), httpsec.PathPrefix("/api/"))},
+				httpsec.APIHeaders(httpsec.WithoutHeader("Content-Security-Policy")), httpsec.RequestWithPathPrefix("/api/"))},
 			assert: func(t *testing.T, err error) {
 				require.NoError(t, err)
 			},
@@ -408,7 +408,7 @@ func TestWithoutHeader_ContentSecurityPolicyOnAPIProfile(t *testing.T) {
 			t.Parallel()
 
 			chain, err := httpsec.New(httpsec.EnableSecurityHeaders(httpsec.WithHeaderProfile(
-				httpsec.APIHeaders(httpsec.WithoutHeader("Content-Security-Policy")), httpsec.PathPrefix("/api/"))))
+				httpsec.APIHeaders(httpsec.WithoutHeader("Content-Security-Policy")), httpsec.RequestWithPathPrefix("/api/"))))
 			require.NoError(t, err)
 
 			rec := httptest.NewRecorder()
@@ -439,7 +439,7 @@ func TestWithHeader_RefusesAnEmptyContentSecurityPolicy(t *testing.T) {
 
 	viaAPI := func(name, value string) httpsec.HeaderOption {
 		return httpsec.WithHeaderProfile(
-			httpsec.APIHeaders(httpsec.WithHeader(name, value)), httpsec.PathPrefix("/api/"))
+			httpsec.APIHeaders(httpsec.WithHeader(name, value)), httpsec.RequestWithPathPrefix("/api/"))
 	}
 
 	cases := []testCase{
