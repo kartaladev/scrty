@@ -231,13 +231,25 @@ The answer is always 202, empty, with `Cache-Control: no-store`. The body is for
 
 | Failure | State | What the caller sees |
 |---|---|---|
+| A dependency stalls during a reset request (user store, token store, sender) | Handled, tested (review fix): `Request` runs on a detached, bounded context | The request still answers 202; the stalled work ends at the bound and is logged |
+| A password the encoder refuses (NUL under bcrypt) | Handled, tested (review fix): refused before the consume as a policy refusal | 422 with the token kept |
+| An encoder with no stated input limit refuses an over-long password at `Change` | Accepted: the limit is unknowable before encoding | The refusal with the token spent; the user requests a new link |
+| Clock skew between the replica that issued a token and the one that changed the password | Accepted, documented (review, 2026-12-02): `token/onetime` returns no data set at issue, and encoding a password-state fingerprint into the subject would make the issuance limit count per password state. The issue-time comparison is the guard; the package godoc asks for synchronised clocks. A data-carrying token would close it and belongs to a change of its own | A token issued within the skew of a later password change may still redeem |
+| The token store is unreachable at redeem | Accepted, documented: the one-time manager answers every store failure as an invalid token, so the outage cannot be told apart | 400, charged; the user retries after the outage within the throttle |
+| A redemption fails after the consume (encoder, history, write, user changed) | Handled, tested (review fix): the core wraps the failure in `SpentError` (which unwraps to the cause, so status mapping is unchanged), and the chain reports it as `AuthnPasswordChangeFail` | 500 or 422 with the token spent; the event makes it visible |
+| A user with no username is found for a request | Handled, tested (review fix): treated as a loader contract violation, nothing issued | 202 (uniform); logged |
+| A request body that cannot be read for a reason other than size | Handled, tested (review fix): answered 202, keeping the endpoint uniform | 202 |
+| An IPv6 loopback origin with a port | Handled, tested (review fix; reproduced) | A well-formed link |
 | Unknown, unverified, inactive, refused-by-check address; store or send failure; over limit; throttled source | Handled, tested | 202; no mail; no address logged |
 | Blocking sender without opt-in | Handled, tested | Construction `ErrConfig` |
 | Token invalid, expired, spent, wrong purpose, in the query, older than the last change or verification | Handled, tested | 400; uniform; charged |
 | Throttled redeem source | Handled, tested | 400 before any check |
 | Policy refusal | Handled, tested | 422; token kept; charged unless opted out |
 | User inactive or deleted after the request | Handled, tested | 400; token kept |
-| Dependency failure before the consume (user store, history, breach lookup, consumer check error) | Handled, tested | 5xx; token kept; not charged |
+| Dependency failure before the consume (user store, history, breach lookup) | Handled, tested | 5xx; token kept; not charged |
+| A consumer check returns an error | Handled, tested (decided at implementation, 2026-12-02): `Check func(ctx, user) error` cannot say "I could not decide", so any error is a refusal, failing closed | `ErrInvalidReset` (400, charged); token kept. A check that must not refuse on its own outage returns nil and logs |
+| A rule refuses at `Policy.Change`, after the consume, that passed at `Check` (a breach list updated in between) | Accepted: the window is the gap between two calls in one request | The policy refusal with the token already spent; the user requests a new link |
+| A token issued at the same instant as `PasswordChangedAt` or `EmailVerifiedAt` | Handled, tested (decided at implementation): equality is refused, the safe side of D3's "after" | `ErrInvalidReset` |
 | Racing redemptions | Handled, tested | One 204, one 400 |
 | Encoder, history or lookup failure inside `Policy.Change` | Accepted, documented | Error; token spent |
 | Password changed between load and write (`ErrNotUpdated`) | Handled, tested | 409; token spent |
@@ -292,3 +304,20 @@ The answer is always 202, empty, with `Cache-Control: no-store`. The body is for
   - `http-security-chain` (the password-change endpoint clears lockout, emits the event and the signal).
 
   The established design had no password reset.
+
+## Implementation decisions (2026-12-02)
+
+Made while implementing tasks 1.1–3.3, within the decisions above:
+
+- **`Result`** also carries `Invitation`, `SessionsNotEnded` and `GrantsNotRevoked`, which the chain needs for the `via` attribute and the not-ended and not-revoked events (D5, task 6.3).
+- **`WithClock`** (default: the system clock) feeds the two token managers, so a consumer or a test can control token lifetimes. The change time still comes from the password policy's own clock.
+- **Contradictory options fail construction:** `WithGrantRevoker` together with `WithoutGrantRevocation` is `ErrConfig` (`library-design.md`, rule 6). A page path containing `#` is refused.
+- **Bounds after the consume:** the password change runs detached, bounded at 10 s; the notice is sent detached, bounded at 30 s, the built-in SMTP sender's own bound.
+- **Renderers** receive the link and expiry (`LinkRenderer`) or the change time (`NoticeRenderer`), never user details, so no message can carry more than the library decided to put in it.
+- **Events, with the existing vocabulary.** `event.Event` has no attribute map and no "sessions not ended" name, so the chain reports D5's outcomes without new event names:
+  - success is `AuthnPasswordChange` (success) naming the user, with `Cause` `password_reset` or `invitation` carrying the "via";
+  - a grant revocation failure is `GrantRevokeFailed` naming the user, as the recovery flow reports it;
+  - a session revocation failure is `SignInEnded` with a failure outcome, naming the user, with the same `Cause`.
+- **The request endpoint is in the default automation-challenge selection** (`ChallengeFlowPasswordResetRequest`), as magic-link and recovery start are (D4). Request order: source guard (a throttled or unattributable source gets 202 with no lookup), body bound (413), challenge, count, then `Request` detached from the client's cancellation. The redeem endpoint sets `Referrer-Policy: no-referrer` and `Cache-Control: no-store` before anything else; `ErrInvalidReset` is always charged, a policy refusal unless `WithPasswordResetCountRefusals(false)`, nothing else.
+- **Review fixes (2026-12-02).** `WithRequestTimeout` (default 10 s, refusing zero or less) bounds `Request` inside the core, so every caller is bounded. `RuleContainsNUL` refuses a NUL in the new password before the consume for every encoder: the password package cannot report what its encoder refuses, and no form submits a NUL. `SpentError{User, Invitation, Err}` marks a failure after the consume.
+

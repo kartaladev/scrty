@@ -175,6 +175,10 @@ type Effects struct {
 	// checked spends in place of one.
 	decoyCalls atomic.Int64
 
+	// resetOutbox is the mail a password-reset scenario's manager sent, and
+	// nil for every other scenario.
+	resetOutbox *Outbox
+
 	// recoveryStandalone and recoveryCompletion are a held-recovery scenario's
 	// own Recoverer, sharing the run's durable stores with the chain the
 	// adapter serves, and the completion token its hold returned. They let a
@@ -597,7 +601,7 @@ func Scenarios() []Scenario {
 		unattributableClientAddress(),
 		storeFailureTextStaysOutOfTheRefusal(),
 		twoCookiesAreBothSent(),
-	}, slices.Concat(proxyScenarios(), reauthScenarios(), oidcScenarios(), oidcAssuranceScenarios(), enrolmentScenarios(), requestScenarios(), recoveryScenarios(), passkeyScenarios(), lockoutScenarios(), holdScenarios(), headerScenarios(), corsScenarios(), sessionManagementScenarios(), csrfScenarios(), dpopScenarios(), resourceServerScenarios(), subjectScenarios(), streamScenarios(), signalsScenarios(), signalsThrottleScenarios(), basePathScenarios(), sessionCookieScenarios(), sessionBearerConfinementScenarios(), realmScenarios(), cookieReadScenarios())...)
+	}, slices.Concat(proxyScenarios(), reauthScenarios(), oidcScenarios(), oidcAssuranceScenarios(), enrolmentScenarios(), requestScenarios(), recoveryScenarios(), passkeyScenarios(), lockoutScenarios(), holdScenarios(), headerScenarios(), corsScenarios(), sessionManagementScenarios(), csrfScenarios(), dpopScenarios(), resourceServerScenarios(), subjectScenarios(), streamScenarios(), signalsScenarios(), signalsThrottleScenarios(), basePathScenarios(), passwordResetScenarios(), sessionCookieScenarios(), sessionBearerConfinementScenarios(), realmScenarios(), cookieReadScenarios())...)
 }
 
 // formLoginOptions is the wiring every login scenario shares.

@@ -15,7 +15,9 @@ import (
 	"github.com/kartaladev/scrty/authenticate/oidc"
 	"github.com/kartaladev/scrty/authenticate/passkey"
 	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/authorize"
+	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/errwalk"
 	"github.com/kartaladev/scrty/internal/porterr"
@@ -435,6 +437,13 @@ var statusTable = []statusRow{
 	// asked to authenticate again.
 	{magiclink.ErrInvalidLink, http.StatusUnauthorized},
 
+	// A refused password-reset redemption: a wrong, spent, expired or
+	// superseded token, a user who is gone or inactive, and a throttled source
+	// are one indistinguishable refusal. The caller is not asked to
+	// authenticate, which a reset never does, so it is a bad request, answered
+	// with the invalid-request problem type.
+	{passwordreset.ErrInvalidReset, http.StatusBadRequest},
+
 	// A DPoP proof that is missing, does not verify or does not fit its
 	// token: the client is asked to present a credential with a valid proof.
 	// A proof without a current server nonce is one of them, and is asked to
@@ -518,6 +527,12 @@ var statusTable = []statusRow{
 	// authentic, but in conflict with the record's state. A client can retry
 	// once the hold is over, which a 403 would not say.
 	{recovery.ErrNotYetCompletable, http.StatusConflict},
+
+	// A conditional password write that found the stored password changed
+	// since it was loaded (identity.WithUserPasswordIf): the request was
+	// valid, and lost to a concurrent change. A password reset answers it
+	// with its token already spent.
+	{identity.ErrNotUpdated, http.StatusConflict},
 
 	// The OpenID Provider's refusals its endpoints do not answer themselves. The
 	// provider's own sentinels are the rows, so the chain's, which wrap them, and

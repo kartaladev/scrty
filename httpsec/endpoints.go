@@ -244,6 +244,14 @@ const (
 	// OperationPasswordChange is the consumer's password change, run by the
 	// gate (EnablePasswordChangeGate with WithPasswordChangeEndpoint).
 	OperationPasswordChange = "scrty.password.change"
+	// OperationPasswordResetRequest asks for a password-reset link
+	// (EnablePasswordReset).
+	OperationPasswordResetRequest = "scrty.password-reset.request"
+	// OperationPasswordResetRedeem sets a new password with a reset or
+	// invitation token. It is the endpoint the consumer's reset page posts the
+	// token to; the page itself is not an endpoint of the chain and is not
+	// listed.
+	OperationPasswordResetRedeem = "scrty.password-reset.redeem"
 
 	// OperationMFAChallenge begins a second-factor challenge (EnableMFA).
 	OperationMFAChallenge = "scrty.mfa.challenge"

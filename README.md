@@ -1883,6 +1883,128 @@ than one replica supplies durable stores instead: `pgxstore.NewRecoveryRecordSto
 `pgxstore.NewOneTimeStore`, `gormstore.NewOneTimeStore` or `sqlstore.NewOneTimeStore` — the same `onetime.Store`
 implementation — for both `recovery.WithIssuedCodeStore` and `recovery.WithHoldTokenStore`.
 
+## Password reset and invitations
+
+`passwordreset` lets a user who forgot their password set a new one through a single-use emailed
+link, and lets an administrator invite a user created without a password to set their first.
+`httpsec.EnablePasswordReset` answers the two HTTP endpoints.
+
+```go
+resets, err := passwordreset.New(passwordreset.Deps{
+	Users:      users,        // identity store: LoadByEmail, LoadByUserID, conditional Update
+	Policy:     policy,       // the same *password.Policy the rest of the application uses
+	Tokens:     tokenStore,   // onetime.Store; durable when you run more than one replica
+	Sender:     queuedSender, // a non-blocking notify.Sender, e.g. notify.NewQueuedSender
+	LinkOrigin: "https://app.example",
+	Sessions:   sessions,     // *session.Sessions
+},
+	passwordreset.WithGrantRevoker(provider), // or passwordreset.WithoutGrantRevocation()
+)
+
+chain, err := httpsec.New(
+	// ... your other chain options ...
+	httpsec.EnablePasswordReset(resets),
+)
+
+tasks := passwordreset.ExpiryTasks(resets) // register with your expiry runner
+```
+
+An administrator invites a user with `resets.Invite(ctx, userID)`. The invited user follows the
+same link, page and endpoint as a reset.
+
+### The page you build
+
+The emailed link is `LinkOrigin` + `/password-reset/confirm` (`passwordreset.WithPagePath`) +
+`#token=<token>`. The page is yours: it is not an endpoint of the chain, and `WithBasePath` does not
+move it. The token is in the URL fragment, which a browser never sends to a server, so no access log
+records it. The page must:
+
+1. read the token from `location.hash` (`#token=...`) and clear it from the address bar;
+2. show a new-password form;
+3. `POST` `token` and `password` to the redeem endpoint, as a form or as JSON.
+
+```js
+const token = new URLSearchParams(location.hash.slice(1)).get("token");
+history.replaceState(null, "", location.pathname);
+
+const res = await fetch("/password-reset/redeem", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ token, password }),
+});
+```
+
+A token in the query string of the redeem request is not read.
+
+### Endpoints
+
+| Default path | Method | Purpose | Answers |
+|---|---|---|---|
+| `/password-reset` (`httpsec.WithPasswordResetRequestPath`) | POST | asks for a reset link; body `email` (form or JSON) | `202`, empty, `Cache-Control: no-store`; `413` for a body over the bound; a refused or failed automation challenge (`EnableAutomationChallenge`) is answered before any lookup |
+| `/password-reset/redeem` (`httpsec.WithPasswordResetRedeemPath`) | POST | sets the password; body `token` and `password` | see below |
+
+The request endpoint answers the same `202` whether the address has an account, is unverified, is
+inactive, was refused by a check, the body is malformed or could not be read, a dependency stalled
+(the manager's work is bounded, 10 seconds by default, `passwordreset.WithRequestTimeout`), or the
+source is throttled; mail is sent only for an address with a verified, active account. Only a body
+over the bound and a failed automation challenge answer differently, and neither depends on an
+account. The redeem endpoint answers:
+
+| Status | Meaning |
+|---|---|
+| `204` | the password is set, and the user's sessions are ended; nobody is signed in |
+| `400` | the token is invalid, expired, spent, of another kind, in the query, or older than the last password change; also a token store that cannot be reached, which the token manager cannot tell from an invalid token (counted against the source) |
+| `409` | the password changed while the reset ran; the token is spent, ask for a new link |
+| `413` | the body is over 64 KiB |
+| `422` | the password policy refuses the new password (a NUL byte included); the token is still usable. Rarely, a rule refuses only at the write, after the token is spent; then ask for a new link |
+| `500` | a dependency failed. Before the token was consumed the token is still usable; after it (encoder, history, write) the token is spent and the user asks for a new link |
+
+A failure after the token was spent is reported as `AuthnPasswordChangeFail` naming the user.
+
+Every redeem answer carries `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. A reset
+signs nobody in: the user signs in with the new password.
+
+### After a reset
+
+A completed reset ends the user's sessions, revokes their grants when a revoker is set, clears
+their lockout failures (a held account is unlocked), sends a notice with no link to the verified
+email, reports `AuthnPasswordChange`, and raises `credential_changed` on a chain with session
+signals. A chain that runs the OpenID Provider refuses a manager that has not decided about grants.
+
+### Stated limits
+
+- Pass the same `*password.Policy` the application uses elsewhere; a weaker one here is a way
+  round the rules.
+- Response time of the request endpoint is not equalised: the lookup and the token write remain
+  measurable, as for magic links. Use a queued sender.
+- A failure from the password write on (encoder, history, breach lookup) happens after the token is
+  consumed; the user asks for a new link.
+- A token-store outage at redeem answers `400` and is counted, like an invalid token; the user
+  retries once the store is back.
+- A token issued within the clock skew between replicas of a password change may still redeem; run
+  replicas on synchronised clocks (NTP).
+- The notice goes to the verified email; if an attacker controls that mailbox, it reaches them.
+- `passwordreset.WithChecks` keeps SSO-only or passkey-only accounts without a password; a check
+  that returns an error refuses.
+
+### Defaults
+
+| What | Default | Replaced by |
+|---|---|---|
+| Reset lifetime | 30 minutes | `passwordreset.WithResetLifetime` |
+| Invitation lifetime | 72 hours | `passwordreset.WithInvitationLifetime` |
+| Reset tokens per user | 3 per hour | `passwordreset.WithIssuanceLimit` |
+| Bound on a request's work | 10 seconds | `passwordreset.WithRequestTimeout` |
+| Page path | `/password-reset/confirm` | `passwordreset.WithPagePath` |
+| Sessions of the user | ended | `passwordreset.WithoutSessionRevocation` |
+| Grants of the user | undecided (a provider chain refuses) | `passwordreset.WithGrantRevoker`, `passwordreset.WithoutGrantRevocation` |
+| Sender | must be non-blocking | `passwordreset.WithSynchronousDelivery` |
+| Who may get a password | every active user with a verified email | `passwordreset.WithChecks` |
+| Request throttle | 10 per source per hour | `httpsec.WithPasswordResetRequestLimiter` |
+| Redeem throttle | 10 refusals per source per 15 minutes | `httpsec.WithPasswordResetRedeemLimiter` |
+| Policy refusals count against the source | yes | `httpsec.WithPasswordResetCountRefusals(false)` |
+| Body bound | 64 KiB | `httpsec.WithPasswordResetBodyLimit` |
+
 ## Passkeys
 
 `passkey` adds WebAuthn passkeys: registration and management, passwordless login, the passkey as a
@@ -4394,7 +4516,7 @@ h := prblm.NewHandler(prblm.WithNamespace("/probs"), prblm.WithMappers(lockPage)
 
 ## Administration
 
-The `admin` package offers the administration of users, roles, grants and role assignments as
+The `admin` package offers the administration of users, roles, grants, role assignments, groups and organizations as
 services your application calls. scrty serves no administration endpoint: you decide which of your
 routes reach a service, and you guard them with the requirements in [Per-route
 guards](#per-route-guards).
@@ -4406,6 +4528,8 @@ guards](#per-route-guards).
 | `admin.Roles` | list, read, create, update, delete roles; a role's name is its immutable key, a "rename" changes its display name | `admin.NewRoles(store)` |
 | `admin.Grants` | read a role's grants and replace them per resource, checked against your catalogue | `admin.NewGrants(store, catalogue)` |
 | `admin.Assignments` | list a user's role grants, add and remove one, mark one primary; a grant may carry a start and an end | `admin.NewAssignments(store)` |
+| `admin.Groups` | list, read, create, update, delete groups, which organizations belong to | `admin.NewGroups(store)` |
+| `admin.Organizations` | list, read, create, update, delete organizations, which users belong to and which may belong to a group | `admin.NewOrganizations(store)` |
 
 scrty's identity stores implement the store ports; your own store behind the same ports works too.
 The rules a service enforces before the store (input bounds, catalogue, actor, events, audit) stay
@@ -4447,6 +4571,57 @@ ada, err = users.Update(ctx, ada.ID, ada.Version, admin.UserChange{Name: &name})
 - **A list cursor is opaque, not signed.** `UserPage` hands back a cursor to pass to the next
   `List`. A caller who edits one only moves where a list starts, in a list it may already read in
   full, so a cursor needs no protection; it is not an access token and grants nothing.
+
+### Groups and organizations
+
+A user belongs to at most one organization, and an organization to at most one group
+(`admin.UserChange.Organization`, `admin.Organization.Group`). `admin.Groups` and
+`admin.Organizations` administer those records over `admin.GroupStore` and `admin.OrganizationStore`,
+which scrty's identity stores implement. Both are built from a store alone and take every `admin.Option`,
+and `admin.WithPageSize` and `admin.WithIDGenerator` (a `ListOption`). Every record carries
+a version, and an update or a delete names the version the caller read.
+
+```go
+groups, err := admin.NewGroups(store)
+orgs, err := admin.NewOrganizations(store)
+
+ctx := admin.WithSystemActor(ctx, "onboarding")
+
+partners, err := groups.Create(ctx, admin.Group{Name: "Partners"})
+acme, err := orgs.Create(ctx, admin.Organization{Name: "Acme", Group: partners.ID})
+
+// Users of one organization, or of every organization of a group:
+page, err := users.List(ctx, admin.UserFilter{Organization: acme.ID})
+page, err = users.List(ctx, admin.UserFilter{Group: partners.ID})
+```
+
+- **There is no forced deletion.** A group an organization names, and an organization a live user
+  names, is refused with `admin.ErrStillAssigned`; move or delete the referencing records first. The
+  refusal holds against a concurrent administrative write that names the record.
+- **The identity port is the exception.** Writes through `identity.UserProvisioner` take no lock and
+  check no organization, so a user it writes may name an organization deleted at the same time; that
+  reference loads as no organization.
+- **A reference must exist when it is written.** An organization naming a group, or an administrative
+  user write naming an organization, that does not exist is `admin.ErrInvalidInput`.
+- **An identifier may be reused.** The identifier of a deleted group or organization may be given to
+  a create again, and the record created is a new one; users that named the old organization name the
+  new one.
+- **A change is visible from the next identity load.** No session is ended.
+- **A `UserStore` of your own must honour the filters.** `ListUsers` and `CountUsers` apply
+  `UserQuery.Organization` and `UserQuery.Group`, and a user write naming a missing organization is
+  `ErrInvalidInput`; `RunUserSuite` checks both.
+- **Lists are paged by cursor, ordered by name.** A cursor from another list is `ErrInvalidInput`.
+
+Events are `scrty_group_created`, `scrty_group_updated`, `scrty_group_deleted` and the same three for
+`organization`, each with the actor, the target and the changed field names. Upgrading needs the
+`group_organization_versions` identity migration, which builds an index on `scrty_users` and blocks
+writes to it meanwhile: apply it in a maintenance window on a large user table.
+
+| Behaviour | Default | Override |
+|---|---|---|
+| Page size of a group or organization list | `admin.DefaultPageSize` (50), at most `admin.DefaultMaxPageSize` | `admin.WithPageSize` |
+| Identifier of a created record | a version 7 UUID | `admin.WithIDGenerator`, or an `ID` on the record |
+| Deleting a referenced record | refused | none: move or delete the referencing records |
 
 ### Renaming a user and reserving the old username
 
@@ -4773,6 +4948,8 @@ relation, with nothing applied, and succeeds on retry.
 release. A binary against a database that was not migrated is refused when the rate-limiter factory
 is verified (`Verify` returns an error wrapping `ratelimit.ErrConfig` that names
 `scrty_rate_limit_buckets`), instead of failing at its first request.
+
+**Later migrations.** `migrate.Identity()` is the baseline followed by `20261202000000_group_organization_versions`, which adds a `version` column to `scrty_groups` and `scrty_organizations` and two indexes. The index on `scrty_users` is built inside the migration's transaction and blocks writes to that table while it builds, so apply it in a maintenance window on a large user table.
 
 **Earlier databases are not upgraded.** The baselines do not look for an earlier history. A database
 migrated by an earlier release, v0.6.0 included, must be dropped and recreated: against `scrty_` relations

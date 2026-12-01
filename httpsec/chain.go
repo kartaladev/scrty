@@ -1089,6 +1089,13 @@ const (
 	// OrderMagicLink is reserved for one-time link requests and redemptions.
 	OrderMagicLink Order = 350
 
+	// OrderPasswordReset is the password-reset request and redeem endpoints
+	// (EnablePasswordReset), which answer callers who cannot log in: after the
+	// one-time link slot, and outside every authenticator, so a stale
+	// credential a client still sends cannot refuse a reset before it is
+	// heard.
+	OrderPasswordReset Order = 360
+
 	// OrderAccountRecoveryEndpoints is the account-recovery endpoints, which
 	// answer callers who cannot log in. They sit outside Basic, API key and
 	// bearer authentication, so a stale credential a client still sends

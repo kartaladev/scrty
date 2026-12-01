@@ -72,7 +72,7 @@
   - `type Organization struct{ ID, Name, Group string; Version int64; CreatedAt, UpdatedAt time.Time }`
   - `GroupChange`, `OrganizationChange`
   - `GroupFilter{Search string; PageSize int; Cursor string}`, `OrganizationFilter{Search, Group string; PageSize int; Cursor string}`, `GroupPage`, `OrganizationPage`
-  - `type GroupStore interface{ CreateGroup(ctx, Group) (Group, error); GetGroup(ctx, id string) (Group, error); ListGroups(ctx, GroupQuery) (GroupPage, error); UpdateGroup(ctx, id string, version int64, c GroupChange) (Group, error); DeleteGroup(ctx, id string, version int64) error }`
+  - `type GroupStore interface{ CreateGroup(ctx, Group) (Group, error); GetGroup(ctx, id string) (Group, error); ListGroups(ctx, GroupQuery) ([]Group, error); UpdateGroup(ctx, id string, version int64, c GroupChange) (updated, previous Group, err error); DeleteGroup(ctx, id string, version int64) error }`; `OrganizationStore` has the same shape. `Update*` returns the record before and after the write, both read under the row lock (design, Implementation decisions).
   - `OrganizationStore`, the same shape
   - `type ListOption interface{ UsersOption; GroupsOption; OrganizationsOption }`, the return type of `WithPageSize` and `WithIDGenerator`
   - `NewGroups(store GroupStore, opts ...GroupsOption) (*Groups, error)` and `NewOrganizations(store OrganizationStore, opts ...OrganizationsOption) (*Organizations, error)`

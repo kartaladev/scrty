@@ -85,3 +85,52 @@ func exactName(what, s string, limit int) error {
 
 	return nil
 }
+
+// pageLimit turns a requested page size into a store limit: zero is def, and
+// one below zero or above maxSize is ErrInvalidInput.
+func pageLimit(size, def, maxSize int) (int, error) {
+	switch {
+	case size == 0:
+		return def, nil
+	case size < 0 || size > maxSize:
+		return 0, invalid("page size must be between 1 and %d", maxSize)
+	}
+
+	return size, nil
+}
+
+// recordID checks the identifier of a group or an organization. It is opaque:
+// the service checks only that it is not empty, within MaxTextBytes, valid
+// UTF-8 and free of NUL, and the store judges whether it can represent it.
+func recordID(what, s string) error {
+	if s == "" {
+		return invalid("%s is empty", what)
+	}
+
+	return noNUL(what, s, MaxTextBytes)
+}
+
+// recordRef checks an identifier that may be empty, meaning none: a group an
+// organization names, or a filter.
+func recordRef(what, s string) error {
+	if s == "" {
+		return nil
+	}
+
+	return recordID(what, s)
+}
+
+// recordWrite checks the identifier and version every update and deletion of
+// a group or an organization names. Versions start at one, so a zero is a
+// caller that never read the record.
+func recordWrite(what, s string, version int64) error {
+	if err := recordID(what, s); err != nil {
+		return err
+	}
+
+	if version < 1 {
+		return invalid("version must be at least 1")
+	}
+
+	return nil
+}

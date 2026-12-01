@@ -34,10 +34,11 @@ import (
 // collided. Case folding is PostgreSQL's lower(), as for Provision.
 //
 // A user reference that is not canonical lowercase UUID text names no user
-// (admin.ErrNotFound). Text PostgreSQL cannot store, an organization reference
-// or list cursor identifier that is not canonical lowercase UUID text, and a
-// limit below one are admin.ErrInvalidInput. Error text never carries a
-// username, an email, an attribute value or a password hash.
+// (admin.ErrNotFound). Text PostgreSQL cannot store, an organization
+// reference, an organization or group filter, or a list cursor identifier
+// that is not canonical lowercase UUID text, and a limit below one are
+// admin.ErrInvalidInput. Error text never carries a username, an email, an
+// attribute value or a password hash.
 var (
 	_ admin.UserStore   = (*IdentityStore)(nil)
 	_ admin.ImportStore = (*IdentityStore)(nil)
@@ -184,8 +185,10 @@ func (s *IdentityStore) CountUsers(ctx context.Context, query admin.UserQuery) (
 	return n, nil
 }
 
-// userFilterArgs binds query's filters to the parameters $1 to $5 of
-// pgschema's user listing and count, refusing text a column cannot store.
+// userFilterArgs binds query's filters to the parameters $1 to $7 of
+// pgschema's user listing and count, refusing text a column cannot store and
+// an organization or group filter that is not a UUID in canonical lowercase
+// text.
 func userFilterArgs(op string, query admin.UserQuery) ([]any, error) {
 	if !storekit.Storable(query.Search, query.Role) {
 		return nil, invalidInput(op, "a filter holds text that cannot be stored")
@@ -202,7 +205,16 @@ func userFilterArgs(op string, query admin.UserQuery) ([]any, error) {
 		attrName, attrValue = a.Name, a.Value
 	}
 
-	return []any{pgschema.LikePattern(query.Search), active, query.Role, attrName, attrValue}, nil
+	org, err := optionalRecordID(op, "the organization filter", query.Organization)
+	if err != nil {
+		return nil, err
+	}
+	group, err := optionalRecordID(op, "the group filter", query.Group)
+	if err != nil {
+		return nil, err
+	}
+
+	return []any{pgschema.LikePattern(query.Search), active, query.Role, attrName, attrValue, org, group}, nil
 }
 
 // listAdminUsers runs a user listing statement with args and reads its users,

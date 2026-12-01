@@ -68,6 +68,12 @@ var reportedElsewhere = map[string]string{
 	event.PrivilegePermissionsChanged: administrationEventsPinned,
 	event.AuthzChange:                 administrationEventsPinned,
 	event.AuthzAdmin:                  administrationEventsPinned,
+	event.GroupCreated:                administrationEventsPinned,
+	event.GroupUpdated:                administrationEventsPinned,
+	event.GroupDeleted:                administrationEventsPinned,
+	event.OrganizationCreated:         administrationEventsPinned,
+	event.OrganizationUpdated:         administrationEventsPinned,
+	event.OrganizationDeleted:         administrationEventsPinned,
 }
 
 // administrationEventsPinned is where the administration services' events are pinned.

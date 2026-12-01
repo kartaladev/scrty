@@ -1,6 +1,7 @@
 // Package admintest holds the conformance suite for scrty's administration
-// ports: admin.UserStore, admin.ImportStore, admin.RoleStore, admin.GrantStore
-// and admin.AssignmentStore.
+// ports: admin.UserStore, admin.ImportStore, admin.RoleStore, admin.GrantStore,
+// admin.AssignmentStore, and, for an implementation that offers them,
+// admin.GroupStore and admin.OrganizationStore.
 //
 // It lives in scrty's test module, not in the admin package, so that no
 // consumer's module graph gains it. A consumer implementing the ports over
@@ -8,8 +9,9 @@
 // suite checks every contract the administration services rely on but cannot
 // enforce themselves: versions, serialisation of concurrent writes, soft
 // deletion, username and email uniqueness, import idempotence and the
-// all-or-nothing grant replacement. RunUserSuite, RunImportSuite and
-// RunRoleSuite run one part each.
+// all-or-nothing grant replacement, and the references groups and
+// organizations hold. RunUserSuite, RunImportSuite, RunRoleSuite,
+// RunGroupSuite and RunOrganizationSuite run one part each.
 //
 // Every port and hook a part uses is required by that part. A hook the
 // implementation cannot provide returns ErrHookUnsupported, and the run fails
@@ -116,6 +118,24 @@ type Fixture interface {
 	// database with a fixed clock (the stores' WithClock option). The user
 	// and import parts require it.
 	PortsAt(now time.Time) (Ports, error)
+}
+
+// GroupFixture is the optional part of a Fixture that offers the group and
+// organization administration ports, over the same records as its user port.
+// RunGroupSuite and RunOrganizationSuite require it, and fail before any case,
+// naming it and ErrHookUnsupported, when the fixture does not implement it or
+// returns a nil port. RunConformanceSuite runs those two parts only when the
+// fixture implements it, and logs that it skipped them otherwise.
+//
+// The organizations these ports write are the ones the user port's
+// Organization field names: a user created through Users naming an
+// organization created through Organizations reads back with it, and a user
+// write naming an organization that does not exist is ErrInvalidInput.
+type GroupFixture interface {
+	// Groups returns the group administration port under test.
+	Groups() admin.GroupStore
+	// Organizations returns the organization administration port under test.
+	Organizations() admin.OrganizationStore
 }
 
 // Ports is the user and import ports Fixture.PortsAt returns, over the same

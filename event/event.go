@@ -64,8 +64,8 @@ type Event struct {
 	// own session.
 	Actor string
 
-	// Target is what an administration change concerns: a user's identifier,
-	// or a role's name; on AccessTokenRefused, the resource server's
+	// Target is what an administration change concerns: a user's, a group's
+	// or an organization's identifier, or a role's name; on AccessTokenRefused, the resource server's
 	// identifier, or empty when the token was refused off every covered path.
 	// It is empty on the events of every other component, except ActiveRoleSwitched, whose Target is the role now active: the
 	// role switched to, or, when the selection is cleared, the primary
@@ -495,6 +495,34 @@ const (
 	// "active_role".
 	ActiveRoleSwitched = "scrty_active_role_switched"
 
+	// GroupCreated is a group created through the administration services.
+	// Target is the group's identifier, and Changed lists "name", and
+	// "internal" when the group is internal.
+	GroupCreated = "scrty_group_created"
+
+	// GroupUpdated is a group changed through the administration services.
+	// Target is the group's identifier, and Changed names the fields whose
+	// stored value changed, never their values: none when the update re-sent
+	// the stored values, which still raised the version.
+	GroupUpdated = "scrty_group_updated"
+
+	// GroupDeleted is a group deleted through the administration services.
+	// Target is the group's identifier.
+	GroupDeleted = "scrty_group_deleted"
+
+	// OrganizationCreated is an organization created through the
+	// administration services. Target is the organization's identifier, and
+	// Changed lists "name", and "group" when it names one.
+	OrganizationCreated = "scrty_organization_created"
+
+	// OrganizationUpdated is an organization changed through the
+	// administration services, as GroupUpdated is a group.
+	OrganizationUpdated = "scrty_organization_updated"
+
+	// OrganizationDeleted is an organization deleted through the
+	// administration services. Target is the organization's identifier.
+	OrganizationDeleted = "scrty_organization_deleted"
+
 	// SessionCookieConflict is a request refused because it carried the
 	// session cookie more than once: a second party, such as a sibling host
 	// sharing the cookie's domain, wrote a cookie of the session's name. It
@@ -523,6 +551,7 @@ func Names() []string {
 		GrantEndFailed, GrantRevokeFailed, DeviceAuthorizationIssued, DeviceAuthorizationClaimed,
 		DeviceAuthorizationApproved, DeviceAuthorizationDenied, DeviceCodeExchanged, DeviceCodeReplayed,
 		UserCodeEntryThrottled, UserReactivated, UserImported, IdentifierConflict, ActiveRoleSwitched,
+		GroupCreated, GroupUpdated, GroupDeleted, OrganizationCreated, OrganizationUpdated, OrganizationDeleted,
 		SessionCookieConflict,
 	}
 }
