@@ -73,14 +73,10 @@ func (r *Resets) loadInvitee(ctx context.Context, user identity.UserID) (*identi
 
 		return nil, err
 	case details == nil:
-		r.logger.LogAttrs(ctx, slog.LevelError, "passwordreset: the user loader answered no user and no error")
-
-		return nil, errors.New("passwordreset: the user loader answered no user and no error")
+		return nil, r.loaderViolation(ctx, "passwordreset: the user loader answered no user and no error")
 	case details.ID != user:
-		r.logger.LogAttrs(ctx, slog.LevelError,
+		return nil, r.loaderViolation(ctx,
 			"passwordreset: the user loader answered a different user than the one asked for")
-
-		return nil, errors.New("passwordreset: the user loader answered a different user than the one asked for")
 	case !details.Active:
 		return nil, notAllowed("user is not active")
 	case !details.EmailVerified() || details.Email == "":
@@ -101,4 +97,12 @@ func (r *Resets) loadInvitee(ctx context.Context, user identity.UserID) (*identi
 // notAllowed is ErrInvitationNotAllowed with the reason.
 func notAllowed(reason string) error {
 	return fmt.Errorf("%w: %s", ErrInvitationNotAllowed, reason)
+}
+
+// loaderViolation logs msg at ERROR and returns it as an error: the user
+// loader broke its contract.
+func (r *Resets) loaderViolation(ctx context.Context, msg string) error {
+	r.logger.LogAttrs(ctx, slog.LevelError, msg)
+
+	return errors.New(msg)
 }
