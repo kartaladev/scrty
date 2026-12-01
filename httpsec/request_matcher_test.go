@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,6 +85,22 @@ func TestRequestMatcher_InAuthorizationRules(t *testing.T) {
 				assert.True(t, s.handlerRan)
 			},
 		},
+		{
+			name: "built-in prefix matcher",
+			rules: []authorize.Rule[httpsec.Request]{
+				{Match: httpsec.RequestWithPathPrefix("/admin/"), Require: authorize.DenyAll()},
+				{Match: httpsec.AnyRequest(), Require: authorize.PermitAll()},
+			},
+			assert: func(t *testing.T, chain *httpsec.Chain) {
+				denied := serveAs(t, chain, testPrincipal(), "/admin/users")
+				require.ErrorIs(t, denied.err, authorize.ErrAccessDenied)
+				assert.False(t, denied.handlerRan)
+
+				permitted := serveAs(t, chain, testPrincipal(), "/administrator")
+				require.NoError(t, permitted.err, "the prefix must select whole segments only")
+				assert.True(t, permitted.handlerRan)
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -135,6 +152,10 @@ func TestRequestMatcher_Compose(t *testing.T) {
 		}
 	}
 
+	builtinPostOrders := func() httpsec.RequestMatcher {
+		return httpsec.RequestWithMethod(http.MethodPost).And(httpsec.RequestWithPath("/orders"))
+	}
+
 	req := requestFor(http.MethodGet, "/")
 
 	cases := []testCase{
@@ -154,6 +175,10 @@ func TestRequestMatcher_Compose(t *testing.T) {
 		{name: "And of method and path refuses GET /orders", build: func() httpsec.RequestMatcher { return isPost.And(isOrders) }, req: requestFor(http.MethodGet, "/orders"), assert: is(false)},
 		{name: "Not of a public prefix refuses /public/x", build: func() httpsec.RequestMatcher { return isPublic.Not() }, req: requestFor(http.MethodGet, "/public/x"), assert: is(false)},
 		{name: "Not of a public prefix matches /private", build: func() httpsec.RequestMatcher { return isPublic.Not() }, req: requestFor(http.MethodGet, "/private"), assert: is(true)},
+		{name: "And of built-in method and path matches POST /orders", build: func() httpsec.RequestMatcher { return builtinPostOrders() }, req: requestFor(http.MethodPost, "/orders"), assert: is(true)},
+		{name: "And of built-in method and path refuses GET /orders", build: func() httpsec.RequestMatcher { return builtinPostOrders() }, req: requestFor(http.MethodGet, "/orders"), assert: is(false)},
+		{name: "Not of a built-in public prefix refuses /public/x", build: func() httpsec.RequestMatcher { return httpsec.RequestWithPathPrefix("/public/").Not() }, req: requestFor(http.MethodGet, "/public/x"), assert: is(false)},
+		{name: "Not of a built-in public prefix matches /private", build: func() httpsec.RequestMatcher { return httpsec.RequestWithPathPrefix("/public/").Not() }, req: requestFor(http.MethodGet, "/private"), assert: is(true)},
 		{
 			name: "composition captures the operand values",
 			build: func() httpsec.RequestMatcher {
@@ -205,6 +230,340 @@ func TestRequestMatcher_ComposeRefusesNil(t *testing.T) {
 			t.Parallel()
 
 			requireConfigPanic(t, tc.build, tc.want)
+		})
+	}
+}
+
+func TestRequestWithMethod(t *testing.T) {
+	t.Parallel()
+
+	postOrPut := func() httpsec.RequestMatcher { return httpsec.RequestWithMethod(http.MethodPost, http.MethodPut) }
+
+	// mutatedAfterBuild builds a POST matcher, then overwrites the caller's
+	// slice, which must not reach the matcher.
+	mutatedAfterBuild := func() httpsec.RequestMatcher {
+		names := []string{http.MethodPost}
+		m := httpsec.RequestWithMethod(names...)
+		names[0] = http.MethodGet
+
+		return m
+	}
+
+	runMatcherCases(t, []matcherCase{
+		{name: "POST matches POST or PUT", build: postOrPut, req: requestFor(http.MethodPost, "/"), assert: matches(true)},
+		{name: "PUT matches POST or PUT", build: postOrPut, req: requestFor(http.MethodPut, "/"), assert: matches(true)},
+		{name: "lower-case post does not match POST", build: postOrPut, req: requestFor("post", "/"), assert: matches(false)},
+		{name: "DELETE does not match POST or PUT", build: postOrPut, req: requestFor(http.MethodDelete, "/"), assert: matches(false)},
+		{
+			name:   "GET covers HEAD",
+			build:  func() httpsec.RequestMatcher { return httpsec.RequestWithMethod(http.MethodGet) },
+			req:    requestFor(http.MethodHead, "/"),
+			assert: matches(true),
+		},
+		{
+			name:   "HEAD does not cover GET",
+			build:  func() httpsec.RequestMatcher { return httpsec.RequestWithMethod(http.MethodHead) },
+			req:    requestFor(http.MethodGet, "/"),
+			assert: matches(false),
+		},
+		{
+			name: "consumer override for GET alone does not match HEAD",
+			build: func() httpsec.RequestMatcher {
+				return func(r httpsec.Request) bool { return r.Method() == http.MethodGet }
+			},
+			req:    requestFor(http.MethodHead, "/"),
+			assert: matches(false),
+		},
+		{name: "mutating the caller's slice after building keeps POST", build: mutatedAfterBuild, req: requestFor(http.MethodPost, "/"), assert: matches(true)},
+		{name: "mutating the caller's slice after building does not add GET", build: mutatedAfterBuild, req: requestFor(http.MethodGet, "/"), assert: matches(false)},
+	})
+}
+
+func TestRequestWithMethod_RefusesInvalidNames(t *testing.T) {
+	t.Parallel()
+
+	build := func(methods ...string) func() { return func() { _ = httpsec.RequestWithMethod(methods...) } }
+
+	runPanicCases(t, []panicCase{
+		{name: "no names", build: build(), assert: refused("RequestWithMethod")},
+		{name: "empty name", build: build(""), assert: refused("RequestWithMethod")},
+		{name: "name with a space", build: build("GE T"), assert: refused(`"GE T"`)},
+		{name: "valid name before an invalid one", build: build(http.MethodGet, "GE T"), assert: refused("RequestWithMethod")},
+	})
+}
+
+// matcherCase is one row of a table that builds a matcher and judges one
+// request with it.
+type matcherCase struct {
+	name   string
+	build  func() httpsec.RequestMatcher
+	req    httpsec.Request
+	assert func(t *testing.T, got bool)
+}
+
+// matches returns an assert closure that requires the matcher's answer to be
+// want.
+func matches(want bool) func(t *testing.T, got bool) {
+	return func(t *testing.T, got bool) { assert.Equal(t, want, got) }
+}
+
+// runMatcherCases runs each case as a parallel subtest.
+func runMatcherCases(t *testing.T, cases []matcherCase) {
+	t.Helper()
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t, tc.build()(tc.req))
+		})
+	}
+}
+
+// panicCase is one row of a table that requires building a matcher to panic
+// with an ErrConfig error.
+type panicCase struct {
+	name   string
+	build  func()
+	assert func(t *testing.T, build func())
+}
+
+// refused returns an assert closure that requires build to panic with an
+// ErrConfig error whose message contains wantInMsg.
+func refused(wantInMsg string) func(t *testing.T, build func()) {
+	return func(t *testing.T, build func()) { requireConfigPanic(t, build, wantInMsg) }
+}
+
+// runPanicCases runs each case as a parallel subtest.
+func runPanicCases(t *testing.T, cases []panicCase) {
+	t.Helper()
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t, tc.build)
+		})
+	}
+}
+
+func TestRequestWithPath(t *testing.T) {
+	t.Parallel()
+
+	path := func(p string) func() httpsec.RequestMatcher {
+		return func() httpsec.RequestMatcher { return httpsec.RequestWithPath(p) }
+	}
+
+	runMatcherCases(t, []matcherCase{
+		{name: "percent-encoding is decoded", build: path("/api/orders"), req: requestFor(http.MethodGet, "/api/ord%65rs"), assert: matches(true)},
+		{name: "letter case is significant", build: path("/admin"), req: requestFor(http.MethodGet, "/ADMIN"), assert: matches(false)},
+		{name: "exact path matches", build: path("/orders"), req: requestFor(http.MethodGet, "/orders"), assert: matches(true)},
+		{name: "trailing slash is significant", build: path("/orders"), req: requestFor(http.MethodGet, "/orders/"), assert: matches(false)},
+		{name: "a deeper path does not match", build: path("/orders"), req: requestFor(http.MethodGet, "/orders/1"), assert: matches(false)},
+		{name: "root matches only root", build: path("/"), req: requestFor(http.MethodGet, "/x"), assert: matches(false)},
+	})
+}
+
+func TestRequestWithPath_RefusesInvalidPaths(t *testing.T) {
+	t.Parallel()
+
+	build := func(p string) func() { return func() { _ = httpsec.RequestWithPath(p) } }
+
+	runPanicCases(t, []panicCase{
+		{name: "empty", build: build(""), assert: refused("RequestWithPath")},
+		{name: "relative", build: build("api/orders"), assert: refused(`"api/orders"`)},
+		{name: "dot-dot segment", build: build("/api/../admin"), assert: refused("RequestWithPath")},
+		{name: "dot segment", build: build("/api/./admin"), assert: refused("RequestWithPath")},
+		{name: "trailing dot-dot segment", build: build("/api/.."), assert: refused("RequestWithPath")},
+	})
+}
+
+func TestRequestWithPathPrefix(t *testing.T) {
+	t.Parallel()
+
+	prefix := func(p string) func() httpsec.RequestMatcher {
+		return func() httpsec.RequestMatcher { return httpsec.RequestWithPathPrefix(p) }
+	}
+
+	// The same paths and answers are asserted for "/api" and "/api/", which
+	// is what proves a trailing slash on the prefix changes nothing.
+	shared := []struct {
+		path string
+		want bool
+	}{
+		{path: "/api", want: true},
+		{path: "/api/", want: true},
+		{path: "/api/orders", want: true},
+		{path: "/api/orders/1", want: true},
+		{path: "/apix", want: false},
+		{path: "/ap", want: false},
+		{path: "/", want: false},
+		{path: "/x/api", want: false},
+	}
+
+	var cases []matcherCase
+
+	for _, p := range []string{"/api", "/api/", "/api//"} {
+		for _, s := range shared {
+			cases = append(cases, matcherCase{
+				name:   "prefix " + p + " on " + s.path,
+				build:  prefix(p),
+				req:    requestFor(http.MethodGet, s.path),
+				assert: matches(s.want),
+			})
+		}
+	}
+
+	cases = append(cases,
+		matcherCase{name: "root prefix matches root", build: prefix("/"), req: requestFor(http.MethodGet, "/"), assert: matches(true)},
+		matcherCase{name: "root prefix matches a deep path", build: prefix("/"), req: requestFor(http.MethodGet, "/anything/deep"), assert: matches(true)},
+		matcherCase{name: "prefix reads the decoded path", build: prefix("/admin"), req: requestFor(http.MethodGet, "/ad%6Din/users"), assert: matches(true)},
+		matcherCase{name: "prefix is case-sensitive", build: prefix("/admin"), req: requestFor(http.MethodGet, "/ADMIN/users"), assert: matches(false)},
+	)
+
+	runMatcherCases(t, cases)
+}
+
+func TestRequestWithPathPrefix_RefusesInvalidPrefixes(t *testing.T) {
+	t.Parallel()
+
+	build := func(p string) func() { return func() { _ = httpsec.RequestWithPathPrefix(p) } }
+
+	runPanicCases(t, []panicCase{
+		{name: "empty", build: build(""), assert: refused("RequestWithPathPrefix")},
+		{name: "relative", build: build("api"), assert: refused(`"api"`)},
+		{name: "dot-dot segment", build: build("/api/../admin"), assert: refused("RequestWithPathPrefix")},
+	})
+}
+
+func TestRequestWithPathPattern(t *testing.T) {
+	t.Parallel()
+
+	pattern := func(p string) func() httpsec.RequestMatcher {
+		return func() httpsec.RequestMatcher { return httpsec.RequestWithPathPattern(p) }
+	}
+
+	get := func(path string) httpsec.Request { return requestFor(http.MethodGet, path) }
+
+	runMatcherCases(t, []matcherCase{
+		{name: "star matches one segment", build: pattern("/users/*/orders"), req: get("/users/42/orders"), assert: matches(true)},
+		{name: "star does not match two segments", build: pattern("/users/*/orders"), req: get("/users/42/7/orders"), assert: matches(false)},
+		{name: "star does not match an empty segment", build: pattern("/users/*/orders"), req: get("/users//orders"), assert: matches(false)},
+		{name: "star does not match zero segments", build: pattern("/users/*/orders"), req: get("/users/orders"), assert: matches(false)},
+		{name: "trailing double star matches zero segments", build: pattern("/api/**"), req: get("/api"), assert: matches(true)},
+		{name: "trailing double star matches one segment", build: pattern("/api/**"), req: get("/api/a"), assert: matches(true)},
+		{name: "trailing double star matches a trailing slash", build: pattern("/api/**"), req: get("/api/a/b/"), assert: matches(true)},
+		{name: "trailing double star keeps whole segments", build: pattern("/api/**"), req: get("/apix"), assert: matches(false)},
+		{name: "inner double star matches zero segments", build: pattern("/a/**/z"), req: get("/a/z"), assert: matches(true)},
+		{name: "inner double star matches one segment", build: pattern("/a/**/z"), req: get("/a/b/z"), assert: matches(true)},
+		{name: "inner double star matches many segments", build: pattern("/a/**/z"), req: get("/a/b/c/z"), assert: matches(true)},
+		{name: "inner double star needs the closing literal", build: pattern("/a/**/z"), req: get("/a/b"), assert: matches(false)},
+		{name: "inner double star needs the closing literal last", build: pattern("/a/**/z"), req: get("/a/z/b"), assert: matches(false)},
+		{name: "double stars around a literal backtrack", build: pattern("/**/b/**/c"), req: get("/x/b/y/b/z/c"), assert: matches(true)},
+		{name: "consecutive double stars act as one", build: pattern("/a/**/**/z"), req: get("/a/z"), assert: matches(true)},
+		{name: "trailing empty segment matches a trailing slash", build: pattern("/api/"), req: get("/api/"), assert: matches(true)},
+		{name: "trailing empty segment needs the trailing slash", build: pattern("/api/"), req: get("/api"), assert: matches(false)},
+		{name: "trailing empty segment matches nothing deeper", build: pattern("/api/"), req: get("/api/a"), assert: matches(false)},
+		{name: "root pattern matches root", build: pattern("/"), req: get("/"), assert: matches(true)},
+		{name: "root pattern matches nothing else", build: pattern("/"), req: get("/a"), assert: matches(false)},
+		{name: "literal is case-sensitive", build: pattern("/admin/**"), req: get("/ADMIN/users"), assert: matches(false)},
+		{name: "pattern reads the decoded path", build: pattern("/admin/*"), req: get("/ad%6Din/users"), assert: matches(true)},
+	})
+}
+
+func TestRequestWithPathPattern_RefusesInvalidPatterns(t *testing.T) {
+	t.Parallel()
+
+	build := func(p string) func() { return func() { _ = httpsec.RequestWithPathPattern(p) } }
+
+	runPanicCases(t, []panicCase{
+		{name: "partial-segment star", build: build("/files/*.pdf"), assert: refused(`"/files/*.pdf"`)},
+		{name: "triple star", build: build("/a/***"), assert: refused("RequestWithPathPattern")},
+		{name: "star inside a literal", build: build("/a*b"), assert: refused("RequestWithPathPattern")},
+		{name: "empty interior segment", build: build("/a//b"), assert: refused("RequestWithPathPattern")},
+		{name: "dot-dot segment", build: build("/a/../b"), assert: refused("RequestWithPathPattern")},
+		{name: "relative", build: build("a/*"), assert: refused("RequestWithPathPattern")},
+		{name: "empty", build: build(""), assert: refused("RequestWithPathPattern")},
+	})
+}
+
+// TestRequestWithPathPattern_Bounded pins that matching does not backtrack
+// exponentially: a pattern of many double stars against a path of thousands
+// of segments answers well inside the deadline.
+func TestRequestWithPathPattern_Bounded(t *testing.T) {
+	t.Parallel()
+
+	long := "/" + strings.Repeat("a/", 4096)
+
+	type testCase struct {
+		name    string
+		pattern string
+		path    string
+		assert  func(t *testing.T, got bool)
+	}
+
+	cases := []testCase{
+		{name: "ten double stars refuse", pattern: strings.Repeat("/**", 10) + "/x", path: long, assert: matches(false)},
+		{name: "ten double stars accept", pattern: strings.Repeat("/**", 10) + "/x", path: long + "x", assert: matches(true)},
+		{name: "ten interleaved double stars refuse", pattern: strings.Repeat("/**/a", 10) + "/x", path: long, assert: matches(false)},
+		{name: "ten interleaved double stars accept", pattern: strings.Repeat("/**/a", 10) + "/x", path: long + "x", assert: matches(true)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := httpsec.RequestWithPathPattern(tc.pattern)
+			req := requestFor(http.MethodGet, tc.path)
+
+			done := make(chan bool, 1)
+
+			go func() { done <- m(req) }()
+
+			select {
+			case got := <-done:
+				tc.assert(t, got)
+			case <-time.After(5 * time.Second):
+				t.Fatal("matching did not finish within 5s: the walk is not bounded")
+			case <-t.Context().Done():
+				t.Fatal("matching outlived the test")
+			}
+		})
+	}
+}
+
+// TestRequestWithPathPattern_NoAlloc pins that matching a request allocates
+// nothing: the walk reads the path in place without splitting it. It is not
+// parallel, because testing.AllocsPerRun refuses to run in a parallel test.
+func TestRequestWithPathPattern_NoAlloc(t *testing.T) {
+	type testCase struct {
+		name    string
+		pattern string
+		path    string
+		assert  func(t *testing.T, got bool, allocs float64)
+	}
+
+	noAlloc := func(want bool) func(t *testing.T, got bool, allocs float64) {
+		return func(t *testing.T, got bool, allocs float64) {
+			assert.Equal(t, want, got)
+			assert.Zero(t, allocs, "matching must not allocate")
+		}
+	}
+
+	cases := []testCase{
+		{name: "single star", pattern: "/users/*/orders", path: "/users/42/orders", assert: noAlloc(true)},
+		{name: "double star with backtracking", pattern: "/**/b/**/c", path: "/x/b/y/b/z/c", assert: noAlloc(true)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := httpsec.RequestWithPathPattern(tc.pattern)
+			req := requestFor(http.MethodGet, tc.path)
+
+			var got bool
+
+			allocs := testing.AllocsPerRun(100, func() { got = m(req) })
+			tc.assert(t, got, allocs)
 		})
 	}
 }

@@ -70,7 +70,7 @@ The full suite runs once, in group 6.
 
 ## 3. Built-in matchers
 
-- [ ] 3.1 `RequestWithMethod` (D4):
+- [x] 3.1 `RequestWithMethod` (D4):
   - `POST`/`PUT` match exactly, and `post` and `DELETE` do not;
   - `GET` matches `HEAD`, and `HEAD` alone does not match `GET`;
   - a consumer `GET`-only predicate does not match `HEAD` (the override scenario);
@@ -79,7 +79,7 @@ The full suite runs once, in group 6.
 
   Spec scenarios: "Exact name", "GET covers HEAD", "HEAD does not cover GET", "Consumer override for
   GET alone", "Invalid name" and "Refused argument". Verified by the focused run.
-- [ ] 3.2 The shared path-argument check, and `RequestWithPath` (D5):
+- [x] 3.2 The shared path-argument check, and `RequestWithPath` (D5):
   - `/api/ord%65rs` matches `/api/orders`;
   - `/ADMIN` does not match `/admin`;
   - `/orders` matches, and `/orders/` and `/orders/1` do not;
@@ -87,7 +87,7 @@ The full suite runs once, in group 6.
 
   Spec scenarios: "Percent-encoding is decoded", "Letter case", "Relative argument", "Dot segment
   argument" and "Exact". Verified by the focused run.
-- [ ] 3.3 `RequestWithPathPrefix` (D6):
+- [x] 3.3 `RequestWithPathPrefix` (D6):
   - `/api/` selects `/api` and `/api/orders`, and does not select `/apix`;
   - `/api` and `/api/` agree over a shared table of paths;
   - `/` matches everything;
@@ -98,7 +98,7 @@ The full suite runs once, in group 6.
 
   Spec scenarios: "Whole segments", "Trailing slash on the prefix", "Root" and "Built-in matcher in
   an authorization rule". Verified by the focused run.
-- [ ] 3.4 `RequestWithPathPattern` (D7):
+- [x] 3.4 `RequestWithPathPattern` (D7):
   - `/users/*/orders` matches `/users/42/orders`, and not `/users/42/7/orders` or `/users//orders`;
   - `/api/**` matches `/api`, `/api/a` and `/api/a/b/`;
   - `**` in the middle (`/a/**/z`) matches zero, one and many segments;
