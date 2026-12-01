@@ -597,10 +597,19 @@ func TestSessionCookie_ProviderOnCookieChain(t *testing.T) {
 				w, store, s := signedIn(t, nil)
 				tok := cookieAccessToken(t, w, s)
 
-				for _, path := range []string{"/oauth2/userinfo/", "/oauth2//userinfo", "/OAUTH2/userinfo", "/oauth2"} {
+				for _, path := range []string{"/oauth2/userinfo/", "/OAUTH2/userinfo", "/oauth2"} {
 					store.loads.Store(0)
 					guarded(t, w.at(t, http.MethodGet, path, both(s, "Bearer "+tok)...), store.loads.Load())
 				}
+
+				// A variant holding an empty segment is refused at the entry,
+				// before the guard or the provider sees it.
+				store.loads.Store(0)
+				a := w.at(t, http.MethodGet, "/oauth2//userinfo", both(s, "Bearer "+tok)...)
+				assert.Equal(t, http.StatusBadRequest, a.status)
+				require.ErrorIs(t, a.err, httpsec.ErrMalformedRequest)
+				assert.False(t, a.passedOn)
+				assert.Zero(t, store.loads.Load(), "no session was loaded")
 
 				// The key set answers GET alone and passes every other method on,
 				// so it is exempt for GET alone.
@@ -611,7 +620,7 @@ func TestSessionCookie_ProviderOnCookieChain(t *testing.T) {
 				// An escape the router decodes to the very path is that path: the
 				// provider answers it, as it would without the cookie.
 				store.loads.Store(0)
-				a := w.at(t, http.MethodGet, "/oauth2/user%69nfo", both(s, "Bearer "+tok)...)
+				a = w.at(t, http.MethodGet, "/oauth2/user%69nfo", both(s, "Bearer "+tok)...)
 				require.Equal(t, http.StatusOK, a.status, a.body)
 				judgedByProvider(t, a, store.loads.Load())
 

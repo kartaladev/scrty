@@ -335,6 +335,16 @@ func TestRecoveryCooldown_Matching(t *testing.T) {
 		assert.True(t, out.handlerRan)
 	}
 
+	// refusedAtEntry is a path holding an empty segment, which the chain
+	// refuses with 400 before the cool-down guard runs.
+	refusedAtEntry := func(t *testing.T, _ *session.Session, out served) {
+		t.Helper()
+
+		require.ErrorIs(t, out.err, httpsec.ErrMalformedRequest)
+		assert.NotErrorIs(t, out.err, recovery.ErrCooldown)
+		assert.False(t, out.handlerRan)
+	}
+
 	cases := []testCase{
 		{name: "the marked route itself is held", method: http.MethodPost, path: "/account/email", assert: held},
 		{name: "the marked path in another letter case is held", method: http.MethodPost, path: "/Account/Email", assert: held},
@@ -346,8 +356,11 @@ func TestRecoveryCooldown_Matching(t *testing.T) {
 		{name: "the method in lower case is held", method: "post", path: "/account/email", assert: held},
 		{name: "HEAD on a marked GET is held", method: http.MethodHead, path: "/account/export", assert: held},
 		{name: "a path beneath the marked one is not held", method: http.MethodPost, path: "/account/email/x", assert: reached},
-		{name: "two trailing slashes are held", method: http.MethodPost, path: "/account/email//", assert: held},
-		{name: "many trailing slashes in another case are held", method: http.MethodPost, path: "/Account/Email///", assert: held},
+		{name: "two trailing slashes are refused at the entry", method: http.MethodPost, path: "/account/email//", assert: refusedAtEntry},
+		{
+			name: "many trailing slashes in another case are refused at the entry", method: http.MethodPost,
+			path: "/Account/Email///", assert: refusedAtEntry,
+		},
 		{name: "GET on a marked POST is not held", method: http.MethodGet, path: "/account/email", assert: reached},
 		{name: "HEAD on a marked POST is not held", method: http.MethodHead, path: "/account/email", assert: reached},
 		{
@@ -361,9 +374,9 @@ func TestRecoveryCooldown_Matching(t *testing.T) {
 			method: http.MethodGet, path: "/", assert: held,
 		},
 		{
-			name:   "root route marked matches a run of slashes",
+			name:   "a run of slashes is refused at the entry before the root route is judged",
 			routes: []httpsec.Route{{Method: http.MethodGet, Path: "/"}},
-			method: http.MethodGet, path: "//", assert: held,
+			method: http.MethodGet, path: "//", assert: refusedAtEntry,
 		},
 		{
 			name:   "root route marked does not match another path",

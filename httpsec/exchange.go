@@ -44,19 +44,23 @@ import (
 type Request interface {
 	Method() string
 
-	// Path is the request path as sent, decoded. The chain refuses a path
-	// with a "." or ".." segment before any interceptor runs, so an
-	// interceptor never sees one. Path is otherwise as sent, and may differ
-	// from the path a router serves in letter case and trailing slashes: a
-	// matcher that reads it must cover the spellings its framework routes to
-	// one handler.
+	// Path is the request path as sent, decoded. Before any rule or
+	// interceptor runs, the chain refuses with 400 (ErrMalformedRequest) a
+	// path that, as sent or decoded once, holds a "." or ".." segment or an
+	// empty segment ("//", counting a decoded "%2F" as "/"), and one that does
+	// not decode, so an interceptor never sees one. A single trailing slash
+	// and "/" are not refused, and the query is not read. Path is otherwise
+	// as sent, and may differ from the path a router serves in letter case
+	// and a trailing slash: a matcher that reads it must cover the spellings
+	// its framework routes to one handler.
 	Path() string
 
 	// EscapedPath is the request path as the client sent it, percent-encoding
 	// intact: "/api/ord%65rs" stays "/api/ord%65rs", where Path decodes it to
 	// "/api/orders". An integration returns it exactly as sent, never
-	// normalised: the chain's dot-segment refusal reads this value, so a
-	// cleaned path would let a "." or ".." segment through. net/http's
+	// normalised: the chain's dot- and empty-segment refusal reads this
+	// value, so a cleaned path would let a "." or ".." segment or a "//"
+	// through. net/http's
 	// URL.EscapedPath may re-encode from the decoded path when the raw path is
 	// not a valid encoding. Dots stay visible either way, while an encoded
 	// slash may come back as a plain "/", which the refusal reads as a

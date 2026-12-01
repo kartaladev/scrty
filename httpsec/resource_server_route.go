@@ -228,8 +228,9 @@ func equalFoldASCII(a, b string) bool {
 }
 
 // canonicalPath is path as the resource servers match it: repeated slashes collapsed, so that
-// "//orders//1" is judged where a router serving "/orders/1" would serve it. The chain has already
-// refused a path with a dot segment.
+// "//orders//1" would be judged where a router serving "/orders/1" would serve it. The chain has
+// already refused a path with a dot segment or an empty segment, so a request no longer reaches
+// the collapse through "//"; it stays as defence in depth.
 func canonicalPath(path string) string {
 	if !strings.Contains(path, "//") {
 		return path

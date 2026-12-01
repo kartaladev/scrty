@@ -39,8 +39,10 @@ type dotSegmentResult struct {
 
 // TestChain_RefusesDotSegments pins that a request whose path holds a "." or
 // ".." segment, as sent or decoded once, or whose path does not decode, is
-// answered 400 before any interceptor, a rule or the handler runs, and that a path merely holding dots inside a segment, or
-// repeated slashes, is let through.
+// answered 400 before any interceptor, a rule or the handler runs. It pins the
+// same for a path holding an empty segment ("//"), as sent or decoded once,
+// and that a path merely holding dots inside a segment, a single trailing
+// slash, the root, or "//" in the query is let through.
 func TestChain_RefusesDotSegments(t *testing.T) {
 	t.Parallel()
 
@@ -107,7 +109,34 @@ func TestChain_RefusesDotSegments(t *testing.T) {
 		},
 		{name: "dots inside a segment", target: "/files/report..v2.txt", assert: served},
 		{name: "dot-prefixed segment", target: "/.well-known/jwks.json", assert: served},
-		{name: "repeated slashes", target: "/a//b", assert: served},
+		{name: "repeated slashes", target: "/a//b", assert: refused},
+		{name: "leading double slash", target: "//admin/users", assert: refused},
+		{name: "encoded leading slash", target: "/%2Fadmin/users", assert: refused},
+		{name: "lower-case encoded leading slash", target: "/%2fadmin/users", assert: refused},
+		{name: "interior double slash", target: "/admin//users", assert: refused},
+		{name: "encoded interior double slash", target: "/admin%2F/users", assert: refused},
+		{name: "two encoded slashes", target: "/admin%2F%2Fusers", assert: refused},
+		{name: "trailing double slash", target: "/a//", assert: refused},
+		{name: "encoded slash after root", target: "/%2F", assert: refused},
+		{name: "URL inside a path segment", target: "/proxy/https%3A%2F%2Fexample.com", assert: refused},
+		{name: "triple slash", target: "/a///b", assert: refused},
+		{name: "HEAD with double slash", method: http.MethodHead, target: "//admin/users", assert: refused},
+		{name: "escaped double slash through an adapter", escaped: "//admin/users", assert: refused},
+		{name: "escaped encoded slash through an adapter", escaped: "/%2Fadmin/users", assert: refused},
+		{name: "absolute-form target with a double slash", target: "http://example.test//admin/users", assert: refused},
+		{
+			name: "empty-segment refusal carries the security headers", target: "//a",
+			opts: []httpsec.Option{httpsec.EnableSecurityHeaders()},
+			assert: func(t *testing.T, r dotSegmentResult) {
+				t.Helper()
+				refused(t, r)
+				assert.Equal(t, "nosniff", r.header.Get("X-Content-Type-Options"))
+			},
+		},
+		{name: "single trailing slash", target: "/admin/users/", assert: served},
+		{name: "double slash in the query", target: "/search?next=//example.com", assert: served},
+		{name: "encoded double slash in the query", target: "/search?next=%2F%2Fexample.com", assert: served},
+		{name: "single encoded slash inside a segment", target: "/files/a%2Fb", assert: served},
 		{name: "triple dot segment", target: "/a/.../b", assert: served},
 		{name: "double-encoded parent segment decodes once only", target: "/a/%252e%252e/b", assert: served},
 		{name: "root", target: "/", assert: served},

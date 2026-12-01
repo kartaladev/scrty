@@ -1320,10 +1320,10 @@ func TestMFAVerify(t *testing.T) {
 			assert:  unknown,
 		},
 		{
-			name:    "an empty segment before the method",
+			name:    "an empty segment before the method is refused at the entry",
 			request: unread(httpsec.DefaultMFAVerifyPrefix + "//totp"),
 			wire:    untouched,
-			assert:  unknown,
+			assert:  refusedAs(httpsec.ErrMalformedRequest, http.StatusBadRequest),
 		},
 		{
 			name:    "a method the user is not enrolled on",

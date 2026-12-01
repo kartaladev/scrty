@@ -243,8 +243,9 @@ func TestActivityRecordedAfterTheHandler(t *testing.T) {
 
 // TestFiber_RecoveryCooldownHoldsForEveryPathFiberRoutesToTheMarkedRoute pins
 // that a route marked for the recovery cool-down stays refused under every
-// spelling fiber's default routing sends to it: letter case and trailing
-// slashes are the same route to fiber, so they must be to the cool-down.
+// spelling fiber's default routing sends to it: letter case and a trailing
+// slash are the same route to fiber, so they must be to the cool-down, and a
+// path holding an empty segment is refused with 400 before the cool-down runs.
 //
 // It stands apart from TestSessionReferenceBearer: each case seeds a completed
 // recovery and marks a route for its cool-down.
@@ -266,11 +267,22 @@ func TestFiber_RecoveryCooldownHoldsForEveryPathFiberRoutesToTheMarkedRoute(t *t
 		assert.False(t, routeRan, "the marked route did not run during the cool-down")
 	}
 
+	// refusedAtEntry is a path holding an empty segment, as sent or decoded
+	// once, which the chain refuses with 400 before the cool-down judges it.
+	refusedAtEntry := func(t *testing.T, res response, routeRan bool) {
+		t.Helper()
+
+		assert.Equal(t, http.StatusBadRequest, res.status)
+		assert.False(t, routeRan, "the marked route ran for a path holding an empty segment")
+	}
+
 	cases := []testCase{
 		{name: "the marked spelling", path: "/account/email", assert: refused},
 		{name: "upper case", path: "/Account/Email", assert: refused},
 		{name: "one trailing slash", path: "/account/email/", assert: refused},
-		{name: "two trailing slashes", path: "/account/email//", assert: refused},
+		{name: "two trailing slashes", path: "/account/email//", assert: refusedAtEntry},
+		{name: "leading double slash", path: "//account/email", assert: refusedAtEntry},
+		{name: "encoded leading slash", path: "/%2Faccount/email", assert: refusedAtEntry},
 		{name: "HEAD on the marked GET route", method: http.MethodHead, path: "/account/email", assert: refused},
 		{
 			name:   "HEAD on the marked GET route answers when no hold is active",
