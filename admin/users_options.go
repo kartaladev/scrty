@@ -58,6 +58,7 @@ type usersConfig struct {
 	policy    *password.Policy
 	ids       id.Generator
 	revoker   SessionRevoker
+	grants    GrantRevoker
 	// reserve is how long a renamed-away username is reserved; zero is off.
 	reserve time.Duration
 }
@@ -245,6 +246,38 @@ func WithSessionRevocation(revoker SessionRevoker) UsersOption {
 		}
 
 		c.revoker = revoker
+
+		return nil
+	})
+}
+
+// WithGrantRevocation makes Users revoke every provider grant of a user,
+// offline grants included, after a committed deactivation, deletion or
+// password set by anyone other than the user: it calls revoker.RevokeUserGrants
+// with the user's identifier and the change's cause ("admin_deactivation",
+// "admin_deletion" or "admin_password_set"), after the session revoker when
+// WithSessionRevocation gives one, on the same context detached from the
+// caller's cancellation and bounded to the library's revocation limit. A
+// rename, a reactivation and a self-service password set revoke no grant. It
+// works with or without a session revoker.
+//
+// *oidcprovider.Provider satisfies GrantRevoker as it is.
+//
+// When the revocation fails, the change stays committed and its event is
+// delivered; the call returns an error matching ErrSessionsNotRevoked that
+// wraps the cause.
+//
+// A nil revoker, typed nil included, fails NewUsers with an error matching
+// ErrConfig.
+//
+// Default: no revoker; no account change revokes a provider grant.
+func WithGrantRevocation(revoker GrantRevoker) UsersOption {
+	return usersOption(func(c *usersConfig) error {
+		if nilcheck.IsNil(revoker) {
+			return fmt.Errorf("%w: grant revoker is nil; leave admin.WithGrantRevocation out to revoke nothing", ErrConfig)
+		}
+
+		c.grants = revoker
 
 		return nil
 	})

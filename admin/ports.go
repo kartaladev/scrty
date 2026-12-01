@@ -180,6 +180,24 @@ type SessionRevoker interface {
 	DeleteByUser(ctx context.Context, user identity.UserID) error
 }
 
+//go:generate mockgen -destination=grantrevoker_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin GrantRevoker
+
+// GrantRevoker revokes every provider grant of a user, offline grants
+// included, recording cause. WithGrantRevocation gives one to Users, which
+// calls it after a committed deactivation, deletion or administrator's
+// password set. *oidcprovider.Provider satisfies it as it is, so this package
+// needs no import of oidcprovider and no adapter.
+//
+// Default: none; Users revokes no grant unless WithGrantRevocation gives a
+// revoker.
+type GrantRevoker interface {
+	// RevokeUserGrants revokes every grant of user, recording cause: one of
+	// "admin_deactivation", "admin_deletion" and "admin_password_set". It runs
+	// on a context detached from the caller's cancellation and bounded to the
+	// library's revocation limit.
+	RevokeUserGrants(ctx context.Context, user identity.UserID, cause string) error
+}
+
 //go:generate mockgen -destination=importstore_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin ImportStore
 //go:generate mockgen -destination=rolestore_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin RoleStore
 //go:generate mockgen -destination=grantstore_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin GrantStore

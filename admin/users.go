@@ -408,26 +408,27 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 	// and ending sessions on its word alone would sign the user out of a
 	// profile edit, so the change must name a username too.
 	if change.Username != nil && renamed {
-		return updated, u.endSignIns(ctx, userID, "", false)
+		return updated, u.endSignIns(ctx, userID, "", false) // a rename revokes no grant
 	}
 
 	return updated, nil
 }
 
 // endSignIns ends the user's sign-ins after a committed change: it revokes
-// every session of the user when a session revoker is configured. The last two
-// arguments are the change's cause (causeDeactivation, ...) and whether the
-// change also ends the user's provider grants; they belong to the grant
-// revocation and are not read yet.
+// every session of the user when a session revoker is configured, then, when
+// grants is true and a grant revoker is configured, every provider grant of
+// the user, recording cause (causeDeactivation, ...). A failed session
+// revocation does not stop the grant revocation.
 //
-// The revocation runs on a context the caller's cancellation does not reach,
-// bounded to detach.RevocationTimeout, so a caller that hangs up after the
-// commit cannot leave the sessions alive and a hung revoker cannot hold the
+// Both revocations run on one context the caller's cancellation does not
+// reach, bounded to detach.RevocationTimeout, so a caller that hangs up after
+// the commit cannot leave the sign-ins alive and a hung revoker cannot hold the
 // caller. It returns nil when nothing is configured or every revocation
 // succeeded, and otherwise an error matching ErrSessionsNotRevoked and each
 // failure's cause; when the bound ended the revocation, the text says so.
-func (u *Users) endSignIns(ctx context.Context, userID identity.UserID, _ string, _ bool) error {
-	if u.cfg.revoker == nil {
+func (u *Users) endSignIns(ctx context.Context, userID identity.UserID, cause string, grants bool) error {
+	revokeGrants := grants && u.cfg.grants != nil
+	if u.cfg.revoker == nil && !revokeGrants {
 		return nil
 	}
 
@@ -436,8 +437,16 @@ func (u *Users) endSignIns(ctx context.Context, userID identity.UserID, _ string
 
 	var errs []error
 
-	if err := u.cfg.revoker.DeleteByUser(bc, userID); err != nil {
-		errs = append(errs, err)
+	if u.cfg.revoker != nil {
+		if err := u.cfg.revoker.DeleteByUser(bc, userID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	if revokeGrants {
+		if err := u.cfg.grants.RevokeUserGrants(bc, userID, cause); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
 	if len(errs) == 0 {

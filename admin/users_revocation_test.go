@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +16,8 @@ import (
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/detach"
+	"github.com/kartaladev/scrty/oidcprovider"
 )
 
 // ada is the user whose account changes in these tests; root is the
@@ -596,6 +599,466 @@ func TestUsers_SetPasswordRevocation(t *testing.T) {
 			u, err := newUsers(t, store, admin.WithEventSink(events.sink), admin.WithSessionRevocation(revoker)).
 				SetPassword(ctx, tc.target, 4, []byte(plain))
 			tc.assert(t, u, err, events.all(), stored)
+		})
+	}
+}
+
+// The OpenID Provider is the grant revoker WithGrantRevocation is made for; it
+// must satisfy the port as it is.
+var _ admin.GrantRevoker = (*oidcprovider.Provider)(nil)
+
+// TestUsers_GrantRevocation pins which committed account changes revoke the
+// user's provider grants, with which cause, and that a grant revoker works
+// with or without a session revoker beside it.
+func TestUsers_GrantRevocation(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name string
+		// noSessions leaves the session revoker out.
+		noSessions bool
+		ctx        func(ctx context.Context) context.Context
+		setup      func(t *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, events *eventRecorder)
+		change     func(ctx context.Context, u *admin.Users) (admin.User, error)
+		assert     func(t *testing.T, u admin.User, err error, events []event.Event)
+	}
+
+	as := func(id identity.UserID) func(ctx context.Context) context.Context {
+		return func(ctx context.Context) context.Context {
+			return identity.WithPrincipal(ctx, &identity.Principal{ID: id})
+		}
+	}
+
+	deactivate := func(ctx context.Context, u *admin.Users) (admin.User, error) { return u.Deactivate(ctx, ada, 4) }
+	reactivate := func(ctx context.Context, u *admin.Users) (admin.User, error) { return u.Reactivate(ctx, ada, 4) }
+	deleteAda := func(ctx context.Context, u *admin.Users) (admin.User, error) {
+		return admin.User{}, u.Delete(ctx, ada, 4)
+	}
+	setPassword := func(ctx context.Context, u *admin.Users) (admin.User, error) {
+		return u.SetPassword(ctx, ada, 4, []byte(goodPassword))
+	}
+	rename := func(ctx context.Context, u *admin.Users) (admin.User, error) {
+		return u.Update(ctx, ada, 4, admin.UserChange{Username: ptr(newUsername)})
+	}
+
+	adaPasswordSet := admin.User{ID: ada, Username: "ada", Active: true, Version: 5}
+	adaRenamedTo := admin.User{ID: ada, Username: newUsername, Active: true, Version: 5}
+
+	commitPassword := func(s *MockUserStore) {
+		s.EXPECT().GetUser(gomock.Any(), ada).Return(adaActive, nil)
+		s.EXPECT().CurrentPasswordHash(gomock.Any(), ada).Return(nil, nil)
+		s.EXPECT().SetPassword(gomock.Any(), ada, int64(4), gomock.Any(), gomock.Any()).Return(adaPasswordSet, nil)
+	}
+
+	// grantsRevoked expects one grant revocation of ada with cause, after the
+	// change's event, answering err.
+	grantsRevoked := func(t *testing.T, g *MockGrantRevoker, events *eventRecorder, cause string, err error) {
+		g.EXPECT().RevokeUserGrants(gomock.Any(), ada, cause).
+			DoAndReturn(func(context.Context, identity.UserID, string) error {
+				assert.Len(t, events.all(), 1, "the event is reported before the revocation")
+
+				return err
+			}).Times(1)
+	}
+
+	noGrantsRevoked := func(g *MockGrantRevoker) {
+		g.EXPECT().RevokeUserGrants(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+	}
+
+	sessionsRevoked := func(r *MockSessionRevoker, err error) {
+		r.EXPECT().DeleteByUser(gomock.Any(), ada).Return(err).Times(1)
+	}
+
+	noSessionsRevoked := func(r *MockSessionRevoker) {
+		r.EXPECT().DeleteByUser(gomock.Any(), gomock.Any()).Times(0)
+	}
+
+	cases := []testCase{
+		{
+			name: "deactivation revokes grants with its cause", ctx: as(root), change: deactivate,
+			setup: func(t *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, events *eventRecorder) {
+				s.EXPECT().SetActive(gomock.Any(), ada, int64(4), false).Return(adaInactive, true, nil)
+				sessionsRevoked(r, nil)
+				grantsRevoked(t, g, events, "admin_deactivation", nil)
+			},
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+				require.NoError(t, err)
+				assert.Equal(t, adaInactive, u)
+				assertEvents(t, events, event.UserArchived)
+			},
+		},
+		{
+			name: "deletion revokes grants with its cause", ctx: as(root), change: deleteAda,
+			setup: func(t *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, events *eventRecorder) {
+				s.EXPECT().DeleteUser(gomock.Any(), ada, int64(4)).Return(nil)
+				sessionsRevoked(r, nil)
+				grantsRevoked(t, g, events, "admin_deletion", nil)
+			},
+			assert: func(t *testing.T, _ admin.User, err error, events []event.Event) {
+				require.NoError(t, err)
+				assertEvents(t, events, event.UserDeleted)
+			},
+		},
+		{
+			name: "administrator's password set revokes grants with its cause", ctx: as(root), change: setPassword,
+			setup: func(t *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, events *eventRecorder) {
+				commitPassword(s)
+				sessionsRevoked(r, nil)
+				grantsRevoked(t, g, events, "admin_password_set", nil)
+			},
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+				require.NoError(t, err)
+				assert.Equal(t, adaPasswordSet, u)
+				assertEvents(t, events, event.AuthnPasswordChange)
+			},
+		},
+		{
+			name: "rename revokes sessions but no grant", ctx: as(root), change: rename,
+			setup: func(_ *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, _ *eventRecorder) {
+				s.EXPECT().UpdateUser(gomock.Any(), ada, int64(4), gomock.Any(), admin.UsernameRelease{}).
+					Return(adaRenamedTo, true, nil)
+				sessionsRevoked(r, nil)
+				noGrantsRevoked(g)
+			},
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+				require.NoError(t, err)
+				assert.Equal(t, adaRenamedTo, u)
+				assertEvents(t, events, event.UserUpdated)
+			},
+		},
+		{
+			name: "self-service password set revokes no grant", ctx: as(ada), change: setPassword,
+			setup: func(_ *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, _ *eventRecorder) {
+				commitPassword(s)
+				noSessionsRevoked(r)
+				noGrantsRevoked(g)
+			},
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+				require.NoError(t, err)
+				assert.Equal(t, adaPasswordSet, u)
+				assertEvents(t, events, event.AuthnPasswordChange)
+			},
+		},
+		{
+			name: "reactivation revokes no grant", ctx: as(root), change: reactivate,
+			setup: func(_ *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, _ *eventRecorder) {
+				s.EXPECT().SetActive(gomock.Any(), ada, int64(4), true).Return(adaActive, true, nil)
+				noSessionsRevoked(r)
+				noGrantsRevoked(g)
+			},
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+				require.NoError(t, err)
+				assert.Equal(t, adaActive, u)
+				assertEvents(t, events, event.UserReactivated)
+			},
+		},
+		{
+			name: "grant revoker alone revokes grants on deletion", ctx: as(root), noSessions: true, change: deleteAda,
+			setup: func(t *testing.T, s *MockUserStore, _ *MockSessionRevoker, g *MockGrantRevoker, events *eventRecorder) {
+				s.EXPECT().DeleteUser(gomock.Any(), ada, int64(4)).Return(nil)
+				grantsRevoked(t, g, events, "admin_deletion", nil)
+			},
+			assert: func(t *testing.T, _ admin.User, err error, events []event.Event) {
+				require.NoError(t, err)
+				assertEvents(t, events, event.UserDeleted)
+			},
+		},
+		{
+			name: "grant revoker error leaves the deletion committed", ctx: as(root), noSessions: true, change: deleteAda,
+			setup: func(t *testing.T, s *MockUserStore, _ *MockSessionRevoker, g *MockGrantRevoker, events *eventRecorder) {
+				s.EXPECT().DeleteUser(gomock.Any(), ada, int64(4)).Return(nil)
+				grantsRevoked(t, g, events, "admin_deletion", errBoom)
+			},
+			assert: func(t *testing.T, _ admin.User, err error, events []event.Event) {
+				assertNotRevoked(t, err, errBoom)
+				assertEvents(t, events, event.UserDeleted)
+			},
+		},
+		{
+			name: "session revoker error still revokes grants", ctx: as(root), change: deactivate,
+			setup: func(t *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, events *eventRecorder) {
+				s.EXPECT().SetActive(gomock.Any(), ada, int64(4), false).Return(adaInactive, true, nil)
+				sessionsRevoked(r, errBoom)
+				grantsRevoked(t, g, events, "admin_deactivation", nil)
+			},
+			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
+				assertNotRevoked(t, err, errBoom)
+				assert.Equal(t, adaInactive, u)
+				assertEvents(t, events, event.UserArchived)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			store := NewMockUserStore(ctrl)
+			sessions := NewMockSessionRevoker(ctrl)
+			grants := NewMockGrantRevoker(ctrl)
+			events := &eventRecorder{}
+
+			tc.setup(t, store, sessions, grants, events)
+
+			opts := []admin.UsersOption{admin.WithEventSink(events.sink), admin.WithGrantRevocation(grants)}
+			if !tc.noSessions {
+				opts = append(opts, admin.WithSessionRevocation(sessions))
+			}
+
+			ctx := t.Context()
+			if tc.ctx != nil {
+				ctx = tc.ctx(ctx)
+			}
+
+			u, err := tc.change(ctx, newUsers(t, store, opts...))
+			tc.assert(t, u, err, events.all())
+		})
+	}
+}
+
+// TestUsers_GrantRevocationWiring pins that a grant revoker that is nil, as
+// an interface or as a typed pointer, is a configuration error.
+func TestUsers_GrantRevocationWiring(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name    string
+		revoker admin.GrantRevoker
+		assert  func(t *testing.T, u *admin.Users, err error)
+	}
+
+	refused := func(t *testing.T, u *admin.Users, err error) {
+		require.ErrorIs(t, err, admin.ErrConfig)
+		assert.Nil(t, u)
+	}
+
+	cases := []testCase{
+		{name: "nil revoker", revoker: nil, assert: refused},
+		{name: "typed nil revoker", revoker: (*MockGrantRevoker)(nil), assert: refused},
+		{
+			name: "a revoker", revoker: NewMockGrantRevoker(gomock.NewController(t)),
+			assert: func(t *testing.T, u *admin.Users, err error) {
+				require.NoError(t, err)
+				assert.NotNil(t, u)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			u, err := admin.NewUsers(NewMockUserStore(gomock.NewController(t)), admin.WithGrantRevocation(tc.revoker))
+			tc.assert(t, u, err)
+		})
+	}
+}
+
+// TestUsers_AccountChangeRevocationDetached pins that the revocation after a
+// committed deactivation, deletion or administrator's password set runs, for
+// each revoker, on a context the caller's cancellation does not reach and that
+// carries the library's bound, and that a revoker that never returns holds the
+// caller only until that bound. Time is the synctest bubble's, so the bound
+// passes without a real wait.
+func TestUsers_AccountChangeRevocationDetached(t *testing.T) {
+	t.Parallel()
+
+	// observed is what a revoker saw of its context when it was called.
+	type observed struct {
+		called      bool
+		err         error
+		deadline    time.Time
+		hasDeadline bool
+		now         time.Time
+	}
+
+	// change is one account change: commit expects its store write, calling
+	// onWrite as the write commits, and call makes it.
+	type change struct {
+		name   string
+		commit func(s *MockUserStore, onWrite func())
+		call   func(ctx context.Context, u *admin.Users) (admin.User, error)
+		// committed is the user the call returns after the commit; zero for a
+		// deletion, which returns none.
+		committed admin.User
+	}
+
+	// revoker is one of the two revokers, configured alone: wire configures it
+	// to answer with answer, after recording its context in seen.
+	type revoker struct {
+		name string
+		wire func(ctrl *gomock.Controller, answer func(ctx context.Context) error, seen *observed) admin.UsersOption
+	}
+
+	// scenario is what happens around the revocation.
+	type scenario struct {
+		name string
+		// cancelOnCommit cancels the caller's context as the store commits.
+		cancelOnCommit bool
+		answer         func(ctx context.Context) error
+		assert         func(t *testing.T, c change, u admin.User, err error, seen observed, elapsed time.Duration)
+	}
+
+	type testCase struct {
+		name     string
+		change   change
+		revoker  revoker
+		scenario scenario
+	}
+
+	adaPasswordSet := admin.User{ID: ada, Username: "ada", Active: true, Version: 5}
+
+	changes := []change{
+		{
+			name: "deactivation",
+			commit: func(s *MockUserStore, onWrite func()) {
+				s.EXPECT().SetActive(gomock.Any(), ada, int64(4), false).
+					DoAndReturn(func(context.Context, identity.UserID, int64, bool) (admin.User, bool, error) {
+						onWrite()
+
+						return adaInactive, true, nil
+					})
+			},
+			call:      func(ctx context.Context, u *admin.Users) (admin.User, error) { return u.Deactivate(ctx, ada, 4) },
+			committed: adaInactive,
+		},
+		{
+			name: "deletion",
+			commit: func(s *MockUserStore, onWrite func()) {
+				s.EXPECT().DeleteUser(gomock.Any(), ada, int64(4)).
+					DoAndReturn(func(context.Context, identity.UserID, int64) error {
+						onWrite()
+
+						return nil
+					})
+			},
+			call: func(ctx context.Context, u *admin.Users) (admin.User, error) {
+				return admin.User{}, u.Delete(ctx, ada, 4)
+			},
+		},
+		{
+			name: "administrator's password set",
+			commit: func(s *MockUserStore, onWrite func()) {
+				s.EXPECT().GetUser(gomock.Any(), ada).Return(adaActive, nil)
+				s.EXPECT().CurrentPasswordHash(gomock.Any(), ada).Return(nil, nil)
+				s.EXPECT().SetPassword(gomock.Any(), ada, int64(4), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(context.Context, identity.UserID, int64, []byte, time.Time) (admin.User, error) {
+						onWrite()
+
+						return adaPasswordSet, nil
+					})
+			},
+			call: func(ctx context.Context, u *admin.Users) (admin.User, error) {
+				return u.SetPassword(ctx, ada, 4, []byte(goodPassword))
+			},
+			committed: adaPasswordSet,
+		},
+	}
+
+	observe := func(ctx context.Context, seen *observed) {
+		deadline, ok := ctx.Deadline()
+		*seen = observed{called: true, err: ctx.Err(), deadline: deadline, hasDeadline: ok, now: time.Now()}
+	}
+
+	revokers := []revoker{
+		{
+			name: "session revoker",
+			wire: func(ctrl *gomock.Controller, answer func(ctx context.Context) error, seen *observed) admin.UsersOption {
+				r := NewMockSessionRevoker(ctrl)
+				r.EXPECT().DeleteByUser(gomock.Any(), ada).
+					DoAndReturn(func(ctx context.Context, _ identity.UserID) error {
+						observe(ctx, seen)
+
+						return answer(ctx)
+					}).Times(1)
+
+				return admin.WithSessionRevocation(r)
+			},
+		},
+		{
+			name: "grant revoker",
+			wire: func(ctrl *gomock.Controller, answer func(ctx context.Context) error, seen *observed) admin.UsersOption {
+				g := NewMockGrantRevoker(ctrl)
+				g.EXPECT().RevokeUserGrants(gomock.Any(), ada, gomock.Any()).
+					DoAndReturn(func(ctx context.Context, _ identity.UserID, _ string) error {
+						observe(ctx, seen)
+
+						return answer(ctx)
+					}).Times(1)
+
+				return admin.WithGrantRevocation(g)
+			},
+		},
+	}
+
+	scenarios := []scenario{
+		{
+			name: "caller hangs up after the commit", cancelOnCommit: true,
+			answer: func(ctx context.Context) error { return ctx.Err() },
+			assert: func(t *testing.T, c change, u admin.User, err error, seen observed, _ time.Duration) {
+				require.NoError(t, err)
+				assert.Equal(t, c.committed, u)
+				require.True(t, seen.called)
+				require.NoError(t, seen.err, "the caller's cancellation does not reach the revoker")
+				require.True(t, seen.hasDeadline, "the revoker's context is bounded")
+				assert.True(t, seen.deadline.After(seen.now), "the bound is still ahead")
+				assert.False(t, seen.deadline.After(seen.now.Add(detach.RevocationTimeout)))
+			},
+		},
+		{
+			name: "revoker never returns",
+			answer: func(ctx context.Context) error {
+				<-ctx.Done()
+
+				return ctx.Err()
+			},
+			assert: func(t *testing.T, c change, u admin.User, err error, _ observed, elapsed time.Duration) {
+				require.ErrorIs(t, err, admin.ErrSessionsNotRevoked)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.ErrorContains(t, err, "before its time limit passed")
+				assert.Equal(t, c.committed, u, "the change stays committed")
+				assert.Equal(t, detach.RevocationTimeout, elapsed, "the call returns at the bound")
+			},
+		},
+	}
+
+	var cases []testCase
+
+	for _, c := range changes {
+		for _, r := range revokers {
+			for _, s := range scenarios {
+				cases = append(cases, testCase{name: c.name + "/" + r.name + "/" + s.name, change: c, revoker: r, scenario: s})
+			}
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				store := NewMockUserStore(ctrl)
+
+				ctx, cancel := context.WithCancel(principalCtx(t, root))
+				defer cancel()
+
+				onWrite := func() {}
+				if tc.scenario.cancelOnCommit {
+					onWrite = cancel
+				}
+
+				tc.change.commit(store, onWrite)
+
+				var seen observed
+
+				users := newUsers(t, store, tc.revoker.wire(ctrl, tc.scenario.answer, &seen))
+
+				start := time.Now()
+				u, err := tc.change.call(ctx, users)
+				tc.scenario.assert(t, tc.change, u, err, seen, time.Since(start))
+			})
 		})
 	}
 }

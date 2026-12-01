@@ -52,7 +52,7 @@ Table tests follow the `table-test` skill, and revoker doubles use the generated
   - policy refusal: not called;
   - stale: not called;
   - revoker error: `ada` is returned with `ErrSessionsNotRevoked`, the new hash is stored, and one `AuthnPasswordChange` event is emitted.
-- [ ] 2.5 Add `GrantRevoker` and `WithGrantRevocation` (D4), and wire them into `endSignIns` with the causes in D1's table. Generate the mock.
+- [x] 2.5 Add `GrantRevoker` and `WithGrantRevocation` (D4), and wire them into `endSignIns` with the causes in D1's table. Generate the mock.
   - Red: a stub option that never calls the revoker.
   - Verified by the table test `TestUsers_GrantRevocation`:
     - deactivate, delete and the administrator's password set call `RevokeUserGrants(ada, <cause>)` once each;
@@ -60,7 +60,7 @@ Table tests follow the `table-test` skill, and revoker doubles use the generated
     - a grant revoker alone (no session revoker) works;
     - a revoker error gives `ErrSessionsNotRevoked`;
     - nil and typed-nil values fail `NewUsers` with `ErrConfig`.
-- [ ] 2.6 Every new revocation is detached and bounded. Verified by `TestUsers_AccountChangeRevocationDetached`, a table over deactivate, delete and the administrator's password set, for both revokers, under `testing/synctest`:
+- [x] 2.6 Every new revocation is detached and bounded. Verified by `TestUsers_AccountChangeRevocationDetached`, a table over deactivate, delete and the administrator's password set, for both revokers, under `testing/synctest`:
   - a caller context cancelled after the commit: the revoker sees a live context with a deadline;
   - a revoker blocking on `<-ctx.Done()`: the call returns at the bound with `context.DeadlineExceeded`.
 
@@ -68,7 +68,7 @@ Table tests follow the `table-test` skill, and revoker doubles use the generated
 
 ## 3. End to end
 
-- [ ] 3.1 Add `test/sqlstore/account_state_sessions_test.go`, using a real `*session.Sessions`, the sqlstore identity store and a real OpenID Provider:
+- [x] 3.1 Add `test/sqlstore/account_state_sessions_test.go`, using a real `*session.Sessions`, the sqlstore identity store and a real OpenID Provider:
   - deactivating `ada` leaves no session loading, even after reactivation, and her offline refresh token is refused;
   - deleting her leaves none;
   - setting her password as `root` leaves none;
