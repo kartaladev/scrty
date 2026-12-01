@@ -78,9 +78,15 @@ The godoc already explains why a duplicate is refused: taking either value would
 | An attacker-planted cookie stays in the victim's browser | Accepted, documented | Requests on its path keep failing as duplicates until the victim clears cookies or the planted cookie expires. The event lets operators see it |
 | Event sink fails | Handled (existing rule) | Logged; the refusal is unchanged |
 
-## Open Questions
+### D3. No `Clear-Site-Data` on a duplicate refusal (owner decision, 2026-12-02)
 
-- **Should a duplicate refusal send `Clear-Site-Data: "cookies"` when the consumer has configured it for logout (`WithLogoutClearSiteData`)?** It would clear the planted twin and end the lockout. But it clears every cookie of the site and can be triggered by whoever plants a twin. This is put to the owner, and the default until decided is no.
+**Choice.** A duplicate refusal never sends `Clear-Site-Data`, even when the consumer enabled it for logout.
+
+**Why.**
+
+- It would clear every cookie of the site.
+- Whoever plants a twin could trigger it at will.
+- The lockout a planted twin causes is accepted and documented instead (Failure modes).
 
 ## Risks / Trade-offs
 
