@@ -536,32 +536,43 @@ func presentedCookie(r Request, name string) (value string, claimed, duplicate b
 // A request carrying no cookie of the name passes through untouched. For one
 // that carries it, in order:
 //
-//  1. the source is checked, and one over its allowance (by default 100
+//  1. a request carrying the name more than once is refused with
+//     ErrDuplicateSessionCookie (401, matching ErrAuthenticationRequired)
+//     before the source is checked or any lookup: two values are never
+//     resolved to the first or the last. It is not charged to the source and
+//     the cookie is not expired, so a twin planted by a sibling subdomain
+//     cannot get the victim's cookie removed. Three refusals come earlier
+//     still and keep their precedence: an unsafe cross-site request is
+//     refused by CSRF protection, a cookie beside an Authorization header by
+//     the cookie guard, and a cookie beside a caller another authenticator
+//     already published (an API key header, a client certificate) by this
+//     interceptor. None of those three reports a session-cookie conflict
+//     event;
+//  2. the source is checked, and one over its allowance (by default 100
 //     refused references per minute, WithSessionCookieLimiter), or one the
 //     limiter cannot answer for, is refused with ErrAuthenticationRequired
 //     before anything else (fail closed);
-//  2. a value that is not a well-formed session identifier
-//     (session.ValidIdentifier), an empty one, and a request carrying the
-//     name more than once, are refused with ErrAuthenticationRequired before
-//     any lookup: two values are never resolved to the first or the last;
-//  3. the session is loaded by digest, refusing a missing, expired or
+//  3. a value that is not a well-formed session identifier
+//     (session.ValidIdentifier), or an empty one, is refused with
+//     ErrAuthenticationRequired before any lookup;
+//  4. the session is loaded by digest, refusing a missing, expired or
 //     undecryptable one with ErrAuthenticationRequired, and a superseded one
 //     presented after its window with ErrAuthenticationRequired joined to
 //     session.ErrReused, by which time its family is revoked. A session
 //     bound to a sender (a DPoP key or a certificate) is refused too, since a
 //     cookie carries no proof of the key;
-//  4. an unsafe request is checked with CheckCSRFToken against the loaded
+//  5. an unsafe request is checked with CheckCSRFToken against the loaded
 //     session, before the user is reloaded and before anything is published:
 //     one without the sign-in's token is refused with ErrCrossSiteRequest
 //     (403), so a disabled user's cross-site request is answered 403, not
 //     401;
-//  5. the user is reloaded by the session's user reference, refusing a user
+//  6. the user is reloaded by the session's user reference, refusing a user
 //     who is gone, is someone else, or is not active, with
 //     ErrAuthenticationRequired;
-//  6. the caller and the session are published, and the per-request policy
+//  7. the caller and the session are published, and the per-request policy
 //     phase runs, as for the session bearer.
 //
-// The refusals of steps 2, 3 and 5 are charged to the source, except one
+// The refusals of steps 3, 4 and 6 are charged to the source, except one
 // that needs renewal (below); a CSRF failure, a policy decision about a valid
 // session, a dependency failure (a session, user or cipher store outage,
 // answered 500 by default with the cause reachable through errors.Is) and a

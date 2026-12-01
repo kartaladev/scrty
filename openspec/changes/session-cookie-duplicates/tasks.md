@@ -35,7 +35,9 @@ Table tests follow the `table-test` skill.
   - three cookies of the name, same as two;
   - one of the two values empty, still a duplicate;
   - a duplicate beside `Authorization`, refused by the cookie guard with no expiry;
-  - an unsafe duplicate without a CSRF token, refused by CSRF with no expiry and no charge.
+  - a cross-site unsafe duplicate, refused by CSRF with no expiry and no charge;
+  - a same-origin unsafe duplicate without a CSRF token, refused as a duplicate (401), with no expiry and no charge;
+  - a duplicate beside a caller another authenticator already published, refused by the cookie guard with no expiry (review fix).
 
   Change the existing tests that pin the old behaviour:
   - remove the duplicate row (`session_cookie_test.go:1040`) from `TestSessionCookie_RefusalExpires`, keeping its single-malformed rows;

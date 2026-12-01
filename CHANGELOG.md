@@ -23,13 +23,6 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
 - The events `event.GroupCreated`, `event.GroupUpdated`, `event.GroupDeleted`, `event.OrganizationCreated`, `event.OrganizationUpdated` and `event.OrganizationDeleted` (`scrty_group_created` and so on). Each carries the actor, the target and the names of the changed fields, never values, and is added to `event.Names()`. Both services deliver before and after records to an audit sink.
 - Conformance for the new ports: `RunGroupSuite` and `RunOrganizationSuite` in the test module, run through the optional `GroupFixture` interface, which `RunConformanceSuite` runs when the fixture implements it. The in-tree PostgreSQL stores (`sqlstore`, `pgxstore` and `gormstore`) implement both ports.
 
-### Security
-
-- `httpsec`: a request that carries the session cookie more than once is now refused with 401 (`httpsec.ErrDuplicateSessionCookie`, matching `ErrAuthenticationRequired`) before any session lookup, and the cookie is no longer expired. Before, the duplicate was judged malformed, charged to the source and answered with an expiry of the victim's cookie, so a sibling subdomain that planted a twin cookie under a shared `WithSessionCookieDomain` could sign the user out. The refusal is not charged to the throttle and reports the new `event.SessionCookieConflict` (`scrty_session_cookie_conflict`), naming the client address and no cookie value. What a consumer sees:
-  - a planted twin locks the user out while it lives, logout included, until it expires or the user clears cookies; watch the event to spot it;
-  - an unsafe cross-site request is still refused by CSRF first, and a duplicate beside `Authorization` by the cookie guard, with no conflict event;
-  - when changing the cookie's domain, rename the cookie too, or the old cookie reads as a duplicate.
-
 ### Changed
 
 - **A new identity migration, `group_organization_versions`, runs after the baseline.** It adds a `version` column (default 1) to `scrty_groups` and `scrty_organizations` and two indexes: `scrty_organizations_group_id`, and `scrty_users_organization_live`, a partial index on live users. `migrate.Identity()` is now the baseline followed by this migration. **Maintenance window:** the index on `scrty_users` is built inside the migration's transaction (`CREATE INDEX CONCURRENTLY` cannot run in one), which blocks writes to `scrty_users` while it builds. On a large user table, apply the migration in a maintenance window. Adding the columns is metadata-only. Both directions are lock-bounded: the migration's Up and Down each set a 5 second `lock_timeout`, so a long transaction on a table fails the migration with `lock_not_available` instead of queueing every query behind it. `goose down` drops the indexes and the columns.
@@ -50,6 +43,10 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
 
 ### Security
 
+- `httpsec`: a request that carries the session cookie more than once is now refused with 401 (`httpsec.ErrDuplicateSessionCookie`, matching `ErrAuthenticationRequired`) before any session lookup, and the cookie is no longer expired. Before, the duplicate was judged malformed, charged to the source and answered with an expiry of the victim's cookie, so a sibling subdomain that planted a twin cookie under a shared `WithSessionCookieDomain` could sign the user out. The refusal is not charged to the throttle and reports the new `event.SessionCookieConflict` (`scrty_session_cookie_conflict`), naming the client address and no cookie value. What a consumer sees:
+  - a planted twin locks the user out while it lives, logout included, until it expires or the user clears cookies; watch the event to spot it;
+  - three refusals still come first, each with no conflict event: an unsafe cross-site request is refused by CSRF, a duplicate beside `Authorization` by the cookie guard, and a duplicate beside a caller another authenticator already published (an API key header, a client certificate) by the cookie session;
+  - when changing the cookie's domain, rename the cookie too, or the old cookie reads as a duplicate.
 - `httpsec`: a deny rule could be bypassed on a router that collapses repeated slashes. With gin's `RemoveExtraSlash` on and a rule denying the prefix `/admin`, `GET //admin/users` and `GET /%2Fadmin/users` reached the `/admin/users` handler with 200, because the rule judged the path as sent while gin served the single-slash route. The chain now refuses any path holding an empty segment, as sent or decoded once, with 400 before any rule runs (see *Changed*). Reproduced on v0.7.0; it affects applications whose router serves a path with `//` as the single-slash route, such as gin with `RemoveExtraSlash`.
 
 ## [0.7.0] - 2026-12-01

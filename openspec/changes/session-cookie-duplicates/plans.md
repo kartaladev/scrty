@@ -27,7 +27,8 @@
 
 1. **Three cookies of the session name.** Expected: the same as two. Covered by a row in 1.1.
 2. **A duplicate together with `Authorization`.** Expected: the cookie-plus-`Authorization` guard (`OrderSessionCookieGuard`) refuses first, with no expiry and no conflict event. Covered by a row in 1.1.
-3. **A duplicate on an unsafe request without a CSRF token.** Expected: no expiry and no charge. Covered by a row in 1.1.
+3. **A duplicate on an unsafe request without a CSRF token.** Expected: cross-site, refused by CSRF; same-origin, refused as a duplicate. No expiry and no charge either way. Covered by rows in 1.1.
+3a. **A duplicate beside a caller another authenticator published.** Expected: the cookie guard refuses first, with no expiry and no conflict event; documented as a precedence. Covered by a row in 1.1 (review fix).
 4. **A duplicate where one value is empty.** Expected: still a duplicate. Covered by a row in 1.1.
 5. **Event sink failure.** Expected: logged, with the refusal unchanged. Covered by a row in 2.1.
 

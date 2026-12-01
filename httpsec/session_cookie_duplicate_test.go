@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
@@ -46,6 +47,14 @@ type duplicateWorld struct {
 // (DefaultSessionCookieName when ""), opts, and sink as the chain's event sink
 // (the world's recorder when nil).
 func newDuplicateWorld(t *testing.T, name string, sink event.Sink, opts ...httpsec.SessionCookieOption) *duplicateWorld {
+	t.Helper()
+
+	return newDuplicateWorldWith(t, name, sink, nil, opts...)
+}
+
+// newDuplicateWorldWith is newDuplicateWorld with chain further chain options,
+// applied after the cookie session's.
+func newDuplicateWorldWith(t *testing.T, name string, sink event.Sink, chainOpts []httpsec.Option, opts ...httpsec.SessionCookieOption) *duplicateWorld {
 	t.Helper()
 
 	if name == "" {
@@ -91,13 +100,13 @@ func newDuplicateWorld(t *testing.T, name string, sink event.Sink, opts ...https
 		cookieOpts = append(cookieOpts, httpsec.WithSessionCookieName(name))
 	}
 
-	w.chain, err = httpsec.New(
+	w.chain, err = httpsec.New(append([]httpsec.Option{
 		httpsec.WithLogger(slog.New(w.f.logs)),
 		httpsec.WithClock(w.f.clk),
 		httpsec.EnableCSRFProtection(),
 		httpsec.EnableSecurityEvents(sink),
 		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: w.users}, cookieOpts...),
-	)
+	}, chainOpts...)...)
 	require.NoError(t, err)
 
 	return w
@@ -163,6 +172,10 @@ func TestSessionCookie_DuplicateKeepsVictimCookie(t *testing.T) {
 		// cookieName is the session cookie's name; "" is the default.
 		cookieName string
 		opts       []httpsec.SessionCookieOption
+
+		// chainOpts are further chain options, such as a consumer's own
+		// authenticator.
+		chainOpts []httpsec.Option
 
 		request func(t *testing.T, w *duplicateWorld) *http.Request
 		assert  func(t *testing.T, w *duplicateWorld, s served)
@@ -245,6 +258,35 @@ func TestSessionCookie_DuplicateKeepsVictimCookie(t *testing.T) {
 			},
 		},
 		{
+			// besideAnotherCaller runs before the duplicate check, so the
+			// cookie session refuses it, as it refuses any cookie beside a
+			// caller another authenticator published.
+			name: "a duplicate beside a caller another authenticator published is refused by the cookie session, reporting no conflict",
+			chainOpts: []httpsec.Option{httpsec.RegisterInterceptor(
+				httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
+					ex.Authentication = &authenticate.Authentication{
+						Principal: &identity.Principal{ID: "machine-1", Kind: identity.KindUser},
+						Time:      time.Now(),
+					}
+					ex.SetContext(httpsec.WithCaller(ex.Context(), ex.Authentication))
+
+					return next(ex)
+				}), httpsec.OrderAPIKey)},
+			request: func(t *testing.T, w *duplicateWorld) *http.Request {
+				return sessionCookieRequest(t.Context(), http.MethodGet, w.both(), nil)
+			},
+			assert: func(t *testing.T, w *duplicateWorld, s served) {
+				t.Helper()
+				require.ErrorIs(t, s.err, httpsec.ErrAuthenticationRequired)
+				assert.NotErrorIs(t, s.err, httpsec.ErrDuplicateSessionCookie, "the cookie session's caller check answers first")
+				assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(s.err))
+				assert.False(t, s.handlerRan)
+				assert.Empty(t, s.rec.Header().Values("Set-Cookie"), "no cookie is expired")
+				assert.Zero(t, w.charges.Load(), "nothing is charged to the source")
+				assert.Empty(t, w.events.named(event.SessionCookieConflict), "no conflict is reported")
+			},
+		},
+		{
 			// The fetch-metadata check needs no session, so it answers first;
 			// the sign-in's token cannot be checked without judging a cookie.
 			name: "a same-origin unsafe duplicate without a CSRF token is refused as a duplicate",
@@ -273,7 +315,7 @@ func TestSessionCookie_DuplicateKeepsVictimCookie(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			w := newDuplicateWorld(t, tc.cookieName, nil, tc.opts...)
+			w := newDuplicateWorldWith(t, tc.cookieName, nil, tc.chainOpts, tc.opts...)
 			tc.assert(t, w, serve(t, w.chain, tc.request(t, w)))
 		})
 	}
