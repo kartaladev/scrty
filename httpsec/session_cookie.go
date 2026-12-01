@@ -575,8 +575,21 @@ func presentedCookie(r Request, name string) (value string, claimed, duplicate b
 // refuses (below). Every answer that reaches no verdict on the cookie keeps
 // it: a dependency failure, a request whose own context ended, an unjudged
 // refusal (a throttled source, a limiter that cannot answer, a CSRF failure,
-// the cookie beside another credential) and a policy decision about a valid
-// session. The server's deadlines stay authoritative over a persistent cookie.
+// the cookie beside another credential, the cookie presented twice) and a
+// policy decision about a valid session. The server's deadlines stay
+// authoritative over a persistent cookie.
+//
+// A request that carries the session cookie more than once, a sign that a
+// second party (a sibling host under a shared Domain) wrote a cookie of the
+// session's name, is refused unjudged: neither cookie is read, so no session
+// is looked up and neither is expired. It answers 401, matching
+// ErrDuplicateSessionCookie and ErrAuthenticationRequired, is not charged to
+// the source's throttle, and is reported as event.SessionCookieConflict, once
+// per refusal, naming the client address and no cookie value. An unsafe
+// request from another site is refused by CSRF protection first, which emits
+// no conflict event, and so is a duplicate beside an Authorization header, by
+// the cookie guard. The refusal is a lockout while the planted cookie lives
+// (see WithSessionCookieDomain).
 //
 // Under unused-successor recovery (session.WithUnusedSuccessorRecovery), a
 // superseded cookie whose successor was never used, presented after its
@@ -945,6 +958,21 @@ func WithSessionCookieSameSite(mode http.SameSite) SessionCookieOption {
 // fixation). The default host-only __Host- cookie avoids this, because a
 // browser lets only the origin itself set it. Share a Domain only when every
 // subdomain is as trusted as the application.
+//
+// A subdomain can also plant a second cookie of the same name, with a
+// different Path, beside the victim's. A request that carries both is refused
+// with 401 (ErrDuplicateSessionCookie), reported as event.SessionCookieConflict,
+// and neither cookie is expired, since expiring on a duplicate would let the
+// planter choose which one the server judges. The user is locked out of the
+// whole application, or of the paths the planted cookie covers, while it
+// lives, until it expires or the user clears cookies. Logout included: the
+// cookie session refuses before the logout endpoint runs, so a logout under a
+// planted twin answers 401 too. Watch the event to spot a planted cookie.
+//
+// When changing a cookie's Domain (adding, removing or moving it), also rename
+// the cookie (WithSessionCookieName): a browser keeps the old cookie under its
+// old Domain and sends it beside the new one, which looks like a duplicate and
+// locks the user out until the old cookie expires.
 func WithSessionCookieDomain(domain string) SessionCookieOption {
 	return func(s *sessionCookie) error {
 		if domain == "" {

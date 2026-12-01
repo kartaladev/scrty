@@ -58,7 +58,7 @@ Table tests follow the `table-test` skill.
 
 ## 4. Documentation
 
-- [ ] 4.1 Update:
+- [x] 4.1 Update:
   - the `EnableSessionCookie` godoc, where a duplicate is now refused unjudged and not expired;
   - the `WithSessionCookieDomain` godoc, naming the event, the lockout a planted twin causes (logout included), and the advice to rename the cookie when changing its domain;
   - the `event` package doc;
