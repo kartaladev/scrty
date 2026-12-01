@@ -369,6 +369,18 @@ func lastHolderJudged(t *testing.T, newFixture Factory) {
 			Grants: []admin.Grant{{Privilege: w.p.Privilege, Granted: true, Scope: scope}},
 		}}
 	}
+	// replaceAdminGrants replaces the admin role's grants with gs, at the
+	// version it reads.
+	replaceAdminGrants := func(ctx context.Context, pf Fixture, w *holderWorld, gs []admin.ResourceGrants) error {
+		r, err := pf.Roles().GetRole(ctx, w.admin)
+		if err != nil {
+			return err
+		}
+
+		_, err = pf.Grants().ReplaceGrants(ctx, w.admin, r.Version, gs)
+
+		return err
+	}
 	// grantsUnchanged requires the admin role's grants and version as
 	// seeded.
 	grantsUnchanged := func(t *testing.T, pf Fixture, w *holderWorld, err error) {
@@ -390,43 +402,21 @@ func lastHolderJudged(t *testing.T, newFixture Factory) {
 		{
 			name: "grant replacement removing the privilege is refused",
 			act: func(ctx context.Context, _ *testing.T, pf Fixture, w *holderWorld) error {
-				r, err := pf.Roles().GetRole(ctx, w.admin)
-				if err != nil {
-					return err
-				}
-
-				_, err = pf.Grants().ReplaceGrants(ctx, w.admin, r.Version,
-					[]admin.ResourceGrants{{Group: w.p.Group, Resource: w.p.Resource}})
-
-				return err
+				return replaceAdminGrants(ctx, pf, w, []admin.ResourceGrants{{Group: w.p.Group, Resource: w.p.Resource}})
 			},
 			assert: grantsUnchanged,
 		},
 		{
 			name: "grant replacement downgrading the scope to own is refused",
 			act: func(ctx context.Context, _ *testing.T, pf Fixture, w *holderWorld) error {
-				r, err := pf.Roles().GetRole(ctx, w.admin)
-				if err != nil {
-					return err
-				}
-
-				_, err = pf.Grants().ReplaceGrants(ctx, w.admin, r.Version, adminGrants(w, identity.ScopeOwn))
-
-				return err
+				return replaceAdminGrants(ctx, pf, w, adminGrants(w, identity.ScopeOwn))
 			},
 			assert: grantsUnchanged,
 		},
 		{
 			name: "grant replacement re-sending the same grants succeeds",
 			act: func(ctx context.Context, _ *testing.T, pf Fixture, w *holderWorld) error {
-				r, err := pf.Roles().GetRole(ctx, w.admin)
-				if err != nil {
-					return err
-				}
-
-				_, err = pf.Grants().ReplaceGrants(ctx, w.admin, r.Version, adminGrants(w, identity.ScopeAll))
-
-				return err
+				return replaceAdminGrants(ctx, pf, w, adminGrants(w, identity.ScopeAll))
 			},
 			assert: succeeded,
 		},
