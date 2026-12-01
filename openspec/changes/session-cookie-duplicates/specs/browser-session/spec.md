@@ -67,7 +67,7 @@ When the session cookie is refused because its value is malformed or its session
 ## ADDED Requirements
 
 ### Requirement: A duplicated session cookie is refused unjudged and reported
-A request that reaches the session cookie's judgement carrying the cookie more than once SHALL be refused, before any lookup, with an error matching both the authentication-required error and a duplicated session cookie. Earlier refusals take precedence: CSRF protection's refusal of a cross-site unsafe request, and the cookie-beside-`Authorization` refusal. The refusal SHALL NOT expire any cookie or count against the source, SHALL be logged through the sampled refusal log without cookie values, and SHALL be reported once as a session-cookie conflict.
+A request that reaches the session cookie's judgement carrying the cookie more than once SHALL be refused, before any lookup, with an error matching both the authentication-required error and a duplicated session cookie. Earlier cross-site CSRF and cookie-beside-`Authorization` refusals take precedence. The refusal SHALL NOT expire any cookie or count against the source, SHALL be logged through the sampled refusal log without cookie values, and SHALL be reported once as a session-cookie conflict.
 
 #### Scenario: Planted narrower-path cookie
 - **WHEN** a chain with a shared cookie domain receives a request carrying the victim's session cookie and an attacker's session cookie of the same name
