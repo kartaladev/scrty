@@ -9,6 +9,8 @@ In shared-domain mode (`__Secure-` with `WithSessionCookieDomain`), a subdomain 
 2. The victim's next request carries both cookies. It is refused, and the response deletes the victim's `Path=/` cookie.
 3. From then on `/account/*` runs as the attacker's session, which is a session swap. At minimum the attacker gets a repeatable forced logout.
 
+This change removes the server's part in that swap: the server no longer deletes the victim's cookie for the attacker. It does not close cookie tossing in shared-domain mode, which the `WithSessionCookieDomain` godoc already accepts. A sibling host can still overwrite a same-path cookie. Once the victim's own cookie is gone (her logout, a browser restart for the default non-persistent cookie, or idle expiry), a planted cookie authenticates on its path. The cost is a lockout in place of the swap: while a planted twin is present, requests on its path, logout included, are refused (design, Failure modes).
+
 **REPRODUCED** in a disposable v0.7.0 export by `TestSessionCookie_DuplicateKeepsVictimCookie` (`__Secure-app`, `WithSessionCookieDomain("example.com")`).
 - The duplicate request was refused and emitted `Set-Cookie: __Secure-app=; Path=/; Domain=example.com; Max-Age=0; …`.
 - A following request carrying only the planted cookie ran the handler as the attacker.
@@ -34,7 +36,9 @@ None.
 
 - `browser-session`:
   - the "refused cookie is expired" requirement lists a duplicated cookie among the refusals that leave the cookie in place;
-  - a new requirement covers the duplicate refusal, its event and the fact that it is not charged.
+  - a new requirement covers the duplicate refusal, its event and the fact that it is not charged;
+  - the "judged by the same rules" requirement's "Two session cookies" scenario states that the cookie is left in place and nothing is counted.
+- `security-events`: a new requirement names the session-cookie-conflict event.
 
 ## Impact
 
@@ -46,4 +50,7 @@ None.
   - `httpsec/session_cookie_test.go`: `TestSessionCookie_RefusalExpires` loses its duplicate row, and a new duplicate test is added;
   - `test/httpsecconformance/session_cookie_scenarios.go` gains a duplicate scenario across net/http, gin and fiber.
 - **Consumers:** additive, and a security fix. Recorded under **Security** in `CHANGELOG.md`.
-- **Dependencies:** none. Independent of the other changes.
+- **Dependencies:** no behavioural dependency. Shared files need a rebase in whichever order the changes land:
+  - `httpsec/errors.go` and `errors_test.go` with `password-verification-limits`, `session-bearer-confinement` and `password-reset`;
+  - `httpsec/session_cookie_test.go` with `session-bearer-confinement`;
+  - `event/*` and `httpsec/events_emitted_test.go` with `admin-groups-organizations`.
