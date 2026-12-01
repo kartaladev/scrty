@@ -293,7 +293,8 @@ func (s *IdentityStore) UpdateRole(
 	}
 
 	var out admin.Role
-	err := s.atomically(ctx, op, func(q *gorm.DB) error {
+	// Clearing the super-role flag can take every holder's super role away: judged.
+	err := s.atomicallyJudged(ctx, op, change.SuperRole != nil && !*change.SuperRole, func(q *gorm.DB) error {
 		stored, err := lockRoleFlag(q, op, name, version)
 		if err != nil {
 			return err
@@ -329,7 +330,8 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, name string, version int
 		return notFound(op)
 	}
 
-	return s.atomically(ctx, op, func(q *gorm.DB) error {
+	// A forced deletion can take the last holder's role away: judged.
+	return s.atomicallyJudged(ctx, op, force, func(q *gorm.DB) error {
 		if err := lockRole(q, op, name, version); err != nil {
 			return err
 		}
@@ -512,7 +514,8 @@ func (s *IdentityStore) ReplaceGrants(
 	}
 
 	var next int64
-	err = s.atomically(ctx, op, func(q *gorm.DB) error {
+	// Any grant replacement can remove a holding privilege: judged.
+	err = s.atomicallyJudged(ctx, op, true, func(q *gorm.DB) error {
 		if err := lockRole(q, op, role, version); err != nil {
 			return err
 		}
@@ -672,9 +675,10 @@ func (s *IdentityStore) ListAssignments(
 // returns the new version. When shareRole is not empty the role is key-share
 // locked before the user's row, which a delete of the role waits for, and its
 // super-role flag is handed to write; a role not in the catalogue is
-// admin.ErrNotFound.
+// admin.ErrNotFound. When judged is true, the write is a judged one (see
+// atomicallyJudged), decided from the call's arguments alone.
 func (s *IdentityStore) writeAssignment(
-	ctx context.Context, op string, ref identity.UserID, version int64, shareRole string,
+	ctx context.Context, op string, ref identity.UserID, version int64, shareRole string, judged bool,
 	write func(q *gorm.DB, uid id.ID, now time.Time, super bool) error,
 ) (int64, error) {
 	uid, ok := storekit.ParseUserID(ref)
@@ -683,7 +687,7 @@ func (s *IdentityStore) writeAssignment(
 	}
 
 	var next int64
-	err := s.atomically(ctx, op, func(q *gorm.DB) error {
+	err := s.atomicallyJudged(ctx, op, judged, func(q *gorm.DB) error {
 		// The role first, then the user: the order every writer locks in.
 		var super bool
 		if shareRole != "" {
@@ -742,6 +746,8 @@ func (s *IdentityStore) AddAssignment(
 	}
 
 	return s.writeAssignment(ctx, op, ref, version, assignment.Role,
+		// A new primary grant replaces the user's active one: judged.
+		assignment.Primary,
 		func(q *gorm.DB, uid id.ID, now time.Time, super bool) error {
 			if assignment.Primary {
 				if err := q.Exec(pgschema.ClearPrimaryGrant, uid, now).Error; err != nil {
@@ -774,7 +780,8 @@ func (s *IdentityStore) RemoveAssignment(
 ) (int64, error) {
 	const op = "remove assignment"
 
-	return s.writeAssignment(ctx, op, ref, version, "", func(q *gorm.DB, uid id.ID, _ time.Time, _ bool) error {
+	// Removing a grant can remove the user's active one: judged.
+	return s.writeAssignment(ctx, op, ref, version, "", true, func(q *gorm.DB, uid id.ID, _ time.Time, _ bool) error {
 		gid, ok := storekit.ParseUserID(identity.UserID(grantID))
 		if !ok {
 			return notFound(op)
@@ -798,7 +805,8 @@ func (s *IdentityStore) SetPrimary(
 ) (int64, error) {
 	const op = "set primary assignment"
 
-	return s.writeAssignment(ctx, op, ref, version, "", func(q *gorm.DB, uid id.ID, now time.Time, _ bool) error {
+	// Another primary grant replaces the user's active one: judged.
+	return s.writeAssignment(ctx, op, ref, version, "", true, func(q *gorm.DB, uid id.ID, now time.Time, _ bool) error {
 		gid, ok := storekit.ParseUserID(identity.UserID(grantID))
 		if !ok {
 			return notFound(op)

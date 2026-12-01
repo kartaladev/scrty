@@ -62,8 +62,8 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
   - a repeatable-read caller transaction.
 
   Verified by `(cd test && go test -race -count=1 -run LastHolder ./sqlstore/...)`.
-- [ ] 2.3 Do the same in `store/pgxstore`, with `test/pgxstore/last_holder_test.go`. Red: that test fails first. Verified by the pgx run.
-- [ ] 2.4 Do the same in `store/gormstore`, with `test/gormstore/last_holder_test.go`. Red: that test fails first. Verified by the gorm run.
+- [x] 2.3 Do the same in `store/pgxstore`, with `test/pgxstore/last_holder_test.go`. Red: that test fails first. Verified by the pgx run.
+- [x] 2.4 Do the same in `store/gormstore`, with `test/gormstore/last_holder_test.go`. Red: that test fails first. Verified by the gorm run.
 
 ## 3. Conformance
 
