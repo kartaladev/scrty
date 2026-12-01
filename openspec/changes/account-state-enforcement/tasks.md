@@ -78,7 +78,7 @@ Table tests follow the `table-test` skill, and revoker doubles use the generated
 
 ## 4. Documentation
 
-- [ ] 4.1 Change `ErrSessionsNotRevoked`'s text and godoc (D3). Update the godoc of `WithSessionRevocation` and `WithGrantRevocation`, covering:
+- [x] 4.1 Change `ErrSessionsNotRevoked`'s text and godoc (D3). Update the godoc of `WithSessionRevocation` and `WithGrantRevocation`, covering:
   - the table in D1;
   - the self-service and system-actor rules;
   - the transaction caveat;
@@ -86,8 +86,8 @@ Table tests follow the `table-test` skill, and revoker doubles use the generated
   - the users deactivated before the upgrade.
 
   Also update `Deactivate`, `Delete` and `SetPassword`. Verified by `go doc` showing the text, by `go vet ./admin/...`, and by `TestErrors` asserting the new message.
-- [ ] 4.2 Extend `ExampleWithSessionRevocation` with a deactivation, printing `0` sessions left. Verified by `go test -run ExampleWithSessionRevocation ./admin/`.
-- [ ] 4.3 Under `## [Unreleased]` in `CHANGELOG.md`:
+- [x] 4.2 Extend `ExampleWithSessionRevocation` with a deactivation, printing `0` sessions left. Verified by `go test -run ExampleWithSessionRevocation ./admin/`.
+- [x] 4.3 Under `## [Unreleased]` in `CHANGELOG.md`:
   - *Changed*: the widened revocation, `Delete`'s error, and the error text;
   - *Added*: `WithGrantRevocation`.
 

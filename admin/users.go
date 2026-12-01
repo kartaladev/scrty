@@ -504,7 +504,13 @@ func (u *Users) validateChange(c UserChange) error {
 }
 
 // Deactivate clears the active flag, conditional on version. A user already
-// inactive succeeds without a write.
+// inactive succeeds without a write and revokes nothing.
+//
+// After the commit and its event, Deactivate ends the user's sign-ins through
+// the revokers WithSessionRevocation and WithGrantRevocation configure (cause
+// "admin_deactivation"), on a detached, bounded context. When that fails it
+// returns the inactive user with an error matching ErrSessionsNotRevoked; the
+// deactivation stands, and the caller calls the revokers directly to retry.
 func (u *Users) Deactivate(ctx context.Context, userID identity.UserID, version int64) (User, error) {
 	return u.setActive(ctx, userID, version, false)
 }
@@ -568,6 +574,13 @@ func (u *Users) setActive(ctx context.Context, userID identity.UserID, version i
 // Delete soft-deletes the user, conditional on version: the record and its
 // username stay, the email is released, and the attributes and password
 // history are removed. Deleting a deleted user is ErrNotFound.
+//
+// After the commit and its event, Delete ends the user's sign-ins through the
+// revokers WithSessionRevocation and WithGrantRevocation configure (cause
+// "admin_deletion"), on a detached, bounded context. An error matching
+// ErrSessionsNotRevoked therefore means the user is deleted and the
+// revocation is pending: call the revokers directly, since a second Delete is
+// ErrNotFound.
 func (u *Users) Delete(ctx context.Context, userID identity.UserID, version int64) error {
 	actor, err := ActorFrom(ctx)
 	if err != nil {
@@ -613,6 +626,14 @@ func (u *Users) Delete(ctx context.Context, userID identity.UserID, version int6
 // Retiring and writing are two calls. When the store's write fails after the
 // retire, the history holds a copy of the still-current hash; a retry does not
 // count it twice (password.History.RetirePassword).
+//
+// After the commit and its event, SetPassword ends the user's sign-ins through
+// the revokers WithSessionRevocation and WithGrantRevocation configure (cause
+// "admin_password_set"), unless the principal in ctx is the user, whose own
+// sign-in it would end; ending her other sign-ins is the self-service flow's
+// job. A system actor is never the user, so it signs the user out. When the
+// revocation fails it returns the updated user with an error matching
+// ErrSessionsNotRevoked; the password stands.
 //
 // SetPassword does not modify or retain plain: the caller owns it and wipes
 // it. The policy and the encoder take a string, so a copy of the password

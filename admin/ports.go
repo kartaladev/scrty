@@ -168,15 +168,19 @@ type UserStore interface {
 //go:generate mockgen -destination=sessionrevoker_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin SessionRevoker
 
 // SessionRevoker ends every session of a user. WithSessionRevocation gives
-// one to Users, which calls it after a committed rename. *session.Sessions
+// one to Users, which calls it after a committed rename, deactivation,
+// deletion or administrator's password set. *session.Sessions
 // satisfies it as it is, so this package needs no import of session and no
 // adapter.
 //
 // Default: none; Users revokes no session unless WithSessionRevocation gives
 // a revoker.
 type SessionRevoker interface {
-	// DeleteByUser removes every session of the user. It runs on the context
-	// Users.Update was called with.
+	// DeleteByUser removes every session of the user. It runs on a context
+	// detached from the caller's cancellation (its values are kept) and
+	// bounded to the library's revocation limit, after each change that
+	// revokes: a rename, a deactivation, a deletion and an administrator's
+	// password set.
 	DeleteByUser(ctx context.Context, user identity.UserID) error
 }
 
