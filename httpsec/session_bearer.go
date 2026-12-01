@@ -208,6 +208,15 @@ func (b *sessionBearer) Intercept(ex *Exchange, next Next) error {
 // counts against one allowance, so configure the framework's trusted-proxy
 // setting so the real client address is used.
 //
+// A session reference authenticates on every request by default, which is what
+// native clients and APIs need. A deployment that hands a reference to page
+// scripts, such as an OpenID Provider's login page resuming a parked
+// authorization request, must confine it with WithSessionBearerRequests, which
+// documents the accepted requests (the chain's own endpoints by path and
+// method, plus the consumer's matcher), the refusal, and the DPoP binding that
+// protects the built-in account endpoints a confined reference still reaches.
+// EnableSessionCookie is not confined by it.
+//
 // Default: off; the signed-token bearer is the library's default mode. When
 // enabled, the scheme is DefaultBearerScheme, matched without regard to case,
 // exactly as EnableBearerToken matches it (WithSessionBearerScheme replaces

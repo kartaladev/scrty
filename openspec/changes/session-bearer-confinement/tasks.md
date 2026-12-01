@@ -71,23 +71,23 @@ Table tests follow the `table-test` skill. Each task states how completion is ve
 
 ## 3. The cookie mode stays unconfined
 
-- [ ] 3.1 Add `TestSessionCookie_NotConfined`: a live session cookie on `/account` authenticates.
+- [x] 3.1 Add `TestSessionCookie_NotConfined`: a live session cookie on `/account` authenticates.
   - Red: inside the test, temporarily run the confinement predicate on the cookie path and confirm the assertion fails, then remove that line. No production file is edited for the red step.
   - Verified by: the test passing.
 
 ## 4. Adapters and the conformance scenarios
 
-- [ ] 4.1 Add a confined case to `TestSessionReferenceBearer` in `httpsec/ginsec/integration_test.go` and `httpsec/fibersec/integration_test.go`:
+- [x] 4.1 Add a confined case to `TestSessionReferenceBearer` in `httpsec/ginsec/integration_test.go` and `httpsec/fibersec/integration_test.go`:
   - a consumer route is refused;
   - an admitted route is accepted;
   - the resume endpoint is accepted.
 
   Verified by the nested modules' scoped runs.
-- [ ] 4.2 Add one scenario in `test/httpsecconformance` (`session_bearer_confinement_scenarios.go`): confined to built-ins, under a base path, across adapters. Verified by `(cd test && go test -race -count=1 ./httpsecconformance/...)`.
+- [x] 4.2 Add one scenario in `test/httpsecconformance` (`session_bearer_confinement_scenarios.go`): confined to built-ins, under a base path, across adapters. Verified by `(cd test && go test -race -count=1 ./httpsecconformance/...)`.
 
 ## 5. Documentation
 
-- [ ] 5.1 Update the godoc of `EnableSessionBearer` and `WithSessionBearerRequests`. It must say:
+- [x] 5.1 Update the godoc of `EnableSessionBearer` and `WithSessionBearerRequests`. It must say:
   - when to confine (references handed to page scripts);
   - the accepted set, including path and method;
   - that the refusal is not charged;
@@ -96,11 +96,11 @@ Table tests follow the `table-test` skill. Each task states how completion is ve
   - `SwitchActiveRole` routes.
 
   Add the confinement paragraph to `httpsec/doc.go` and an `ExampleWithSessionBearerRequests` with `// Output:`. Verified by `go test -run ExampleWithSessionBearerRequests ./httpsec/` and `go vet ./httpsec/...`.
-- [ ] 5.2 Add an *Added* entry under `## [Unreleased]` in `CHANGELOG.md`, and a README paragraph. Verified by review against D1–D7.
+- [x] 5.2 Add an *Added* entry under `## [Unreleased]` in `CHANGELOG.md`, and a README paragraph. Verified by review against D1–D7.
 
 ## 6. Integration
 
-- [ ] 6.1 Run the scoped verification above and read its output. Verified by every command exiting zero.
+- [x] 6.1 Run the scoped verification above and read its output. Verified by every command exiting zero.
 - [ ] 6.2 Final gate before the whole-branch review: `make check` and `make spec-check`. Verified by both exiting zero, with output read after the last code edit.
 
 ## Workflow follow-up
