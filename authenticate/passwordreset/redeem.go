@@ -1,0 +1,325 @@
+package passwordreset
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/detach"
+	"github.com/kartaladev/scrty/internal/diag"
+	"github.com/kartaladev/scrty/internal/porterr"
+	"github.com/kartaladev/scrty/token/onetime"
+)
+
+// changeTimeout bounds the password change that runs once the token is spent,
+// detached from the caller's cancellation: the policy's rules again (a breach
+// lookup and a history read included), the encoding, the retirement into the
+// history and the conditional write.
+const changeTimeout = 10 * time.Second
+
+// errUserChanged is returned when the store answers a conditional write with
+// a user other than the one the token was issued for.
+var errUserChanged = errors.New("passwordreset: the store wrote a different user than the token names")
+
+// Redeem sets newPassword for the user a reset or invitation token was issued
+// for. It signs nobody in.
+//
+// The order is fixed, and every step before the consume leaves the token
+// redeemable:
+//
+//  1. the token is checked, as a reset token and then as an invitation token;
+//  2. its user is loaded by reference, and must exist and be active;
+//  3. a token issued at or before the user's last password change or email
+//     verification, or for a user whose email is not verified, is refused;
+//  4. an invitation token for a user who has a password is refused;
+//  5. the consumer's checks run (WithChecks);
+//  6. the policy checks newPassword (password.Policy.Check);
+//  7. the token is consumed, atomically: of racing redemptions one wins;
+//  8. the policy changes the password (password.Policy.Change), writing it
+//     only while the stored hash is still the one loaded in step 2.
+//
+// Steps 1 to 5 and a lost race refuse with ErrInvalidReset, the same value
+// whatever the cause. A policy refusal in step 6 is the policy's
+// password.RejectedError, matching password.ErrPasswordRejected. A dependency
+// failure before the consume (the user store, the password history, a breach
+// lookup) is returned as the dependency returned it.
+//
+// Accepted: a failure in step 8 happens after the consume, because the
+// encoder, the history and the write exist only there. It is returned as it
+// is (identity.ErrNotUpdated when the password changed meanwhile, an encoder
+// error, password.ErrHistoryUnavailable, a write failure), the password is
+// unchanged and the token is spent. Step 8 runs detached from the caller's
+// cancellation, bounded, so a client that hangs up once the token is spent
+// does not lose it for nothing.
+func (r *Resets) Redeem(ctx context.Context, token, newPassword string) (Result, error) {
+	tokens, invitation, ok := r.route(ctx, token)
+	if !ok {
+		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: the presented token is not redeemable")
+
+		return Result{}, ErrInvalidReset
+	}
+
+	var (
+		details *identity.Details
+
+		// refusal is what the check returned: onetime hands it back
+		// unchanged, and holding it tells this package's own refusals and the
+		// dependencies' failures apart from the token manager's own.
+		refusal error
+	)
+
+	check := func(ctx context.Context, tok onetime.Token) error {
+		d, err := r.admit(ctx, tok, invitation, newPassword)
+		if err != nil {
+			refusal = err
+
+			return err
+		}
+
+		details = d
+
+		return nil
+	}
+
+	if _, err := tokens.Redeem(ctx, token, "", check); err != nil {
+		return Result{}, r.redemptionError(ctx, err, refusal)
+	}
+
+	changedAt, err := r.change(ctx, details, newPassword)
+	if err != nil {
+		return Result{}, err
+	}
+
+	res := Result{User: details.ID, Username: details.Username, Invitation: invitation}
+	r.endSignIns(ctx, details.ID, &res)
+	r.notifyChanged(ctx, details.Email, changedAt)
+
+	return res, nil
+}
+
+// route finds the manager that issued token. Check writes nothing, so asking
+// both costs nothing but a read.
+func (r *Resets) route(ctx context.Context, token string) (*onetime.Tokens, bool, bool) {
+	if _, err := r.resets.Check(ctx, token, ""); err == nil {
+		return r.resets, false, true
+	}
+
+	if _, err := r.invitations.Check(ctx, token, ""); err == nil {
+		return r.invitations, true, true
+	}
+
+	return nil, false, false
+}
+
+// admit runs every check before the consume, in order, and returns the loaded
+// user. A refusal is ErrInvalidReset; a policy refusal and a dependency
+// failure are returned as they are.
+func (r *Resets) admit(ctx context.Context, tok onetime.Token, invitation bool, candidate string) (*identity.Details, error) {
+	details, err := r.load(ctx, identity.UserID(tok.Subject))
+	if err != nil {
+		return nil, err
+	}
+
+	if !issuedAfter(tok.IssuedAt, details.PasswordChangedAt) || !issuedAfter(tok.IssuedAt, details.EmailVerifiedAt) ||
+		!details.EmailVerified() {
+		// A reset that outlived a password change, or an email change, is no
+		// longer the user's to redeem.
+		r.logger.LogAttrs(ctx, slog.LevelDebug,
+			"passwordreset: the token predates the user's last password change or email verification")
+
+		return nil, ErrInvalidReset
+	}
+
+	if invitation && len(details.Password) > 0 {
+		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: the invited user already has a password")
+
+		return nil, ErrInvalidReset
+	}
+
+	if err := r.runChecks(ctx, details); err != nil {
+		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: a check refused the redemption")
+
+		return nil, ErrInvalidReset
+	}
+
+	err = r.policy.Check(ctx, details, candidate)
+	if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
+		return nil, err
+	}
+
+	return details, nil
+}
+
+// issuedAfter reports whether a token issued at issued is newer than event.
+// An event at the very instant of issue is not older than the token, and is
+// refused: the safe side of the boundary.
+func issuedAfter(issued, event time.Time) bool {
+	return event.IsZero() || issued.After(event)
+}
+
+// load loads the token's user by the reference the token records, never by a
+// username or address, which are reusable handles.
+func (r *Resets) load(ctx context.Context, user identity.UserID) (*identity.Details, error) {
+	details, err := r.users.LoadByUserID(ctx, user)
+	err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
+
+	switch {
+	case errors.Is(err, identity.ErrUserNotFound):
+		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: the token's user no longer exists")
+
+		return nil, ErrInvalidReset
+	case err != nil:
+		// A dependency failure: returned, not charged, and the token is kept.
+		r.logFailure(ctx, err, "passwordreset: the token's user could not be loaded", "user-loader")
+
+		return nil, err
+	case details == nil:
+		r.logger.LogAttrs(ctx, slog.LevelError, "passwordreset: the user loader answered no user and no error")
+
+		return nil, ErrInvalidReset
+	case details.ID != user:
+		r.logger.LogAttrs(ctx, slog.LevelError,
+			"passwordreset: the user loader answered a different user than the token records")
+
+		return nil, ErrInvalidReset
+	case details.Username == "":
+		// The conditional write is keyed on the username.
+		r.logger.LogAttrs(ctx, slog.LevelError, "passwordreset: the token's user carries no username")
+
+		return nil, ErrInvalidReset
+	case !details.Active:
+		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: the token's user is not active")
+
+		return nil, ErrInvalidReset
+	}
+
+	return details, nil
+}
+
+// redemptionError maps what the token manager's Redeem returned.
+func (r *Resets) redemptionError(ctx context.Context, err, refusal error) error {
+	switch {
+	case refusal != nil:
+		// The check refused, and onetime returned its error unchanged.
+		if errors.Is(refusal, ErrInvalidReset) {
+			return ErrInvalidReset
+		}
+
+		return refusal
+	case errors.Is(err, onetime.ErrInvalidToken):
+		// Expired or spent between the route and the consume, or a lost race.
+		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: the token was not consumed")
+
+		return ErrInvalidReset
+	default:
+		// Unreachable under onetime's contract, which returns only
+		// ErrInvalidToken or a check's own error. Refused, and recorded.
+		r.logFailure(ctx, err, "passwordreset: redeeming the token failed", "token-store")
+
+		return ErrInvalidReset
+	}
+}
+
+// change runs the policy's change once the token is spent, detached from the
+// caller's cancellation and bounded by changeTimeout.
+//
+// It returns the time the password changed, as the policy's clock read it.
+func (r *Resets) change(ctx context.Context, details *identity.Details, candidate string) (time.Time, error) {
+	cctx, cancel := detach.Bounded(ctx, changeTimeout)
+	defer cancel()
+
+	var changedAt time.Time
+
+	write := func(ctx context.Context, user *identity.Details, hash []byte, at time.Time) error {
+		if err := r.write(ctx, user, hash, at); err != nil {
+			return err
+		}
+
+		changedAt = at
+
+		return nil
+	}
+
+	err := r.policy.Change(cctx, details, candidate, write)
+	if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
+		level := slog.LevelError
+		if errors.Is(err, identity.ErrNotUpdated) {
+			level = slog.LevelWarn
+		}
+
+		r.logger.LogAttrs(ctx, level,
+			"passwordreset: the token was spent and the password could not be changed",
+			diag.Failure("password-change", err)...)
+
+		return time.Time{}, err
+	}
+
+	return changedAt, nil
+}
+
+// write stores the new hash only while the stored hash is still the one
+// loaded before the consume, so a password changed meanwhile is never
+// overwritten.
+func (r *Resets) write(ctx context.Context, user *identity.Details, hash []byte, changedAt time.Time) error {
+	got, err := r.users.Update(ctx, user.Username,
+		identity.WithUserPasswordChange(hash, changedAt),
+		identity.WithUserPasswordIf(user.Password))
+	if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
+		return err
+	}
+
+	if got == nil || got.ID != user.ID {
+		// The username was reassigned between the load and the write, or the
+		// store broke its contract: a password may have been written to an
+		// account the token does not name.
+		r.logger.LogAttrs(ctx, slog.LevelError,
+			"passwordreset: the conditional write answered a different user than the token names",
+			slog.Bool("alert", true))
+
+		return errUserChanged
+	}
+
+	return nil
+}
+
+// endSignIns ends the user's sessions and revokes their grants, each detached
+// from the caller's cancellation and bounded by detach.RevocationTimeout. The
+// password is already set, so a failure is recorded in res and logged, and
+// does not undo it.
+func (r *Resets) endSignIns(ctx context.Context, user identity.UserID, res *Result) {
+	if r.sessions != nil {
+		err := bounded(ctx, func(c context.Context) error { return r.sessions.DeleteByUser(c, user) })
+		if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
+			r.logger.LogAttrs(ctx, slog.LevelError,
+				"passwordreset: the password was set and the user's sessions could not be ended",
+				diag.Failure("session-store", err)...)
+
+			res.SessionsNotEnded = true
+		}
+	}
+
+	if r.grants != nil {
+		err := bounded(ctx, func(c context.Context) error {
+			return r.grants.RevokeUserGrants(c, user, grantRevocationCause)
+		})
+		if err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable); err != nil {
+			r.logger.LogAttrs(ctx, slog.LevelError,
+				"passwordreset: the password was set and the user's grants could not be revoked",
+				diag.Failure("grant-revoker", err)...)
+
+			res.GrantsNotRevoked = true
+		}
+	}
+}
+
+// bounded runs call on a context that keeps ctx's values, outlives its
+// cancellation and ends after detach.RevocationTimeout. The caller logs the
+// failure under its own ctx.
+func bounded(ctx context.Context, call func(context.Context) error) error {
+	bctx, cancel := detach.Bounded(ctx, detach.RevocationTimeout)
+	defer cancel()
+
+	return call(bctx)
+}

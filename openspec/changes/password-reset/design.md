@@ -237,7 +237,10 @@ The answer is always 202, empty, with `Cache-Control: no-store`. The body is for
 | Throttled redeem source | Handled, tested | 400 before any check |
 | Policy refusal | Handled, tested | 422; token kept; charged unless opted out |
 | User inactive or deleted after the request | Handled, tested | 400; token kept |
-| Dependency failure before the consume (user store, history, breach lookup, consumer check error) | Handled, tested | 5xx; token kept; not charged |
+| Dependency failure before the consume (user store, history, breach lookup) | Handled, tested | 5xx; token kept; not charged |
+| A consumer check returns an error | Handled, tested (decided at implementation, 2026-12-02): `Check func(ctx, user) error` cannot say "I could not decide", so any error is a refusal, failing closed | `ErrInvalidReset` (400, charged); token kept. A check that must not refuse on its own outage returns nil and logs |
+| A rule refuses at `Policy.Change`, after the consume, that passed at `Check` (a breach list updated in between) | Accepted: the window is the gap between two calls in one request | The policy refusal with the token already spent; the user requests a new link |
+| A token issued at the same instant as `PasswordChangedAt` or `EmailVerifiedAt` | Handled, tested (decided at implementation): equality is refused, the safe side of D3's "after" | `ErrInvalidReset` |
 | Racing redemptions | Handled, tested | One 204, one 400 |
 | Encoder, history or lookup failure inside `Policy.Change` | Accepted, documented | Error; token spent |
 | Password changed between load and write (`ErrNotUpdated`) | Handled, tested | 409; token spent |
@@ -292,3 +295,13 @@ The answer is always 202, empty, with `Cache-Control: no-store`. The body is for
   - `http-security-chain` (the password-change endpoint clears lockout, emits the event and the signal).
 
   The established design had no password reset.
+
+## Implementation decisions (2026-12-02)
+
+Made while implementing tasks 1.1–3.3, within the decisions above:
+
+- **`Result`** also carries `Invitation`, `SessionsNotEnded` and `GrantsNotRevoked`, which the chain needs for the `via` attribute and the not-ended and not-revoked events (D5, task 6.3).
+- **`WithClock`** (default: the system clock) feeds the two token managers, so a consumer or a test can control token lifetimes. The change time still comes from the password policy's own clock.
+- **Contradictory options fail construction:** `WithGrantRevoker` together with `WithoutGrantRevocation` is `ErrConfig` (`library-design.md`, rule 6). A page path containing `#` is refused.
+- **Bounds after the consume:** the password change runs detached, bounded at 10 s; the notice is sent detached, bounded at 30 s, the built-in SMTP sender's own bound.
+- **Renderers** receive the link and expiry (`LinkRenderer`) or the change time (`NoticeRenderer`), never user details, so no message can carry more than the library decided to put in it.

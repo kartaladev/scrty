@@ -23,7 +23,7 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
 
 ## 1. Core construction
 
-- [ ] 1.1 Create `authenticate/passwordreset` with:
+- [x] 1.1 Create `authenticate/passwordreset` with:
   - `Deps` and the ports `Users`, `SessionEnder` and `GrantRevoker`, each with a `//go:generate` line;
   - `Check`, `Result`, `ErrInvalidReset` and `ErrInvitationNotAllowed`;
   - the options of D2;
@@ -41,17 +41,17 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
 
 ## 2. Requesting a reset
 
-- [ ] 2.1 `Request` (D4). Verified by `TestRequest` (table):
+- [x] 2.1 `Request` (D4). Verified by `TestRequest` (table):
   - an active user: one message whose link is `https://app.example/password-reset/confirm#token=…`, sent to the verified email even when the renderer sets another `To`;
   - unknown, unverified, inactive or deleted, or refused by a consumer check: no message;
   - a loader, token-store or sender failure: logged without the address;
   - the fourth request inside the window: no token;
   - an address in other letter case or with spaces: passed to `LoadByEmail` as given.
-- [ ] 2.2 Concurrent requests respect the limit. Verified by `TestRequest_ConcurrentIssuanceBounded`: ten goroutines, at most three tokens, run under `-race`.
+- [x] 2.2 Concurrent requests respect the limit. Verified by `TestRequest_ConcurrentIssuanceBounded`: ten goroutines, at most three tokens, run under `-race`.
 
 ## 3. Redeeming
 
-- [ ] 3.1 `Redeem` in the D3 order. Verified by `TestRedeem` (table):
+- [x] 3.1 `Redeem` in the D3 order. Verified by `TestRedeem` (table):
   - **Success.** A valid reset writes the password conditional on the old hash and returns `Result`.
   - **Refused as `ErrInvalidReset`, token kept, identical errors:**
     - expired, spent, unknown, malformed or magic-link-purpose;
@@ -64,8 +64,8 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
   - **`ErrNotUpdated` from `Update`:** passed through, token spent.
   - **An encoder refusal inside `Change`** (bcrypt with NUL): passed through, token spent.
   - **An ID mismatch after `Update`:** an error and an alert log.
-- [ ] 3.2 Racing redemptions. Verified by `TestRedeem_RaceOneWinner`: a fake `Users` does a compare-and-swap of the hash; exactly one goroutine wins, and the stored hash matches the winner.
-- [ ] 3.3 Ending sign-ins and the notice (D5, D8). Verified by `TestRedeem_EndsSignInsAndNotifies` (table):
+- [x] 3.2 Racing redemptions. Verified by `TestRedeem_RaceOneWinner`: a fake `Users` does a compare-and-swap of the hash; exactly one goroutine wins, and the stored hash matches the winner.
+- [x] 3.3 Ending sign-ins and the notice (D5, D8). Verified by `TestRedeem_EndsSignInsAndNotifies` (table):
   - sessions and grants (cause `password_reset`) end on a detached, bounded context;
   - `WithoutSessionRevocation` and `WithoutGrantRevocation` each skip only their own step;
   - a session, grant or notice failure is still a success, logged without identifiers;
