@@ -30,7 +30,8 @@ const textCooldownLookupFailed = "httpsec: the recovery cool-down could not be c
 // marked handler, as fiber does by default (it is case-insensitive and
 // ignores trailing slashes), would reach the handler by a path the guard did
 // not match. A path beneath the route and another method still do not match, and a
-// route marked on "/" matches "/" and a run of slashes, but no other path.
+// route marked on "/" matches "/" and nothing else, since the chain refuses a
+// path with an empty segment ("//") with 400 before this guard runs.
 //
 // The cost is an over-match on routers that tell those variants apart, such as
 // net/http's ServeMux and gin: a genuinely different route like
@@ -40,9 +41,10 @@ const textCooldownLookupFailed = "httpsec: the recovery cool-down could not be c
 // Only the cool-down matches this broadly. Every path the chain exempts from
 // a gate, or answers itself, is matched exactly, since a broadened exemption
 // would let a request past a gate to a handler the library does not own.
-// Authorization rules the consumer writes are the consumer's own predicates,
-// which the library does not match: on fiber, write them knowing the router
-// treats letter case and trailing slashes as the same route.
+// Authorization rules the consumer writes can use the built-in request
+// matchers (RequestWithPath and the others), which compare the decoded path
+// exactly: on fiber, write them knowing the router treats letter case and
+// trailing slashes as the same route.
 type Route struct{ Method, Path string }
 
 // normalizeRoute is the form a route and a request are compared in by the
@@ -85,8 +87,8 @@ func normalizeRoute(method, path string) Route {
 // never the store's own, rather than let a sensitive action through
 // unchecked.
 //
-// A path with a "." or ".." segment is refused at the chain's entry, before
-// this guard runs.
+// A path with a "." or ".." segment, or an empty segment ("//"), is refused at
+// the chain's entry, before this guard runs.
 //
 // New refuses, with an error wrapping ErrConfig, a cooldown of zero or less, no
 // routes, a route with an empty method or path, and a nil store (a typed nil

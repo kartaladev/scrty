@@ -3172,7 +3172,8 @@ chain, err := httpsec.New(
 
 - **A mistake panics when the matcher is built**, not when a request arrives: no method, a path that
   is empty, relative, or holds a `.` or `..` segment, a partial-segment wildcard, a malformed host
-  or a bad header name. The panic value is an error that wraps `httpsec.ErrConfig`, and its message
+  (a leading-zero port or a non-ASCII name included) or a bad header name (`Host` and
+  `Transfer-Encoding` included) or a header value with leading or trailing space or tab. The panic value is an error that wraps `httpsec.ErrConfig`, and its message
   names the function and the argument. Build matchers at startup, not from request data. A matcher
   built in a package-level `var` panics at program start.
 - **A path argument holding `//` is refused at build** with the same panic, and the chain refuses a

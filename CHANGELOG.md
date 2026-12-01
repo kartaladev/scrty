@@ -14,7 +14,7 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
 
 ### Added
 
-- `httpsec.RequestMatcher`, a composable predicate over a request, with `And`, `Or` and `Not`, and eight built-ins: `AnyRequest`, `RequestWithMethod`, `RequestWithPath`, `RequestWithPathPrefix`, `RequestWithPathPattern`, `RequestWithHost`, `RequestWithHeader` and `SecureRequest`. It chooses the requests an authorization rule decides and the requests a header profile applies to. A built-in given an argument that cannot work, a path argument holding `//` included, panics when it is built, with an error wrapping `httpsec.ErrConfig`. The path matchers compare the decoded path, case-sensitively, and `RequestWithMethod("GET")` also matches `HEAD`.
+- `httpsec.RequestMatcher`, a composable predicate over a request, with `And`, `Or` and `Not`, and eight built-ins: `AnyRequest`, `RequestWithMethod`, `RequestWithPath`, `RequestWithPathPrefix`, `RequestWithPathPattern`, `RequestWithHost`, `RequestWithHeader` and `SecureRequest`. It chooses the requests an authorization rule decides and the requests a header profile applies to. A built-in given an argument that cannot work, a path argument holding `//` included, panics when it is built, with an error wrapping `httpsec.ErrConfig`: a `Host` or `Transfer-Encoding` header name, a header value with leading or trailing space or tab, and a host with a leading-zero port or a non-ASCII name are refused too. The path matchers compare the decoded path, case-sensitively, and `RequestWithMethod("GET")` also matches `HEAD`.
 
 ### Changed
 

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // RequestMatcher reports whether a Request is one a rule, or another matcher,
@@ -137,6 +138,17 @@ func checkPathArg(fn, arg string) {
 // path. A consumer who needs another comparison, such as a case-insensitive
 // one or one on Request.EscapedPath, writes its own predicate.
 //
+// The same divergence works in the permit direction. RequestWithPath
+// ("/public/report") also matches "GET /public%2Freport", which a router that
+// keeps "%2F" inside one segment, such as ServeMux, routes as one segment to
+// another handler (for example "/{doc}"). A permit on exact paths there should
+// be paired with a deny for what must stay protected, or with Not of a
+// predicate on Request.EscapedPath containing "%2F".
+//
+// An argument holding "?", "#" or a percent-escape matches only a path that
+// decodes to exactly those bytes, since a decoded path can hold them ("%3F",
+// "%25"). Write arguments decoded.
+//
 // RequestWithPath panics with an error wrapping ErrConfig when path is empty,
 // does not start with "/", or holds a "." or ".." segment or an empty one
 // ("//").
@@ -152,6 +164,13 @@ func RequestWithPath(path string) RequestMatcher {
 // trailing slash on prefix changes nothing, so "/api" and "/api/" match the
 // same requests, and "/" matches every request. The comparison is
 // case-sensitive, like RequestWithPath's.
+//
+// As for RequestWithPath, an encoded slash ("%2F") decodes to a separator, so a
+// permit under a prefix can reach a path that a router keeps as one segment
+// elsewhere; pair a permit with a deny or with Not of a predicate on
+// Request.EscapedPath containing "%2F". An argument holding "?", "#" or a
+// percent-escape matches only a path that decodes to exactly those bytes:
+// write arguments decoded.
 //
 // RequestWithPathPrefix panics with an error wrapping ErrConfig when prefix
 // is empty, does not start with "/", or holds a "." or ".." segment or an
@@ -192,6 +211,13 @@ func RequestWithPathPrefix(prefix string) RequestMatcher {
 // Matching walks the path in place, allocates nothing and does not recurse:
 // its cost is at most proportional to the number of path segments times the
 // number of pattern segments, whatever the pattern holds.
+//
+// As for RequestWithPath, an encoded slash ("%2F") decodes to a separator, so a
+// permit under a prefix can reach a path that a router keeps as one segment
+// elsewhere; pair a permit with a deny or with Not of a predicate on
+// Request.EscapedPath containing "%2F". An argument holding "?", "#" or a
+// percent-escape matches only a path that decodes to exactly those bytes:
+// write arguments decoded.
 //
 // RequestWithPathPattern panics with an error wrapping ErrConfig when pattern
 // is empty, does not start with "/", holds a "." or ".." segment, holds an
@@ -328,8 +354,9 @@ func matchSegments(segs []patternSegment, path string) bool {
 //
 // RequestWithHost panics with an error wrapping ErrConfig when host is empty,
 // is a URL or holds userinfo or a path ("/", "@"), holds whitespace or a
-// control character, has no name, or has a port that is not a number, or an
-// unbracketed IPv6 address.
+// control character, has no name, holds a non-ASCII character (write the
+// punycode form), or has a port that is not a number or has a leading zero, or
+// an unbracketed IPv6 address.
 func RequestWithHost(host string) RequestMatcher {
 	const fn = "RequestWithHost"
 
@@ -345,6 +372,10 @@ func RequestWithHost(host string) RequestMatcher {
 	name = strings.TrimSuffix(name, ".")
 
 	switch {
+	case !isASCII(host):
+		panic(newConfigError("%s was given %q, which holds a non-ASCII character; use the punycode form of the host name", fn, host))
+	case hasPort && len(port) > 1 && port[0] == '0':
+		panic(newConfigError("%s was given %q, whose port has a leading zero and could never equal a received one", fn, host))
 	case !ok || name == "":
 		panic(newConfigError("%s was given %q, which is not a host with an optional numeric port; bracket an IPv6 address", fn, host))
 	case hasPort && !isPort(port):
@@ -402,6 +433,17 @@ func splitHostPort(s string) (host, port string, hasPort, ok bool) {
 	return s[:i], s[i+1:], true, true
 }
 
+// isASCII reports whether s holds only ASCII bytes.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+
+	return true
+}
+
 // isPort reports whether p is a decimal port number, 0 to 65535.
 func isPort(p string) bool {
 	if p == "" || len(p) > 5 {
@@ -430,15 +472,25 @@ func isPort(p string) bool {
 // predicate over Request.HeaderValues.
 //
 // RequestWithHeader panics with an error wrapping ErrConfig when name is not
-// an HTTP token, or value holds a control character, a line break included,
-// which no received line can hold.
+// an HTTP token, or is Host (use RequestWithHost) or Transfer-Encoding in any
+// letter case, which net/http removes from the header map and fasthttp keeps,
+// or value holds a control character, a line break included, which no
+// received line can hold, or starts or ends with a space or tab, which
+// received lines are trimmed of.
 func RequestWithHeader(name, value string) RequestMatcher {
 	if !isHeaderToken(name) {
 		panic(newConfigError("RequestWithHeader was given the header name %q, which is not an HTTP token", name))
 	}
 
-	if hasControl(value) {
+	switch {
+	case strings.EqualFold(name, "Host"):
+		panic(newConfigError("RequestWithHeader was given the header name %q: net/http removes Host from the header map while fasthttp keeps it, so use RequestWithHost", name))
+	case strings.EqualFold(name, "Transfer-Encoding"):
+		panic(newConfigError("RequestWithHeader was given the header name %q: net/http removes it from the header map while fasthttp keeps it, so a rule on it would differ by framework", name))
+	case hasControl(value):
 		panic(newConfigError("RequestWithHeader was given a value for %q that holds a control character; no received header line can", name))
+	case value != strings.Trim(value, " \t"):
+		panic(newConfigError("RequestWithHeader was given a value for %q with leading or trailing whitespace; received header lines are trimmed, so it could never match", name))
 	}
 
 	return func(r Request) bool { return slices.Contains(r.HeaderValues(name), value) }

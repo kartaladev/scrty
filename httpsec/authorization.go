@@ -335,7 +335,15 @@ func authenticationRequired(cause error) error {
 //     written as a prefix or a "**" pattern, which cover both readings;
 //   - a rule for GET also covers HEAD when written with RequestWithMethod, and
 //     a predicate of the consumer's own must cover HEAD itself, which a router
-//     may answer from a GET route.
+//     may answer from a GET route;
+//   - the encoded slash also works in the permit direction:
+//     RequestWithPath("/public/report") matches "GET /public%2Freport", which
+//     ServeMux routes as one segment to another handler. A permit on exact
+//     paths, on a router that keeps "%2F" inside one segment, is paired with a
+//     deny for what must stay protected, or with Not of a predicate on
+//     Request.EscapedPath containing "%2F";
+//   - a path argument holding "?", "#" or a percent-escape matches only a path
+//     that decodes to exactly those bytes, so write arguments decoded.
 //
 // A path with a "." or ".." segment, or an empty segment ("//"), never reaches
 // a rule: the chain refuses it first.

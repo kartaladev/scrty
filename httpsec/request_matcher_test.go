@@ -629,6 +629,8 @@ func TestRequestWithHost_RefusesInvalidHosts(t *testing.T) {
 		{name: "non-numeric port", build: build("example.com:http"), assert: refused("RequestWithHost")},
 		{name: "unbracketed IPv6", build: build("::1"), assert: refused("RequestWithHost")},
 		{name: "unclosed bracket", build: build("[::1"), assert: refused("RequestWithHost")},
+		{name: "port with a leading zero", build: build("example.com:0443"), assert: refused("RequestWithHost")},
+		{name: "non-ASCII host", build: build("bücher.de"), assert: refused("punycode")},
 	})
 }
 
@@ -682,6 +684,14 @@ func TestRequestWithHeader_RefusesInvalidArguments(t *testing.T) {
 		{name: "value with CRLF", build: build("X-Tenant", "a\r\nSet-Cookie: x"), assert: refused("RequestWithHeader")},
 		{name: "value with LF", build: build("X-Tenant", "a\nb"), assert: refused("RequestWithHeader")},
 		{name: "value with NUL", build: build("X-Tenant", "a\x00b"), assert: refused("RequestWithHeader")},
+		{name: "Host header", build: build("Host", "example.com"), assert: refused("RequestWithHost")},
+		{name: "Host header in other case", build: build("hOsT", "example.com"), assert: refused("RequestWithHost")},
+		{name: "Transfer-Encoding header", build: build("Transfer-Encoding", "chunked"), assert: refused("RequestWithHeader")},
+		{name: "Transfer-Encoding in other case", build: build("transfer-encoding", "chunked"), assert: refused("RequestWithHeader")},
+		{name: "value with leading space", build: build("X-Tenant", " blue"), assert: refused("RequestWithHeader")},
+		{name: "value with trailing space", build: build("X-Tenant", "blue "), assert: refused("RequestWithHeader")},
+		{name: "value with leading tab", build: build("X-Tenant", "\tblue"), assert: refused("RequestWithHeader")},
+		{name: "value with trailing tab", build: build("X-Tenant", "blue\t"), assert: refused("RequestWithHeader")},
 	})
 }
 
