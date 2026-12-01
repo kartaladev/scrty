@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -63,8 +64,9 @@ func everySessionEndpoint(t *testing.T) []httpsec.Endpoint {
 
 // TestSessionBearerAcceptedRequests pins which requests count as ones the
 // chain answers, read from its endpoint inventory: the listed path, compared
-// raw, with a path parameter matching one non-empty segment and a subtree
-// matching beneath its path, and a listed method, HEAD standing for GET.
+// decoded and exact, with a path parameter matching one non-empty segment and
+// a subtree matching beneath its path, and a listed method, HEAD only where
+// listed, or any method on an endpoint that answers 405 itself.
 func TestSessionBearerAcceptedRequests(t *testing.T) {
 	t.Parallel()
 
@@ -113,6 +115,18 @@ func TestSessionBearerAcceptedRequests(t *testing.T) {
 		del  = http.MethodDelete
 	)
 
+	// refusingSubtree is a subtree built-in that answers other methods 405
+	// itself, as the provider's endpoints do on their exact paths.
+	refusingSubtree := []httpsec.Endpoint{{
+		Methods:      []string{http.MethodPost},
+		Path:         "/mfa/verify/{method}",
+		Match:        httpsec.MatchSubtree,
+		OtherMethods: httpsec.OtherMethodsRefused,
+		OperationID:  httpsec.OperationMFAVerify,
+		PlacedBy:     "WithMFAVerifyPrefix",
+		Requires:     httpsec.RequiresPendingSecondFactor,
+	}}
+
 	cases := []testCase{
 		{name: "the provider's resume", eps: every, method: post, path: "/oauth2/authorize/resume", assert: accepted},
 		{name: "the provider's consent listing", eps: every, method: get, path: "/oauth2/consents", assert: accepted},
@@ -121,7 +135,11 @@ func TestSessionBearerAcceptedRequests(t *testing.T) {
 		{name: "a client segment and more", eps: every, method: del, path: "/oauth2/consents/a/b", assert: refused},
 		{name: "session renewal", eps: every, method: post, path: "/session/renewal", assert: accepted},
 		{name: "the signal stream", eps: every, method: get, path: "/session/signals", assert: accepted},
-		{name: "HEAD on the GET signal stream", eps: every, method: head, path: "/session/signals", assert: accepted},
+		{name: "HEAD on the signal stream, which answers 405 itself", eps: every, method: head, path: "/session/signals", assert: accepted},
+		{name: "PUT on the signal stream, which answers 405 itself", eps: every, method: put, path: "/session/signals", assert: accepted},
+		{name: "another method on the provider's resume, which answers 405 itself", eps: every, method: put, path: "/oauth2/authorize/resume", assert: accepted},
+		{name: "HEAD on the session listing, which passes it through", eps: every, method: head, path: "/sessions", assert: refused},
+		{name: "HEAD on form login, which passes it through", eps: every, method: head, path: "/sign-in/password", assert: refused},
 		{name: "the session listing", eps: every, method: get, path: "/sessions", assert: accepted},
 		{name: "ending one sign-in", eps: every, method: del, path: "/sessions/abc", assert: accepted},
 		{name: "a method session management does not list", eps: every, method: put, path: "/sessions", assert: refused},
@@ -142,6 +160,8 @@ func TestSessionBearerAcceptedRequests(t *testing.T) {
 		{name: "a subtree, its own path", eps: subtree, method: post, path: "/mfa/verify", assert: accepted},
 		{name: "a subtree, a sibling sharing its prefix", eps: subtree, method: post, path: "/mfa/verifyx", assert: refused},
 		{name: "a subtree, a method it does not list", eps: subtree, method: get, path: "/mfa/verify/totp", assert: refused},
+		{name: "a subtree answering 405 itself, another method beneath it", eps: refusingSubtree, method: get, path: "/mfa/verify/totp", assert: accepted},
+		{name: "a subtree answering 405 itself, a sibling sharing its prefix", eps: refusingSubtree, method: get, path: "/mfa/verifyx", assert: refused},
 	}
 
 	for _, tc := range cases {
@@ -500,6 +520,149 @@ func TestSessionBearerConfinement_BuiltInEndpoint(t *testing.T) {
 	require.ErrorIs(t, consumer.err, httpsec.ErrSessionReferenceNotAccepted)
 }
 
+// TestSessionBearerConfinement_MethodsThroughMiddleware pins, through the
+// chain's middleware in front of a consumer handler, that a confined reference
+// sent in HEAD to a GET-only built-in that passes other methods through is
+// refused before the consumer's handler runs, and that another method on a
+// built-in that answers 405 itself gets that 405, not a 401.
+func TestSessionBearerConfinement_MethodsThroughMiddleware(t *testing.T) {
+	t.Parallel()
+
+	type outcome struct {
+		rec        *httptest.ResponseRecorder
+		handlerRan bool
+		hadSession bool
+
+		// notAccepted reports whether the confinement refusal was logged, which
+		// is how the 401 is told apart from any other through the middleware.
+		notAccepted bool
+	}
+
+	type testCase struct {
+		name   string
+		method string
+		path   string
+		assert func(t *testing.T, o outcome)
+	}
+
+	cases := []testCase{
+		{
+			name:   "HEAD on the session listing, which passes HEAD through",
+			method: http.MethodHead, path: "/sessions",
+			assert: func(t *testing.T, o outcome) {
+				t.Helper()
+				assert.Equal(t, http.StatusUnauthorized, o.rec.Code)
+				assert.False(t, o.handlerRan, "the consumer's handler never runs")
+				assert.False(t, o.hadSession, "no session reaches the consumer")
+				assert.True(t, o.notAccepted, "refused as ErrSessionReferenceNotAccepted")
+			},
+		},
+		{
+			name:   "PUT on the signal stream, which answers 405 itself",
+			method: http.MethodPut, path: "/session/signals",
+			assert: func(t *testing.T, o outcome) {
+				t.Helper()
+				assert.Equal(t, http.StatusMethodNotAllowed, o.rec.Code)
+				assert.False(t, o.handlerRan, "the consumer's handler never runs")
+				assert.False(t, o.notAccepted, "confinement accepts the stream's path in every method")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newAuthHarness(t)
+			// A live reference resolves if it is ever judged, so a request the
+			// confinement wrongly accepts reaches the handler authenticated.
+			h.store.EXPECT().Load(gomock.Any(), testReference).Return(referencedSession(), nil).AnyTimes()
+			h.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(storedUser(), nil).AnyTimes()
+			h.acceptsActivityWriteBack()
+
+			chain, err := httpsec.New(
+				httpsec.WithLogger(h.logger()),
+				httpsec.EnableSessionBearer(h.sessionBearerDeps(), confinedToBuiltIns()),
+				httpsec.EnableSessionManagement(),
+				httpsec.EnableSessionSignals(httpsec.SessionSignals{}),
+			)
+			require.NoError(t, err)
+
+			var o outcome
+
+			handler := chain.Middleware()(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				o.handlerRan = true
+				_, o.hadSession = httpsec.SessionFromContext(r.Context())
+			}))
+
+			o.rec = httptest.NewRecorder()
+			handler.ServeHTTP(o.rec, confinedRequest(t.Context(), tc.method, tc.path, "Bearer "+testReference))
+
+			for _, r := range h.logs.records() {
+				if v, ok := attrValue(r, "reason"); ok && v.String() == notAcceptedReason {
+					o.notAccepted = true
+				}
+			}
+
+			tc.assert(t, o)
+		})
+	}
+}
+
+// TestSessionBearerConfinement_RefusalSegment pins what a confinement refusal
+// logs of the path: its first segment only, bounded in length so a hostile
+// path cannot fill the log, and cut on a character boundary.
+func TestSessionBearerConfinement_RefusalSegment(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		path   string
+		assert func(t *testing.T, segment string)
+	}
+
+	is := func(want string) func(t *testing.T, segment string) {
+		return func(t *testing.T, segment string) {
+			t.Helper()
+			assert.Equal(t, want, segment)
+		}
+	}
+
+	cases := []testCase{
+		{name: "a nested path", path: "/api/v2/profile", assert: is("api")},
+		{name: "one segment", path: "/orders", assert: is("orders")},
+		{name: "the root", path: "/", assert: is("")},
+		{name: "an empty path", path: "", assert: is("")},
+		{name: "a doubled leading slash", path: "//api/v2", assert: is("")},
+		{
+			name: "an oversized segment is cut",
+			path: "/" + strings.Repeat("a", 1000) + "/rest",
+			assert: func(t *testing.T, segment string) {
+				t.Helper()
+				assert.Equal(t, strings.Repeat("a", 64), segment)
+			},
+		},
+		{
+			name: "a multi-byte segment is cut on a character boundary",
+			path: "/" + strings.Repeat("é", 100),
+			assert: func(t *testing.T, segment string) {
+				t.Helper()
+				assert.True(t, utf8.ValidString(segment), "%q", segment)
+				assert.LessOrEqual(t, len(segment), 64)
+				assert.NotEmpty(t, segment)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t, httpsec.FirstSegment(tc.path))
+		})
+	}
+}
+
 // notAcceptedReason is the reason a confinement refusal is logged under.
 const notAcceptedReason = "session-reference-not-accepted"
 
@@ -533,7 +696,10 @@ func TestSessionBearerConfinement_NotChargedAndLogged(t *testing.T) {
 			header = "Bearer " + testReference
 		}
 
-		out := fromReferenceSource(t, chain, sessionReferenceSource, header)
+		req := confinedRequest(t.Context(), http.MethodGet, "/api/v2/profile", header)
+		req.RemoteAddr = sessionReferenceSource + ":51000"
+
+		out := serve(t, chain, req)
 		require.ErrorIs(t, out.err, httpsec.ErrSessionReferenceNotAccepted, "request %d", i)
 		require.NotErrorIs(t, out.err, ratelimit.ErrThrottled, "request %d is never throttled", i)
 	}
@@ -561,6 +727,21 @@ func TestSessionBearerConfinement_NotChargedAndLogged(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "session-reference", flow.String())
 	assert.True(t, strings.HasPrefix(logged[0].Message, "httpsec: "), logged[0].Message)
+
+	// The record names the route's first segment, so an operator can tell
+	// which route to admit, and never the full path.
+	segment, ok := attrValue(logged[0], "segment")
+	require.True(t, ok, "the record names the route's first path segment")
+	assert.Equal(t, "api", segment.String())
+
+	text := logged[0].Message
+	logged[0].Attrs(func(a slog.Attr) bool {
+		text += " " + a.Key + "=" + a.Value.String()
+
+		return true
+	})
+	assert.NotContains(t, text, "/api/v2/profile", "the record never carries the full path")
+	assert.NotContains(t, text, "v2/profile", "the record never carries the path beyond its first segment")
 }
 
 // TestSessionBearerConfinement_DPoPAndResourceServer pins that a DPoP-bound

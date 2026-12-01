@@ -12,3 +12,6 @@ func AcceptedBuiltIn(eps []Endpoint, method, path string) bool {
 func AcceptedBuiltInMatcher(eps []Endpoint) func(method, path string) bool {
 	return newAcceptedRequests(eps).match
 }
+
+// FirstSegment is the path segment a confinement refusal is logged with.
+func FirstSegment(path string) string { return firstSegment(path) }

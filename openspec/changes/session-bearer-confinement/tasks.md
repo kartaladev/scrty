@@ -40,7 +40,9 @@ Table tests follow the `table-test` skill. Each task states how completion is ve
   - `DELETE /oauth2/consents/a/b` → false;
   - `POST /session/renewal` → true;
   - `GET /session/signals` → true;
-  - `HEAD /session/signals` → true;
+  - `HEAD /session/signals` → true (the stream answers other methods with 405 itself);
+  - `HEAD /sessions` → false (session management passes other methods through);
+  - `PUT /session/signals` → true (the stream answers 405);
   - `PUT /sessions` → false;
   - `GET /sign-in/password` → false (a pass-through method);
   - `//sessions` → false;
@@ -80,9 +82,10 @@ Table tests follow the `table-test` skill. Each task states how completion is ve
 - [x] 4.1 Add a confined case to `TestSessionReferenceBearer` in `httpsec/ginsec/integration_test.go` and `httpsec/fibersec/integration_test.go`:
   - a consumer route is refused;
   - an admitted route is accepted;
-  - the resume endpoint is accepted.
+  - a built-in endpoint (session management's `GET /sessions`) is accepted.
 
-  Verified by the nested modules' scoped runs.
+  The provider's resume endpoint is covered in `httpsec` (task 2.1), not at the adapter level: the
+  adapter suites have no OpenID Provider fixture. Verified by the nested modules' scoped runs.
 - [x] 4.2 Add one scenario in `test/httpsecconformance` (`session_bearer_confinement_scenarios.go`): confined to built-ins, under a base path, across adapters. Verified by `(cd test && go test -race -count=1 ./httpsecconformance/...)`.
 
 ## 5. Documentation
