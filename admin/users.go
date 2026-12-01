@@ -15,6 +15,14 @@ import (
 	"github.com/kartaladev/scrty/pkg/id"
 )
 
+// The causes endSignIns records with a grant revocation, one per account
+// change that ends the user's sign-ins.
+const (
+	causeDeactivation = "admin_deactivation"
+	causeDeletion     = "admin_deletion"
+	causePasswordSet  = "admin_password_set"
+)
+
 // Bounds the service enforces before the store is called.
 const (
 	// MaxSearchBytes bounds a search text and a role filter.
@@ -399,25 +407,52 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 	// A store that reports a rename for a change naming no username is wrong,
 	// and ending sessions on its word alone would sign the user out of a
 	// profile edit, so the change must name a username too.
-	if change.Username != nil && renamed && u.cfg.revoker != nil {
-		// The revoker runs on a context the caller's cancellation does not
-		// reach, bounded so a hung revoker cannot hold the caller: a caller
-		// that hangs up after the commit must not leave the old sessions alive.
-		bc, cancel := detach.Bounded(ctx, detach.RevocationTimeout)
-		defer cancel()
-
-		if err := u.cfg.revoker.DeleteByUser(bc, userID); err != nil {
-			// The bound's own failure says so, in fixed text; it still
-			// matches context.DeadlineExceeded through err.
-			if detach.BoundReached(bc) {
-				return updated, fmt.Errorf("%w before its time limit passed: %w", ErrSessionsNotRevoked, err)
-			}
-
-			return updated, fmt.Errorf("%w: %w", ErrSessionsNotRevoked, err)
-		}
+	if change.Username != nil && renamed {
+		return updated, u.endSignIns(ctx, userID, "", false)
 	}
 
 	return updated, nil
+}
+
+// endSignIns ends the user's sign-ins after a committed change: it revokes
+// every session of the user when a session revoker is configured. The last two
+// arguments are the change's cause (causeDeactivation, ...) and whether the
+// change also ends the user's provider grants; they belong to the grant
+// revocation and are not read yet.
+//
+// The revocation runs on a context the caller's cancellation does not reach,
+// bounded to detach.RevocationTimeout, so a caller that hangs up after the
+// commit cannot leave the sessions alive and a hung revoker cannot hold the
+// caller. It returns nil when nothing is configured or every revocation
+// succeeded, and otherwise an error matching ErrSessionsNotRevoked and each
+// failure's cause; when the bound ended the revocation, the text says so.
+func (u *Users) endSignIns(ctx context.Context, userID identity.UserID, _ string, _ bool) error {
+	if u.cfg.revoker == nil {
+		return nil
+	}
+
+	bc, cancel := detach.Bounded(ctx, detach.RevocationTimeout)
+	defer cancel()
+
+	var errs []error
+
+	if err := u.cfg.revoker.DeleteByUser(bc, userID); err != nil {
+		errs = append(errs, err)
+	}
+
+	if len(errs) == 0 {
+		return nil
+	}
+
+	err := errors.Join(errs...)
+
+	// The bound's own failure says so, in fixed text; it still matches
+	// context.DeadlineExceeded through err.
+	if detach.BoundReached(bc) {
+		return fmt.Errorf("%w before its time limit passed: %w", ErrSessionsNotRevoked, err)
+	}
+
+	return fmt.Errorf("%w: %w", ErrSessionsNotRevoked, err)
 }
 
 func (u *Users) validateChange(c UserChange) error {
@@ -511,6 +546,13 @@ func (u *Users) setActive(ctx context.Context, userID identity.UserID, version i
 
 	u.cfg.report(ctx, report)
 
+	// The deactivation has committed and been reported; a failed revocation
+	// cannot undo it, so the caller gets the inactive user and an error to
+	// retry on. A reactivation ends nothing.
+	if !active {
+		return got, u.endSignIns(ctx, userID, causeDeactivation, true)
+	}
+
 	return got, nil
 }
 
@@ -543,7 +585,9 @@ func (u *Users) Delete(ctx context.Context, userID identity.UserID, version int6
 
 	u.cfg.report(ctx, report)
 
-	return nil
+	// The deletion has committed and been reported; a failed revocation
+	// cannot undo it, so only ErrSessionsNotRevoked comes back.
+	return u.endSignIns(ctx, userID, causeDeletion, true)
 }
 
 // SetPassword sets the user's password, conditional on version, through the
@@ -642,7 +686,23 @@ func (u *Users) SetPassword(ctx context.Context, userID identity.UserID, version
 
 	u.cfg.report(ctx, report)
 
-	return updated, nil
+	// The password set has committed and been reported. Ending the user's
+	// sign-ins would end a self-service caller's own; only that caller knows
+	// which session is current, so it ends the others itself.
+	if selfService(ctx, userID) {
+		return updated, nil
+	}
+
+	return updated, u.endSignIns(ctx, userID, causePasswordSet, true)
+}
+
+// selfService reports whether the caller's principal is the user, compared
+// exactly: identifiers are opaque. A system actor is never the user, whatever
+// the user's identifier, because it carries no principal.
+func selfService(ctx context.Context, userID identity.UserID) bool {
+	p, ok := identity.PrincipalFromContext(ctx)
+
+	return ok && p.ID != "" && p.ID == userID
 }
 
 func (l *attributeLimits) validateAttributes(attrs map[string]string) error {

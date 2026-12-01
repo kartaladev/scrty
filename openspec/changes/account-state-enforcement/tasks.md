@@ -18,18 +18,18 @@ Table tests follow the `table-test` skill, and revoker doubles use the generated
 
 ## 1. Reproduce the gaps
 
-- [ ] 1.1 Add `TestUsers_AccountChangesRevokeSessions` in `admin/users_revocation_test.go`. It is a table over deactivate, delete, and a password set by `root` for `ada`, each with a session-revoker mock expecting `DeleteByUser(ada)` once.
+- [x] 1.1 Add `TestUsers_AccountChangesRevokeSessions` in `admin/users_revocation_test.go`. It is a table over deactivate, delete, and a password set by `root` for `ada`, each with a session-revoker mock expecting `DeleteByUser(ada)` once.
   - Red: run it on today's code and record the failure (the expected call is missing).
   - If any row passes, drop that row's change and record why.
   - Verified by: the recorded red output.
 
 ## 2. One post-commit step
 
-- [ ] 2.1 Refactor the rename revocation into `endSignIns` (D1), used by `Update` with grants off.
+- [x] 2.1 Refactor the rename revocation into `endSignIns` (D1), used by `Update` with grants off.
   - This is a behaviour-preserving extraction, so no new red step.
   - Verified by: `TestUpdate_SessionRevocation` and `TestUpdate_SessionRevocationDetached` passing before and after.
   - Mutation check: make the helper skip the call and confirm both fail. Then restore.
-- [ ] 2.2 Deactivation ends sessions after a committed write. Verified by the table test `TestUsers_DeactivateRevocation`:
+- [x] 2.2 Deactivation ends sessions after a committed write. Verified by the table test `TestUsers_DeactivateRevocation`:
   - committed: called once;
   - repeat: not called, no event;
   - stale: not called;
@@ -38,13 +38,13 @@ Table tests follow the `table-test` skill, and revoker doubles use the generated
   - no revoker: no panic;
   - no actor: `ErrNoActor` and no store call;
   - revoker error: the inactive user is returned with `ErrSessionsNotRevoked` and the cause, and one `UserArchived` event is emitted.
-- [ ] 2.3 Deletion ends sessions after a committed soft delete. Verified by `TestUsers_DeleteRevocation`:
+- [x] 2.3 Deletion ends sessions after a committed soft delete. Verified by `TestUsers_DeleteRevocation`:
   - committed: called once;
   - `ErrNotFound`: not called;
   - stale: not called;
   - no actor;
   - revoker error: only `ErrSessionsNotRevoked`, the user loads as not found, and one `UserDeleted` event is emitted.
-- [ ] 2.4 Password set: an administrator's revokes, a self-service one does not (D2). Verified by `TestUsers_SetPasswordRevocation`:
+- [x] 2.4 Password set: an administrator's revokes, a self-service one does not (D2). Verified by `TestUsers_SetPasswordRevocation`:
   - principal `root` setting `ada`'s password: called once;
   - principal `ada` setting her own: not called;
   - `WithSystemActor("migrate")`: called;
