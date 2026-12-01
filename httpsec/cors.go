@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kartaladev/scrty/internal/origin"
 )
 
 // Defaults of the CORS layer.
@@ -183,7 +185,9 @@ type corsLayer struct {
 // with AllowCredentials or beside other origins; an origin holds a wildcard
 // without WithOriginPattern; policy.MaxAge is negative, positive but below one
 // second, or set together with WithoutPreflightCaching; a method or header
-// name is not a single token, or is "*"; or CORS is enabled twice.
+// name is not a single token, or is "*"; CORS is enabled twice; or
+// AllowCredentials is set and an origin or pattern uses http on a host that is
+// not loopback, unless WithCleartextOrigins is given.
 //
 // The layer is scrty's own rather than a framework's middleware, so it behaves
 // the same on every adapter, and a preflight is answered before the chain's
@@ -759,4 +763,60 @@ func (c *config) corsOrigins() (exact []string, patterns []originPattern) {
 	})
 
 	return exact, patterns
+}
+
+// isCleartextOrigin reports whether normalised, an origin the layer has
+// already normalised, uses http on a host that is not loopback
+// (origin.IsLoopback, on the lower-cased host). A page served that way can be
+// rewritten by anyone on the network path to it.
+func isCleartextOrigin(normalised string) bool {
+	scheme, host, _, err := parseOrigin(normalised)
+	if err != nil {
+		// Unreachable: the value came out of parseOrigin. One the check cannot
+		// read is reported rather than trusted.
+		return true
+	}
+
+	return scheme == "http" && !origin.IsLoopback(host)
+}
+
+// cleartext reports whether p matches origins served over http. A pattern's
+// host is never localhost or an IP literal, so none of them is loopback.
+func (p originPattern) cleartext() bool {
+	return p.scheme == "http"
+}
+
+// String returns p as a consumer would write it, normalised.
+func (p originPattern) String() string {
+	return joinOrigin(p.scheme, "*"+p.suffix, p.port)
+}
+
+// checkCleartext refuses a credentialed layer that allows an origin, or a
+// pattern, served over cleartext http on a host that is not loopback, unless
+// allowCleartext (WithCleartextOrigins) is set. A layer without credentials
+// gives such an origin nothing it could not fetch itself, and is not refused.
+func (l *corsLayer) checkCleartext(allowCleartext bool) error {
+	if !l.credentials || allowCleartext {
+		return nil
+	}
+
+	const fix = "serve it over https, or accept cleartext origins with WithCleartextOrigins"
+
+	for _, o := range l.exact {
+		// "*" is never credentialed (newCORSLayer refuses it), and is no
+		// origin isCleartextOrigin could read.
+		if o != corsAnyOrigin && isCleartextOrigin(o) {
+			return newConfigError("EnableCORS: AllowedOrigins lists %q, a cleartext http origin, with AllowCredentials; "+
+				"anyone on the network path to that page could act for the user; %s", o, fix)
+		}
+	}
+
+	for _, p := range l.patterns {
+		if p.cleartext() {
+			return newConfigError("EnableCORS: WithOriginPattern allows %q, cleartext http origins, with AllowCredentials; "+
+				"anyone on the network path to those pages could act for the user; %s", p.String(), fix)
+		}
+	}
+
+	return nil
 }

@@ -412,14 +412,14 @@ func TestSessionSignals_Caps_DependencyFailure(t *testing.T) {
 			name: "a cross-origin EventSource gets CORS's headers on it, or it could not read it and would give up",
 			setup: streamSetup{opts: func(*streamRig) []httpsec.Option {
 				return []httpsec.Option{httpsec.EnableCORS(httpsec.CORSPolicy{
-					AllowedOrigins: []string{"http://example.com"}, AllowCredentials: true,
+					AllowedOrigins: []string{"https://example.com"}, AllowCredentials: true,
 				})}
 			}},
 			assert: func(t *testing.T, r *streamRig) {
 				stream := failing(t, r, r.failLoad)
 
 				answeredRetry(t, r, stream)
-				assert.Equal(t, "http://example.com", stream.w.header.Get("Access-Control-Allow-Origin"))
+				assert.Equal(t, "https://example.com", stream.w.header.Get("Access-Control-Allow-Origin"))
 				assert.Equal(t, "true", stream.w.header.Get("Access-Control-Allow-Credentials"))
 				assert.Contains(t, stream.w.header.Values("Vary"), "Origin")
 			},

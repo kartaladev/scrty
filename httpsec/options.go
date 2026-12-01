@@ -297,6 +297,9 @@ type config struct {
 	// csrfOptOut is set by WithoutCSRFProtection.
 	csrfOptOut bool
 
+	// cleartextOrigins is set by WithCleartextOrigins.
+	cleartextOrigins bool
+
 	// noPrivilegeMemo is set by WithoutPrivilegeMemo.
 	noPrivilegeMemo bool
 
@@ -770,6 +773,13 @@ func (c *config) build() (*Chain, error) {
 	// EnableCSRFProtection may have set, and hands each first factor whether
 	// its sign-ins carry a token.
 	if err := c.wireCSRF(); err != nil {
+		return nil, err
+	}
+
+	// Both layers' origins are settled now, whichever order their options and
+	// WithCleartextOrigins came in, and CSRF protection holds its inherited
+	// origins.
+	if err := c.checkCleartextOrigins(); err != nil {
 		return nil, err
 	}
 
@@ -1345,6 +1355,89 @@ func WithLockDisclosure() Option {
 
 		return nil
 	}
+}
+
+// WithCleartextOrigins accepts origins served over cleartext http on a host
+// that is not loopback where the chain would otherwise refuse them: in the
+// CORS allowlist when CORSPolicy.AllowCredentials is set, and among the origins
+// CSRF protection trusts, whether listed with WithCSRFTrustedOrigins or
+// inherited from EnableCORS. It is for a deployment whose frontend is served
+// over plain http inside a network it trusts.
+//
+// Default: such an origin, exact or a WithOriginPattern pattern, fails
+// construction with ErrConfig naming it. An https origin is always accepted,
+// and so is an http origin on a loopback host: "localhost", or a loopback IP
+// literal (127.0.0.0/8, [::1], and IPv4-mapped forms such as
+// [::ffff:127.0.0.1]). The check is on the lower-cased host as written, never
+// on DNS, so "dev.localhost", "localhost." and "127.1" are not loopback. An
+// http pattern is never loopback. An http origin CORS allows without
+// credentials, and that CSRF protection does not trust, is accepted with or
+// without this option, since it is given nothing it could not fetch itself.
+//
+// What it gives up: a page served over http can be read and rewritten by anyone
+// on the network path to it. With this option, a script injected into such a
+// page sends requests with the user's cookies, reads the credentialed answers,
+// and passes the CSRF check, so whoever controls that path acts as the user.
+// A loopback origin is exempt by default because a request to it never leaves
+// the machine; left in a production allowlist, it still lets any local process
+// serving that port act for the user.
+//
+// It applies to both places at once, because both grants follow from one fact
+// about the deployment. It may be given before or after EnableCORS and
+// EnableCSRFProtection. Given on a chain that enables neither, it has nothing
+// to apply to and fails construction with ErrConfig. Given where no cleartext
+// origin is configured, it is accepted, so a base configuration shared across
+// environments may carry it.
+func WithCleartextOrigins() Option {
+	return func(c *config) error {
+		c.cleartextOrigins = true
+
+		return nil
+	}
+}
+
+// checkCleartextOrigins refuses a cleartext origin the CORS or CSRF layer would
+// trust as the user, unless WithCleartextOrigins was given, and refuses that
+// option on a chain with neither layer. It runs once every option has been
+// applied and CSRF protection has settled its trusted set (wireCSRF), so the
+// order of the options does not change its verdict, and inherited origins are
+// judged with listed ones.
+func (c *config) checkCleartextOrigins() error {
+	var (
+		cors *corsLayer
+		csrf *csrfLayer
+	)
+
+	_ = eachInterceptor(c, func(l *corsLayer) error {
+		cors = l
+
+		return nil
+	})
+
+	_ = eachInterceptor(c, func(l *csrfLayer) error {
+		csrf = l
+
+		return nil
+	})
+
+	if c.cleartextOrigins && cors == nil && csrf == nil {
+		return newConfigError("WithCleartextOrigins was given, but neither EnableCORS nor EnableCSRFProtection is, " +
+			"so it has nothing to apply to")
+	}
+
+	if cors != nil {
+		if err := cors.checkCleartext(c.cleartextOrigins); err != nil {
+			return err
+		}
+	}
+
+	if csrf != nil {
+		if err := csrf.checkCleartext(c.cleartextOrigins); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // WithErrorHandler replaces what a refusal answers with on the net/http chain.

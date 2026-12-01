@@ -245,6 +245,47 @@ func (l *csrfLayer) settle(c *config) error {
 	return nil
 }
 
+// checkCleartext refuses a trusted origin, or a trusted CORS pattern, served
+// over cleartext http on a host that is not loopback, unless allowCleartext
+// (WithCleartextOrigins) is set. It runs on the set settle settled, so an
+// origin inherited from CORS is judged as one listed with
+// WithCSRFTrustedOrigins is. WithoutCORSOriginsTrustedForCSRF is named only
+// for an origin the layer inherited and the consumer did not also list, since
+// it does nothing for a listed one.
+func (l *csrfLayer) checkCleartext(allowCleartext bool) error {
+	if allowCleartext {
+		return nil
+	}
+
+	const (
+		risk    = "anyone on the network path to that page could make requests as the user"
+		listed  = "serve it over https, or accept cleartext origins with WithCleartextOrigins"
+		inherit = listed + ", or stop trusting CORS origins with WithoutCORSOriginsTrustedForCSRF"
+	)
+
+	for _, o := range l.trusted {
+		if !isCleartextOrigin(o) {
+			continue
+		}
+
+		if slices.Contains(l.added, o) {
+			return newConfigError("WithCSRFTrustedOrigins: trusted origin %q is cleartext http; %s; %s", o, risk, listed)
+		}
+
+		return newConfigError("EnableCSRFProtection: origin %q, trusted because EnableCORS allows it, is cleartext http; %s; %s",
+			o, risk, inherit)
+	}
+
+	for _, p := range l.patterns {
+		if p.cleartext() {
+			return newConfigError("EnableCSRFProtection: origin pattern %q, trusted because EnableCORS allows it, "+
+				"is cleartext http; %s; %s", p.String(), risk, inherit)
+		}
+	}
+
+	return nil
+}
+
 // trustedOrigin reports whether raw is a trusted origin. One that does not
 // parse, "null" among them, never is.
 func (l *csrfLayer) trustedOrigin(raw string) bool {

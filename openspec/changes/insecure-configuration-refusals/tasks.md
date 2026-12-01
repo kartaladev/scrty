@@ -24,7 +24,7 @@ Table tests follow `table-test`.
 
 ## 1. Cleartext origins (D1)
 
-- [ ] 1.1 Add `TestCORS_RefusesCleartextCredentialedOrigin`, a table:
+- [x] 1.1 Add `TestCORS_RefusesCleartextCredentialedOrigin`, a table:
   - `http://app.example.com` with credentials → `ErrConfig` naming the origin;
   - the pattern `http://*.example.com` with credentials → refused;
   - `http://localhost:3000`, `http://LOCALHOST:3000`, `http://127.0.0.1:5173`, `http://[::1]:8080` and `http://[::ffff:127.0.0.1]` → accepted;
@@ -35,7 +35,7 @@ Table tests follow `table-test`.
   - `WithCleartextOrigins()` with neither CORS nor CSRF → `ErrConfig` naming the option.
 
   Red: today every row builds. Verified by `go test -run TestCORS_RefusesCleartextCredentialedOrigin -count=1 ./httpsec/`.
-- [ ] 1.2 Add `TestCSRF_RefusesCleartextTrustedOrigin`, a table:
+- [x] 1.2 Add `TestCSRF_RefusesCleartextTrustedOrigin`, a table:
   - inherited `http://app.example.com` → `ErrConfig` naming the origin, `WithCleartextOrigins` and `WithoutCORSOriginsTrustedForCSRF`;
   - an inherited uncredentialed pattern `http://*.example.com` → refused;
   - listed `http://intranet.example` → refused, naming `WithCleartextOrigins` only;
@@ -45,7 +45,7 @@ Table tests follow `table-test`.
   - opt-in → builds and is trusted.
 
   Red: today every row builds. Verified by `go test -run TestCSRF_RefusesCleartextTrustedOrigin -count=1 ./httpsec/`.
-- [ ] 1.3 Move the existing tests that configure `http://example.com` with credentials to `https` origins without weakening what they test: `httpsec/signals_lifecycle_test.go:415`, `httpsec/ginsec/retry_only_test.go:116`, `httpsec/fibersec/retry_only_test.go:102`. Then check the remaining suites for others. Verified by the root scoped command and the nested and test-module commands.
+- [x] 1.3 Move the existing tests that configure `http://example.com` with credentials to `https` origins without weakening what they test: `httpsec/signals_lifecycle_test.go:415`, `httpsec/ginsec/retry_only_test.go:116`, `httpsec/fibersec/retry_only_test.go:102`. Then check the remaining suites for others. Verified by the root scoped command and the nested and test-module commands.
 
 ## 2. HMAC key length (D2)
 

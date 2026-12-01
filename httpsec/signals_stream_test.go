@@ -521,7 +521,7 @@ func (r *streamRig) open(t *testing.T, sid string, query ...string) *riggedStrea
 
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	req.RemoteAddr = streamClient + ":4242"
-	req.Header.Set("Origin", "http://example.com")
+	req.Header.Set("Origin", "https://example.com")
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.Header.Set("Authorization", "Bearer "+sid)
 
@@ -1396,7 +1396,7 @@ func TestSessionSignals_Heartbeat(t *testing.T) {
 					assert.Equal(t, "u-1", record["user"])
 					assert.Equal(t, s.FamilyID.String(), record["family"])
 					assert.Equal(t, streamClient, record["client_address"])
-					assert.Equal(t, "http://example.com", record["origin"])
+					assert.Equal(t, "https://example.com", record["origin"])
 				}
 
 				assert.Equal(t, "session_ended:logout", closed["reason"])
