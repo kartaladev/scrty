@@ -50,27 +50,34 @@ FROM scrty_users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
 	//     username, the display name and the email; '' matches every user;
 	//   - $2, when not NULL, keeps only users whose active flag equals it;
 	//   - $3, when not '', keeps only users holding a grant of role $3;
-	//   - $4, when not NULL, keeps only users with attribute $4 equal to $5.
+	//   - $4, when not NULL, keeps only users with attribute $4 equal to $5;
+	//   - $6, when not NULL, keeps only users whose organization is $6;
+	//   - $7, when not NULL, keeps only users whose organization belongs to
+	//     group $7. A user naming an organization that no longer exists
+	//     belongs to no group.
 	adminUserFilter = `WHERE u.deleted_at IS NULL
   AND ($1::text = '' OR u.username ILIKE $1 OR u.name ILIKE $1 OR u.email ILIKE $1)
   AND ($2::boolean IS NULL OR u.active = $2::boolean)
   AND ($3::text = '' OR EXISTS (SELECT 1 FROM scrty_assigned_roles r
        WHERE r.user_id = u.id AND r.role_name = $3::text))
   AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM scrty_user_attributes a
-       WHERE a.user_id = u.id AND a.name = $4::text AND a.value = $5::text))`
+       WHERE a.user_id = u.id AND a.name = $4::text AND a.value = $5::text))
+  AND ($6::uuid IS NULL OR u.organization_id = $6::uuid)
+  AND ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM scrty_organizations o
+       WHERE o.id = u.organization_id AND o.group_id = $7::uuid))`
 
 	// adminUserOrder is the order of every user listing, (lower(username), id).
 	adminUserOrder = `ORDER BY lower(u.username), u.id`
 
-	// ListAdminUsers reads up to $8 live users matching adminUserFilter's
-	// $1 to $5, ordered by (lower(username), id), in the columns of
-	// adminUserColumns, after skipping the first $9 of them. $6, when not '',
-	// keeps only users strictly after the pair (lower($6), $7) in the list
-	// order. One statement serves both listings, so their order cannot drift:
-	// a cursor listing binds $9 = 0, and an offset listing binds $6 = '' and
-	// $7 = NULL. An offset past the last match reads no row. The caller
-	// refuses a negative $9, and a non-zero $9 together with a cursor, before
-	// running it.
+	// ListAdminUsers reads up to $10 live users matching adminUserFilter's
+	// $1 to $7, ordered by (lower(username), id), in the columns of
+	// adminUserColumns, after skipping the first $11 of them. $8, when not
+	// '', keeps only users strictly after the pair (lower($8), $9) in the
+	// list order. One statement serves both listings, so their order cannot
+	// drift: a cursor listing binds $11 = 0, and an offset listing binds
+	// $8 = '' and $9 = NULL. An offset past the last match reads no row. The
+	// caller refuses a negative $11, and a non-zero $11 together with a
+	// cursor, before running it.
 	//
 	// The order and the cursor comparison fold case with the same lower(), so
 	// they agree for every script; the index scrty_users_username_lower serves
@@ -78,12 +85,12 @@ FROM scrty_users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
 	ListAdminUsers = `SELECT ` + adminUserColumns + `
 FROM scrty_users u
 ` + adminUserFilter + `
-  AND ($6::text = '' OR (lower(u.username), u.id) > (lower($6::text), $7::uuid))
+  AND ($8::text = '' OR (lower(u.username), u.id) > (lower($8::text), $9::uuid))
 ` + adminUserOrder + `
-LIMIT $8 OFFSET $9`
+LIMIT $10 OFFSET $11`
 
 	// CountAdminUsers counts the live users matching adminUserFilter's $1 to
-	// $5, the users ListAdminUsers lists.
+	// $7, the users ListAdminUsers lists.
 	CountAdminUsers = `SELECT count(*) FROM scrty_users u
 ` + adminUserFilter
 

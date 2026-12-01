@@ -75,21 +75,21 @@ Table tests follow the `table-test` skill. Store doubles come from `use-mockgen`
 
 ## 3. Store layer
 
-- [ ] 3.1 In `internal/pgschema`, add:
+- [x] 3.1 In `internal/pgschema`, add:
   - the group and organization statements, including `ShareGroup` and `NoKeyUpdate*` locks;
   - the reference checks;
   - the lists with the escaped search and keyed cursor.
 
   Extend `ListAdminUsers` and `CountAdminUsers` with the organization and group predicates, update their pinned text in `internal/pgschema/admin_test.go`, and rewrite the lock-order comment (D3). Verified by `go test ./internal/pgschema/...`.
-- [ ] 3.2 Implement both ports in `store/sqlstore`, plus the user filters, the delete-time `requireReadCommitted`, and the `ErrIsolationTooStrong` godoc. Red: `test/sqlstore/admin_groups_store_test.go`, covering:
+- [x] 3.2 Implement both ports in `store/sqlstore`, plus the user filters, the delete-time `requireReadCommitted`, and the `ErrIsolationTooStrong` godoc. Red: `test/sqlstore/admin_groups_store_test.go`, covering:
   - a referenced delete refused;
   - an unknown group;
   - an unrepresentable identifier;
   - a repeatable-read delete refused.
 
   The test fails before the implementation. Verified by `(cd test && go test -race -count=1 -run 'Group|Organization|Isolation' ./sqlstore/...)`.
-- [ ] 3.3 Do the same in `store/pgxstore`. Red: the same store test for pgx fails first. Verified by the pgx run.
-- [ ] 3.4 Do the same in `store/gormstore`. Red: the same store test for gorm fails first. Verified by the gorm run.
+- [x] 3.3 Do the same in `store/pgxstore`. Red: the same store test for pgx fails first. Verified by the pgx run.
+- [x] 3.4 Do the same in `store/gormstore`. Red: the same store test for gorm fails first. Verified by the gorm run.
 
 ## 4. Conformance
 
