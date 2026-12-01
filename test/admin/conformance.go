@@ -23,7 +23,8 @@ import (
 // RunConformanceSuite checks an implementation of scrty's administration ports
 // against every contract the administration services rely on: it runs the
 // user, import and role parts, after a preflight that requires every port and
-// hook any of them uses.
+// hook any of them uses. When the fixture is also a GroupFixture it runs the
+// group and organization parts too; otherwise it logs that it skipped them.
 //
 // A consumer implementing the ports over their own tables calls it from their
 // own test:
@@ -36,11 +37,28 @@ import (
 func RunConformanceSuite(t *testing.T, newFixture Factory) {
 	t.Helper()
 
-	requireUsableFixture(t, newFixture, partUsers|partImport|partRoles)
+	parts := partUsers | partImport | partRoles
+
+	probe := requireUsableFixture(t, newFixture, parts)
+	if _, ok := probe.(GroupFixture); ok {
+		requireGroupPorts(t, probe)
+		if t.Failed() {
+			t.FailNow()
+		}
+
+		parts |= partGroups
+	} else {
+		t.Log("admintest: the fixture is no GroupFixture, so the group and organization parts did not run")
+	}
 
 	t.Run("Users", func(t *testing.T) { runUserSuite(t, newFixture) })
 	t.Run("Import", func(t *testing.T) { runImportSuite(t, newFixture) })
 	t.Run("Roles", func(t *testing.T) { runRoleSuite(t, newFixture) })
+
+	if parts&partGroups != 0 {
+		t.Run("Groups", func(t *testing.T) { runGroupSuite(t, newFixture) })
+		t.Run("Organizations", func(t *testing.T) { runOrganizationSuite(t, newFixture) })
+	}
 }
 
 // RunUserSuite checks the user administration port alone. Its preflight
@@ -78,6 +96,27 @@ func RunRoleSuite(t *testing.T, newFixture Factory) {
 	runRoleSuite(t, newFixture)
 }
 
+// RunGroupSuite checks the group administration port, and the organization
+// port as far as organizations name groups. Its preflight requires the fixture
+// to be a GroupFixture with both ports, and the Users and Loader ports. The
+// other ports may be nil and every hook unsupported.
+func RunGroupSuite(t *testing.T, newFixture Factory) {
+	t.Helper()
+
+	requireUsableFixture(t, newFixture, partGroups)
+	runGroupSuite(t, newFixture)
+}
+
+// RunOrganizationSuite checks the organization administration port, and the
+// user port as far as users name organizations. Its preflight requires what
+// RunGroupSuite's does.
+func RunOrganizationSuite(t *testing.T, newFixture Factory) {
+	t.Helper()
+
+	requireUsableFixture(t, newFixture, partGroups)
+	runOrganizationSuite(t, newFixture)
+}
+
 // part is a set of the suite's parts, naming what a preflight requires.
 type part uint8
 
@@ -85,13 +124,17 @@ const (
 	partUsers part = 1 << iota
 	partImport
 	partRoles
+	// partGroups is the group and organization parts, which share one
+	// preflight.
+	partGroups
 )
 
 // requireUsableFixture fails the whole run, before any case, when the factory
 // cannot produce a fixture, or a port or hook one of the parts uses is
 // missing, so the reason is reported once rather than as a scatter of case
-// failures. A port or hook no part in parts uses is not checked.
-func requireUsableFixture(t *testing.T, newFixture Factory, parts part) {
+// failures. A port or hook no part in parts uses is not checked. It returns the
+// fixture it probed.
+func requireUsableFixture(t *testing.T, newFixture Factory, parts part) Fixture {
 	t.Helper()
 
 	require.NotNil(t, newFixture, "the suite needs a factory to build the implementation under test")
@@ -99,7 +142,7 @@ func requireUsableFixture(t *testing.T, newFixture Factory, parts part) {
 	f := newFixture(t)
 	require.NotNil(t, f, "the factory returned no fixture, so no contract can be checked")
 
-	all := partUsers | partImport | partRoles
+	all := partUsers | partImport | partRoles | partGroups
 	ports := []struct {
 		name  string
 		need  part
@@ -117,6 +160,10 @@ func requireUsableFixture(t *testing.T, newFixture Factory, parts part) {
 		if p.need&parts != 0 && p.isNil() {
 			t.Errorf("admintest: the fixture returned no %s port", p.name)
 		}
+	}
+
+	if parts&partGroups != 0 {
+		requireGroupPorts(t, f)
 	}
 
 	if t.Failed() {
@@ -185,6 +232,30 @@ func requireUsableFixture(t *testing.T, newFixture Factory, parts part) {
 
 	if t.Failed() {
 		t.FailNow()
+	}
+
+	return f
+}
+
+// requireGroupPorts reports, as a missing hook, a fixture that is no
+// GroupFixture or returns a nil group or organization port.
+func requireGroupPorts(t *testing.T, f Fixture) {
+	t.Helper()
+
+	gf, ok := f.(GroupFixture)
+	if !ok {
+		t.Errorf("admintest: required hook GroupFixture is missing: %v", ErrHookUnsupported)
+
+		return
+	}
+
+	if gf.Groups() == nil {
+		t.Errorf("admintest: required hook GroupFixture is missing: %v: it returned no Groups port", ErrHookUnsupported)
+	}
+
+	if gf.Organizations() == nil {
+		t.Errorf("admintest: required hook GroupFixture is missing: %v: it returned no Organizations port",
+			ErrHookUnsupported)
 	}
 }
 

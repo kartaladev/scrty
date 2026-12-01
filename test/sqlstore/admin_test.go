@@ -117,8 +117,8 @@ func TestAdminStatementsMatchSchema(t *testing.T) {
 }
 
 // TestAdminConformance runs the whole administration conformance suite, the
-// user, import, role, grant and assignment parts, against the database/sql
-// identity store.
+// user, import, role, grant, assignment, group and organization parts, against
+// the database/sql identity store.
 func TestAdminConformance(t *testing.T) {
 	t.Parallel()
 

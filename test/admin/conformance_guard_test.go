@@ -36,6 +36,10 @@ func TestBrokenAdminStore(t *testing.T) {
 	factory := func(t *testing.T) admintest.Fixture {
 		t.Helper()
 
+		if defect(d) == variantNoGroupFixture {
+			return plainFixture{newToyFixture(defect(d))}
+		}
+
 		return newToyFixture(defect(d))
 	}
 
@@ -46,6 +50,10 @@ func TestBrokenAdminStore(t *testing.T) {
 		admintest.RunImportSuite(t, factory)
 	case "roles":
 		admintest.RunRoleSuite(t, factory)
+	case "groups":
+		admintest.RunGroupSuite(t, factory)
+	case "organizations":
+		admintest.RunOrganizationSuite(t, factory)
 	default:
 		admintest.RunConformanceSuite(t, factory)
 	}
@@ -55,8 +63,8 @@ func TestBrokenAdminStore(t *testing.T) {
 // carries, the part and the case it runs, and the case that must fail.
 type guard struct {
 	defect defect
-	// part is "users", "import" or "roles" to run one part, empty for the
-	// whole suite.
+	// part is "users", "import", "roles", "groups" or "organizations" to run
+	// one part, empty for the whole suite.
 	part string
 	// run is the -test.run pattern below TestBrokenAdminStore, empty for
 	// every case of the part.
@@ -146,6 +154,19 @@ var guards = []guard{
 	{defect: defectPurgeAcceptsZeroCutoff, run: "Users/Reservation/PurgeZeroCutoff", failing: "Users/Reservation/PurgeZeroCutoff"},
 	{defect: defectKeepsReservationOnTakeBack, run: "Users/Reservation/ReleaserTakesBackUnderRelease", failing: "Users/Reservation/ReleaserTakesBackUnderRelease"},
 	{defect: defectRecordsNoReservation, run: "Users/Reservation/ReleaserTakesBackUnderRelease", failing: "Users/Reservation/ReleaserTakesBackUnderRelease"},
+	{defect: defectIgnoresOrganizationFilter, run: "Users/OrganizationGroupFilters", failing: "Users/OrganizationGroupFilters/organization"},
+	{defect: defectIgnoresOrganizationFilter, run: "Users/OrganizationGroupFilters", failing: "Users/OrganizationGroupFilters/unknown_organization"},
+	{defect: defectIgnoresGroupFilter, run: "Users/OrganizationGroupFilters", failing: "Users/OrganizationGroupFilters/group"},
+	{defect: defectIgnoresGroupFilter, run: "Users/OrganizationGroupFilters", failing: "Users/OrganizationGroupFilters/unknown_group"},
+	{defect: defectEitherFilterMatches, run: "Users/OrganizationGroupFilters", failing: "Users/OrganizationGroupFilters/organization_and_group_that_do_not_meet"},
+	{defect: defectDeleteIgnoresUsers, run: "Organizations/StillReferenced", failing: "Organizations/StillReferenced/a_live_user"},
+	{defect: defectDeleteIgnoresOrganizations, run: "Groups/StillReferenced", failing: "Groups/StillReferenced/named_by_an_organization"},
+	{defect: defectDeletedUsersAreReferences, run: "Organizations/StillReferenced", failing: "Organizations/StillReferenced/only_deleted_users"},
+	{defect: defectLiveBesideDeletedIgnored, run: "Organizations/StillReferenced", failing: "Organizations/StillReferenced/a_live_user_beside_a_deleted_one"},
+	{defect: defectAcceptsUnknownGroup, run: "Organizations/UnknownGroup", failing: "Organizations/UnknownGroup/created_naming_an_unknown_group"},
+	{defect: defectAcceptsUnknownGroup, run: "Organizations/UnknownGroup", failing: "Organizations/UnknownGroup/moved_to_an_unknown_group"},
+	{defect: defectUnlockedOrganizationDelete, run: "Organizations/DeleteRace", failing: "Organizations/DeleteRace"},
+	{defect: defectUnlockedGroupDelete, run: "Groups/DeleteRace", failing: "Groups/DeleteRace"},
 }
 
 // TestAdminSuiteIsLoadBearing checks the suite itself: the conforming toy
@@ -198,6 +219,29 @@ func TestAdminSuiteIsLoadBearing(t *testing.T) {
 				assert.NotContains(t, output, "=== RUN   TestBrokenAdminStore/", "cases ran without the role ports")
 			},
 		},
+		{
+			name:  "the whole suite skips the group and organization parts for a fixture without them",
+			guard: guard{defect: variantNoGroupFixture},
+			assert: func(t *testing.T, err error, output string) {
+				t.Helper()
+				require.NoError(t, err, "RunConformanceSuite required the optional group ports:\n%s", output)
+				assert.Contains(t, output, "the group and organization parts did not run", output)
+				assert.NotContains(t, output, "=== RUN   TestBrokenAdminStore/Groups", "the group part ran without its ports")
+			},
+		},
+	}
+
+	for _, part := range []string{"groups", "organizations"} {
+		cases = append(cases, testCase{
+			name:  "the " + part + " part refuses a fixture without group stores at the preflight",
+			guard: guard{defect: variantNoGroupFixture, part: part},
+			assert: func(t *testing.T, err error, output string) {
+				t.Helper()
+				require.Error(t, err, "the %s part ran without the group ports:\n%s", part, output)
+				assert.Contains(t, output, "admintest: required hook GroupFixture is missing: "+admintest.ErrHookUnsupported.Error(), output)
+				assert.NotContains(t, output, "=== RUN   TestBrokenAdminStore/", "cases ran without the group ports")
+			},
+		})
 	}
 
 	for _, g := range guards {

@@ -187,7 +187,9 @@ func newToyFixture(d defect) toyFixture {
 		users: map[identity.UserID]*toyUser{},
 		held:  map[string]toyReservation{},
 		roles: map[string]*toyRole{},
-		orgs:  map[string]identity.Organization{},
+		orgs:  map[string]*toyOrg{},
+		grps:  map[string]*toyGroup{},
+		meet:  &toyMeetings{byRef: map[string]*toyMeeting{}},
 		fails: map[string]string{},
 		stall: map[string]toyStall{},
 	}}
@@ -267,7 +269,15 @@ func (f toyFixture) SeedOrganization(_ context.Context, org *identity.Organizati
 	f.s.mu.Lock()
 	defer f.s.mu.Unlock()
 
-	f.s.orgs[org.ID] = identity.Organization{ID: org.ID, Name: org.Name}
+	t := now()
+
+	var group string
+	if g := org.Group; g != nil {
+		group = g.ID
+		f.s.grps[g.ID] = &toyGroup{id: g.ID, name: g.Name, internal: g.Internal, version: 1, created: t, updated: t}
+	}
+
+	f.s.orgs[org.ID] = &toyOrg{id: org.ID, name: org.Name, group: group, version: 1, created: t, updated: t}
 
 	return nil
 }
@@ -352,7 +362,11 @@ type toyStore struct {
 	users map[identity.UserID]*toyUser
 	held  map[string]toyReservation // username reservations, by username
 	roles map[string]*toyRole
-	orgs  map[string]identity.Organization
+	orgs  map[string]*toyOrg
+	grps  map[string]*toyGroup
+	// meet is the pause hook of the unlocked reference defects, shared by
+	// every view of the store.
+	meet  *toyMeetings
 	fails map[string]string
 	stall map[string]toyStall
 }
@@ -536,7 +550,12 @@ func (s *toyStore) org(id string) *identity.Organization {
 		return nil
 	}
 
-	return &o
+	out := &identity.Organization{ID: o.id, Name: o.name}
+	if g, ok := s.grps[o.group]; ok {
+		out.Group = &identity.Group{ID: g.id, Name: g.name, Internal: g.internal}
+	}
+
+	return out
 }
 
 // sortedGrants returns copies of the user's grants, the primary one first and
@@ -626,6 +645,10 @@ func (s *toyStore) matching(q admin.UserQuery, deletedToo bool) []*toyUser {
 			if v, ok := u.attrs[q.Attribute.Name]; !ok || v != q.Attribute.Value {
 				continue
 			}
+		}
+
+		if !s.filtersMatch(u, q) {
+			continue
 		}
 
 		picked = append(picked, u)
@@ -726,8 +749,19 @@ func (s *toyStore) GetUser(_ context.Context, id identity.UserID) (admin.User, e
 }
 
 func (s *toyStore) CreateUser(_ context.Context, in admin.NewUser) (admin.User, error) {
+	var named string
+	if in.Organization != nil {
+		named = in.Organization.ID
+	}
+
+	s.awaitCheck(defectUnlockedOrganizationDelete, named)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if !s.orgKnown(named) {
+		return admin.User{}, admin.ErrInvalidInput
+	}
 
 	if _, ok := s.users[in.ID]; ok {
 		return admin.User{}, admin.AlreadyExistsError{Field: "id"}
@@ -756,12 +790,18 @@ func (s *toyStore) CreateUser(_ context.Context, in admin.NewUser) (admin.User, 
 	}
 	s.users[in.ID] = u
 
+	s.signalWritten(defectUnlockedOrganizationDelete, named)
+
 	return s.record(u), nil
 }
 
 // applyChange applies every field of c but the username to u, the locked live
 // user, and increases the version. It refuses before writing anything.
 func (s *toyStore) applyChange(u *toyUser, c admin.UserChange) error {
+	if org := namedOrganization(c); !s.orgKnown(org) {
+		return admin.ErrInvalidInput
+	}
+
 	if c.Email != nil && s.emailTaken(*c.Email, u.id) {
 		return admin.AlreadyExistsError{Field: admin.FieldEmail}
 	}
@@ -817,6 +857,16 @@ func (s *toyStore) applyChange(u *toyUser, c admin.UserChange) error {
 	return nil
 }
 
+// namedOrganization is the identifier of the organization the change assigns,
+// empty when it names none or clears it.
+func namedOrganization(c admin.UserChange) string {
+	if c.Organization == nil || *c.Organization == nil {
+		return ""
+	}
+
+	return (*c.Organization).ID
+}
+
 // UpdateUser implements admin.UserStore. Under the one lock, it checks the
 // version and, when the change names one, the username, applies the other
 // fields, and writes the username last, so a refusal writes nothing. A change
@@ -825,6 +875,8 @@ func (s *toyStore) applyChange(u *toyUser, c admin.UserChange) error {
 func (s *toyStore) UpdateUser(
 	_ context.Context, id identity.UserID, version int64, c admin.UserChange, release admin.UsernameRelease,
 ) (admin.User, bool, error) {
+	s.awaitCheck(defectUnlockedOrganizationDelete, namedOrganization(c))
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -879,6 +931,8 @@ func (s *toyStore) UpdateUser(
 	if s.d == defectRenamedTrue {
 		renamed = true
 	}
+
+	s.signalWritten(defectUnlockedOrganizationDelete, namedOrganization(c))
 
 	return s.record(u), renamed, nil
 }

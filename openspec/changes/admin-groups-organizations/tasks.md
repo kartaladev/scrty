@@ -93,8 +93,8 @@ Table tests follow the `table-test` skill. Store doubles come from `use-mockgen`
 
 ## 4. Conformance
 
-- [ ] 4.1 Add the organization and group filter cases, including filters that do not meet and an unknown identifier, to `RunUserSuite`. Red: the `admin_stub` toy store ignoring the filters fails. Verified by the three harnesses.
-- [ ] 4.2 Add `GroupFixture`, and `RunGroupSuite` and `RunOrganizationSuite`, with the `ErrHookUnsupported` preflight (D9). Implement the interface in `test/internal/adminfix`, and extend the `admin_stub` stub fixture. Cases:
+- [x] 4.1 Add the organization and group filter cases, including filters that do not meet and an unknown identifier, to `RunUserSuite`. Red: the `admin_stub` toy store ignoring the filters fails. Verified by the three harnesses.
+- [x] 4.2 Add `GroupFixture`, and `RunGroupSuite` and `RunOrganizationSuite`, with the `ErrHookUnsupported` preflight (D9). Implement the interface in `test/internal/adminfix`, and extend the `admin_stub` stub fixture. Cases:
   - create with and without an identifier, and a duplicate;
   - stale update and stale delete;
   - an empty change, and re-sent values;
@@ -105,7 +105,7 @@ Table tests follow the `table-test` skill. Store doubles come from `use-mockgen`
   - a change visible on the next user load.
 
   Red: the toy store that ignores references fails the referenced-delete case. Verified by the three harnesses and the stub run.
-- [ ] 4.3 Add the race cases with `together` and `raceRounds`:
+- [x] 4.3 Add the race cases with `together` and `raceRounds`:
   - deleting an organization while a user is assigned to it;
   - deleting a group while an organization is created with it.
 

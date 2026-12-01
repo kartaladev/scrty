@@ -42,7 +42,10 @@ type Fixture struct {
 	StoreAt func(now time.Time) (Store, error)
 }
 
-var _ admintest.Fixture = Fixture{}
+var (
+	_ admintest.Fixture      = Fixture{}
+	_ admintest.GroupFixture = Fixture{}
+)
 
 // PortsAt returns the user and import ports of a store StoreAt builds at
 // now, over the same tables.
@@ -100,6 +103,25 @@ func (f Fixture) Grants() admin.GrantStore {
 func (f Fixture) Assignments() admin.AssignmentStore {
 	if a, ok := f.Store.(admin.AssignmentStore); ok {
 		return a
+	}
+
+	return nil
+}
+
+// Groups returns the store when it implements admin.GroupStore, otherwise nil,
+// which the suite's preflight reports as a missing GroupFixture.
+func (f Fixture) Groups() admin.GroupStore {
+	if g, ok := f.Store.(admin.GroupStore); ok {
+		return g
+	}
+
+	return nil
+}
+
+// Organizations is as Groups, for admin.OrganizationStore.
+func (f Fixture) Organizations() admin.OrganizationStore {
+	if o, ok := f.Store.(admin.OrganizationStore); ok {
+		return o
 	}
 
 	return nil
