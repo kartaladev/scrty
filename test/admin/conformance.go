@@ -25,6 +25,8 @@ import (
 // user, import and role parts, after a preflight that requires every port and
 // hook any of them uses. When the fixture is also a GroupFixture it runs the
 // group and organization parts too; otherwise it logs that it skipped them.
+// It does not run the last-holder part, which needs records of its own (see
+// RunLastHolderSuite).
 //
 // A consumer implementing the ports over their own tables calls it from their
 // own test:
@@ -127,6 +129,8 @@ const (
 	// partGroups is the group and organization parts, which share one
 	// preflight.
 	partGroups
+	// partLastHolder is the last-holder protection part.
+	partLastHolder
 )
 
 // requireUsableFixture fails the whole run, before any case, when the factory
@@ -142,19 +146,20 @@ func requireUsableFixture(t *testing.T, newFixture Factory, parts part) Fixture 
 	f := newFixture(t)
 	require.NotNil(t, f, "the factory returned no fixture, so no contract can be checked")
 
-	all := partUsers | partImport | partRoles | partGroups
+	all := partUsers | partImport | partRoles | partGroups | partLastHolder
+	roles := partRoles | partLastHolder
 	ports := []struct {
 		name  string
 		need  part
 		isNil func() bool
 	}{
 		{"Users", all, func() bool { return f.Users() == nil }},
-		{"Importer", partImport | partRoles, func() bool { return f.Importer() == nil }},
-		{"Roles", partRoles, func() bool { return f.Roles() == nil }},
-		{"Grants", partRoles, func() bool { return f.Grants() == nil }},
-		{"Assignments", partRoles, func() bool { return f.Assignments() == nil }},
+		{"Importer", partImport | roles, func() bool { return f.Importer() == nil }},
+		{"Roles", roles, func() bool { return f.Roles() == nil }},
+		{"Grants", roles, func() bool { return f.Grants() == nil }},
+		{"Assignments", roles, func() bool { return f.Assignments() == nil }},
 		{"Loader", all, func() bool { return f.Loader() == nil }},
-		{"Provisioner", partUsers, func() bool { return f.Provisioner() == nil }},
+		{"Provisioner", partUsers | partLastHolder, func() bool { return f.Provisioner() == nil }},
 	}
 	for _, p := range ports {
 		if p.need&parts != 0 && p.isNil() {
@@ -164,6 +169,10 @@ func requireUsableFixture(t *testing.T, newFixture Factory, parts part) Fixture 
 
 	if parts&partGroups != 0 {
 		requireGroupPorts(t, f)
+	}
+
+	if parts&partLastHolder != 0 {
+		requireProtection(t, f)
 	}
 
 	if t.Failed() {
@@ -294,7 +303,7 @@ var (
 // none of them.
 var adminReasons = []error{
 	admin.ErrNotFound, admin.ErrAlreadyExists, admin.ErrStillAssigned, admin.ErrStaleUpdate,
-	admin.ErrUnknownPrivilege, admin.ErrInvalidInput, admin.ErrNoActor, admin.ErrConfig,
+	admin.ErrUnknownPrivilege, admin.ErrInvalidInput, admin.ErrNoActor, admin.ErrConfig, admin.ErrLastHolder,
 }
 
 // reasonOf names the administration sentinel err matches, or "none".

@@ -1,9 +1,11 @@
 package gormstore_test
 
 import (
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/store/gormstore"
 	admintest "github.com/kartaladev/scrty/test/admin"
 	"github.com/kartaladev/scrty/test/internal/adminfix"
@@ -36,4 +38,23 @@ func TestAdminConformance(t *testing.T) {
 	}
 
 	admintest.RunConformanceSuite(t, factory)
+}
+
+// TestAdminLastHolderConformance runs the administration conformance suite's
+// last-holder part against the gorm identity store, over a database of its
+// own: a super-role holder the other parts leave behind would hold every
+// privilege its cases protect.
+func TestAdminLastHolderConformance(t *testing.T) {
+	t.Parallel()
+
+	d := migratedIdentityDB(t)
+	store := newIdentityStore(t, d.db)
+	protect := func(logger *slog.Logger, ps ...admin.ProtectedPrivilege) (adminfix.Store, error) {
+		return gormstore.NewIdentityStore(d.db, gormstore.WithProtectedPrivileges(ps...), gormstore.WithLogger(logger))
+	}
+	factory := func(t *testing.T) admintest.Fixture {
+		return adminfix.Fixture{Store: store, DB: d.conn.DB, T: t, Protect: protect}
+	}
+
+	admintest.RunLastHolderSuite(t, factory)
 }

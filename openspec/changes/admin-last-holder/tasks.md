@@ -67,7 +67,7 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
 
 ## 3. Conformance
 
-- [ ] 3.1 Add the optional `ProtectionFixture{ WithProtection(ps ...admin.ProtectedPrivilege) (Fixture, error) }`, with the `ErrHookUnsupported` preflight, and `RunLastHolderSuite`. Implement it in `test/internal/adminfix` and in the three harness files (`test/{sqlstore,pgxstore,gormstore}/admin_test.go`). Give the toy stub a full in-memory protection, and add its rows to `TestAdminSuiteIsLoadBearing`.
+- [x] 3.1 Add the optional `ProtectionFixture{ WithProtection(ps ...admin.ProtectedPrivilege) (Fixture, error) }`, with the `ErrHookUnsupported` preflight, and `RunLastHolderSuite`. Implement it in `test/internal/adminfix` and in the three harness files (`test/{sqlstore,pgxstore,gormstore}/admin_test.go`). Give the toy stub a full in-memory protection, and add its rows to `TestAdminSuiteIsLoadBearing`.
   - Each case protects a privilege name of its own, because cases run in parallel on one database.
   - Cases:
     - one row per D4 path, refused or allowed;
@@ -80,13 +80,13 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
     - error text with no username.
 
   Red: the stub variant that checks only after the write fails the fresh-installation case. Verified by the three harnesses and the stub run.
-- [ ] 3.2 Add the race case:
+- [x] 3.2 Add the race case:
   - deactivate one of the last two holders while removing the other's holding assignment;
   - the pair of operations alternates across rounds;
   - a barrier makes sure both writes are in flight before either commits (`awaitAdvisoryWaiter`-style);
   - every round asserts one success, one `ErrLastHolder`, and a holder remaining.
 
-  Red: the stub without the lock fails deterministically. Verified by `(cd test && go test -race -count=1 -run 'LastHolder.*Race' ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/...)`.
+  Red: the stub without the lock fails deterministically. Verified by `(cd test && go test -race -count=1 -run '^TestAdminLastHolderConformance$/^Race$' ./sqlstore/... ./pgxstore/... ./gormstore/...)`.
 
 ## 4. Documentation
 

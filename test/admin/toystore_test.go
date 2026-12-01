@@ -192,6 +192,7 @@ func newToyFixture(d defect) toyFixture {
 		meet:  &toyMeetings{byRef: map[string]*toyMeeting{}},
 		fails: map[string]string{},
 		stall: map[string]toyStall{},
+		point: &toyHoldPoint{},
 	}}
 }
 
@@ -369,6 +370,12 @@ type toyStore struct {
 	meet  *toyMeetings
 	fails map[string]string
 	stall map[string]toyStall
+	// protect is the last-holder protection of a view WithProtection
+	// returned; nil protects nothing.
+	protect *toyProtection
+	// point is the serialisation point of judged writes, shared by every
+	// view of the store.
+	point *toyHoldPoint
 }
 
 var (
@@ -975,7 +982,20 @@ func (s *toyStore) PurgeUsernameReservations(_ context.Context, before time.Time
 	return n, nil
 }
 
-func (s *toyStore) SetActive(_ context.Context, id identity.UserID, version int64, active bool) (admin.User, bool, error) {
+func (s *toyStore) SetActive(ctx context.Context, id identity.UserID, version int64, active bool) (admin.User, bool, error) {
+	if s.judges(!active) {
+		var (
+			u       admin.User
+			changed bool
+		)
+		err := s.judge(func(in *toyStore) (err error) {
+			u, changed, err = in.SetActive(ctx, id, version, active)
+			return err
+		})
+
+		return u, changed, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1001,7 +1021,11 @@ func (s *toyStore) SetActive(_ context.Context, id identity.UserID, version int6
 	return s.record(u), true, nil
 }
 
-func (s *toyStore) DeleteUser(_ context.Context, id identity.UserID, version int64) error {
+func (s *toyStore) DeleteUser(ctx context.Context, id identity.UserID, version int64) error {
+	if s.judges(true) {
+		return s.judge(func(in *toyStore) error { return in.DeleteUser(ctx, id, version) })
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1147,8 +1171,18 @@ func (s *toyStore) importDiffers(u *toyUser, in admin.ImportedUser) bool {
 }
 
 func (s *toyStore) ImportUser(
-	_ context.Context, in admin.ImportedUser, release admin.UsernameRelease,
+	ctx context.Context, in admin.ImportedUser, release admin.UsernameRelease,
 ) (admin.ImportOutcome, error) {
+	if s.judges(true) {
+		var out admin.ImportOutcome
+		err := s.judge(func(view *toyStore) (err error) {
+			out, err = view.ImportUser(ctx, in, release)
+			return err
+		})
+
+		return out, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1293,7 +1327,17 @@ func (s *toyStore) CreateRole(_ context.Context, role admin.Role) (admin.Role, e
 	return s.roleRecord(r), nil
 }
 
-func (s *toyStore) UpdateRole(_ context.Context, name string, version int64, c admin.RoleChange) (admin.Role, error) {
+func (s *toyStore) UpdateRole(ctx context.Context, name string, version int64, c admin.RoleChange) (admin.Role, error) {
+	if s.judges(c.SuperRole != nil && !*c.SuperRole) {
+		var r admin.Role
+		err := s.judge(func(in *toyStore) (err error) {
+			r, err = in.UpdateRole(ctx, name, version, c)
+			return err
+		})
+
+		return r, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1365,7 +1409,11 @@ func (s *toyStore) handOver(u *toyUser) {
 	heir.Primary = true
 }
 
-func (s *toyStore) DeleteRole(_ context.Context, name string, version int64, force bool) error {
+func (s *toyStore) DeleteRole(ctx context.Context, name string, version int64, force bool) error {
+	if s.judges(force) {
+		return s.judge(func(in *toyStore) error { return in.DeleteRole(ctx, name, version, force) })
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1421,6 +1469,16 @@ func grantKey(group, resource string) string {
 }
 
 func (s *toyStore) ReplaceGrants(ctx context.Context, role string, version int64, resources []admin.ResourceGrants) (int64, error) {
+	if s.judges(true) {
+		var v int64
+		err := s.judge(func(in *toyStore) (err error) {
+			v, err = in.ReplaceGrants(ctx, role, version, resources)
+			return err
+		})
+
+		return v, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1504,7 +1562,17 @@ func (s *toyStore) ListAssignments(_ context.Context, id identity.UserID) ([]*id
 	return sortedGrants(u, true), u.version, nil
 }
 
-func (s *toyStore) AddAssignment(_ context.Context, id identity.UserID, version int64, a admin.Assignment) (int64, error) {
+func (s *toyStore) AddAssignment(ctx context.Context, id identity.UserID, version int64, a admin.Assignment) (int64, error) {
+	if s.judges(a.Primary) {
+		var v int64
+		err := s.judge(func(in *toyStore) (err error) {
+			v, err = in.AddAssignment(ctx, id, version, a)
+			return err
+		})
+
+		return v, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1538,7 +1606,17 @@ func (s *toyStore) AddAssignment(_ context.Context, id identity.UserID, version 
 	return u.version, nil
 }
 
-func (s *toyStore) RemoveAssignment(_ context.Context, id identity.UserID, version int64, grantID string) (int64, error) {
+func (s *toyStore) RemoveAssignment(ctx context.Context, id identity.UserID, version int64, grantID string) (int64, error) {
+	if s.judges(true) {
+		var v int64
+		err := s.judge(func(in *toyStore) (err error) {
+			v, err = in.RemoveAssignment(ctx, id, version, grantID)
+			return err
+		})
+
+		return v, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1560,7 +1638,17 @@ func (s *toyStore) RemoveAssignment(_ context.Context, id identity.UserID, versi
 	return u.version, nil
 }
 
-func (s *toyStore) SetPrimary(_ context.Context, id identity.UserID, version int64, grantID string) (int64, error) {
+func (s *toyStore) SetPrimary(ctx context.Context, id identity.UserID, version int64, grantID string) (int64, error) {
+	if s.judges(true) {
+		var v int64
+		err := s.judge(func(in *toyStore) (err error) {
+			v, err = in.SetPrimary(ctx, id, version, grantID)
+			return err
+		})
+
+		return v, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1644,7 +1732,17 @@ func (s *toyStore) Provision(_ context.Context, username string, opts ...identit
 	return s.details(u), nil
 }
 
-func (s *toyStore) Update(_ context.Context, username string, opts ...identity.UserOption) (*identity.Details, error) {
+func (s *toyStore) Update(ctx context.Context, username string, opts ...identity.UserOption) (*identity.Details, error) {
+	if s.judges(identity.ApplyUserOptions(opts...).IsSet(identity.FieldRoles)) {
+		var d *identity.Details
+		err := s.judge(func(in *toyStore) (err error) {
+			d, err = in.Update(ctx, username, opts...)
+			return err
+		})
+
+		return d, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1661,6 +1759,20 @@ func (s *toyStore) Update(_ context.Context, username string, opts ...identity.U
 	}
 
 	c := identity.ApplyUserOptions(opts...)
+
+	// The named roles replace the user's grants, the first primary; they are
+	// resolved before anything is written, so an unknown one changes nothing.
+	var grants []*identity.AssignedRole
+
+	for i, r := range c.Roles {
+		g, err := s.newGrant(r, i == 0, time.Time{}, time.Time{})
+		if err != nil {
+			return nil, err
+		}
+
+		grants = append(grants, g)
+	}
+
 	if c.IsSet(identity.FieldName) {
 		u.name = c.Name
 	}
@@ -1671,6 +1783,10 @@ func (s *toyStore) Update(_ context.Context, username string, opts ...identity.U
 
 	if c.IsSet(identity.FieldPasswordChangedAt) {
 		u.changedAt = c.PasswordChangedAt
+	}
+
+	if c.IsSet(identity.FieldRoles) {
+		u.grants = grants
 	}
 
 	u.version++
