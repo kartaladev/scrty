@@ -13,8 +13,9 @@ import (
 
 // TestIdentitySet pins the identity set's directory, its default version
 // table, its baseline file followed by the migration that adds group and
-// organization versions, what that migration adds and removes, and that no identity table declares a
-// foreign key (the identity migration set is independent of security state).
+// organization versions, what that migration adds and removes, and that no
+// identity table declares a foreign key (the identity migration set is
+// independent of security state).
 func TestIdentitySet(t *testing.T) {
 	t.Parallel()
 

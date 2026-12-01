@@ -209,10 +209,8 @@ func downStatements(t *testing.T) string {
 	data, err := fs.ReadFile(sub, "20261202000000_group_organization_versions.sql")
 	require.NoError(t, err)
 
-	const marker = "-- +goose Down"
-	text := string(data)
-	i := strings.Index(text, marker)
-	require.GreaterOrEqual(t, i, 0, "the migration has a Down section")
+	_, down, found := strings.Cut(string(data), "-- +goose Down")
+	require.True(t, found, "the migration has a Down section")
 
-	return text[i+len(marker):]
+	return down
 }
