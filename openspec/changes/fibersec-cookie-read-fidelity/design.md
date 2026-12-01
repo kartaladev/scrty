@@ -276,6 +276,22 @@ reads the buffered or received body through fasthttp's `Request.BodyWriteTo` (st
      and epilogue, and it rewrites terse part headers longer (`Content-Disposition: form-data;
      name="f"`), so a form under the cap as sent can be over it rebuilt. fasthttp pre-parses only a
      body with a declared length.
+   - **A replaced body behind a stale length** (decided with the user, 2026-12-01, from the PR
+     review): fasthttp's `SetBody` leaves `Content-Length` as it was, and D5's own override (decode
+     a compressed body in a middleware ahead of the chain) replaces the body that way, so the
+     declared length alone cannot bound the form. The form read therefore also refuses, answering
+     from the query, a held multipart body longer than the cap plus an allowance of 2 MiB (1/16 of
+     the cap). A rebuild adds about 128 bytes plus the field name per part, so the allowance covers
+     the rebuild of a form with over 10,000 parts and the at-the-cap parity case holds for any
+     realistic form. The fibersec documentation tells a middleware that replaces the body to update
+     `Content-Length` as well.
+   - **The URL-encoded cap before buffering** (decided 2026-12-01, from the PR review): a
+     URL-encoded body whose declared length is over the settled 10 MiB cap answers from the query,
+     streamed or held, as the multipart branch does; a stream is left unbuffered. For a request no
+     middleware touched, the declared length is the held length, so only a body replaced behind a
+     larger stale length reads differently, and it is refused, the safe outcome (decided with the
+     user, 2026-12-01). A URL-encoded body is never rebuilt, so the length actually held is also
+     checked against the cap, which covers a chunked body with no declared length.
    - **One rebuild per request** (decided 2026-12-01): `WriteMultipartForm` ranges over the form's
      value map, so two rebuilds of a form with more than one field can order the parts
      differently, and the settled requirement says a body read before or after a form read returns
@@ -284,13 +300,33 @@ reads the buffered or received body through fasthttp's `Request.BodyWriteTo` (st
      the handler included, reads those bytes. `SwapBody` replaces only the body buffer and keeps
      fasthttp's parsed form (`http.go`, `SwapBody`), so a handler that asks for the form gets the
      form fasthttp parsed, with its files, and pays no extra parse; `SetBody` was rejected because
-     it drops that form. fasthttp offers no public way to tell a rebuilt body from received bytes,
-     so the swap runs for every multipart body; for received bytes it stores the same bytes. The
+     it drops that form. A body held as received bytes is told apart from a rebuild by how
+     `BodyWriteTo` delivers it (step 6): a held body arrives in one write, a rebuild of a form with
+     parts in several. A held multipart body is kept only when a read accepts it; a form fasthttp
+     parsed on arrival is rebuilt and kept on its first read, whatever that read's limit. The
      swapped-in slice becomes the request's body buffer, so it is never the slice returned to the
      caller.
 5. **A limit at the largest integer.** `BodyLimit` set to `math.MaxInt` is kept by `fiber.New`.
    Reading one byte past it would overflow, so the adapter reads up to the limit itself when it is
    already the largest value, as fiber's own buffering does.
+6. **The caller's limit before any copy** (decided 2026-12-01, from the PR review). `Body(limit)`
+   compares the length with the caller's limit before copying whenever the body is held as bytes:
+   a body that is not multipart, a multipart body already rebuilt and kept, or a multipart body
+   held as received and not yet kept (`DisablePreParseMultipartForm`, a chunked or buffered-stream
+   body, a body a middleware set). The held length is measured by a `BodyWriteTo` probe that
+   records the first write and copies nothing: fasthttp (v1.81.0, the pinned version) writes a
+   held body in one `Write` of its own buffer, while a rebuild of a form with parts writes several
+   times, so the probe stops it and the rebuild path runs. The probe ignores the declared length,
+   so a forged, stale or missing `Content-Length` cannot mislead it, and it never touches a body
+   stream. A form with no parts rebuilds in one write, always to the same bytes, so one rebuild
+   per request still holds. A rebuild is written
+   into a buffer sized from the declared length and handed to `SwapBody` as it is; the caller's
+   copy is made only after the limit check passes. A refused read therefore copies nothing, as
+   before this change, where `Body()`'s length was compared first. A held multipart body that a
+   read accepts is kept in a buffer sized to the length the probe measured. A rebuild has no
+   measured length, so its buffer's size is taken from the declared length, capped at the smaller
+   of 64 MiB and `BodyLimit`, so a forged or stale `Content-Length` cannot make the adapter
+   allocate more than the body can hold.
 
 **Default and override.** As in D1. A consumer who accepts compressed request bodies decodes them
 in a fiber middleware ahead of the chain, which then sees the decoded body.
@@ -348,9 +384,19 @@ included; scrty cannot read the body without it. The fibersec documentation stat
 | A chunked multipart body (no declared length) over the cap | Handled, tested (task 2.7) | The form read answers from the query, measured on the buffered length, which for a chunked body is the bytes as sent |
 | A field read on a streamed body that is not a form (JSON, for example) | Handled, tested (task 2.7) | The form read checks the media type first and leaves the stream unbuffered; a later `Body` read buffers it |
 | A streamed multipart body declaring a length over the cap | Handled, tested (task 2.7) | The form read answers from the query without buffering the stream; a later `Body` read still buffers it under `BodyLimit` |
-| A consumer middleware replaces the body (`SetBody`) and leaves the declared `Content-Length` stale | Accepted: consumer-only; fasthttp's `SetBody` does not update the header | The form cap follows the stale declared length; a larger swapped-in body is bounded by `ReadForm`'s own memory limit, a smaller one behind a large stale length answers from the query |
+| A middleware replaces the body (`SetBody`, as D5's decoding override does) and leaves the declared `Content-Length` stale | Handled, tested (task 2.9) | A held multipart body longer than the cap plus 2 MiB answers from the query, whatever length was declared. A smaller one behind a large stale length answers from the query too. The fibersec documentation tells such a middleware to update `Content-Length` |
+| A replaced multipart body between the cap and the cap plus 2 MiB, behind a declared length under the cap | Accepted: the allowance that keeps the at-the-cap parity case; bounded at 2 MiB over the cap | The form is parsed, as a form at the cap would be |
+| A form at the cap as sent with more than about 10,000 terse parts, whose rebuild grows past the cap plus 2 MiB | Accepted: not a realistic form; the safe outcome | The field is answered from the query, where the net/http adapter reads the posted value |
+| A streamed URL-encoded body declaring a length over the 10 MiB cap | Handled, tested (task 2.9) | The form read answers from the query without buffering the stream; a later `Body` read still buffers it under `BodyLimit` |
+| A held URL-encoded body behind a declared length over the 10 MiB cap (a middleware replaced the body and left the length stale) | Handled, tested (task 2.9) | The form read answers from the query, as the multipart branch does |
+| A chunked URL-encoded body (no declared length) over the 10 MiB cap | Handled, tested (task 2.9) | The form read answers from the query, measured on the length held |
+| A forged or stale large `Content-Length` on a multipart body that is rebuilt | Handled, tested (task 2.8) | A held body is kept in a buffer sized to its measured length; a rebuild's buffer is pre-sized from the declared length, capped at the smaller of 64 MiB and `BodyLimit` |
+| A body longer than the caller's limit (a 4 MiB POST to an endpoint that reads 4 KiB) | Handled, tested (task 2.8) | Refused with `ErrRequestTooLarge` before any copy of the body is made, multipart bodies held as received included; a multipart body fiber parsed on arrival is rebuilt once (as any read would) and kept, with no extra copy |
+| A held multipart body longer than `BodyLimit` (a middleware set it with `SetBody`, which fiber's limit does not bound) is read within the caller's limit | Accepted: the bytes are already in memory; keeping them costs one copy of the same size, once per request | The read is accepted and the body kept, as any held body within the caller's limit |
+| A future fasthttp writes a held body in more than one `Write` | Handled; detected by the task 2.8 allocation rows | The probe classes the body as a rebuild and the keep path runs: the read stays correct and only the refused read's copy returns. The 2.8 allocation rows fail, which flags the change on a dependency bump |
+| A body set with `SetBodyRaw` is refused, then something ahead of the handler parses fasthttp's multipart form, then the body is read | Accepted: the chain never triggers that parse on this path; a consumer setting a raw body and parsing the form owns the difference | The later read returns the rebuild of the parsed form, not the raw bytes |
 | A multipart body is kept in memory for the rest of the request after the first read (one rebuild per request) | Accepted: bounded by `BodyLimit`; one 30 MiB upload measured about 110 MiB allocated against about 165 MiB for fasthttp's own rebuild on each read | The rebuilt bytes, file parts included, stay as the request body until the request ends |
-| A consumer's own code calls `SetBodyRaw` and then parses a multipart form, ahead of the chain | Accepted: `BodyWriteTo` then writes the raw body where `Body()` would rebuild the form; a consumer setting both owns the difference | The body read returns the raw bytes the consumer set |
+| A consumer's own code calls `SetBodyRaw` and then parses a multipart form, ahead of the chain | Accepted: fasthttp's `Body()` then returns the raw bytes while `BodyWriteTo` rebuilds the parsed form; a consumer setting both owns the difference | The chain's body read returns the rebuild of the parsed form, kept once per request, not the raw bytes the consumer set |
 | `BodyLimit` set to `math.MaxInt` with a streamed body | Handled, tested (task 2.7) | The body is read whole, as within any other limit |
 | A handler's own body read after a stream failure that is not over the limit (a client hang-up) | Accepted: fiber's own behaviour, the same without the chain; the client is gone | The handler's `c.Body()` answers fiber's error text |
 | A handler reads the body after the chain refused a streamed body over `BodyLimit` | Handled, tested (task 2.7) | fiber's 413 handling, because the failed stream carries fasthttp's `ErrBodyTooLarge` too |
@@ -365,6 +411,11 @@ included; scrty cannot read the body without it. The fibersec documentation stat
 | A value the library itself issues is non-ASCII, so it would now read as absent | Handled, tested (task 1.2) | A test pins every library-issued cookie to the cookie octet set, before the parsing change lands |
 
 ## Risks / Trade-offs
+
+- [The 2 MiB allowance on a held multipart body lets a replaced body exceed the cap by up to 2 MiB
+  before the form read refuses it] → It is what keeps a form at the cap as sent answered as on
+  net/http when fasthttp's rebuild grows it; the documentation asks a body-replacing middleware to
+  update `Content-Length`, which closes the window.
 
 - [An application on fiber that stored non-ASCII cookie values and read them through the chain's
   request abstraction now reads them as absent] → This matches net/http and gin, and RFC 6265's

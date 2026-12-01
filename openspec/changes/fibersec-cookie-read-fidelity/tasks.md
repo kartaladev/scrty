@@ -188,6 +188,34 @@ The full suite runs once, in group 4.
   Verify the focused runs, then the lane's scoped verification. (spec requirements: "Every adapter
   reads the body as received", "A body read that cannot complete is refused")
 
+- [x] 2.8 The caller's limit before any copy (D5 step 6). Test-first:
+  - **Red.** A test that reads a body longer than the caller's limit (4 MiB against a 4 KiB limit,
+    the login endpoint's read) and asserts `ErrRequestTooLarge` with no copy of the body made:
+    measure allocations with `testing.AllocsPerRun` or a benchmark's `B/op` around `Body(limit)`,
+    and assert they stay far below the body's size. Rows: a plain body, an already-kept multipart
+    body, and a streamed body already buffered. Confirm it fails today (the body is copied first).
+  - **Implement.** Compare the held body's length with the limit before copying; write a rebuild
+    into a buffer sized from the declared length and hand it to `SwapBody` as it is; copy for the
+    caller only after the check passes.
+  - **Verify** the existing `Body(limit)` contract rows (each call its own limit, a refused read
+    leaves the body readable) stay green.
+- [x] 2.9 Form caps the declared length cannot be trusted for, and the URL-encoded stream (D5 step
+  4). Test-first:
+  - **Stale length.** A middleware ahead of the chain swaps in a multipart body over the cap plus
+    2 MiB with `SetBody`, leaving the original small `Content-Length`; `FormValue` answers from the
+    query. A swapped-in body under the cap still answers its posted field.
+  - **URL-encoded stream.** With `StreamRequestBody`, a URL-encoded body declaring a length over
+    10 MiB: `FormValue` answers from the query and the stream is not buffered (`IsBodyStream()`
+    still true); a later `Body` reads it whole.
+  - **Implement** both, and add the documentation sentence asking a body-replacing middleware to
+    update `Content-Length` (`FormValue` godoc and `doc.go`).
+- [x] 2.10 The cookie fallback through the chain. Correct the comments in `cookie_read_test.go`
+  (`readCookieFromWire`, `TestCookieRead_ConcurrentReads`) that say the chain's header reads go
+  through fiber's `Get`; since D4 they do not collect cookies. Add a test that runs the full chain on
+  a `DisableHeaderNormalizing` app with a `cookie:` line, reads a cookie through the fallback, and
+  asserts the request unchanged. Show it can fail by a scratch edit that makes the chain's header
+  read call fiber's `Get` again.
+
 ## 3. Adapter parity and the changelog
 
 - [x] 3.1 Add conformance scenarios to `test/httpsecconformance`, run through net/http, gin and

@@ -416,10 +416,10 @@ func TestCookieRead_MatchesNetHTTP(t *testing.T) {
 // returns the answer and the header fasthttp holds, serialised without parsing
 // a cookie, before and after the read.
 //
-// No chain runs because, on such an app, the chain's own header reads go
-// through fiber's case-insensitive Get, which walks every header and so makes
-// fasthttp parse the cookies before any stage reads one: through the chain the
-// read would only ever see the rebuilt line.
+// No chain runs, so the read is measured alone: the header before and after
+// it, with no other stage's read in between. Through the chain the fallback is
+// reached the same way, since the chain's own header reads leave the request's
+// cookies uncollected on such an app (TestCookieRead_FallbackThroughChain).
 func readCookieFromWire(t *testing.T, wire []byte, name string) (cookieRead, string, string) {
 	t.Helper()
 
@@ -530,9 +530,10 @@ func TestCookieRead_ConcurrentReads(t *testing.T) {
 	app.Use(fibersec.Middleware(chain))
 	app.Get("/", observeCookieHeader)
 
-	// keepCase reads directly, with no chain ahead: on a DisableHeaderNormalizing
-	// app the chain's own header reads collect the cookies first, and the read
-	// would then never reach the fallback (see readCookieFromWire).
+	// keepCase reads directly, with no chain ahead, on a context built from the
+	// raw wire, so the "cookie" line arrives with its spelling kept and the
+	// header can be checked right after the read. The chain reaches the same
+	// fallback (TestCookieRead_FallbackThroughChain).
 	keepCase := fiber.New(fiber.Config{DisableHeaderNormalizing: true})
 
 	var wg sync.WaitGroup
@@ -750,4 +751,43 @@ func TestCookieRead_SeesMiddlewareCookies(t *testing.T) {
 			tc.assert(t, tc.run(t))
 		})
 	}
+}
+
+// TestCookieRead_FallbackThroughChain pins that a cookie on a line spelled
+// "cookie", on a DisableHeaderNormalizing app, is read through the whole chain
+// by the fallback over a pooled header copy, and that the request the route
+// then sees is the one a route with no chain sees. The chain's own header
+// reads on such an app must leave the request's cookies uncollected: a read
+// that collected them would rebuild the line the route sees.
+func TestCookieRead_FallbackThroughChain(t *testing.T) {
+	t.Parallel()
+
+	wire := []byte("GET / HTTP/1.1\r\nHost: example.com\r\ncookie: a=1\r\n\r\n")
+
+	reading := httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
+		v, ok := ex.Request.Cookie("a")
+		ex.Writer.SetHeader("X-Read", v)
+		ex.Writer.SetHeader("X-Read-Ok", strconv.FormatBool(ok))
+
+		return next(ex)
+	})
+
+	chain, err := httpsec.New(httpsec.RegisterInterceptor(reading, httpsec.OrderBearerToken))
+	require.NoError(t, err)
+
+	reportHeader := func(c fiber.Ctx) error { return c.SendString(c.Request().Header.String()) }
+
+	control := serveWire(t, headerReadApp(true, reportHeader), wire)
+	require.Equal(t, http.StatusOK, control.status, control.body)
+	require.Contains(t, control.body, "\r\ncookie: a=1\r\n", "the control sees the line as sent")
+
+	withChain := serveWire(t, headerReadApp(true, reportHeader, fibersec.Middleware(chain)), wire)
+	require.Equal(t, http.StatusOK, withChain.status, withChain.body)
+
+	read := cookieRead{
+		value: withChain.header.Get("X-Read"),
+		ok:    withChain.header.Get("X-Read-Ok") == "true",
+	}
+	assert.Equal(t, cookieRead{value: "1", ok: true}, read)
+	assert.Equal(t, control.body, withChain.body, "the chain changed the header the route sees")
 }

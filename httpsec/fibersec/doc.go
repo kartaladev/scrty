@@ -195,8 +195,11 @@
 // Without streaming, the login body limit is a length check rather than a
 // bounded read. fasthttp has read the whole request before a handler runs, so
 // there is nothing left to bound: an oversized body is refused with
-// httpsec.ErrRequestTooLarge, but the bytes were already read. Set fiber's own
-// Config.BodyLimit to cap what the server reads at all.
+// httpsec.ErrRequestTooLarge, compared with the limit before any of it is
+// copied, but the bytes were already read. The one exception is a multipart
+// body fasthttp parsed on arrival, below: the first read rebuilds and keeps it
+// whatever its limit, as any read would. Set fiber's own Config.BodyLimit to
+// cap what the server reads at all.
 //
 // A multipart/form-data body with a declared length is the one body not read
 // as received on fiber's default configuration: fasthttp's server parses it on
@@ -208,11 +211,10 @@
 // returns the same bytes. fasthttp's parsed form is kept as it is: a handler
 // that asks for the form (c.FormValue, c.MultipartForm, c.FormFile), and a
 // fiber middleware ahead of the chain that already took it, get that same form
-// and its files, with no extra parse and the same values. fasthttp offers no
-// way to tell a rebuilt body from one read as received without parsing, so
-// every multipart/form-data body the chain reads is kept the same way; for a
-// body read as received the bytes do not change. An app that needs the bytes
-// as sent sets DisablePreParseMultipartForm or StreamRequestBody.
+// and its files, with no extra parse and the same values. Every
+// multipart/form-data body a read accepts is kept the same way; for a body
+// held as received the bytes do not change. An app that needs the bytes as
+// sent sets DisablePreParseMultipartForm or StreamRequestBody.
 //
 // fasthttp cannot rebuild a form whose field value starts with the boundary
 // delimiter or holds it after a line feed, though such a value parses. Every
@@ -224,11 +226,18 @@
 // cap on a multipart form is on the bytes as sent, in both directions: a form
 // whose declared length is over it is read no further, whatever fasthttp parsed
 // or rebuilt of it, and the field is answered from the query; a form within it
-// is read though fasthttp's rebuild is longer or shorter than the wire. A body
-// with no declared length is measured as buffered, and a streamed form
-// declaring more than the cap is not buffered by the field read. A handler's
-// own read of the body is fiber's, as it would be without the chain: fiber
-// answers it with the error's text.
+// is read though fasthttp's rebuild is shorter than the wire, or longer by up
+// to 2 MiB. A held multipart body more than 2 MiB past the cap gives no form,
+// whatever length was declared. A body with no declared length is measured as
+// buffered, and a streamed form, URL-encoded or multipart, declaring more than
+// its cap is not buffered by the field read. A handler's own read of the body
+// is fiber's, as it would be without the chain: fiber answers it with the
+// error's text.
+//
+// A fiber middleware ahead of the chain that replaces the request body, with
+// SetBody to decode a compressed body for example, should update the
+// Content-Length header to the new body's length as well. fasthttp leaves the
+// declared length as it was, and the field read measures a form's cap on it.
 //
 // # Per-endpoint authorization
 //

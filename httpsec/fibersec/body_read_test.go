@@ -9,6 +9,7 @@ import (
 	"math"
 	"mime/multipart"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/valyala/fasthttp"
 	"github.com/valyala/fasthttp/fasthttputil"
 
 	"github.com/kartaladev/scrty/httpsec"
@@ -107,8 +109,15 @@ func TestBodyRead_LeavesRequestUnchanged(t *testing.T) {
 
 // bodyRead is what a chain stage and then the handler saw of one request.
 type bodyRead struct {
-	stage       string
-	stageErr    error
+	stage    string
+	stageErr error
+	// stageNil is whether the stage's read returned a nil slice, which an
+	// empty string cannot tell from an empty one.
+	stageNil bool
+	// later and laterErr are the stage's second read, under a larger limit, in
+	// the refusedThenBody order.
+	later       string
+	laterErr    error
 	form        string
 	handlerBody string
 }
@@ -120,6 +129,12 @@ const (
 	bodyOnly readOrder = iota
 	bodyThenForm
 	formThenBody
+	// refusedThenForm is multipartStage's alone: a read the limit refuses,
+	// then the fields, then the body.
+	refusedThenForm
+	// refusedThenBody is bodyStage's alone: the body read under the limit,
+	// then read again under a limit of 8 MiB.
+	refusedThenBody
 )
 
 // bodyStage reads in the given order with limit, returning a stage to hand
@@ -135,7 +150,7 @@ func bodyStage(limit int64, order readOrder) (func(r httpsec.Request), func() bo
 
 		readBody := func() {
 			b, err := r.Body(limit)
-			res.stage, res.stageErr = string(b), err
+			res.stage, res.stageErr, res.stageNil = string(b), err, b == nil
 		}
 
 		switch order {
@@ -149,6 +164,11 @@ func bodyStage(limit int64, order readOrder) (func(r httpsec.Request), func() bo
 			res.form = r.FormValue("f")
 
 			readBody()
+		case refusedThenBody:
+			readBody()
+
+			b, err := r.Body(8 << 20)
+			res.later, res.laterErr = string(b), err
 		}
 
 		mu.Lock()
@@ -246,17 +266,52 @@ func TestBodyRead_MatchesNetHTTP(t *testing.T) {
 			require.NoError(t, fiberRead.stageErr)
 			assert.Equal(t, want, netRead.stage, "net/http")
 			assert.Equal(t, want, fiberRead.stage, "fiber")
+			assert.Equal(t, netRead.stageNil, fiberRead.stageNil, "a nil body on one adapter only")
 			assert.Equal(t, netRead.handlerBody, fiberRead.handlerBody, "the handler's own read")
 		}
 	}
 
-	tooLarge := func(t *testing.T, fiberRead, netRead bodyRead) {
-		t.Helper()
+	// tooLarge asserts the read was refused on both adapters with no body, and
+	// that the handler's own read, on both, is the whole body sent. A row
+	// that reads again in the stage under a larger limit (refusedThenBody)
+	// gets the whole body from that read as well.
+	tooLarge := func(sent string) func(t *testing.T, fiberRead, netRead bodyRead) {
+		return func(t *testing.T, fiberRead, netRead bodyRead) {
+			t.Helper()
 
-		assert.ErrorIs(t, netRead.stageErr, httpsec.ErrRequestTooLarge, "net/http")
-		assert.ErrorIs(t, fiberRead.stageErr, httpsec.ErrRequestTooLarge, "fiber")
-		assert.Empty(t, fiberRead.stage, "no body is returned over the limit")
+			assert.ErrorIs(t, netRead.stageErr, httpsec.ErrRequestTooLarge, "net/http")
+			assert.ErrorIs(t, fiberRead.stageErr, httpsec.ErrRequestTooLarge, "fiber")
+			assert.Empty(t, netRead.stage, "net/http returns no body over the limit")
+			assert.Empty(t, fiberRead.stage, "fiber returns no body over the limit")
+			assert.True(t, sent == fiberRead.handlerBody, "fiber's handler read is the whole body sent")
+			assert.True(t, sent == netRead.handlerBody, "net/http's handler read is the whole body sent")
+			assert.True(t, netRead.handlerBody == fiberRead.handlerBody, "the handlers' reads differ")
+		}
 	}
+
+	// refusedThenWhole is tooLarge, and the stage's later read under a larger
+	// limit returns the whole body on both adapters.
+	refusedThenWhole := func(sent string) func(t *testing.T, fiberRead, netRead bodyRead) {
+		return func(t *testing.T, fiberRead, netRead bodyRead) {
+			t.Helper()
+
+			tooLarge(sent)(t, fiberRead, netRead)
+
+			require.NoError(t, netRead.laterErr, "net/http")
+			require.NoError(t, fiberRead.laterErr, "fiber")
+			assert.True(t, sent == netRead.later, "net/http's later read is the whole body sent")
+			assert.True(t, sent == fiberRead.later, "fiber's later read is the whole body sent")
+		}
+	}
+
+	const (
+		fourMiB    = 4 << 20
+		fourKiB    = 4 << 10
+		multiBound = "Content-Type: multipart/form-data; boundary=BND\r\n"
+	)
+
+	bigPlain := strings.Repeat("x", fourMiB)
+	bigMultipart := multipartSized("body", fourMiB)
 
 	bothForms := func(t *testing.T, fiberRead, netRead bodyRead) {
 		t.Helper()
@@ -275,8 +330,26 @@ func TestBodyRead_MatchesNetHTTP(t *testing.T) {
 			assert: same(gz),
 		},
 		{name: "body exactly at the limit", wire: bodyWire("", "hello"), limit: 5, assert: same("hello")},
-		{name: "body one byte over the limit", wire: bodyWire("", "hello!"), limit: 5, assert: tooLarge},
+		{
+			name: "body one byte over the limit", wire: bodyWire("", "hello!"), limit: 5,
+			assert: tooLarge("hello!"),
+		},
 		{name: "empty body", wire: bodyWire("", ""), limit: 5, assert: same("")},
+		{name: "empty body at a limit of zero", wire: bodyWire("", ""), limit: 0, assert: same("")},
+		{
+			name: "empty body under a limit below zero", wire: bodyWire("", ""), limit: -1,
+			assert: tooLarge(""),
+		},
+		{
+			name: "a 4 MiB plain body at a 4 KiB limit is refused, then read whole under a larger one",
+			wire: bodyWire("", bigPlain), limit: fourKiB, order: refusedThenBody,
+			assert: refusedThenWhole(bigPlain),
+		},
+		{
+			name: "a 4 MiB multipart body at a 4 KiB limit is refused, then read whole under a larger one",
+			wire: bodyWire(multiBound, bigMultipart), limit: fourKiB, order: refusedThenBody,
+			assert: refusedThenWhole(bigMultipart),
+		},
 		{name: "Body then FormValue", wire: bodyWire(formHeaders, form), limit: 100, order: bodyThenForm, assert: bothForms},
 		{name: "FormValue then Body", wire: bodyWire(formHeaders, form), limit: 100, order: formThenBody, assert: bothForms},
 	}
@@ -553,7 +626,10 @@ func TestBodyRead_StreamedBody(t *testing.T) {
 func TestBodyRead_StreamedMultipartForm(t *testing.T) {
 	t.Parallel()
 
-	const formCap = 32 << 20
+	const (
+		formCap       = 32 << 20
+		urlEncodedCap = 10 << 20
+	)
 
 	type streamedRead struct {
 		form          string
@@ -631,6 +707,56 @@ func TestBodyRead_StreamedMultipartForm(t *testing.T) {
 				assert.True(t, got.stillStream, "the form read buffered a stream it had refused by its declared length")
 				assert.Equal(t, len(payload), got.handlerLength)
 				assert.True(t, got.handlerBody == payload, "the handler's read is the whole body as sent")
+			},
+		},
+		{
+			name:    "a URL-encoded body declaring one byte over its cap is not buffered",
+			payload: urlEncodedSized(urlEncodedCap + 1),
+			wire:    urlEncodedWire,
+			assert: func(t *testing.T, payload string, got streamedRead) {
+				assert.Equal(t, "fromquery", got.form)
+				assert.True(t, got.stillStream,
+					"the form read buffered a stream it had refused by its declared length")
+				assert.Equal(t, len(payload), got.handlerLength)
+				assert.True(t, got.handlerBody == payload, "the handler reads the body as sent")
+			},
+		},
+		{
+			name:    "a URL-encoded body declaring its cap is buffered and read",
+			payload: urlEncodedSized(urlEncodedCap),
+			wire:    urlEncodedWire,
+			assert: func(t *testing.T, payload string, got streamedRead) {
+				assert.Equal(t, "body", got.form)
+				assert.False(t, got.stillStream, "the form read buffers a stream within the cap")
+				assert.True(t, got.handlerBody == payload, "the handler reads the body as sent")
+			},
+		},
+		{
+			name:          "a chunked URL-encoded body one byte over its cap is not read as a form",
+			disableStream: true,
+			payload:       urlEncodedSized(urlEncodedCap + 1),
+			wire:          chunkedURLEncodedWire,
+			assert: func(t *testing.T, payload string, got streamedRead) {
+				assert.Equal(t, "fromquery", got.form, "measured on the length held")
+				assert.True(t, got.handlerBody == payload, "the handler reads the body as sent")
+			},
+		},
+		{
+			name:    "a streamed chunked URL-encoded body one byte over its cap is not read as a form",
+			payload: urlEncodedSized(urlEncodedCap + 1),
+			wire:    chunkedURLEncodedWire,
+			assert: func(t *testing.T, payload string, got streamedRead) {
+				assert.Equal(t, "fromquery", got.form, "measured on the length buffered")
+				assert.True(t, got.handlerBody == payload, "the handler reads the body as sent")
+			},
+		},
+		{
+			name:          "a chunked URL-encoded body at its cap is read as a form",
+			disableStream: true,
+			payload:       urlEncodedSized(urlEncodedCap),
+			wire:          chunkedURLEncodedWire,
+			assert: func(t *testing.T, _ string, got streamedRead) {
+				assert.Equal(t, "body", got.form)
 			},
 		},
 		{
@@ -731,6 +857,8 @@ func TestBodyRead_StreamedMultipartForm(t *testing.T) {
 type multipartRead struct {
 	stage    string
 	stageErr error
+	// refusedErr is the error of the refusedThenForm order's first read.
+	refusedErr error
 	// again holds the stage's later body reads, after the first and after any
 	// field read, each with its error.
 	again    []string
@@ -759,7 +887,8 @@ const multipartBodyReads = 10
 
 // multipartStage reads in the given order: bodyOnly reads the body
 // 1+multipartBodyReads times; bodyThenForm reads the body, f and g, then the
-// body again; formThenBody reads f and g, then the body, then the body again.
+// body again; formThenBody reads f and g, then the body, then the body again;
+// refusedThenForm reads the body under a limit of 8 bytes, then as formThenBody.
 func multipartStage(order readOrder) (func(r httpsec.Request), func() multipartRead) {
 	var (
 		mu  sync.Mutex
@@ -796,6 +925,11 @@ func multipartStage(order readOrder) (func(r httpsec.Request), func() multipartR
 			readForm()
 			readFirst()
 			readAgain(multipartBodyReads)
+		case refusedThenForm:
+			_, res.refusedErr = r.Body(8)
+			readForm()
+			readFirst()
+			readAgain(multipartBodyReads)
 		}
 
 		mu.Lock()
@@ -815,8 +949,15 @@ func multipartStage(order readOrder) (func(r httpsec.Request), func() multipartR
 // DisablePreParseMultipartForm as given, so fasthttp's server does what it
 // does when it reads a multipart body, and returns what a chain stage read
 // through Request.Body and FormValue, in the given order, and what the handler
-// then read through c.Body().
-func serveMultipart(t *testing.T, disablePreParse bool, bodyLimit int, order readOrder, wire string) multipartRead {
+// then read through c.Body(). A replaceBody other than "" is set as the body
+// by a middleware ahead of the chain with SetBody, which leaves the declared
+// Content-Length as it was, as a decoding middleware does; a staleLength above
+// zero is then declared in its place, a length the replacement body does not
+// have and the wire could not send without sending that many bytes.
+func serveMultipart(
+	t *testing.T, disablePreParse bool, bodyLimit int, order readOrder, wire, replaceBody string,
+	staleLength int,
+) multipartRead {
 	t.Helper()
 
 	stage, result := multipartStage(order)
@@ -853,6 +994,17 @@ func serveMultipart(t *testing.T, disablePreParse bool, bodyLimit int, order rea
 		mu.Lock()
 		heldForm = form
 		mu.Unlock()
+
+		return c.Next()
+	})
+	app.Use(func(c fiber.Ctx) error {
+		if replaceBody != "" {
+			c.Request().SetBody([]byte(replaceBody))
+
+			if staleLength > 0 {
+				c.Request().Header.SetContentLength(staleLength)
+			}
+		}
 
 		return c.Next()
 	})
@@ -997,6 +1149,12 @@ func multipartFieldAndFile(value string, fileSize int) string {
 		"Content-Type: application/octet-stream\r\n\r\n" + strings.Repeat("x", fileSize) + "\r\n--BND--\r\n"
 }
 
+// multipartSized is a multipart body, boundary BND, of exactly total bytes:
+// field f set to value and a file part sized to fill the rest.
+func multipartSized(value string, total int) string {
+	return multipartFieldAndFile(value, total-len(multipartFieldAndFile(value, 0)))
+}
+
 // multipartPadded is a multipart body, boundary BND, of exactly total bytes: a
 // preamble of preamble bytes, field f set to value, and a file part sized to
 // fill the rest.
@@ -1036,6 +1194,28 @@ func multipartWire(target, payload string) string {
 // with boundary BND and no declared length: the body is sent chunked.
 func chunkedMultipartWire(payload string) string {
 	return chunkedWire("multipart/form-data; boundary=BND", payload)
+}
+
+// chunkedURLEncodedWire is a POST of payload to /?f=fromquery as
+// application/x-www-form-urlencoded with no declared length.
+func chunkedURLEncodedWire(payload string) string {
+	return chunkedWire("application/x-www-form-urlencoded", payload)
+}
+
+// urlEncodedSized is a URL-encoded form of exactly total bytes whose field f
+// is "body", padded with field pad.
+func urlEncodedSized(total int) string {
+	const head = "f=body&pad="
+
+	return head + strings.Repeat("x", total-len(head))
+}
+
+// urlEncodedWire is a POST of payload to /?f=fromquery as
+// application/x-www-form-urlencoded with a declared length.
+func urlEncodedWire(payload string) string {
+	return fmt.Sprintf("POST /?f=fromquery HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n"+
+		"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s",
+		len(payload), payload)
 }
 
 // jsonWire is a POST of payload to /?f=fromquery as application/json with a
@@ -1092,7 +1272,16 @@ func TestBodyRead_MultipartAsReceived(t *testing.T) {
 		order           readOrder
 		target          string
 		payload         string
-		assert          func(t *testing.T, wire string, got multipartRead)
+		// replaceBody, when set, is swapped in by a middleware ahead of the
+		// chain, behind the declared length of payload.
+		replaceBody string
+		// staleLength, when above zero, is the Content-Length the middleware
+		// declares for replaceBody, which is not that long.
+		staleLength int
+		// urlEncoded sends payload as application/x-www-form-urlencoded to
+		// /?f=fromquery instead of multipart/form-data.
+		urlEncoded bool
+		assert     func(t *testing.T, wire string, got multipartRead)
 	}
 
 	// overCap: the form is over the 32 MiB multipart cap as sent, so no posted
@@ -1163,7 +1352,44 @@ func TestBodyRead_MultipartAsReceived(t *testing.T) {
 		assert.Equal(t, netHTTPFormValue(t, wire, "f"), got.form, "f, as the net/http adapter reads it")
 	}
 
+	// The longest held multipart body a form read parses whatever length was
+	// declared: the cap plus an allowance of 2 MiB for fasthttp's rebuild.
+	const heldCeiling = formCap + 2<<20
+
 	cases := []testCase{
+		{
+			name:  "a small multipart body behind a declared length over the cap gives no form",
+			order: formThenBody, target: "/?f=fromquery", payload: multipartOneField("small"),
+			replaceBody: multipartOneField("body"), staleLength: formCap + 1, assert: overCap,
+		},
+		{
+			name:  "a held URL-encoded body behind a declared length over 10 MiB gives no form",
+			order: formThenBody, target: "/?f=fromquery", payload: "f=small", urlEncoded: true,
+			replaceBody: "f=body", staleLength: 10<<20 + 1, assert: overCap,
+		},
+		{
+			name:  "a body swapped in past cap and allowance behind a small length gives no form",
+			order: formThenBody, target: "/?f=fromquery", payload: multipartOneField("small"),
+			replaceBody: multipartSized("body", heldCeiling+1), assert: overCap,
+		},
+		{
+			name:  "a body swapped in at the cap and allowance, behind a small length, is read",
+			order: formThenBody, target: "/?f=fromquery", payload: multipartOneField("small"),
+			replaceBody: multipartSized("body", heldCeiling),
+			assert: func(t *testing.T, _ string, got multipartRead) {
+				assert.Equal(t, "body", got.form)
+			},
+		},
+		{
+			name:  "a body swapped in under the cap answers its posted field",
+			order: formThenBody, target: "/?f=fromquery", payload: multipartOneField("small"),
+			replaceBody: multipartOneField("swapped"),
+			assert: func(t *testing.T, _ string, got multipartRead) {
+				assert.Equal(t, "swapped", got.form)
+				require.NoError(t, got.stageErr)
+				assert.Equal(t, multipartOneField("swapped"), got.stage, "Body reads it")
+			},
+		},
 		{
 			name: "setting off measures a form at the cap as sent, though fasthttp's rebuild is over it", bodyLimit: 64 << 20,
 			order: formThenBody, target: "/?f=fromquery", payload: atCapRebuiltOver, assert: sameAsNetHTTP,
@@ -1219,6 +1445,29 @@ func TestBodyRead_MultipartAsReceived(t *testing.T) {
 			name: "setting off keeps one rebuild of a form with eight fields, form first", order: formThenBody,
 			target: "/?f=fromquery&g=q", payload: multipartEightFields,
 			assert: func(t *testing.T, _ string, got multipartRead) {
+				sameEveryRead(t, got)
+				assert.Equal(t, "1", got.form)
+				assert.Equal(t, "q", got.formG)
+			},
+		},
+		{
+			name:  "setting off keeps one rebuild of a form with eight fields after a refused read",
+			order: refusedThenForm, target: "/?f=fromquery&g=q", payload: multipartEightFields,
+			assert: func(t *testing.T, _ string, got multipartRead) {
+				require.ErrorIs(t, got.refusedErr, httpsec.ErrRequestTooLarge)
+				sameEveryRead(t, got)
+				assert.Equal(t, "1", got.form)
+				assert.Equal(t, "q", got.formG)
+			},
+		},
+		{
+			name:  "setting on reads the bytes as sent after a refused read",
+			order: refusedThenForm, disablePreParse: true, target: "/?f=fromquery&g=q",
+			payload: multipartEightFields,
+			assert: func(t *testing.T, _ string, got multipartRead) {
+				require.ErrorIs(t, got.refusedErr, httpsec.ErrRequestTooLarge)
+				require.NoError(t, got.stageErr)
+				assert.Equal(t, multipartEightFields, got.stage)
 				sameEveryRead(t, got)
 				assert.Equal(t, "1", got.form)
 				assert.Equal(t, "q", got.formG)
@@ -1307,8 +1556,294 @@ func TestBodyRead_MultipartAsReceived(t *testing.T) {
 			t.Parallel()
 
 			wire := multipartWire(tc.target, tc.payload)
-			got := serveMultipart(t, tc.disablePreParse, tc.bodyLimit, tc.order, wire)
+			if tc.urlEncoded {
+				wire = urlEncodedWire(tc.payload)
+			}
+
+			got := serveMultipart(t, tc.disablePreParse, tc.bodyLimit, tc.order, wire,
+				tc.replaceBody, tc.staleLength)
 			tc.assert(t, wire, got)
+		})
+	}
+}
+
+// TestBodyRead_RefusesBeforeCopying pins that Body compares a body held as
+// bytes with the caller's limit before it copies anything: a 4 MiB POST to an
+// endpoint that reads 4 KiB, the login endpoint's read, is refused with
+// ErrRequestTooLarge for far less than the body's size. Each row holds the
+// body as bytes a different way, and a later read within the limit still
+// returns the whole body.
+//
+// The allocation count is the process's own, so this test and its rows do not
+// run in parallel: a parallel test's allocations would be counted here too.
+func TestBodyRead_RefusesBeforeCopying(t *testing.T) {
+	const (
+		size  = 4 << 20
+		limit = 4 << 10
+		reads = 8
+		// ceiling is far below one copy of the body, and above the few small
+		// allocations a refusal makes.
+		ceiling = 64 << 10
+	)
+
+	type refusal struct {
+		perRead uint64
+		errs    []error
+		later   []byte
+		laterOK error
+	}
+
+	type testCase struct {
+		name string
+		// limit is the refused reads' limit; zero is 4 KiB.
+		limit int64
+		// hold sets the request's body up and returns the bytes it holds.
+		hold   func(t *testing.T, r httpsec.Request, req *fasthttp.Request) []byte
+		assert func(t *testing.T, want []byte, got refusal)
+	}
+
+	plain := bytes.Repeat([]byte("x"), size)
+	form := []byte(multipartFieldAndFile("v", size))
+
+	holdPlain := func(_ *testing.T, _ httpsec.Request, req *fasthttp.Request) []byte {
+		req.SetBody(plain)
+
+		return plain
+	}
+
+	holdForm := func(_ *testing.T, _ httpsec.Request, req *fasthttp.Request) []byte {
+		req.Header.SetContentType("multipart/form-data; boundary=BND")
+		req.SetBody(form)
+
+		return form
+	}
+
+	refusedWithoutCopy := func(t *testing.T, want []byte, got refusal) {
+		t.Helper()
+
+		for i, err := range got.errs {
+			assert.ErrorIs(t, err, httpsec.ErrRequestTooLarge, "read %d", i)
+		}
+
+		assert.Less(t, got.perRead, uint64(ceiling),
+			"a refused read allocated %d bytes for a %d byte body", got.perRead, len(want))
+		require.NoError(t, got.laterOK, "a read within the limit after the refusals")
+		assert.True(t, bytes.Equal(want, got.later), "a later read returns the whole body")
+	}
+
+	cases := []testCase{
+		{name: "plain body", hold: holdPlain, assert: refusedWithoutCopy},
+		{
+			// Refused by the copy's own check, before the length check after it.
+			name: "plain body one byte over the limit", limit: size - 1,
+			hold: holdPlain, assert: refusedWithoutCopy,
+		},
+		{
+			name:  "multipart body held as bytes, one byte over the limit, not yet kept",
+			limit: int64(len(form)) - 1, hold: holdForm, assert: refusedWithoutCopy,
+		},
+		{
+			name: "multipart body already kept",
+			hold: func(t *testing.T, r httpsec.Request, req *fasthttp.Request) []byte {
+				t.Helper()
+
+				req.Header.SetContentType("multipart/form-data; boundary=BND")
+				req.SetBody(form)
+
+				kept, err := r.Body(1 << 30)
+				require.NoError(t, err)
+
+				return kept
+			},
+			assert: refusedWithoutCopy,
+		},
+		{
+			// How a multipart body sent with DisablePreParseMultipartForm, sent
+			// chunked, or set by a middleware is held: bytes, no parsed form.
+			name:   "multipart body held as bytes, not yet kept",
+			hold:   holdForm,
+			assert: refusedWithoutCopy,
+		},
+		{
+			name: "multipart body set raw, not yet kept",
+			hold: func(_ *testing.T, _ httpsec.Request, req *fasthttp.Request) []byte {
+				req.Header.SetContentType("multipart/form-data; boundary=BND")
+				req.SetBodyRaw(form)
+
+				return form
+			},
+			assert: refusedWithoutCopy,
+		},
+		{
+			name: "streamed body already buffered",
+			hold: func(t *testing.T, r httpsec.Request, req *fasthttp.Request) []byte {
+				t.Helper()
+
+				req.SetBodyStream(bytes.NewReader(plain), len(plain))
+
+				buffered, err := r.Body(1 << 30)
+				require.NoError(t, err)
+
+				return buffered
+			},
+			assert: refusedWithoutCopy,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := fiber.New()
+			rctx := new(fasthttp.RequestCtx)
+			rctx.Request.Header.SetMethod(http.MethodPost)
+			rctx.Request.SetRequestURI("/")
+
+			c := app.AcquireCtx(rctx)
+			defer app.ReleaseCtx(c)
+
+			r := fibersec.NewRequest(c)
+			want := tc.hold(t, r, &rctx.Request)
+
+			var (
+				got           refusal
+				before, after runtime.MemStats
+			)
+
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+
+			refuseAt := int64(limit)
+			if tc.limit != 0 {
+				refuseAt = tc.limit
+			}
+
+			for range reads {
+				_, err := r.Body(refuseAt)
+				got.errs = append(got.errs, err)
+			}
+
+			runtime.ReadMemStats(&after)
+			got.perRead = (after.TotalAlloc - before.TotalAlloc) / reads
+			got.later, got.laterOK = r.Body(size + 1<<20)
+
+			tc.assert(t, want, got)
+		})
+	}
+}
+
+// writeCount counts the writes made to it.
+type writeCount int
+
+func (w *writeCount) Write(b []byte) (int, error) {
+	*w++
+
+	return len(b), nil
+}
+
+// TestBodyRead_PresizeFollowsBodyNotDeclaredLength pins that the buffer a
+// multipart body is kept in is sized from a declared length no larger than the
+// smaller of 64 MiB and BodyLimit, so a stale or forged Content-Length cannot
+// make a read allocate more than the body can hold. A middleware ahead of the
+// chain that replaces the body leaves the declared length as it was; a request
+// declaring 1 GiB cannot be sent without sending 1 GiB, so the stale length is
+// set on the request directly.
+//
+// The allocation count is the process's own, so this test and its rows do not
+// run in parallel.
+func TestBodyRead_PresizeFollowsBodyNotDeclaredLength(t *testing.T) {
+	const declared = 1 << 30
+
+	type testCase struct {
+		name      string
+		bodyLimit int
+		// rebuild parses the form as fasthttp's server does on arrival, which
+		// leaves it with a form and no body bytes, so a body read rebuilds it
+		// and sizes the buffer from the declared length. Otherwise the body is
+		// held as bytes, set with SetBody, and measured.
+		rebuild bool
+		assert  func(t *testing.T, want []byte, body []byte, err error, alloc uint64)
+	}
+
+	form := []byte(multipartOneField("small"))
+
+	// within: the read returns the body, allocating at most twice bound, plus
+	// slack for the read's small allocations. bytes.Buffer.Grow can allocate a
+	// buffer of the size asked twice (it does under the race detector), and
+	// twice the bound is still far below a buffer sized from the declared
+	// length.
+	within := func(bound uint64) func(*testing.T, []byte, []byte, error, uint64) {
+		ceiling := 2*bound + 64<<10
+
+		return func(t *testing.T, want, body []byte, err error, alloc uint64) {
+			t.Helper()
+
+			require.NoError(t, err)
+			assert.Equal(t, want, body)
+			assert.LessOrEqual(t, alloc, ceiling,
+				"a %d byte body behind a declared length of %d allocated %d bytes",
+				len(want), declared, alloc)
+		}
+	}
+
+	cases := []testCase{
+		{
+			name:      "a held body is sized from its own length, not the declared one",
+			bodyLimit: math.MaxInt,
+			assert:    within(uint64(len(form))),
+		},
+		{
+			name:      "a rebuild at a limit at the largest integer is bounded by 64 MiB",
+			bodyLimit: math.MaxInt,
+			rebuild:   true,
+			assert:    within(64 << 20),
+		},
+		{
+			name:      "a rebuild at a limit under 64 MiB is bounded by the limit",
+			bodyLimit: 1 << 20,
+			rebuild:   true,
+			assert:    within(1 << 20),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := fiber.New(fiber.Config{BodyLimit: tc.bodyLimit})
+			require.Equal(t, tc.bodyLimit, app.Config().BodyLimit)
+
+			rctx := new(fasthttp.RequestCtx)
+			if tc.rebuild {
+				wire := multipartWire("/", string(form))
+				require.NoError(t, rctx.Request.Read(bufio.NewReader(strings.NewReader(wire))))
+
+				// A form held with no body bytes is written in several writes,
+				// a body held as bytes in one.
+				var writes writeCount
+				require.NoError(t, rctx.Request.BodyWriteTo(&writes))
+				require.Greater(t, int(writes), 1, "this row needs a form held with no body bytes")
+			} else {
+				rctx.Request.Header.SetMethod(http.MethodPost)
+				rctx.Request.SetRequestURI("/")
+				rctx.Request.Header.SetContentType("multipart/form-data; boundary=BND")
+				rctx.Request.SetBody(form)
+			}
+
+			rctx.Request.Header.SetContentLength(declared)
+			require.Equal(t, declared, rctx.Request.Header.ContentLength())
+
+			c := app.AcquireCtx(rctx)
+			defer app.ReleaseCtx(c)
+
+			r := fibersec.NewRequest(c)
+
+			var before, after runtime.MemStats
+
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+
+			body, err := r.Body(1 << 30)
+
+			runtime.ReadMemStats(&after)
+
+			tc.assert(t, form, body, err, after.TotalAlloc-before.TotalAlloc)
 		})
 	}
 }

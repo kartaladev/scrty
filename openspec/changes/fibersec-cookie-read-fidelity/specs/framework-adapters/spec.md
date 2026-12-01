@@ -82,6 +82,11 @@ Reading the body through the framework-neutral request abstraction SHALL refuse,
 - **WHEN** a consumer interceptor reads a streamed body longer than that limit
 - **THEN** the read fails with the request-too-large error, and returns no body
 
+#### Scenario: Body longer than the caller's limit
+- **WHEN** a consumer interceptor reads, with a limit of 4 KiB, a request body of 4 MiB, plain or multipart
+- **THEN** the read fails with the request-too-large error and returns no body, on net/http, gin and fiber
+- **AND** a later read of the same body within a larger limit returns the whole body as received
+
 #### Scenario: Multipart form fiber cannot rebuild
 - **GIVEN** a fiber application on its default configuration, which parses a multipart form on arrival
 - **WHEN** a consumer interceptor reads the body of a multipart request whose field value contains the form's boundary

@@ -493,6 +493,48 @@ with an overlay).
   230), keeping every line at or under 100; all `TestBodyRead_` (`-race -count=3`), the fibersec
   suite and the conformance run green, run after the last edit.
 
+### Task R8: PR review findings (tasks 2.8, 2.9, 2.10)
+
+**Model.** Opus: a resource bound on an unauthenticated read path (2.8) and a cap that must not
+break the at-the-cap parity case (2.9), where a mistake passes the single-case tests.
+
+**State.** `Body(limit)` writes the body into an unsized `bytes.Buffer` (plus a `bytes.Clone` for
+multipart) before comparing with `limit`. `parseFormBody` checks a multipart body only by its
+declared length when one exists. A URL-encoded stream is buffered to `BodyLimit` before its 10 MiB
+cap applies. Some `cookie_read_test.go` comments still say the chain's header reads go through
+fiber's `Get`.
+
+**Interfaces:**
+- **Produces:** `const formMultipartAllowance = formMultipartCap / 16` (2 MiB) beside the existing
+  caps; no exported API change.
+
+- [ ] **Step 1 (2.8 red):** `TestBodyRead_RefusesBeforeCopying`, table rows: plain 4 MiB body,
+  already-kept multipart body, already-buffered stream; each reads `Body(4 << 10)` and asserts
+  `ErrRequestTooLarge`, with allocations per call (`testing.AllocsPerRun` on a context built
+  outside the router, or bytes measured) far below 4 MiB. Run → FAIL today.
+- [ ] **Step 2 (2.8 fix):** compare the held length with `limit` before copying for a body held as
+  bytes (not multipart, or multipart already kept); write a rebuild into a buffer grown to the
+  declared length, `SwapBody` it as it is, and clone for the caller only after the check. The
+  existing `Body(limit)` contract rows stay green.
+- [ ] **Step 3 (2.9 red):** rows in `TestBodyRead_MultipartAsReceived`: a middleware swaps in (via
+  `SetBody`) a multipart body of cap + 2 MiB + 1 KiB with the original `Content-Length` of a small
+  form; `FormValue("f")` answers `fromquery`. A swapped-in body under the cap answers its posted
+  field. And in `TestBodyRead_StreamedMultipartForm` (or a sibling): `StreamRequestBody`, a
+  URL-encoded body declaring over 10 MiB → `FormValue` answers the query, `IsBodyStream()` still
+  true, a later `Body` reads it whole. Run → FAIL today on the over-allowance and URL-encoded rows.
+- [ ] **Step 4 (2.9 fix):** in the multipart branch, refuse a held body longer than
+  `formMultipartCap + formMultipartAllowance` whatever length was declared; keep the declared-length
+  check. Before `bufferBodyStream`, a URL-encoded body declaring over `formURLEncodedCap` answers no
+  form. `FormValue` godoc and `doc.go`: a middleware that replaces the body should update
+  `Content-Length`. The at-the-cap terse-header row stays green.
+- [ ] **Step 5 (2.10):** correct the comments on `readCookieFromWire` and in
+  `TestCookieRead_ConcurrentReads`; add `TestCookieRead_FallbackThroughChain`: full chain on a
+  `DisableHeaderNormalizing` app, `cookie: a=1`, interceptor reads `a` → `("1", true)`, request
+  unchanged. Show it can fail by a scratch edit making `request.Header` call `c.Get` on every path,
+  then edit back.
+- [ ] **Step 6:** all `TestBodyRead_`, `TestCookieRead_` (`-race -count=3` for the body rows), the
+  fibersec suite and the conformance run green after the last edit.
+
 ### Final gate (tasks 4.1–4.2), main session
 
 - [ ] **4.1:** Run `make check && make spec-check`, and read the whole output after the last code
