@@ -721,6 +721,10 @@ func (c *config) build() (*Chain, error) {
 		return nil, err
 	}
 
+	if err := c.wirePasswordReset(); err != nil {
+		return nil, err
+	}
+
 	if err := c.wireOIDCLogin(); err != nil {
 		return nil, err
 	}

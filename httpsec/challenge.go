@@ -159,6 +159,10 @@ const (
 	// ChallengeFlowRecoveryStart is the account-recovery start endpoint
 	// (EnableAccountRecovery), not its completion.
 	ChallengeFlowRecoveryStart ChallengeFlow = "recovery-start"
+
+	// ChallengeFlowPasswordResetRequest is the password-reset request
+	// endpoint (EnablePasswordReset), not its redemption.
+	ChallengeFlowPasswordResetRequest ChallengeFlow = "password-reset-request"
 )
 
 // challengeFlowsDefault is the default selection: every flow the seam covers
@@ -170,6 +174,7 @@ var challengeFlowsDefault = []ChallengeFlow{
 	ChallengeFlowMagicLinkRequest,
 	ChallengeFlowPasswordlessBegin,
 	ChallengeFlowRecoveryStart,
+	ChallengeFlowPasswordResetRequest,
 }
 
 // challengeFlowsAll is every flow the seam covers, the set of valid names for
@@ -180,6 +185,7 @@ var challengeFlowsAll = []ChallengeFlow{
 	ChallengeFlowMagicLinkRequest,
 	ChallengeFlowPasswordlessBegin,
 	ChallengeFlowRecoveryStart,
+	ChallengeFlowPasswordResetRequest,
 }
 
 // ChallengeOption configures EnableAutomationChallenge. Each replaces one of
@@ -223,7 +229,7 @@ type challengeGate struct {
 	flows    map[ChallengeFlow]bool
 
 	// selected is whether WithChallengeFlows named the flows, as opposed to
-	// the default selection of four (challengeFlowsDefault).
+	// the default selection of five (challengeFlowsDefault).
 	selected bool
 
 	// countRefusals charges a refusal to the flow's source limit
@@ -262,10 +268,12 @@ type challengeGate struct {
 //   - the passwordless passkey begin (ChallengeFlowPasswordlessBegin), after
 //     its source limit and before the begin is counted or a challenge issued;
 //   - the account-recovery start (ChallengeFlowRecoveryStart), after its
-//     source limit and before the start is counted or the username looked up.
+//     source limit and before the start is counted or the username looked up;
+//   - the password-reset request (ChallengeFlowPasswordResetRequest), after its
+//     source limit and before the request is counted or the address looked up.
 //
 // The default selection is form login, the magic-link request, the
-// passwordless begin and the recovery start. Basic authentication is opt-in:
+// passwordless begin, the recovery start and the password-reset request. Basic authentication is opt-in:
 // it carries credentials on every request, so a challenge would be consulted
 // on every API call, and a script or service client has no way to answer one.
 // Name it with WithChallengeFlows(ChallengeFlowBasicAuth, ...) to challenge it;
@@ -304,7 +312,7 @@ type challengeGate struct {
 // interface holding a nil pointer, naming the verifier; for a second
 // EnableAutomationChallenge; for a selection (WithChallengeFlows) naming a
 // flow the chain does not enable, naming the flow; and for the default
-// selection over a chain that enables none of its four flows, such as one
+// selection over a chain that enables none of its five flows, such as one
 // with only Basic authentication; the error says to name Basic through
 // WithChallengeFlows. A verifier that would never be asked reads as protection
 // the chain does not have.
@@ -347,16 +355,17 @@ func EnableAutomationChallenge(verifier ChallengeVerifier, opts ...ChallengeOpti
 // WithChallengeFlows asks the verifier in the given flows only.
 //
 // Default: ChallengeFlowFormLogin, ChallengeFlowMagicLinkRequest,
-// ChallengeFlowPasswordlessBegin and ChallengeFlowRecoveryStart. Basic
+// ChallengeFlowPasswordlessBegin, ChallengeFlowRecoveryStart and
+// ChallengeFlowPasswordResetRequest. Basic
 // authentication is left out unless named here
 // (WithChallengeFlows(ChallengeFlowBasicAuth, ...)): it carries credentials on
 // every request, so a challenge would be consulted on every API call. The
 // selection replaces the default, so name every flow to challenge. Selecting
-// no flow, a value that names none of the five, or a flow the chain does not
+// no flow, a value that names none of the six, or a flow the chain does not
 // enable (no EnableBasicAuth for ChallengeFlowBasicAuth, say) is a
 // configuration error from New, naming the flow: a verifier no flow asks would
 // read as protection the chain does not have. So is the default selection over
-// a chain that enables none of its four flows.
+// a chain that enables none of its five flows.
 func WithChallengeFlows(flows ...ChallengeFlow) ChallengeOption {
 	return func(g *challengeGate) error {
 		if len(flows) == 0 {
@@ -463,6 +472,12 @@ func (c *config) wireChallenge() error {
 
 		return nil
 	})
+	_ = eachInterceptor(c, func(i *passwordResetInterceptor) error {
+		enabled[ChallengeFlowPasswordResetRequest] = true
+		i.automation = g.forFlow(ChallengeFlowPasswordResetRequest)
+
+		return nil
+	})
 
 	return g.refuseUnguarded(enabled)
 }
@@ -470,7 +485,7 @@ func (c *config) wireChallenge() error {
 // refuseUnguarded is a configuration error when the verifier would stand in
 // front of a flow the chain does not enable: any flow WithChallengeFlows named
 // that is missing, or, for the default selection, the chain enabling none of
-// its four flows. Flows are checked in their declared order, so the error
+// its five flows. Flows are checked in their declared order, so the error
 // names the first.
 func (g *challengeGate) refuseUnguarded(enabled map[ChallengeFlow]bool) error {
 	if g.selected {
@@ -497,7 +512,8 @@ func (g *challengeGate) refuseUnguarded(enabled map[ChallengeFlow]bool) error {
 	}
 
 	return newConfigError("EnableAutomationChallenge stands in front of no flow: the chain enables none of " +
-		"form login, magic links, passwordless login or account recovery, so the verifier would never be asked; " +
+		"form login, magic links, passwordless login, account recovery or password reset, so the verifier would " +
+		"never be asked; " +
 		"Basic authentication is challenged only when named through WithChallengeFlows")
 }
 

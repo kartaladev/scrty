@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/ctxlog"
 	"github.com/kartaladev/scrty/internal/errwalk"
@@ -161,7 +162,7 @@ func (s *sessionCookie) wire(c *Chain) {
 // Intercept authenticates the session cookie against a live session and a
 // live user. See EnableSessionCookie for what it refuses, and how.
 func (s *sessionCookie) Intercept(ex *Exchange, next Next) error {
-	presented, claimed := presentedCookie(ex.Request, s.name)
+	presented, claimed, duplicate := presentedCookie(ex.Request, s.name)
 	if !claimed {
 		return next(ex)
 	}
@@ -173,6 +174,10 @@ func (s *sessionCookie) Intercept(ex *Exchange, next Next) error {
 	// and the cookie is kept.
 	if besideAnotherCaller(ex, presented) {
 		return errors.Join(ErrAuthenticationRequired, errCookieBesideCaller)
+	}
+
+	if duplicate {
+		return s.refuseDuplicate(ex)
 	}
 
 	before := ex.Session
@@ -237,6 +242,37 @@ func (s *sessionCookie) Intercept(ex *Exchange, next Next) error {
 	}
 
 	return err
+}
+
+// reasonDuplicateSessionCookie names the duplicated-cookie refusal in the
+// sampled refusal log.
+const reasonDuplicateSessionCookie = "duplicate_session_cookie"
+
+// msgDuplicateSessionCookie is the record a duplicated-cookie refusal writes.
+const msgDuplicateSessionCookie = "httpsec: refusing a request carrying the session cookie more than once"
+
+// refuseDuplicate answers a request carrying the session cookie more than
+// once. Neither value is judged: taking either would let whoever planted the
+// other choose the session. Nothing is looked up, the source is not charged,
+// since no reference was guessed, and no cookie is expired: an expiry carries
+// the configured attributes, so it would delete only the legitimate cookie
+// and leave a planted one with a narrower path or another domain in its
+// place.
+//
+// The refusal is logged through the sampled refusal log, naming the flow and
+// the reason and never a cookie value, and reported to the chain's event sink
+// once per refusal, unsampled, as every chain event is.
+func (s *sessionCookie) refuseDuplicate(ex *Exchange) error {
+	ctx := ex.Context()
+
+	logSampled(ctx, s.ref.sampler, s.ref.log, slog.LevelWarn, s.ref.now(),
+		s.ref.flow+sampleKeySeparator+reasonDuplicateSessionCookie, msgDuplicateSessionCookie,
+		slog.String("flow", s.ref.flow),
+		slog.String("reason", reasonDuplicateSessionCookie))
+
+	emitEvent(ctx, event.Event{Name: event.SessionCookieConflict, Outcome: event.OutcomeFailure})
+
+	return ErrDuplicateSessionCookie
 }
 
 // expire sets the expired session cookie on ex's response.
@@ -389,11 +425,14 @@ func csrfRefusalCauses(chain errwalk.Chain) (refusal bool, causes []error, abort
 const cookieHeaderPadding = " \t"
 
 // presentedCookie reports the value of the one cookie named name the request
-// carries, and whether it carries any. Every Cookie header line is read, and
-// a request carrying the name more than once claims the cookie with no value
-// at all, which the pipeline refuses as malformed: two values are not one
-// identifier, and taking either would let whoever planted the other choose
-// which session the request runs as.
+// carries, whether it carries any, and whether it carries the name more than
+// once. Every Cookie header line is read. A request carrying the name more
+// than once claims the cookie, with no value and duplicate set, whatever the
+// values are (equal, empty or live): two values are not one identifier, and
+// taking either would let whoever planted the other choose which session the
+// request runs as. claimed stays true for a duplicate, so a caller that only
+// asks whether the cookie is present (the cookie guard, logout) treats it as
+// present.
 //
 // A pair, a name and a value are trimmed of space and tab alone, the only
 // padding the Cookie header grammar allows around them. Any other Unicode
@@ -405,7 +444,7 @@ const cookieHeaderPadding = " \t"
 // The header is read here rather than through Request.Cookie, which answers
 // the first value only, and drops one it cannot parse: a value no identifier
 // has is a claim refused as malformed, not a request carrying no cookie.
-func presentedCookie(r Request, name string) (value string, claimed bool) {
+func presentedCookie(r Request, name string) (value string, claimed, duplicate bool) {
 	var found int
 
 	for _, line := range r.HeaderValues("Cookie") {
@@ -417,14 +456,14 @@ func presentedCookie(r Request, name string) (value string, claimed bool) {
 
 			found++
 			if found > 1 {
-				return "", true
+				return "", true, true
 			}
 
 			value = strings.Trim(v, cookieHeaderPadding)
 		}
 	}
 
-	return value, found == 1
+	return value, found == 1, false
 }
 
 // EnableSessionCookie authenticates browsers by a session cookie: the
@@ -497,32 +536,43 @@ func presentedCookie(r Request, name string) (value string, claimed bool) {
 // A request carrying no cookie of the name passes through untouched. For one
 // that carries it, in order:
 //
-//  1. the source is checked, and one over its allowance (by default 100
+//  1. a request carrying the name more than once is refused with
+//     ErrDuplicateSessionCookie (401, matching ErrAuthenticationRequired)
+//     before the source is checked or any lookup: two values are never
+//     resolved to the first or the last. It is not charged to the source and
+//     the cookie is not expired, so a twin planted by a sibling subdomain
+//     cannot get the victim's cookie removed. Three refusals come earlier
+//     still and keep their precedence: an unsafe cross-site request is
+//     refused by CSRF protection, a cookie beside an Authorization header by
+//     the cookie guard, and a cookie beside a caller another authenticator
+//     already published (an API key header, a client certificate) by this
+//     interceptor. None of those three reports a session-cookie conflict
+//     event;
+//  2. the source is checked, and one over its allowance (by default 100
 //     refused references per minute, WithSessionCookieLimiter), or one the
 //     limiter cannot answer for, is refused with ErrAuthenticationRequired
 //     before anything else (fail closed);
-//  2. a value that is not a well-formed session identifier
-//     (session.ValidIdentifier), an empty one, and a request carrying the
-//     name more than once, are refused with ErrAuthenticationRequired before
-//     any lookup: two values are never resolved to the first or the last;
-//  3. the session is loaded by digest, refusing a missing, expired or
+//  3. a value that is not a well-formed session identifier
+//     (session.ValidIdentifier), or an empty one, is refused with
+//     ErrAuthenticationRequired before any lookup;
+//  4. the session is loaded by digest, refusing a missing, expired or
 //     undecryptable one with ErrAuthenticationRequired, and a superseded one
 //     presented after its window with ErrAuthenticationRequired joined to
 //     session.ErrReused, by which time its family is revoked. A session
 //     bound to a sender (a DPoP key or a certificate) is refused too, since a
 //     cookie carries no proof of the key;
-//  4. an unsafe request is checked with CheckCSRFToken against the loaded
+//  5. an unsafe request is checked with CheckCSRFToken against the loaded
 //     session, before the user is reloaded and before anything is published:
 //     one without the sign-in's token is refused with ErrCrossSiteRequest
 //     (403), so a disabled user's cross-site request is answered 403, not
 //     401;
-//  5. the user is reloaded by the session's user reference, refusing a user
+//  6. the user is reloaded by the session's user reference, refusing a user
 //     who is gone, is someone else, or is not active, with
 //     ErrAuthenticationRequired;
-//  6. the caller and the session are published, and the per-request policy
+//  7. the caller and the session are published, and the per-request policy
 //     phase runs, as for the session bearer.
 //
-// The refusals of steps 2, 3 and 5 are charged to the source, except one
+// The refusals of steps 3, 4 and 6 are charged to the source, except one
 // that needs renewal (below); a CSRF failure, a policy decision about a valid
 // session, a dependency failure (a session, user or cipher store outage,
 // answered 500 by default with the cause reachable through errors.Is) and a
@@ -536,8 +586,21 @@ func presentedCookie(r Request, name string) (value string, claimed bool) {
 // refuses (below). Every answer that reaches no verdict on the cookie keeps
 // it: a dependency failure, a request whose own context ended, an unjudged
 // refusal (a throttled source, a limiter that cannot answer, a CSRF failure,
-// the cookie beside another credential) and a policy decision about a valid
-// session. The server's deadlines stay authoritative over a persistent cookie.
+// the cookie beside another credential, the cookie presented twice) and a
+// policy decision about a valid session. The server's deadlines stay
+// authoritative over a persistent cookie.
+//
+// A request that carries the session cookie more than once, a sign that a
+// second party (a sibling host under a shared Domain) wrote a cookie of the
+// session's name, is refused unjudged: neither cookie is read, so no session
+// is looked up and neither is expired. It answers 401, matching
+// ErrDuplicateSessionCookie and ErrAuthenticationRequired, is not charged to
+// the source's throttle, and is reported as event.SessionCookieConflict, once
+// per refusal, naming the client address and no cookie value. An unsafe
+// request from another site is refused by CSRF protection first, which emits
+// no conflict event, and so is a duplicate beside an Authorization header, by
+// the cookie guard. The refusal is a lockout while the planted cookie lives
+// (see WithSessionCookieDomain).
 //
 // Under unused-successor recovery (session.WithUnusedSuccessorRecovery), a
 // superseded cookie whose successor was never used, presented after its
@@ -906,6 +969,21 @@ func WithSessionCookieSameSite(mode http.SameSite) SessionCookieOption {
 // fixation). The default host-only __Host- cookie avoids this, because a
 // browser lets only the origin itself set it. Share a Domain only when every
 // subdomain is as trusted as the application.
+//
+// A subdomain can also plant a second cookie of the same name, with a
+// different Path, beside the victim's. A request that carries both is refused
+// with 401 (ErrDuplicateSessionCookie), reported as event.SessionCookieConflict,
+// and neither cookie is expired, since expiring on a duplicate would let the
+// planter choose which one the server judges. The user is locked out of the
+// whole application, or of the paths the planted cookie covers, while it
+// lives, until it expires or the user clears cookies. Logout included: the
+// cookie session refuses before the logout endpoint runs, so a logout under a
+// planted twin answers 401 too. Watch the event to spot a planted cookie.
+//
+// When changing a cookie's Domain (adding, removing or moving it), also rename
+// the cookie (WithSessionCookieName): a browser keeps the old cookie under its
+// old Domain and sends it beside the new one, which looks like a duplicate and
+// locks the user out until the old cookie expires.
 func WithSessionCookieDomain(domain string) SessionCookieOption {
 	return func(s *sessionCookie) error {
 		if domain == "" {

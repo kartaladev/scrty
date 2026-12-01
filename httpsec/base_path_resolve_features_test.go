@@ -132,6 +132,21 @@ func featureEndpoints() []featureEndpoint {
 		}
 	}
 
+	resetRow := func(name, option, def, setting string, opt func(setting string) httpsec.PasswordResetOption) featureEndpoint {
+		return featureEndpoint{
+			name: name, method: http.MethodPost, option: option,
+			defaultPath: def, setting: setting, served: setting,
+			options: func(t *testing.T, s string) []httpsec.Option {
+				var opts []httpsec.PasswordResetOption
+				if s != "" {
+					opts = append(opts, opt(s))
+				}
+
+				return []httpsec.Option{httpsec.EnablePasswordReset(newResetRig(t).manager(t), opts...)}
+			},
+		}
+	}
+
 	recoveryRow := func(name, method, option, def, setting string, opt func(setting string) httpsec.RecoveryOption) featureEndpoint {
 		return featureEndpoint{
 			name: name, method: method, option: option,
@@ -187,6 +202,11 @@ func featureEndpoints() []featureEndpoint {
 			httpsec.DefaultMagicLinkRequestPath, "/link-request", httpsec.WithMagicLinkRequestPath),
 		linkRow("magic-link redeem", "WithMagicLinkConsumePath",
 			httpsec.DefaultMagicLinkConsumePath, "/link-redeem", httpsec.WithMagicLinkConsumePath),
+
+		resetRow("password-reset request", "WithPasswordResetRequestPath",
+			httpsec.DefaultPasswordResetRequestPath, "/forgot", httpsec.WithPasswordResetRequestPath),
+		resetRow("password-reset redeem", "WithPasswordResetRedeemPath",
+			httpsec.DefaultPasswordResetRedeemPath, "/forgot-redeem", httpsec.WithPasswordResetRedeemPath),
 
 		recoveryRow("recovery complete", http.MethodPost, "WithRecoveryCompletePath",
 			httpsec.DefaultRecoveryCompletePath, "/rec-complete", httpsec.WithRecoveryCompletePath),

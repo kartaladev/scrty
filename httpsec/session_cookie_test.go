@@ -268,6 +268,20 @@ func TestSessionCookie_Authenticates(t *testing.T) {
 		assert.Empty(t, f.limiter.recorded(), "nothing is charged to the source")
 	}
 
+	// refusedDuplicate is the duplicated-cookie refusal: a 401 that never ran
+	// the handler, was refused before any lookup, charged nothing and
+	// expired no cookie.
+	refusedDuplicate := func(t *testing.T, f *cookieFixture, s served) {
+		t.Helper()
+		require.ErrorIs(t, s.err, httpsec.ErrDuplicateSessionCookie)
+		require.ErrorIs(t, s.err, httpsec.ErrAuthenticationRequired)
+		assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(s.err))
+		assert.False(t, s.handlerRan)
+		assert.Zero(t, f.store.loads.Load(), "refused before any lookup")
+		assert.Empty(t, s.rec.Header().Values("Set-Cookie"), "the cookie is left in place")
+		uncharged(t, f)
+	}
+
 	// shapedCSRFRefusal is a row whose token source refuses with err, an
 	// error matching the authentication-required error whose tree holds
 	// nothing else but nil or typed-nil entries: whatever its shape, it is a
@@ -374,21 +388,21 @@ func TestSessionCookie_Authenticates(t *testing.T) {
 			assert: refusedCharged(false),
 		},
 		{
-			name: "two cookies of the name, the same value, are refused before any lookup",
+			name: "two cookies of the name, the same value, are refused before any lookup, uncharged",
 			request: get(func(f *cookieFixture) string {
 				return named(f.signIn.ID) + "; " + named(f.signIn.ID)
 			}),
-			assert: refusedCharged(false),
+			assert: refusedDuplicate,
 		},
 		{
-			name: "two cookies of the name on two header lines are refused before any lookup",
+			name: "two cookies of the name on two header lines are refused before any lookup, uncharged",
 			request: func(t *testing.T, f *cookieFixture) *http.Request {
 				req := sessionCookieRequest(t.Context(), http.MethodGet, named(f.signIn.ID), nil)
 				req.Header.Add("Cookie", named(unknownReference(2)))
 
 				return req
 			},
-			assert: refusedCharged(false),
+			assert: refusedDuplicate,
 		},
 		{
 			name: "an expired session is refused and charged",
@@ -877,12 +891,12 @@ func (e *typedNilErr) Unwrap() error { return e.cause }
 const expiredDefaultCookie = "__Host-scrty-session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
 
 // TestSessionCookie_RefusalExpires pins that a cookie the pipeline judged bad
-// (malformed, duplicated, unknown, expired, unreadable, reused, its user
-// refused, bound to a sender) is expired by the refusal with the attributes it
-// is set with, and that every answer reached without judging it (a store,
-// user-store or cipher outage, a request whose context ended, a source over
-// its allowance or a limiter that cannot answer, a CSRF failure, a policy
-// decision about a valid session) leaves it in place. The server's deadlines
+// (malformed, unknown, expired, unreadable, reused, its user refused, bound to
+// a sender) is expired by the refusal with the attributes it is set with, and
+// that every answer reached without judging it (a store, user-store or cipher
+// outage, a request whose context ended, a source over its allowance or a
+// limiter that cannot answer, a CSRF failure, the cookie presented more than
+// once, a policy decision about a valid session) leaves it in place. The server's deadlines
 // stay authoritative over a persistent cookie. Under unused-successor
 // recovery, a superseded cookie refused only because it must be renewed is
 // kept for the renewal, is not charged to its source, and one the renewal
@@ -1037,13 +1051,6 @@ func TestSessionCookie_RefusalExpires(t *testing.T) {
 			assert:  expired,
 		},
 		{
-			name: "two cookies of the name are expired",
-			request: get(func(f *cookieFixture) string {
-				return named(f.signIn.ID) + "; " + named(unknownReference(3))
-			}),
-			assert: expired,
-		},
-		{
 			name:    "an unknown value is expired",
 			request: get(func(*cookieFixture) string { return named(unknownReference(1)) }),
 			assert:  expired,
@@ -1183,10 +1190,10 @@ func TestSessionCookie_RefusalExpires(t *testing.T) {
 			assert:  untouched(httpsec.ErrAuthenticationRequired),
 		},
 		{
-			name:    "a source over its allowance leaves two cookies of the name",
+			name:    "two cookies of the name from a source over its allowance are refused as duplicates before the throttle",
 			options: limitedBy(true, nil),
 			request: get(func(f *cookieFixture) string { return named(f.signIn.ID) + "; " + named(f.signIn.ID) }),
-			assert:  untouched(httpsec.ErrAuthenticationRequired),
+			assert:  untouched(httpsec.ErrDuplicateSessionCookie),
 		},
 		{
 			name:    "a limiter that cannot answer leaves the cookie",

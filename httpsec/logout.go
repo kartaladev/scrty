@@ -135,7 +135,11 @@ func (l *logout) Intercept(ex *Exchange, next Next) error {
 	// one that authenticated another way (Basic credentials, a consumer's
 	// authenticator) ended no cookie sign-in, and has no cookie to drop.
 	if l.cookie != nil {
-		if _, carried := presentedCookie(ex.Request, l.cookie.name); carried {
+		// Presented twice, the cookie names no session this request ended
+		// (the cookie session refuses a duplicate before logout runs), and
+		// expiring it would remove the victim's cookie while a planted twin
+		// stays; so only a cookie presented exactly once is dropped.
+		if _, carried, duplicate := presentedCookie(ex.Request, l.cookie.name); carried && !duplicate {
 			ex.Writer.SetCookie(l.cookie.cookie("", -1))
 		}
 	}

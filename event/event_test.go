@@ -41,7 +41,7 @@ func TestSecurityEvents_Names(t *testing.T) {
 			assert: func(t *testing.T, names []string) {
 				for _, want := range []string{
 					"scrty_recovery_started", "scrty_recovery_completed", "scrty_recovery_refused",
-					"scrty_access_token_refused",
+					"scrty_access_token_refused", "scrty_session_cookie_conflict",
 				} {
 					assert.Contains(t, names, want)
 				}
@@ -77,8 +77,8 @@ func TestSecurityEvents_Names(t *testing.T) {
 						scrty++
 					}
 				}
-				assert.Equal(t, 46, scrty, "the outcomes the vocabulary does not name")
-				assert.Len(t, names, 25+46)
+				assert.Equal(t, 47, scrty, "the outcomes the vocabulary does not name")
+				assert.Len(t, names, 25+47)
 			},
 		},
 		{
