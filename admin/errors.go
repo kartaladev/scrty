@@ -39,13 +39,25 @@ var (
 	// a system actor.
 	ErrNoActor = errors.New("admin: no actor")
 
-	// ErrSessionsNotRevoked reports that a rename committed but the session
-	// revocation WithSessionRevocation configured then failed. It wraps the
-	// revoker's error, or the context's when the context was cancelled after
-	// the store committed. Users.Update returns it together with the renamed
-	// user, and the update's event and audit record were delivered: only the
-	// revocation needs retrying.
-	ErrSessionsNotRevoked = errors.New("admin: the renamed user's sessions were not revoked")
+	// ErrSessionsNotRevoked reports that an account change committed but
+	// ending the user's sign-ins then failed: the session revocation
+	// WithSessionRevocation configures, or the grant revocation
+	// WithGrantRevocation configures, returned an error or did not finish
+	// within the library's revocation limit. It covers a rename (Users.Update),
+	// a deactivation (Users.Deactivate), a deletion (Users.Delete) and an
+	// administrator's password set (Users.SetPassword). The revocation runs on
+	// a context detached from the caller's cancellation, so a caller that
+	// hangs up after the commit does not cause it. The error wraps every
+	// revoker's error, and the deadline's when the bound passed.
+	//
+	// The change is committed and its event and audit record were delivered;
+	// only the revocation needs retrying. Users.Update, Users.Deactivate and
+	// Users.SetPassword return the updated user with the error; Users.Delete
+	// returns only the error, so a match means "deleted, revocation pending".
+	// Calling the same method again revokes nothing: a repeated deactivation
+	// writes nothing and a second deletion is ErrNotFound. Retry by calling
+	// SessionRevoker.DeleteByUser and GrantRevoker.RevokeUserGrants directly.
+	ErrSessionsNotRevoked = errors.New("admin: the user's sign-ins were not ended")
 )
 
 // The fields an AlreadyExistsError names.

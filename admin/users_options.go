@@ -58,6 +58,7 @@ type usersConfig struct {
 	policy    *password.Policy
 	ids       id.Generator
 	revoker   SessionRevoker
+	grants    GrantRevoker
 	// reserve is how long a renamed-away username is reserved; zero is off.
 	reserve time.Duration
 }
@@ -200,44 +201,71 @@ func WithIDGenerator(generator id.Generator) UsersOption {
 	})
 }
 
-// WithSessionRevocation makes Update end every session of a user whose
-// username it changed: after the store commits an update that names a username
-// and for which UserStore.UpdateUser reports renamed, Update calls
-// r.DeleteByUser with the user's identifier, on a context detached from the
-// caller's cancellation and deadline (its values are kept) and bounded to the
-// library's revocation limit (ten seconds, which this text follows when it
-// changes), so a caller that hangs up after the commit still ends the
-// sessions. A revoker that ignores its context is not bounded by it. An update
-// that names no username, re-sends the current one byte for byte, or fails or
-// is refused, revokes nothing, even when a store reports renamed for an update
-// naming no username, so a profile form that sends every field on each
-// save does not sign the user out.
+// WithSessionRevocation makes Users end every session of a user after an
+// account change that should sign the user out. After the store commits the
+// change and its event is reported, Users calls r.DeleteByUser with the user's
+// identifier, on a context detached from the caller's cancellation and
+// deadline (its values are kept) and bounded to the library's revocation limit
+// (ten seconds, which this text follows when it changes), so a caller that
+// hangs up after the commit still ends the sessions. The changes are:
+//
+//	Update       the stored username changed
+//	Deactivate   the user went from active to inactive
+//	Delete       the soft deletion committed
+//	SetPassword  the password was written and the caller is not the user
+//
+// Reactivate, Importer.Import and any other update revoke nothing. A
+// deactivation of a user already inactive writes nothing and revokes nothing.
+//
+// A password set is the user's own, and ends no session, when the principal in
+// the context has the user's identifier (compared exactly): the revoker would
+// end the caller's own sign-in, and this package cannot tell which session is
+// current. Ending the user's other sessions after such a change belongs to
+// the flow that holds the current session, such as
+// session.Sessions.EndOtherSignIns. Her provider grants are still revoked when
+// WithGrantRevocation is given. A system actor (WithSystemActor) is never the
+// user, so a consumer job that sets a user's password under one, such as a
+// recovery flow, signs that user out.
+//
+// Users deactivated before this option covered deactivation keep the
+// sessions they had: the sessions stay stored, are refused on each request
+// while the user is inactive, and revive on reactivation. Revoke them once by
+// calling the revoker directly. A sign-in that loaded the user as active just
+// before a deactivation commits can create a session after the revocation ran;
+// it is refused the same way.
+//
+// A revoker that ignores its context is not bounded by it. An update that
+// names no username, re-sends the current one byte for byte, or fails or is
+// refused, revokes nothing, even when a store reports renamed for an update
+// naming no username, so a profile form that sends every field on each save
+// does not sign the user out.
 //
 // *session.Sessions satisfies SessionRevoker as it is: its DeleteByUser
 // removes the user's sessions and the refresh families kept with them. Give
 // NewUsers the same *session.Sessions the application signs users in with.
 //
-// When the revocation fails, the update stays committed and its event and
-// audit record are delivered: Update returns the renamed user together with an
-// error matching ErrSessionsNotRevoked that wraps the cause (the revoker's
-// error, the deadline's when the bound passed, which the error's text then
-// states), so the caller can retry the
-// revocation.
+// When the revocation fails, the change stays committed and its event and
+// audit record are delivered, the failure is logged at error level, and the
+// call returns an error matching
+// ErrSessionsNotRevoked that wraps the cause (the revoker's error, or the
+// deadline's when the bound passed, which the error's text then states). Update,
+// Deactivate and SetPassword return the updated user with it; Delete returns
+// only the error. Calling the same method again revokes nothing, so retry by
+// calling the revoker directly.
 //
-// Only Update revokes. Importer.Import never does, even when it changes a
-// username; a consumer who wants that revokes after such an import.
+// Provider grants, offline ones included, outlive a session's end; see
+// WithGrantRevocation.
 //
 // The revoker runs when the store returns, not when a transaction the caller
-// holds commits. A caller that wraps updates in its own transaction, which
+// holds commits. A caller that wraps changes in its own transaction, which
 // scrty's stores join, leaves this option out and revokes the sessions itself
 // after its own commit; otherwise a later rollback leaves the sessions ended
-// for a rename that never happened.
+// for a change that never happened.
 //
 // A nil revoker, typed nil included, fails NewUsers with an error matching
 // ErrConfig.
 //
-// Default: no revoker; a rename ends no session. Sessions are keyed by the user
-// identifier, which a rename does not change.
+// Default: no revoker; no account change ends a session.
 func WithSessionRevocation(revoker SessionRevoker) UsersOption {
 	return usersOption(func(c *usersConfig) error {
 		if nilcheck.IsNil(revoker) {
@@ -245,6 +273,63 @@ func WithSessionRevocation(revoker SessionRevoker) UsersOption {
 		}
 
 		c.revoker = revoker
+
+		return nil
+	})
+}
+
+// WithGrantRevocation makes Users revoke every provider grant of a user,
+// offline grants included, after a committed deactivation, deletion or
+// password set: it calls revoker.RevokeUserGrants with the user's identifier
+// and the change's cause ("admin_deactivation", "admin_deletion" or
+// "admin_password_set"), after the session revoker when WithSessionRevocation
+// gives one. It runs on a context of its own, detached from the caller's
+// cancellation and bounded to the library's revocation limit (ten seconds), so
+// a session revoker that uses up its own bound leaves this one a whole bound.
+// It works with or without a session revoker.
+//
+// *oidcprovider.Provider satisfies GrantRevoker as it is.
+//
+// Rename, Reactivate and Importer.Import revoke no grant: grants belong to
+// the user's identifier, which a rename does not change. A password set the
+// user makes herself revokes her grants too, unlike her sessions (see
+// WithSessionRevocation): an offline refresh token taken before the change,
+// which no session revocation reaches, stops working, and her own
+// applications may ask her to consent again. A consumer that wants otherwise
+// leaves this option out and revokes grants in its own flow.
+//
+// The bound works only through the context. A revoker that ignores its
+// context, or that detaches from it and sets a bound of its own, as
+// *oidcprovider.Provider does with its own revocation budget, is not shortened
+// by this one: a call can then take up to the session revoker's bound plus
+// the grant revoker's own.
+//
+// Ending a sign-in does not end an offline grant unless the client sets
+// EndGrantsWithSignIn, so a consumer whose provider issues offline grants
+// gives this option as well as WithSessionRevocation. Users deactivated before
+// this option existed keep their grants until the consumer revokes them once
+// by hand.
+//
+// When the revocation fails, the change stays committed and its event is
+// delivered; the failure is logged at error level and reported as
+// event.GrantRevokeFailed, naming the user and the actor, and the call returns
+// an error matching ErrSessionsNotRevoked that wraps every cause. Calling the same method again revokes nothing, so retry
+// by calling RevokeUserGrants directly. Like the session revoker, it runs when
+// the store returns, not when a transaction the caller holds commits; a
+// caller with its own transaction leaves the option out and revokes after its
+// own commit.
+//
+// A nil revoker, typed nil included, fails NewUsers with an error matching
+// ErrConfig.
+//
+// Default: no revoker; no account change revokes a provider grant.
+func WithGrantRevocation(revoker GrantRevoker) UsersOption {
+	return usersOption(func(c *usersConfig) error {
+		if nilcheck.IsNil(revoker) {
+			return fmt.Errorf("%w: grant revoker is nil; leave admin.WithGrantRevocation out to revoke nothing", ErrConfig)
+		}
+
+		c.grants = revoker
 
 		return nil
 	})
