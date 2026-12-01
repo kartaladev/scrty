@@ -300,12 +300,14 @@ func normalizeBaseURL(raw string) (string, error) {
 	}
 
 	// Normalize hands back an IPv6 literal without its brackets, which a URL
-	// needs back before a port can be told from the address.
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	if port != "" {
+	// needs back before a port can be told from the address. JoinHostPort adds
+	// them itself when a port follows, so the host is bracketed by hand only
+	// when it stands alone.
+	switch {
+	case port != "":
 		host = net.JoinHostPort(host, port)
+	case strings.Contains(host, ":"):
+		host = "[" + host + "]"
 	}
 
 	return scheme + "://" + host, nil
