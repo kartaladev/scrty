@@ -56,7 +56,7 @@ const (
 const (
 	failureClient    = "client"     // the registry could not say who the client is
 	failureSign      = "sign"       // the keys could not sign the token
-	failurePost      = "post"       // the default delivery got no answer it could judge, or was refused where it was sent
+	failurePost      = "post"       // the default delivery got no answer it could judge, or the outbound client refused the request on its URL (scheme, origin, redirect)
 	failureRefused   = "refused"    // the destination policy refused the logout URI's address
 	failureStatus    = "status"     // the default delivery got an answer that is no success
 	failureDelivery  = "delivery"   // a consumer's delivery answered an error
@@ -260,7 +260,10 @@ func (d outboundLogoutDelivery) Deliver(ctx context.Context, uri, logoutToken st
 // logoutPostText is what a logout token that was not answered says, as a transport's error names its target.
 const logoutPostText = "oidcprovider: post the logout token"
 
-// errLogoutPost says a logout token got no answer that could be judged, or was refused where it was sent.
+// errLogoutPost says a logout token got no answer that could be judged: the transport failed, the answer
+// could not be read within the bounds, or the outbound client refused the request on its URL (scheme,
+// origin or redirect). A destination-policy refusal is not this: it is outbound.ErrDestinationRefused,
+// and reports as failureRefused.
 var errLogoutPost = errors.New(logoutPostText)
 
 // logoutStatusError is an answer that is no success.

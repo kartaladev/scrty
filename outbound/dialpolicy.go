@@ -284,13 +284,15 @@ func guardable(tr *http.Transport) error {
 }
 
 // libraryTransport is the transport a policy is installed on when the consumer
-// gave none: a clone of http.DefaultTransport, whose proxy guardClient removes.
-//
-// http.DefaultTransport is a variable an application may have replaced. When it
-// is not an *http.Transport, or sets a dial function of its own, it cannot be
-// guarded, and a transport with net/http's documented defaults is built
-// instead. That is not a weaker guard: the consumer did not hand this client
-// that transport, and the policy is what the client was asked for.
+// gave none. The stock http.DefaultTransport sets a dial function of its own,
+// which a policy can neither wrap nor replace, so it is not cloned: the
+// transport is built by internal/stdtransport, with net/http's documented
+// defaults and no proxy. A clone of http.DefaultTransport, whose proxy
+// guardClient removes, is used only when an application has replaced the
+// default with an *http.Transport that sets no dial hook. When the default is
+// not an *http.Transport, or sets a dial hook, the stdtransport transport is
+// used. That is not a weaker guard: the consumer did not hand this client that
+// transport, and the policy is what the client was asked for.
 func libraryTransport() *http.Transport {
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil && ownDialHook(dt) == "" {
 		return dt.Clone()

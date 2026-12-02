@@ -271,7 +271,7 @@
 // nothing.
 //
 // Each event names the client in Client and the user in User when known, and a revocation or a failed
-// delivery says why in Cause: a fixed word, or the consumer's own for the cause it gave
+// delivery says why in Cause: a fixed word (event.LogoutDeliveryFailed lists them, "refused" among them for a logout URI the destination policy refused), or the consumer's own for the cause it gave
 // [Provider.RevokeUserGrants], unchanged. None carries a code, handle, flow secret, token, assertion or
 // secret, and none carries the text of an error.
 //

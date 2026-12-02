@@ -157,7 +157,11 @@ type Client struct {
 	// either.
 	JWKS []byte
 	// JWKSURI is where to fetch the key set for PrivateKeyJWT, over https, through the
-	// provider's outbound client.
+	// provider's outbound client. The provider never contacts a URI that resolves to a
+	// non-public address (loopback, private, link-local, cloud metadata and the like),
+	// judged at connect time for each address the host resolves to, so that a client
+	// cannot point the provider at its own network. WithPrivateClientDestinations
+	// lifts this, and gives up that protection.
 	JWKSURI string
 
 	// RedirectURIs are required when the client uses the authorization endpoint.
@@ -166,12 +170,13 @@ type Client struct {
 	// default.
 	PostLogoutRedirectURIs []string
 	// BackChannelLogoutURI must be https. It is empty by default, and the client then
-	// gets no back-channel logout. The check is on the URL alone: a private or
-	// loopback host is accepted, and delivery is confined by the URL, not by the
-	// address it resolves to. To refuse such targets, give a client whose
-	// transport's dialer does so through
-	// WithLogoutOutbound(outbound.WithHTTPClient(...)), or replace delivery with
-	// WithLogoutDelivery.
+	// gets no back-channel logout. Registration checks the URL alone, and the provider
+	// never contacts one that resolves to a non-public address (loopback, private,
+	// link-local, cloud metadata and the like): the address is judged at connect time
+	// for each address the host resolves to, and a refused delivery is reported with
+	// the reason "refused". WithPrivateClientDestinations lifts this for relying
+	// parties on an internal network, and gives up that protection. A delivery
+	// replaced through WithLogoutDelivery is not guarded by the provider.
 	BackChannelLogoutURI string
 
 	// Scopes are those the client may ask for. There are none by default.

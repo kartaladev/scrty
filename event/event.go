@@ -404,12 +404,26 @@ const (
 	GrantRevoked = "scrty_grant_revoked"
 
 	// LogoutDeliveryFailed is a back-channel logout token the OpenID provider
-	// did not deliver to a client that registered a URI for it. Cause is one
-	// of client, sign, post, status, delivery, timeout, panic, goexit, busy,
-	// queue_full or shutdown. It names the client and the user, and never the
-	// logout token, the URI or the error. A drop for a client with no URI to
-	// tell is not reported, and the delivery's failure never undoes the
-	// logout.
+	// did not deliver to a client that registered a URI for it. Cause is
+	// one of these fixed words:
+	//   - client: the registry could not say who the client is;
+	//   - sign: the keys could not sign the token;
+	//   - post: the default delivery got no answer it could judge, or the
+	//     outbound client refused the request on its URL (scheme, origin,
+	//     redirect);
+	//   - refused: the destination policy refused the address the URI resolved
+	//     to; opt out with oidcprovider.WithPrivateClientDestinations;
+	//   - status: the default delivery got an answer that is no success;
+	//   - delivery: a consumer's delivery returned an error;
+	//   - timeout: the bound on one delivery ended it;
+	//   - panic, goexit: a delivery panicked, or ended its goroutine;
+	//   - busy: calls left behind take every place a new one could run in;
+	//   - queue_full: nothing could take it, and the queue had no room;
+	//   - shutdown: Shutdown came first.
+	//
+	// It names the client and the user, and never the logout token, the URI or the
+	// error. A drop for a client with no URI to tell is not reported, and the
+	// delivery's failure never undoes the logout.
 	LogoutDeliveryFailed = "scrty_logout_delivery_failed"
 
 	// GrantEndFailed is a sign-in's end the OpenID provider could not carry
