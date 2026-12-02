@@ -10,6 +10,7 @@ import (
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/internal/origin"
+	"github.com/kartaladev/scrty/internal/stdtransport"
 	"github.com/kartaladev/scrty/outbound"
 	"github.com/kartaladev/scrty/token"
 	"github.com/kartaladev/scrty/token/signingkey"
@@ -372,7 +373,7 @@ func (c *config) keyFetchOptions() ([]outbound.Option, *http.Transport) {
 func proxylessTransport() *http.Transport {
 	tr, ok := http.DefaultTransport.(*http.Transport)
 	if !ok || tr == nil {
-		tr = &http.Transport{}
+		tr = stdtransport.New()
 	}
 	clone := tr.Clone()
 	clone.Proxy = nil

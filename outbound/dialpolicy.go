@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kartaladev/scrty/internal/ctxlog"
+	"github.com/kartaladev/scrty/internal/stdtransport"
 )
 
 // ErrDestinationRefused is wrapped by the error a request fails with when the
@@ -295,13 +296,7 @@ func libraryTransport() *http.Transport {
 		return dt.Clone()
 	}
 
-	return &http.Transport{
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: time.Second,
-	}
+	return stdtransport.New()
 }
 
 // controlBy is the dialer's ControlContext: it runs after the socket is made

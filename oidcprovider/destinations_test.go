@@ -95,7 +95,7 @@ func TestLogoutDelivery_RefusesPrivateDestinationByDefault(t *testing.T) {
 		require.Len(t, x.failed(), 1, "the delivery is reported failed")
 		failure := x.failed()[0]
 		assert.Equal(t, client, failure.ClientID)
-		assert.Equal(t, "post", failure.Reason)
+		assert.Equal(t, "refused", failure.Reason, "a policy refusal has a reason of its own")
 		require.ErrorIs(t, failure.Err, outbound.ErrDestinationRefused)
 		assert.ErrorIs(t, failure.Err, outbound.ErrRefused)
 		assert.NotContains(t, failure.Err.Error(), "127.0.0.1", "the cause never names the address")
@@ -132,7 +132,9 @@ func TestLogoutDelivery_RefusesPrivateDestinationByDefault(t *testing.T) {
 			},
 		},
 		{
-			name:    "with HTTPS_PROXY set, the delivery's own transport has no proxy, and the URI is still refused",
+			// This pins the delivery transport's Proxy field, not an end-to-end proxy bypass: Go never proxies
+			// localhost, and caches the proxy environment once per process.
+			name:    "with HTTPS_PROXY set, the delivery transport's Proxy field is nil, and the URI is still refused",
 			env:     map[string]string{"HTTPS_PROXY": "http://proxy.example.com:3128", "https_proxy": "http://proxy.example.com:3128"},
 			clients: billingAtLocalhost,
 			assert: func(t *testing.T, s *scene, x *ending) {
@@ -453,6 +455,7 @@ func TestClientKeys_RefusesPrivateDestinationByDefault(t *testing.T) {
 				t.Helper()
 				assert.Nil(t, rc)
 				require.ErrorIs(t, err, oidcprovider.ErrDependency)
+				require.ErrorIs(t, err, outbound.ErrDestinationRefused)
 				var refusal *oidcprovider.Error
 				assert.NotErrorAs(t, err, &refusal, "a fetch failure is no refusal of the client")
 				assert.NotContains(t, err.Error(), "127.0.0.1", "the cause never names the address")
@@ -565,4 +568,26 @@ func TestKeyFetchClient_NeverFollowsProxyEnvironment(t *testing.T) {
 			tc.assert(t, oidcprovider.KeyFetchTransportForTest(p))
 		})
 	}
+}
+
+// TestKeyFetchClient_ReplacedDefaultTransportKeepsStdlibTimeouts pins that, when the application replaced
+// http.DefaultTransport with something that is no *http.Transport, the default key-set fetch client is built
+// on a transport with net/http's documented timeouts and no proxy, not on a bare one that never times out.
+//
+// It is not parallel, because it replaces the process-wide http.DefaultTransport.
+func TestKeyFetchClient_ReplacedDefaultTransportKeepsStdlibTimeouts(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: r}, nil
+	})
+
+	p, err := oidcprovider.New(validDeps(t), oidcprovider.WithPrivateClientDestinations())
+	require.NoError(t, err)
+
+	tr := oidcprovider.KeyFetchTransportForTest(p)
+	require.NotNil(t, tr)
+	assert.Nil(t, tr.Proxy)
+	assert.NotZero(t, tr.TLSHandshakeTimeout)
+	assert.NotZero(t, tr.IdleConnTimeout)
 }

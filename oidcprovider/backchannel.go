@@ -57,6 +57,7 @@ const (
 	failureClient    = "client"     // the registry could not say who the client is
 	failureSign      = "sign"       // the keys could not sign the token
 	failurePost      = "post"       // the default delivery got no answer it could judge, or was refused where it was sent
+	failureRefused   = "refused"    // the destination policy refused the logout URI's address
 	failureStatus    = "status"     // the default delivery got an answer that is no success
 	failureDelivery  = "delivery"   // a consumer's delivery answered an error
 	failureTimeout   = "timeout"    // the bound on one delivery ended it
@@ -153,12 +154,14 @@ func (p *Provider) deliverLogout(ctx context.Context, c ClientToNotify, posting 
 	return nil
 }
 
-// deliveryReason tells the default delivery's two failures from a consumer's.
+// deliveryReason tells the default delivery's failures (status, refused, post) from a consumer's.
 func deliveryReason(err error) string {
 	var status *logoutStatusError
 	switch {
 	case errors.As(err, &status):
 		return failureStatus
+	case errors.Is(err, outbound.ErrDestinationRefused):
+		return failureRefused
 	case errors.Is(err, errLogoutPost):
 		return failurePost
 	default:
