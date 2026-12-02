@@ -204,13 +204,18 @@ func selfCompare(known []time.Duration, seed uint64) (Result, error) {
 // majorityObservable reports whether a strict majority of the results are
 // Observable. An empty list is not a majority.
 func majorityObservable(rs []Result) bool {
+	return countObservable(rs)*2 > len(rs)
+}
+
+// countObservable returns how many of the results are Observable.
+func countObservable(rs []Result) int {
 	n := 0
 	for _, r := range rs {
 		if r.Observable {
 			n++
 		}
 	}
-	return n*2 > len(rs)
+	return n
 }
 
 // selfCheck runs selfCompare once per seed and voids the run only when a

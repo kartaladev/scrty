@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"text/tabwriter"
@@ -376,21 +375,11 @@ func summarise(flowName, envName string, pairs []Pair) (row, error) {
 		return row{}, fmt.Errorf("classify: %w", err)
 	}
 
-	known := make([]time.Duration, len(pairs))
-	for i, p := range pairs {
-		known[i] = p.Known
-	}
+	known, _ := split(pairs)
 
 	_, self, err := selfCheck(known, selfCheckSeeds)
 	if err != nil {
 		return row{}, fmt.Errorf("self-check: %w", err)
-	}
-
-	obs := 0
-	for _, r := range self {
-		if r.Observable {
-			obs++
-		}
 	}
 
 	drift, err := driftByBlock(pairs, driftBlocks)
@@ -398,7 +387,7 @@ func summarise(flowName, envName string, pairs []Pair) (row, error) {
 		return row{}, fmt.Errorf("drift: %w", err)
 	}
 
-	return row{flow: flowName, env: envName, n: len(pairs), res: res, drift: drift, selfObs: obs}, nil
+	return row{flow: flowName, env: envName, n: len(pairs), res: res, drift: drift, selfObs: countObservable(self)}, nil
 }
 
 func us(d time.Duration) string { return fmt.Sprintf("%.1f", float64(d)/float64(time.Microsecond)) }
@@ -415,7 +404,7 @@ func logRows(t *testing.T, rows []row) {
 
 	for _, r := range rows {
 		need := "∞"
-		if r.res.SamplesNeeded != math.MaxInt {
+		if r.res.SamplesNeeded != samplesUnbounded {
 			need = fmt.Sprint(r.res.SamplesNeeded)
 		}
 
@@ -451,7 +440,7 @@ func logBudget(t *testing.T) {
 	w := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "flow\tsamples per candidate (default limits)\tsamples per source (default guards)")
 
-	for _, b := range slices.Clone(budget) {
+	for _, b := range budget {
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", b.flow, b.perCandidate, b.perSource)
 	}
 
