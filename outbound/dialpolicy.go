@@ -37,9 +37,14 @@ var ErrDestinationRefused = fmt.Errorf("%w: destination not allowed", ErrRefused
 // A policy may be called concurrently, for one request and for many, and must
 // be safe for that. It runs on the dial's path, so it should return promptly
 // and honour ctx: the dial waits for it, bounded only by the dialer's 30-second
-// timeout and only if the policy honours ctx. A policy that panics refuses the
-// connection: the panic is recovered and one ERROR record is written to the
-// logger the request context carries, without the address or the panic value.
+// timeout and only if the policy honours ctx. net/http detaches a dial from the
+// request that started it, so cancelling the request does not cancel ctx: the
+// request returns at once while the policy may still be running. A policy that
+// panics refuses the connection: the panic is recovered and one ERROR record
+// is written, for each refused connection attempt rather than each request, to
+// the logger the request context carries, without the address or the panic
+// value. A name with several candidate addresses can therefore log more than
+// once for one request.
 //
 // The error a policy returns is not passed on to the caller, who sees
 // ErrDestinationRefused alone; a policy that needs its reasons kept records
@@ -71,9 +76,15 @@ type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) e
 //     proxy, whatever the environment says, and a WithHTTPClient Transport with a
 //     Proxy fails construction. A consumer who needs a proxy goes without the
 //     policy for that client and relies on the proxy's own egress rules.
-//   - HTTP/2 stays as the transport had it: the clone attempts HTTP/2 unless the
-//     consumer's Transport set a non-nil TLSNextProto, which is how HTTP/2 is
-//     turned off.
+//   - HTTP/2 stays as the transport had it. A consumer's Transport speaks HTTP/2
+//     under a policy exactly when net/http would have negotiated it on its own:
+//     it set ForceAttemptHTTP2, or set neither TLSClientConfig nor TLSNextProto.
+//     One with its own TLSClientConfig and no ForceAttemptHTTP2, or with a
+//     non-nil TLSNextProto, keeps speaking HTTP/1. The transport the library
+//     builds keeps HTTP/2.
+//   - http.Transport.Clone does not copy a consumer Transport's RegisterProtocol
+//     registrations, such as HTTP/3 or another alternative round tripper, so a
+//     policy client does not use them.
 //   - The policy is fixed when New builds the client. A connection kept alive was
 //     judged when it was made.
 func WithDialPolicy(p DialPolicy) Option {
@@ -99,6 +110,12 @@ func WithDialPolicy(p DialPolicy) Option {
 //     space. Teredo, 6to4 and local-use NAT64 are refused whole, because they can
 //     carry any IPv4 address, and so are the few globally reachable anycast
 //     exceptions inside 192.0.0.0/24 and 2001::/23.
+//
+// An operator's own RFC 6052 network-specific NAT64 prefix inside 2000::/3 is
+// not decoded, because the library cannot know it: such an address is judged as
+// the IPv6 address it is. A consumer whose network uses one supplies a
+// DialPolicy that decodes its own prefix and delegates the decoded address to
+// PublicDestinationsOnly().
 //
 // It reads nothing but its argument, so it is safe for concurrent use. It is a
 // block-list behind an allow-list for IPv6, and is defence in depth beside
@@ -194,12 +211,12 @@ func guardClient(hc *http.Client, policy DialPolicy, resolver *net.Resolver) (*h
 			return nil, err
 		}
 		tr = rt.Clone()
-		if tr.TLSNextProto == nil {
-			// A custom dial turns HTTP/2 off unless it is forced back on. A
-			// non-nil TLSNextProto is how the consumer turned it off themselves,
-			// and that choice stays theirs.
-			tr.ForceAttemptHTTP2 = true
-		}
+		// Installing a DialContext turns off net/http's automatic HTTP/2, so
+		// force it back on exactly where net/http would have negotiated it on
+		// its own: when the consumer forced it, or set neither TLSClientConfig
+		// nor TLSNextProto. A transport with its own TLSClientConfig, or a
+		// non-nil TLSNextProto, spoke HTTP/1 before and still does.
+		tr.ForceAttemptHTTP2 = rt.ForceAttemptHTTP2 || (rt.TLSClientConfig == nil && rt.TLSNextProto == nil)
 	default:
 		return nil, fmt.Errorf(
 			"%w: WithDialPolicy cannot guard the WithHTTPClient client: its Transport is a %T, "+

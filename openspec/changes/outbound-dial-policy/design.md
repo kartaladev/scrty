@@ -57,9 +57,9 @@
     - no consumer client, or a consumer client with a nil `Transport`: a clone of `http.DefaultTransport` with `Proxy: nil`;
     - otherwise a clone of the consumer's `*http.Transport`, checked first (D2).
   - **The dialer** replaces `DialContext`. It is a `net.Dialer` with `Timeout: 30s` and `KeepAlive: 30s`, the values `http.DefaultTransport` uses, and a `ControlContext` that parses the address into a `netip.AddrPort` and calls the policy. A parse failure is a refusal.
-  - **HTTP/2** stays as it was: the clone sets `ForceAttemptHTTP2: true` unless the consumer's transport set a non-nil `TLSNextProto`, which is how a consumer turns HTTP/2 off.
-  - **A panicking policy** is recovered in `ControlContext` and treated as a refusal, logged once at ERROR without the address. A guard that crashes must not let the dial through or take the process down.
-  - **Cancellation:** `ControlContext` passes the dial's context to the policy. A cancelled context fails the dial as the dialer already does.
+  - **HTTP/2** stays as the consumer's transport had it. Installing a `DialContext` turns off net/http's automatic HTTP/2, so the clone sets `ForceAttemptHTTP2` exactly where net/http would have negotiated HTTP/2 on its own: when the consumer forced it, or when it set neither `TLSClientConfig` nor `TLSNextProto`. A consumer transport with its own `TLSClientConfig` and no `ForceAttemptHTTP2` keeps speaking HTTP/1, and a non-nil `TLSNextProto` still turns HTTP/2 off. The library-built transport, a clone of `http.DefaultTransport`, keeps HTTP/2. (Amended 2026-12-03 after review: the first implementation forced HTTP/2 on every policy transport.)
+  - **A panicking policy** is recovered in `ControlContext` and treated as a refusal, logged at ERROR without the address, once per refused connection attempt. A name with several candidates can log more than once for one request: `ControlContext` has no per-request hook to deduplicate on. A guard that crashes must not let the dial through or take the process down.
+  - **Cancellation:** `ControlContext` passes the dial's context to the policy. net/http detaches a dial from its request (`Transport` dials on `context.WithoutCancel` of the request's context), so cancelling a request returns the context's error at once, while the dial, and a policy still judging it, runs on until the dialer's 30 s timeout or until the transport cancels the orphaned dial (`CloseIdleConnections`). The `DialPolicy` godoc says so and asks a policy to return promptly. (Amended 2026-12-03: the first wording said a cancelled request cancels the policy's context.)
   - **The refusal error.** `exchange` checks `errors.Is(err, ErrDestinationRefused)`. If it matches, it returns a fresh `fmt.Errorf("outbound: %s %s: %w", method, rawURL, ErrDestinationRefused)`, dropping the `*url.Error` whose text names the resolved address. The URL the caller gave is kept. A literal-IP URL therefore shows its own address, which the caller already holds.
 - **The built-in policy.** In order:
   1. A zoned address is refused.
@@ -129,10 +129,14 @@
 | An IPv6 address outside global unicast, including a block assigned after the table | Handled, tested (1.1) | Refused |
 | A zoned link-local address (`fe80::1%eth0`) | Handled, tested (1.1) | Refused |
 | Literal IP in the URL | Handled, tested (1.2) | Judged the same way |
-| The policy panics | Handled, tested (1.2) | Recovered; the dial is refused and one ERROR is logged without the address |
+| The policy panics | Handled, tested (1.2) | Recovered; the dial is refused and one ERROR per refused connection attempt is logged without the address |
 | The policy is called concurrently | Handled, tested (1.2 under `-race`) | The built-in policy is pure; the godoc requires the same of a consumer's |
 | The dial's context is cancelled | Handled, tested (1.2) | The request fails with the context's error, as before |
-| HTTP/2 lost by installing a dialer | Handled, tested (1.2) | `ForceAttemptHTTP2` kept true; the test server sees HTTP/2 |
+| HTTP/2 lost, or turned on, by installing a dialer | Handled, tested (1.2) | The consumer's protocol choice is kept: HTTP/2 where net/http would have negotiated it, HTTP/1 for a transport with its own `TLSClientConfig` and no `ForceAttemptHTTP2` |
+| A NAT64 network-specific prefix (RFC 6052) inside `2000::/3` embeds a private IPv4 address | Accepted, documented | Allowed as global unicast; the library cannot know an operator's prefix. Override: a consumer `DialPolicy` that decodes its own prefix and delegates to `PublicDestinationsOnly()`, stated in its godoc |
+| A consumer transport's `RegisterProtocol` registrations (an HTTP/3 or alternative round tripper) | Accepted, documented | `Transport.Clone` does not copy them, so a policy client does not use them. Nothing bypasses the dialer; the `WithDialPolicy` godoc states it |
+| A refused first candidate masks a later candidate's own connect failure | Accepted | The caller sees `ErrDestinationRefused` rather than the later failure's reason |
+| The request cancelled while the policy runs | Handled, tested (1.2) | The request fails with the context's error at once, no connection, not `ErrDestinationRefused`; the policy's own context is cancelled only when the transport cancels the orphaned dial, and the test pins that it then returns |
 | Proxy on a consumer transport with a policy | Handled, tested (2.1) | `ErrConfig` naming the proxy |
 | `HTTPS_PROXY` set, library-built transport | Handled, tested (2.1) | The installed transport's `Proxy` is nil |
 | Consumer client with a nil `Transport` | Handled, tested (2.1) | Builds on a clone of the default transport, without a proxy |

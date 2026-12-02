@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -141,6 +142,12 @@ type dialFixture struct {
 	conns  *atomic.Int64
 	judged *judgements
 	logs   *lockedBuffer
+	// policyEntered and policyReturned are set by a row whose policy blocks:
+	// the first closes when the policy is called, the second when it returns.
+	policyEntered, policyReturned chan struct{}
+	// releaseDials cancels the dials net/http still has in flight with no
+	// request waiting on them, as the transport does on CloseIdleConnections.
+	releaseDials func()
 }
 
 func TestClient_DialPolicy(t *testing.T) {
@@ -156,7 +163,7 @@ func TestClient_DialPolicy(t *testing.T) {
 		// requests is how many requests are sent at once; zero means one.
 		requests int
 		setup    func(t *testing.T, f *dialFixture) (c *Client, target string)
-		ctx      func(ctx context.Context) context.Context
+		ctx      func(f *dialFixture, ctx context.Context) context.Context
 		assert   func(t *testing.T, f *dialFixture, results []result)
 	}
 
@@ -228,7 +235,29 @@ func TestClient_DialPolicy(t *testing.T) {
 			assert: refusedUnconnected,
 		},
 		{
-			name: "a consumer policy allowing loopback completes, over HTTP/2",
+			name: "a consumer policy allowing loopback completes, over HTTP/2 for a transport that forces it",
+			setup: func(t *testing.T, f *dialFixture) (*Client, string) {
+				tr := policyTransport(f.srv)
+				tr.ForceAttemptHTTP2 = true
+
+				c, err := New(
+					WithDialPolicy(allowLoopback(f.judged)),
+					WithHTTPClient(&http.Client{Transport: tr}),
+				)
+				require.NoError(t, err)
+
+				return c, "https://localhost:" + f.port + "/"
+			},
+			assert: func(t *testing.T, f *dialFixture, results []result) {
+				require.Len(t, results, 1)
+				require.NoError(t, results[0].err)
+				assert.Equal(t, "2", string(results[0].res.Body), "the HTTP major version the server was spoken to in")
+				assert.Equal(t, 1, f.judged.count("127.0.0.1"), "the connection made was judged first")
+				assert.Equal(t, int64(1), f.conns.Load())
+			},
+		},
+		{
+			name: "a consumer transport with its own TLSClientConfig and no ForceAttemptHTTP2 stays on HTTP/1",
 			setup: func(t *testing.T, f *dialFixture) (*Client, string) {
 				c, err := New(
 					WithDialPolicy(allowLoopback(f.judged)),
@@ -241,9 +270,8 @@ func TestClient_DialPolicy(t *testing.T) {
 			assert: func(t *testing.T, f *dialFixture, results []result) {
 				require.Len(t, results, 1)
 				require.NoError(t, results[0].err)
-				assert.Equal(t, "2", string(results[0].res.Body), "the HTTP major version the server was spoken to in")
-				assert.Equal(t, 1, f.judged.count("127.0.0.1"), "the connection made was judged first")
-				assert.Equal(t, int64(1), f.conns.Load())
+				assert.Equal(t, "1", string(results[0].res.Body), "net/http would not have negotiated HTTP/2 for this transport")
+				assert.Equal(t, 1, f.judged.count("127.0.0.1"))
 			},
 		},
 		{
@@ -299,7 +327,7 @@ func TestClient_DialPolicy(t *testing.T) {
 
 				return c, "https://localhost:" + f.port + "/"
 			},
-			ctx: func(ctx context.Context) context.Context {
+			ctx: func(_ *dialFixture, ctx context.Context) context.Context {
 				cancelled, cancel := context.WithCancel(ctx)
 				cancel()
 
@@ -310,6 +338,59 @@ func TestClient_DialPolicy(t *testing.T) {
 				require.ErrorIs(t, results[0].err, context.Canceled)
 				assert.NotErrorIs(t, results[0].err, ErrDestinationRefused)
 				assert.Zero(t, f.conns.Load())
+			},
+		},
+		{
+			name: "a cancel while the policy runs fails with the context's error, and cancelling the dial releases the policy",
+			setup: func(t *testing.T, f *dialFixture) (*Client, string) {
+				entered := make(chan struct{})
+				returned := make(chan struct{})
+				blocking := func(ctx context.Context, _ string, _ netip.AddrPort) error {
+					defer close(returned)
+					close(entered)
+					<-ctx.Done()
+
+					return ctx.Err()
+				}
+				c, err := New(
+					WithDialPolicy(blocking),
+					WithHTTPClient(&http.Client{Transport: policyTransport(f.srv)}),
+				)
+				require.NoError(t, err)
+
+				f.policyEntered, f.policyReturned = entered, returned
+				f.releaseDials = installedTransport(t, c).CloseIdleConnections
+
+				// A literal address, so exactly one dial is judged.
+				return c, "https://127.0.0.1:" + f.port + "/"
+			},
+			ctx: func(f *dialFixture, ctx context.Context) context.Context {
+				cancelled, cancel := context.WithCancel(ctx)
+				go func() {
+					<-f.policyEntered
+					cancel()
+				}()
+
+				return cancelled
+			},
+			assert: func(t *testing.T, f *dialFixture, results []result) {
+				require.Len(t, results, 1)
+				require.ErrorIs(t, results[0].err, context.Canceled)
+				assert.NotErrorIs(t, results[0].err, ErrDestinationRefused)
+				assert.Zero(t, f.conns.Load())
+
+				// net/http detaches a dial from the request that started it, so
+				// the request has returned while the policy still waits. Cancelling
+				// the dial, which is what CloseIdleConnections does to a dial no
+				// request waits on, must reach the policy through the context it
+				// was given.
+				f.releaseDials()
+
+				select {
+				case <-f.policyReturned:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the policy was still blocked after the request returned")
+				}
 			},
 		},
 		{
@@ -360,7 +441,7 @@ func TestClient_DialPolicy(t *testing.T) {
 
 			ctx := ctxlog.With(t.Context(), slog.New(slog.NewJSONHandler(f.logs, nil)))
 			if tc.ctx != nil {
-				ctx = tc.ctx(ctx)
+				ctx = tc.ctx(f, ctx)
 			}
 
 			n := max(tc.requests, 1)
@@ -686,7 +767,6 @@ func assertGuarded(t *testing.T, c *Client) *http.Transport {
 	assert.Nil(t, tr.Dial)    //nolint:staticcheck // The deprecated hook must stay unset.
 	assert.Nil(t, tr.DialTLS) //nolint:staticcheck // The deprecated hook must stay unset.
 	assert.Nil(t, tr.DialTLSContext)
-	assert.True(t, tr.ForceAttemptHTTP2)
 
 	return tr
 }
@@ -798,6 +878,7 @@ func TestNew_DialPolicyRefusesUnguardableTransport(t *testing.T) {
 				require.NoError(t, err)
 				tr := assertGuarded(t, c)
 				assert.NotSame(t, http.DefaultTransport, tr)
+				assert.True(t, tr.ForceAttemptHTTP2, "the library-built transport keeps HTTP/2")
 				assert.Nil(t, consumer.Transport, "the consumer's client is not mutated")
 			},
 		},
@@ -810,6 +891,7 @@ func TestNew_DialPolicyRefusesUnguardableTransport(t *testing.T) {
 				require.NoError(t, err)
 				tr := assertGuarded(t, c)
 				assert.Equal(t, testServerName, tr.TLSClientConfig.ServerName, "the clone keeps the consumer's settings")
+				assert.False(t, tr.ForceAttemptHTTP2, "net/http would not have negotiated HTTP/2 for this transport")
 
 				own, ok := consumer.Transport.(*http.Transport)
 				require.True(t, ok)

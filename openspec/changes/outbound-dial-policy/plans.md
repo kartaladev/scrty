@@ -54,7 +54,7 @@
 
 - [ ] **Step 1:** Write 1.1 against a `PublicDestinationsOnly` stub that allows everything. `3ffe::1` is an allowed row (inside `2000::/3`, in no special-purpose entry); `4000::1` and `1fff:ffff:…:ffff` are refused by the global-unicast rule. Run `go test -run TestPublicDestinationsOnly -count=1 ./outbound/`. Expected: FAIL.
 - [ ] **Step 2:** Implement the table and the judge. Expected: PASS.
-- [ ] **Step 3:** Write 1.2 and 1.3, plus Review Focus rows 1–2 (row 1 in 1.2, row 2 in 1.3). 1.2's concurrency row asserts connections equal judgements. 1.3 resolves `localhost` to `127.0.0.1` then `127.0.0.2`, or to `::1` then `127.0.0.1` where `127.0.0.2` is not on loopback, and fails when neither pair is available. Expected: FAIL, because it connects and no policy is called. Implement the install, the resolver seam, the recovery and the fresh error. Expected: PASS.
+- [ ] **Step 3:** Write 1.2 and 1.3, plus Review Focus rows 1–2 (row 1 in 1.2, row 2 in 1.3). 1.2's concurrency row asserts connections equal judgements; its HTTP/2 rows pin that the consumer's protocol choice is kept, and a cancel-while-judging row pins the context's error. 1.3 resolves `localhost` to `127.0.0.1` then `127.0.0.2`, or to `::1` then `127.0.0.1` where `127.0.0.2` is not on loopback, and fails when neither pair is available. Expected: FAIL, because it connects and no policy is called. Implement the install, the resolver seam, the recovery and the fresh error. Expected: PASS.
 - [ ] **Step 4:** Write 2.1. Expected: FAIL. Implement the checks. Expected: PASS. Run the `outbound` scope with `-race`. Commit: `feat(outbound): refuse non-public destinations at connect time`.
 
 ### Tasks 3.1–3.4: provider

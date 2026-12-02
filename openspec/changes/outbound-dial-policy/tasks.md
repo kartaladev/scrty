@@ -34,9 +34,10 @@ Table tests follow `table-test`.
   Red against a stub that allows everything. Verified by the focused run.
 - [ ] 1.2 Add `TestClient_DialPolicy`, a table against an `httptest` TLS server on 127.0.0.1, its client transport built from `srv.Certificate()`, and a `ConnState` counter:
   - the built-in policy, `https://localhost:<port>/` → `ErrDestinationRefused` and `ErrRefused`, zero connections, the error text without `127.0.0.1`;
-  - a consumer policy allowing loopback → completes, over HTTP/2 when the server enables it;
+  - a consumer policy allowing loopback → completes, over HTTP/2 when the server enables it and the consumer's transport would have negotiated it;
   - a consumer policy that panics → `ErrDestinationRefused`, zero connections;
-  - a cancelled context → the context's error;
+  - a cancelled context → the context's error; and a request cancelled while the policy runs → the context's error, no connection, not `ErrDestinationRefused`, and the policy returns once the transport cancels the orphaned dial (`CloseIdleConnections`);
+  - a consumer transport with its own `TLSClientConfig` and no `ForceAttemptHTTP2` → still HTTP/1 under a policy;
   - 16 concurrent requests under `-race` with a counting consumer policy → every connection judged (connections equal judgements; HTTP/2 racing can open more than one per request).
 
   Red: the request completes today. Verified by the focused run.

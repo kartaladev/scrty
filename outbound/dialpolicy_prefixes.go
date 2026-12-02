@@ -45,6 +45,9 @@ var refusedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2001:db8::/32"),
 	netip.MustParsePrefix("2002::/16"),
 	netip.MustParsePrefix("3fff::/20"),
+	// Outside 2000::/3, so the global-unicast rule refuses it as well; the entry
+	// is explicit so the refusal does not rest on that rule alone. No test
+	// through the public API can tell the entry from the rule.
 	netip.MustParsePrefix("64:ff9b:1::/48"),
 }
 
