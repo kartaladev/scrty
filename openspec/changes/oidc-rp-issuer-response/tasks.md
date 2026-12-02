@@ -66,7 +66,7 @@ Table tests follow `table-test`.
 
 ## 3. Documentation (D5)
 
-- [ ] 3.1 Update the godoc listed in D5, the `httpsec/doc.go` SSO callback section, and the CHANGELOG (`### Security`, `### BREAKING` with the migration snippet). Verified by review against D5.
+- [x] 3.1 Update the godoc listed in D5, the `httpsec/doc.go` SSO callback section, and the CHANGELOG (`### Security`, `### BREAKING` with the migration snippet). Verified by review against D5.
 
 ## 4. Gate
 

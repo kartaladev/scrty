@@ -571,3 +571,91 @@ func TestAbortFlow_ChecksIssuer(t *testing.T) {
 	assert.False(t, ended, "a refused response ends nothing")
 	assertStillCompletable(t, e)
 }
+
+// Two registrations at one issuer each check "iss" against that shared
+// issuer: the flow's provider decides which registration completes it, and a
+// foreign "iss" is refused whichever provider the flow began at.
+func TestCallback_SharedIssuerRegistrations(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name     string
+		provider string
+		// iss is the response's "iss"; empty is sent as present-but-empty
+		// only when foreign is set.
+		iss    func(p *testProvider) string
+		assert func(t *testing.T, complete func() (oidc.CallbackResult, error), res oidc.CallbackResult, err error)
+	}
+
+	shared := func(p *testProvider) string { return p.Issuer() }
+	foreign := func(*testProvider) string { return foreignIssuer }
+
+	completes := func(t *testing.T, _ func() (oidc.CallbackResult, error), res oidc.CallbackResult, err error) {
+		t.Helper()
+		require.NoError(t, err)
+		require.NotNil(t, res.Principal)
+		assert.Equal(t, identity.UserID("user-1"), res.Principal.ID)
+		assert.Equal(t, "/after", res.Next)
+	}
+	refused := func(t *testing.T, complete func() (oidc.CallbackResult, error), res oidc.CallbackResult, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, oidc.ErrIssuerMismatch, "the response is accepted")
+		assert.ErrorIs(t, err, oidc.ErrFlowUnspent)
+		assert.NotContains(t, err.Error(), "evil.example", "the refusal never echoes the received iss")
+		assert.Equal(t, oidc.CallbackResult{}, res)
+
+		// The flow survived the refusal: the genuine response completes it.
+		res, err = complete()
+		completes(t, nil, res, err)
+	}
+
+	cases := []testCase{
+		{name: "provider a, shared iss completes", provider: "a", iss: shared, assert: completes},
+		{name: "provider b, shared iss completes", provider: "b", iss: shared, assert: completes},
+		{name: "provider a, foreign iss is refused and the flow still completes", provider: "a", iss: foreign, assert: refused},
+		{name: "provider b, foreign iss is refused and the flow still completes", provider: "b", iss: foreign, assert: refused},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newTestProvider(t)
+			reg, err := oidc.NewRegistry(p.Provider("a"), p.Provider("b"))
+			require.NoError(t, err)
+
+			clk := clockwork.NewFakeClockAt(issuerNow)
+			m, err := oidc.NewRelyingParty(reg, stubBroker{},
+				oidc.WithOutboundClient(p.Outbound(t)),
+				oidc.WithClock(clk),
+				oidc.WithLogger(testTextLogger(io.Discard)),
+			)
+			require.NoError(t, err)
+
+			auth, err := m.Authorize(t.Context(), tc.provider, "/after")
+			require.NoError(t, err)
+			flow := authorizeFlow(t, m, auth.Handle)
+
+			idTok := p.Sign(t, map[string]any{
+				"iss": p.Issuer(), "aud": "client-" + tc.provider, "sub": "subject-1",
+				"exp": issuerNow.Add(30 * time.Minute).Unix(), "iat": issuerNow.Unix(),
+				"nonce": flow.Nonce,
+			})
+			p.SetTokenResponse(func(r *http.Request) (int, string) {
+				if r.ParseForm() != nil || r.PostForm.Get("code") != "the-code" || r.PostForm.Get("code_verifier") != flow.Verifier {
+					return http.StatusBadRequest, `{"error":"invalid_grant"}`
+				}
+				return http.StatusOK, `{"access_token":"at","id_token":"` + idTok + `"}`
+			})
+
+			callback := func(iss string) (oidc.CallbackResult, error) {
+				return m.Callback(t.Context(), oidc.CallbackParams{
+					Provider: tc.provider, Code: "the-code", State: flow.State, Handle: auth.Handle,
+					Issuer: iss, IssuerPresent: true,
+				})
+			}
+			res, err := callback(tc.iss(p))
+			tc.assert(t, func() (oidc.CallbackResult, error) { return callback(p.Issuer()) }, res, err)
+		})
+	}
+}
