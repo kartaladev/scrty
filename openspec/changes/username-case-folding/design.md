@@ -47,7 +47,7 @@
   2. `LOCK TABLE scrty_users IN SHARE MODE;` so no writer can add a case variant between the guard and the build. Writers wait while the migration holds the lock; `lock_timeout` bounds only the migration's wait to acquire it.
   3. Detect collisions, inside `-- +goose StatementBegin` / `StatementEnd`. A `DO` block counts the users whose folded username is shared, and raises, naming at most the first 100 user identifiers in id order and the total count, never a username:
 
-     `scrty: N users have usernames that differ only in letter case; resolve them before this migration: users <id>, … (first 100)`
+     `scrty: N users have usernames that differ only in letter case; resolve them before this migration: users <id>, ... (first 100)`
   4. `CREATE UNIQUE INDEX scrty_users_username_folded ON scrty_users (lower(username));`
   5. `CREATE INDEX scrty_username_reservations_folded ON scrty_username_reservations (lower(username));`
   6. Down drops the two new indexes, `IF EXISTS`. It never touches the baseline's `scrty_users_username_lower`.
@@ -125,7 +125,7 @@
 ### D4a. Uniqueness ignoring case is part of the `admin.UserStore` contract
 
 - **Decision (owner, 2026-12-02).** Every `admin.UserStore` must refuse a username equal to another user's ignoring case, deleted users included, and must compare reservations ignoring case. A guarantee that depended on which store backs `admin` would not be a guarantee.
-- **The contract's fold.** "Equal ignoring letter case" means equal under the store's case mapping, at least ASCII; scrty's default stores use PostgreSQL `lower()`. The conformance cases use ASCII and Latin-1 letters only, so a store with a narrower or wider Unicode mapping is not failed for it.
+- **The contract's fold.** "Equal ignoring letter case" means equal under the store's case mapping, at least ASCII; scrty's default stores use PostgreSQL `lower()`. The conformance cases use ASCII letters only (a Latin-1 case would fail a database with C ctype, where `lower()` folds ASCII only), so a store with a narrower or wider Unicode mapping is not failed for it. The default stores' own suites add one case for the database's fold of a non-ASCII name.
 - **What changes.**
   - The `admin/ports.go` godoc for `CreateUser`, `UpdateUser`, `ImportUser` and the reservation methods.
   - The public conformance suite: `Users/Reservation/CaseDiffers` is reversed to expect already-exists, new cases cover create, rename and import collisions, and the guard's `defectFoldsReservations` becomes a defect of *not* folding.
@@ -150,7 +150,9 @@
 | `Alice` created or renamed beside `alice` | Handled, tested (2.1) | Already-exists naming `username`, from the folded `UsernameTaken`, on all three stores |
 | `Alice` imported beside `alice` | Handled, tested (2.1) | Already-exists naming `username` |
 | `Alice` provisioned (JIT) beside `alice` | Handled, tested (2.2) | `identity.ErrUserExists`; the OIDC broker answers provisioning refused, not a server error |
-| A 23505 from `InsertUser` that escapes the pre-check | Handled, tested (2.2) | `identity.ErrUserExists`, never a generic failure |
+| A 23505 from `InsertUser` that escapes the pre-check | Handled, tested (2.2) | `identity.ErrUserExists`, never a generic failure. The store reads whether the user id is taken before the insert; when it was, a 23505 stays the database failure it was before (a consumer id generator re-issuing an id), since the stores see only the SQLSTATE, not the constraint name, through a driver-neutral interface |
+| A consumer id generator re-issues an id concurrently, between that read and the insert | Accepted (D1a) | Answered as `identity.ErrUserExists` instead of a database failure; nothing is written. A generator that repeats ids is the consumer's defect |
+| The database's encoding is not UTF-8 (for example LATIN1) | Handled, tested (existing store suites) | The migration is ASCII only, so it applies on any server encoding |
 | Case variant of a soft-deleted user's name | Handled, tested (2.1) | Already-exists. Deleted users keep their names |
 | Rename `ada` to `Ada` (own case variant) | Handled, tested (2.1) | Allowed; the folded row is the same user's |
 | Concurrent `bob`, `Bob`, `BOB` | Handled, tested (2.3) | One user. The rest get already-exists, decided under the folded lock with the index as backstop |

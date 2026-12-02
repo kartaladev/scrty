@@ -113,7 +113,7 @@ func requireRefusedUnwritten(ctx context.Context, t *testing.T, f Fixture, err e
 // honours a live one: a creation and a rename onto a reserved username are
 // refused naming the username, with no value in the text, and write nothing,
 // until the store's clock reaches the reservation's end. Usernames compare
-// exactly. A purge removes ended reservations only and refuses a zero cutoff.
+// ignoring case, as the users' own usernames do. A purge removes ended reservations only and refuses a zero cutoff.
 // Every store runs them (D10, D11).
 func runReservationCases(t *testing.T, newFixture Factory) {
 	t.Helper()
@@ -202,8 +202,29 @@ func runReservedCases(t *testing.T, newFixture Factory) {
 			assert: created,
 		},
 		{
+			// A reservation keeps every case variant of its username, as the
+			// users' own usernames are compared.
 			name:   "CaseDiffers",
 			act:    create(10*time.Minute-reservationPeriod, func(e reservedEnv) string { return strings.ToUpper(e.old) }),
+			assert: refused,
+		},
+		{
+			// The releaser takes the name back in another case: the
+			// reservation of the spelling she released ends too. Renamed away
+			// again with no release, the released spelling is then free to
+			// another user well before the first reservation's end.
+			name: "ReleaserTakesBackInAnotherCase",
+			act: func(ctx context.Context, t *testing.T, e reservedEnv) (admin.User, identity.UserID, error) {
+				variant := strings.ToUpper(e.old)
+				back := renameAt(ctx, t, e.f, reservationEpoch.Add(10*time.Minute), e.ada, variant, admin.UsernameRelease{})
+				require.Equal(t, variant, back.Username, "the releaser must hold the username again, as she spelled it")
+
+				renameAt(ctx, t, e.f, reservationEpoch.Add(20*time.Minute), back, username(t, 6), admin.UsernameRelease{})
+
+				id, err := createAt(ctx, t, e.f, reservationEpoch.Add(30*time.Minute), e.old)
+
+				return admin.User{}, id, err
+			},
 			assert: created,
 		},
 		{

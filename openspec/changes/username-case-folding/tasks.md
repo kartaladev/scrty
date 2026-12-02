@@ -39,7 +39,7 @@ Table tests follow `table-test`. PostgreSQL comes from the existing `use-testcon
 
 ## 2. Stores and reservations (D1a, D3)
 
-- [ ] 2.1 Add the folded-collision cases to the default-store suites (`test/internal/adminfix` and the per-store suites in `test/{sqlstore,pgxstore,gormstore}`), run against all three stores:
+- [x] 2.1 Add the folded-collision cases to the default-store suites (`test/internal/adminfix` and the per-store suites in `test/{sqlstore,pgxstore,gormstore}`), run against all three stores:
   - create `Alice` beside `alice` → already-exists naming `username`;
   - rename `bob` to `ALICE` → the same;
   - import a new identifier as `Alice` → the same;
@@ -47,16 +47,16 @@ Table tests follow `table-test`. PostgreSQL comes from the existing `use-testcon
   - rename `ada` to `Ada` → succeeds.
 
   Red: admin create returns the generic conflict, and rename and import succeed. Verified by the focused run per store.
-- [ ] 2.2 Add provisioning cases to the same per-store suites: provisioning `Alice` beside `alice` or a deleted `alice` → `identity.ErrUserExists`; a 23505 forced from `InsertUser` → `identity.ErrUserExists`; the OIDC broker's provisioning of a case variant answers its provisioning-refused outcome. Red: a generic store error. Verified by the focused run per store.
-- [ ] 2.3 Add a concurrency case to the same suites: eight goroutines provision or create `bob`, `Bob`, `BOB` → exactly one user, the rest already-exists. Verified under `-race` on all three stores.
-- [ ] 2.4 Add reservation cases to the same suites:
+- [x] 2.2 Add provisioning cases to the same per-store suites: provisioning `Alice` beside `alice` or a deleted `alice` → `identity.ErrUserExists`; a 23505 forced from `InsertUser` → `identity.ErrUserExists`; the OIDC broker's provisioning of a case variant answers its provisioning-refused outcome. Red: a generic store error. Verified by the focused run per store.
+- [x] 2.3 Add a concurrency case to the same suites: eight goroutines provision or create `bob`, `Bob`, `BOB` → exactly one user, the rest already-exists. Verified under `-race` on all three stores.
+- [x] 2.4 Add reservation cases to the same suites:
   - provision and create of a case variant of a live reservation → already-exists;
   - the releaser renames back to a case variant → succeeds, and neither variant is reserved afterwards (`TakeBackUsername` folded);
   - an expired reservation → no longer blocks.
 
   Red: the case variant is accepted, and the folded take-back leaves the other row. Verified by the focused run.
-- [ ] 2.5 Implement D1a and D3 in `internal/pgschema` (`UsernameTaken`, `UsernameReserved`, `TakeBackUsername`, provisioning's pre-check) and the three stores (provisioning's 23505 mapping). Verified by the root and test-module scopes.
-- [ ] 2.6 Make the contract public (D4a) in `test/admin`: reverse `Users/Reservation/CaseDiffers` to expect already-exists; add create, rename and import case-variant cases; make the guard's `defectFoldsReservations` a defect of not folding; make the reference store `toystore_test.go` fold. Red: the guard reports the reversed case against the exact reference store. Verified by `(cd test && go test -race -count=1 ./admin/...)`.
+- [x] 2.5 Implement D1a and D3 in `internal/pgschema` (`UsernameTaken`, `UsernameReserved`, `TakeBackUsername`, provisioning's pre-check) and the three stores (provisioning's 23505 mapping). Verified by the root and test-module scopes.
+- [x] 2.6 Make the contract public (D4a) in `test/admin`: reverse `Users/Reservation/CaseDiffers` to expect already-exists; add create, rename and import case-variant cases; make the guard's `defectFoldsReservations` a defect of not folding; make the reference store `toystore_test.go` fold. Red: the guard reports the reversed case against the exact reference store. Verified by `(cd test && go test -race -count=1 ./admin/...)`.
 
 ## 3. Username policy (D4)
 

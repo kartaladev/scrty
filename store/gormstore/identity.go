@@ -414,12 +414,34 @@ func (s *IdentityStore) Provision(
 		if err := refuseAnotherUsersEmail(q, op, username); err != nil {
 			return err
 		}
+		if err := refuseTakenUsername(q, op, username); err != nil {
+			return err
+		}
 		if err := refuseReservedUsername(q, op, username, now); err != nil {
 			return err
 		}
 
+		// The insert can fail with a unique violation for two reasons: the
+		// identifier the generator minted is already a user's (a generator
+		// defect, kept as the database failure it is), or the folded
+		// username index refused a case variant the check above did not see
+		// (a writer that bypassed the identifier lock), which is the username
+		// taken all the same. The stores cannot read the constraint's name,
+		// so the identifier is read first to tell them apart.
+		var idTaken bool
+		found, err := queryRow(q, op, pgschema.UserIDTaken, []any{userID}, &idTaken)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return failed(op, errIdentifierCheckNoRow)
+		}
+
 		res := q.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "username"}}, DoNothing: true}).
 			Create(&user)
+		if !idTaken && isUniqueViolation(res.Error) {
+			return failed(op, identity.ErrUserExists)
+		}
 		if res.Error != nil {
 			return dbFailed(op, res.Error)
 		}
@@ -433,7 +455,6 @@ func (s *IdentityStore) Provision(
 			}
 		}
 
-		var err error
 		out, err = load(q, op, pgschema.UserRecordByID, userID, "")
 
 		return err
@@ -573,6 +594,28 @@ func refuseAnotherUsersEmail(q *gorm.DB, op, username string) error {
 		return failed(op, errIdentifierCheckNoRow)
 	}
 	if held {
+		return failed(op, identity.ErrUserExists)
+	}
+
+	return nil
+}
+
+// refuseTakenUsername refuses username with identity.ErrUserExists when a
+// user, deleted or not, holds a username equal to it ignoring case
+// (pgschema.UsernameTaken, excluding no user). Run it holding username's
+// identifier lock, which refuseAnotherUsersEmail takes and which folds case
+// the same way, so a writer of another case variant waits for this
+// transaction.
+func refuseTakenUsername(q *gorm.DB, op, username string) error {
+	var taken bool
+	found, err := queryRow(q, op, pgschema.UsernameTaken, []any{username, nil}, &taken)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return failed(op, errIdentifierCheckNoRow)
+	}
+	if taken {
 		return failed(op, identity.ErrUserExists)
 	}
 

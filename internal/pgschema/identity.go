@@ -86,8 +86,11 @@ FROM scrty_resource_privileges WHERE role_name = $1 ORDER BY resource_group, res
 	// $5 active, $6 role (the primary role name), $7 organization_id (NULL
 	// when absent), $8 password_changed_at (NULL when the caller did not
 	// name it), $9 mfa_required, $10 created_at, $11 updated_at. Zero rows
-	// affected means the username is already taken; there is no preceding
-	// SELECT, because the insert itself is the collision check.
+	// affected means the username is already taken exactly. A username taken
+	// in another case is not a conflict this target arbitrates: the caller
+	// checks UsernameTaken first, under the identifier lock, and treats a
+	// unique violation (SQLSTATE 23505) from the folded index, which only a
+	// writer that skipped that lock can cause, as the username taken too.
 	InsertUser = `INSERT INTO scrty_users (id, name, username, password, active, role, organization_id,
   password_changed_at, mfa_required, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)

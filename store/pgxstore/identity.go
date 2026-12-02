@@ -405,12 +405,30 @@ func (s *IdentityStore) Provision(
 		if err := refuseAnotherUsersEmail(ctx, q, op, username); err != nil {
 			return err
 		}
+		if err := refuseTakenUsername(ctx, q, op, username); err != nil {
+			return err
+		}
 		if err := refuseReservedUsername(ctx, q, op, username, now); err != nil {
 			return err
 		}
 
+		// The insert can fail with a unique violation for two reasons: the
+		// identifier the generator minted is already a user's (a generator
+		// defect, kept as the database failure it is), or the folded
+		// username index refused a case variant the check above did not see
+		// (a writer that bypassed the identifier lock), which is the username
+		// taken all the same. The stores cannot read the constraint's name,
+		// so the identifier is read first to tell them apart.
+		var idTaken bool
+		if err := q.QueryRow(ctx, pgschema.UserIDTaken, uuidArg(userID)).Scan(&idTaken); err != nil {
+			return scanFailed(op, err)
+		}
+
 		tag, err := q.Exec(ctx, pgschema.InsertUser, uuidArg(userID), u.Name, username,
 			storekit.OrEmpty(u.Password), true, primary, org, changedAt, false, now, now)
+		if !idTaken && isUniqueViolation(err) {
+			return failed(op, identity.ErrUserExists)
+		}
 		if err != nil {
 			return dbFailed(op, err)
 		}
@@ -557,6 +575,24 @@ func refuseAnotherUsersEmail(ctx context.Context, q DBTX, op, username string) e
 		return scanFailed(op, err)
 	}
 	if held {
+		return failed(op, identity.ErrUserExists)
+	}
+
+	return nil
+}
+
+// refuseTakenUsername refuses username with identity.ErrUserExists when a
+// user, deleted or not, holds a username equal to it ignoring case
+// (pgschema.UsernameTaken, excluding no user). Run it holding username's
+// identifier lock, which refuseAnotherUsersEmail takes and which folds case
+// the same way, so a writer of another case variant waits for this
+// transaction.
+func refuseTakenUsername(ctx context.Context, q DBTX, op, username string) error {
+	var taken bool
+	if err := q.QueryRow(ctx, pgschema.UsernameTaken, username, nil).Scan(&taken); err != nil {
+		return scanFailed(op, err)
+	}
+	if taken {
 		return failed(op, identity.ErrUserExists)
 	}
 

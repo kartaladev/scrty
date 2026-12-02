@@ -369,10 +369,13 @@ func hex2(i int) string {
 
 // racingWriter applies the folding migration while another connection inserts
 // ALICE beside the seeded alice. The migration is held after it has locked
-// scrty_users and built the unique index, by a transaction holding the
-// reservations table; the writer starts then, and must wait for the
-// migration's lock. Once both wait, the holder lets go. It asserts the
-// writer's outcome and returns the migration's.
+// scrty_users, while building the reservations index, before the unique
+// index, by a transaction holding the reservations table; the writer starts
+// then, and must wait for the migration's lock. Once both wait, the holder
+// lets go. The migration's wait counts against its 5s lock_timeout, so the
+// writer is given at most two seconds to start waiting. The migration's
+// outcome is asserted first, so a lock timeout shows as such rather than as
+// the writer's; then the writer's. It returns the migration's outcome.
 func racingWriter(t *testing.T, db *sql.DB, p *goose.Provider) error {
 	t.Helper()
 
@@ -396,7 +399,7 @@ func racingWriter(t *testing.T, db *sql.DB, p *goose.Provider) error {
 		_, err := p.UpTo(ctx, versionIdentityUsernameFolded)
 		migrated <- err
 	}()
-	waitForLockWait(t, db, migrated, `%`+foldedReservationIndex+`%`)
+	waitForLockWait(t, db, migrated, `%`+foldedReservationIndex+`%`, 4*time.Second)
 
 	written := make(chan error, 1)
 	go func() {
@@ -404,7 +407,9 @@ func racingWriter(t *testing.T, db *sql.DB, p *goose.Provider) error {
 			VALUES ($1, 'ALICE', '\x01', now(), now())`, foldWriter)
 		written <- err
 	}()
-	waitForLockWait(t, db, written, `INSERT INTO scrty_users%`)
+	// The migration is already waiting on the holder, against its
+	// lock_timeout: this wait must end well inside it.
+	waitForLockWait(t, db, written, `INSERT INTO scrty_users%`, 2*time.Second)
 
 	release()
 
@@ -420,6 +425,8 @@ func racingWriter(t *testing.T, db *sql.DB, p *goose.Provider) error {
 		t.Fatal("the writer did not finish")
 	}
 
+	require.NoError(t, migrateErr, "the migration applies while the writer waits")
+
 	var pgErr *pgconn.PgError
 	require.ErrorAs(t, writeErr, &pgErr, "the writer fails with the server's error: %v", writeErr)
 	assert.Equal(t, "23505", pgErr.Code, "unique_violation")
@@ -432,12 +439,12 @@ func racingWriter(t *testing.T, db *sql.DB, p *goose.Provider) error {
 }
 
 // waitForLockWait polls until a session of this database is waiting on a lock
-// running a statement LIKE pattern. It fails the test if done delivers first,
-// meaning the statement finished without waiting.
-func waitForLockWait(t *testing.T, db *sql.DB, done chan error, pattern string) {
+// running a statement LIKE pattern, for at most within. It fails the test if
+// done delivers first, meaning the statement finished without waiting.
+func waitForLockWait(t *testing.T, db *sql.DB, done chan error, pattern string, within time.Duration) {
 	t.Helper()
 
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(within)
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-done:

@@ -119,10 +119,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10, $11)
 ON CONFLICT DO NOTHING`
 
 	// UsernameTaken reports whether a user other than the one with id $2,
-	// deleted or not, holds the username $1 exactly: the username's unique
-	// constraint compares byte for byte, and a deleted user keeps its
-	// username. A NULL $2 excludes nobody.
-	UsernameTaken = `SELECT EXISTS (SELECT 1 FROM scrty_users WHERE username = $1 AND id IS DISTINCT FROM $2::uuid)`
+	// deleted or not, holds a username equal to $1 ignoring case, as lower()
+	// compares them: the comparison of the unique index
+	// scrty_users_username_folded, which serves it, and a deleted user keeps
+	// its username. A NULL $2 excludes nobody. Run it holding the lock
+	// IdentifierLockKeys gives $1, which folds case the same way, so a writer
+	// of another case variant cannot slip between the check and the write.
+	UsernameTaken = `SELECT EXISTS (SELECT 1 FROM scrty_users
+WHERE lower(username) = lower($1) AND id IS DISTINCT FROM $2::uuid)`
 
 	// UserIDTaken reports whether a user, deleted or not, has the id $1.
 	UserIDTaken = `SELECT EXISTS (SELECT 1 FROM scrty_users WHERE id = $1)`

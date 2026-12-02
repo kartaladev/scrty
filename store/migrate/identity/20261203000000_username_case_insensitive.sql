@@ -38,7 +38,7 @@ BEGIN
             ERRCODE = 'unique_violation',
             MESSAGE = format(
                 'scrty: %s users have usernames that differ only in letter case; resolve them before this migration: users %s%s',
-                colliding, named, CASE WHEN colliding > 100 THEN ', … (first 100)' ELSE '' END);
+                colliding, named, CASE WHEN colliding > 100 THEN ', ... (first 100)' ELSE '' END);
     END IF;
 END
 $$;
