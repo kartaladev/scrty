@@ -8,37 +8,60 @@ Every task is test-first:
 4. Implement.
 5. Re-run.
 
-Table tests follow `table-test`. Test doubles follow `use-mockgen`.
+Table tests follow `table-test`. Test doubles follow `use-mockgen` (the `authenticate.VerificationSlots` double).
 
-**Scoped verification** (`test-scope.md`):
+**Scoped verification** (`test-scope.md`; `passwordreset`, `httpsec` and their transitive dependents):
 
-- root: `go test -race -count=1 ./httpsec/... ./authenticate/passwordreset/...`
+- root: `go test -race -count=1 ./authenticate/... ./httpsec/... ./store/sqlstore/... ./internal/...`
 - nested:
   - `(cd httpsec/ginsec && go test -race -count=1 ./...)`
   - `(cd httpsec/fibersec && go test -race -count=1 ./...)`
   - `(cd httpsec/prblmsec && go test -race -count=1 ./...)`
+  - `(cd store/pgxstore && go test -race -count=1 ./...)`
 - test module: `(cd test && go test -race -count=1 ./...)`
-- `go vet ./httpsec/...` and `gofmt -l .`
+- `go vet` over the same packages, and `gofmt -l .`
 
-## 1. A slot around redemption (D1)
+## 1. `Redeem` holds slots (D1)
 
-- [ ] 1.1 Add `TestPasswordResetRedeem_HoldsVerificationSlot`, using a chain with form login whose authenticator is a mockgen `VerificationSlots` double:
-  - a valid redemption → `AcquireVerification` is called once before `Redeem`, and the release is called;
-  - a malformed body → no acquisition.
+- [ ] 1.1 Add `RedeemOption`, `WithVerificationSlots` and the variadic parameter to `Redeem` as stubs that change nothing, with their godoc. Verified by `go doc ./authenticate/passwordreset WithVerificationSlots` and by 1.2 compiling.
+- [ ] 1.2 Add `TestRedeem_TakesSlotForALiveToken`, a table with the slots double:
+  - a valid token, slot granted → succeeds; acquire called once, release called once;
+  - an unknown token → invalid reset; acquire never called;
+  - an empty token → invalid reset; acquire never called;
+  - a valid token, slot busy → error matching `authenticate.ErrVerificationBusy`; the same token then redeems with a free slot;
+  - a valid token, the caller's context cancelled while waiting → error matching the context's error and `ErrVerificationBusy`; the token is unspent;
+  - the port returns a foreign error → matches `ErrVerificationBusy`, and the port's text is absent;
+  - no option, or a nil slots value → succeeds, no acquisition.
 
-  Red: no acquisition happens. Verified by the focused run.
-- [ ] 1.2 Add `TestPasswordResetRedeem_BusyLeavesTokenUnspent`, a table:
-  - the acquisition returns `ErrVerificationBusy` → 503 with `Retry-After`, the token then redeems successfully, the redeem limiter is uncharged, and no refused-redemption event is emitted;
-  - the acquisition returns a foreign error → the same busy answer.
+  Red: the stubs take no slot, so the acquire assertions and the busy rows fail. Verified by the focused run.
+- [ ] 1.3 Add `TestRedeem_ReleasesSlotBeforeEndingSignIns`, a table:
+  - a session store whose end blocks until released → the slot is released before the end starts (the double records the order);
+  - a notice sender that blocks → the slot is already released;
+  - `admit` refuses (policy, deactivated user, consumer check) → released, and the token is usable;
+  - `change` fails after the consume → released, and the `SpentError` is unchanged;
+  - a consumer check that panics → released by the deferred call;
+  - a release that is not idempotent → called once.
 
-  Red: today the redemption runs and spends the token. Verified by the focused run.
-- [ ] 1.3 Add `TestPasswordResetRedeem_NoFormLoginTakesNoSlot`: a chain with password reset and no form login redeems as before. It passes before and after. Show it can fail by temporarily wiring a refusing slot, then revert. Verified by the focused run.
-- [ ] 1.4 Implement D1: wire the form-login authenticator into the interceptor, and acquire before `Redeem`. Verified by the scoped run.
+  Red: no release happens today. Verified by the focused run.
+- [ ] 1.4 Implement D1 in `redeem.go`: acquire after `route`, run `tokens.Redeem` and `change` under the held context, release after `change` returns and on every earlier exit. Verified by the `passwordreset` scope with `-race`.
 
-## 2. Documentation (D2)
+## 2. The chain passes form login's slots (D2)
 
-- [ ] 2.1 Update the `EnablePasswordReset` godoc, `authenticate/passwordreset/doc.go` and the CHANGELOG (**Security**). Verified by review against D2.
+- [ ] 2.1 Add `TestPasswordReset_RedeemHoldsFormLoginSlot`, a table over the endpoint with the slots double as the form-login authenticator:
+  - a slot free → the change succeeds; one acquire and one release;
+  - every slot busy, valid token → 503 with `Retry-After: 1`, the token unspent, no limiter charge, no refused-redemption event;
+  - every slot busy, empty body, missing token or an unparseable body → the invalid-reset answer, no acquisition;
+  - a body over the limit → refused as today, no acquisition;
+  - a chain without form login → no acquisition, behaviour unchanged.
 
-## 3. Gate
+  Red: the handler passes no option, so the acquisition and busy rows fail. Verified by the focused run.
+- [ ] 2.2 Implement D2: `slots` from `c.formLogin()` in `wirePasswordReset`, the option passed to `Redeem`, and `answerBusy` on a busy error before `chargesSource`. Verified by the `httpsec` scope with `-race`.
 
-- [ ] 3.1 Run the scoped verification above, and read its output in the main session.
+## 3. Documentation (D3)
+
+- [ ] 3.1 Update the godoc for `Redeem`, `WithVerificationSlots` and `EnablePasswordReset` (with the encoder-sizing note), the `# Timing` section of `authenticate/passwordreset/doc.go`, and the CHANGELOG `### Security` entry, naming the `Redeem` signature change. Verified by review against D3.
+
+## 4. Gate
+
+- [ ] 4.1 Run the scoped verification above after the last code change, and read its output in the main session.
+- [ ] 4.2 Run the whole-branch review against this change's spec, then the full gate: `make check` and `make spec-check`. Read the output in the main session.
