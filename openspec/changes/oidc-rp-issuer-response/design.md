@@ -125,6 +125,7 @@
 | A pinned provider and a discovered provider share an issuer, and the server's discovered metadata differs from the pinned values | Accepted (D3) | Not detectable at construction without fetching discovery; the pinned provider's own endpoints and keys still verify its tokens |
 | Received `iss` logged | Handled, tested (2.1) | The log names the reason only, never the value |
 | A forged callback (made-up cookie and state) with a foreign `iss` | Handled, tested (2.1) | Refused as `ErrIssuerMismatch`, with a WARN and no `authn_login_fail`, so forged requests cannot raise the failed-login count |
+| An issuer refusal joined with another refusal (`ErrInvalidIDToken`, `ErrNoLinkedAccount`, `ErrProvisioningRefused`) | Accepted, unreachable | The issuer check runs before the flow is touched and returns its sentinel joined only with `ErrFlowUnspent`, so no other refusal can join it. Were it reachable, the other refusal would count and log as it does today |
 | A very long or non-UTF-8 `iss` | Accepted | Compared exactly and never logged or echoed, so it is refused as a mismatch; the request's own size limits bound it |
 | Unknown `IssuerResponse` value | Handled, tested (1.1) | `ErrConfig` from `NewRegistry` |
 
