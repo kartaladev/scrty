@@ -10,46 +10,50 @@
   5. Run the consumer's `ChangePasswordFunc`.
   6. Emit events, raise `credential_changed`, clear lockout failures, save.
 - **Who reaches it.** It accepts any signed-in session, not only one that owes a change. It is both the forced-change exit and a self-service change.
-- **What ends sessions.** `session.Sessions.EndOtherSignIns(ctx, user, current)` (`session/signins.go:238`) ends every other session of the user in one atomic store step. It keeps `current`'s family, including a successor inside its renewal window. It refuses a nil or foreign `current`. Ends are reported to the end observers.
-- **Settled precedent: removing a credential or revoking access ends things first.**
-  - "A removal whose sessions cannot be ended changes nothing" (`passkey-authentication`): sessions end before the passkey is removed.
-  - "A password change keeps provider grants unless the consumer chooses otherwise" (`http-security-chain`): grants are revoked before the password is written.
-- **Elsewhere already.** Password reset redemption ends all sessions, and an administrator's password set ends sessions (`security-administration`).
+- **What ends sessions.** `session.Sessions.EndOtherSignIns(ctx, user, current)` (`session/signins.go:238`) ends every other session of the user. It refuses a nil, empty-ID or foreign `current`. It keeps `current`'s family, and when `current` is the family's current head it also ends that family's predecessors (the store contract, `session/store.go:449-462`). It sends one `EndReport` per call (`session/end_observer.go:200-211`) with `KeptFamily` set, which the OIDC provider turns into `EndSignIn` for the ended sign-ins.
+- **The rotation's grace window.** The settled `browser-session` requirement "Privilege changes rotate the cookie session" keeps the arriving identifier valid for a grace window after the password-change rotation. Passing the rotated successor as `current` would delete the arriving session at once and break in-flight requests (reproduced in the audit). Passing the arriving session keeps both it and its family's head, the successor.
+- **Settled precedent: every password-setting path ends sessions after the write.**
+  - password reset: "After the password is written, every session of the user SHALL be ended … A failure … SHALL be logged and reported as an event, and SHALL NOT undo the password change" (`password-reset`);
+  - an administrator's password set ends sessions after commit, detached (`security-administration`);
+  - account recovery ends them after the reset (`account-recovery`).
+- **Ending sessions without proof is gated elsewhere.** `DELETE /sessions` requires a recent authentication ("Ending sign-ins SHALL require a recent authentication", `http-security-chain`). The resolve endpoint does not ask for one, so ending sessions before a change succeeds would hand any holder of a session that power without proof.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- After a password change, no session signed in with the old password survives, by default.
-- No half-applied state: either sessions end and the change runs, or nothing changes.
+- After a successful password change, no other session survives, by default, including one signed in with the old password while the change ran.
+- A refused change ends nothing.
+- A failure to end sessions after the change is visible (logged and reported as a security event) and recoverable (the user ends them from session management), as password reset already does.
 
 **Non-Goals:**
 - **A per-request "keep" choice in the request body.** The body belongs to the consumer's `ChangePasswordFunc`, and the library does not interpret it (`library-design.md` rule 5). A consumer that wants to offer the choice turns the default off and calls `EndOtherSignIns` from its own function after reading its own field. The option's godoc shows this.
-- **Revoking provider grants by default.** That stays the existing opt-in, a settled requirement.
+- **Revoking every provider grant by default.** That stays the existing opt-in. But ending the other sign-ins ends, with them, the grants those sign-ins hold without `offline_access`, exactly as the user's own "end other sessions" request does. The settled grants requirement is modified to say so (spec delta).
 
 ## Decisions
 
-### D1. End other sessions before the consumer's function, by default
+### D1. End other sessions after the consumer's function succeeds, by default
 
 - **Mechanism.**
-  - In `resolve`, after the rotation (so `s` is the successor) and beside the grant revocation, call `g.sessions.EndOtherSignIns(ctx, s.UserID, s)`, unless the opt-out is set.
-  - It uses the request context. The change has not happened yet, so a caller who hangs up leaves nothing to finish.
-  - A non-nil error is returned as a dependency failure: the store's error behind fixed text, as the session manager returns it. A hang-up keeps matching the context's error, as today.
-- **Order between the two revocations.** End sessions first, then revoke grants. A grant revoked while its sign-in lives would be the odd state, and grant revocation already accepts being retried.
+  - In `resolve`, after `ChangePasswordFunc` returns without error, call `g.sessions.EndOtherSignIns(ctx, s.UserID, gated)`, unless the opt-out is set. `gated` is the session the request arrived with, so the arriving session stays valid for its grace window and the rotated successor, its family's head, is kept too.
+  - `ctx` is `detach.Bounded(ex.Context(), detach.RevocationTimeout)`: the password has changed, so a caller who hangs up must not leave the end undone.
+  - **On success**, one `SignInEnded` security event is emitted when any session ended, as session management does.
+  - **On failure** (store error, bound exceeded, `ErrDeleteDidNotSettle`), the change stands and the answer is the change's normal success. The failure is logged and reported as a security event naming the user, the same way password reset reports it. Sessions an earlier delete pass removed stay removed, and since no `EndReport` is sent for a failed call, back-channel logout learns of them only when the user retries the end from session management.
+- **Order inside `resolve`.** Rotation, grant revocation (opt-in, unchanged, still before the change), the consumer's function, then this end, then the existing events, `credential_changed`, lockout clearing and save.
 - **Default:** on.
 - **Override:** `WithoutPasswordChangeSessionRevocation()`. Its godoc:
-  - names what it gives up: a session signed in with the old password outlives the change;
-  - shows the pattern for a consumer-owned "keep" choice.
+  - names what it gives up: other sessions, including one signed in with the old password, outlive the change;
+  - shows the pattern for a consumer-owned "keep" choice: opt out, then call `EndOtherSignIns` from the consumer's own function after reading its own field.
 
   Given without `WithPasswordChangeEndpoint`, it is a configuration error, since there would be no change to apply it to. That is the same rule as `WithPasswordChangeGrantRevocation`.
-- **Why first, not after.**
-  - It follows the settled precedent.
-  - It makes partial failure impossible: a store failure leaves the old password and every session as they were.
-  - The cost is that a change the consumer's function refuses (for example a reused password) still ends the other sessions. That is accepted:
-    - the caller is signed in and active at the endpoint;
-    - ending the user's other sessions is the user-visible "sign out other devices" action, not a loss of data;
-    - when the change was forced, a suspected-compromise state is exactly when ending them is wanted.
+- **Why after, not before.** The owner chose "after" in the first round. The draft switched to "before"; the adversarial audit reversed that switch:
+  - **ASVS says "after a successful change"** (4.0.3 V3.3.3, 5.0 V7.4.3).
+  - **Every password-setting precedent ends sessions after the write** (Context). The "before" precedents cited in the draft were not password changes: passkey removal sits behind re-authentication, and grant revocation is opt-in.
+  - **"Before" gives a stolen session a free sign-out-everywhere.** The endpoint asks for no recent authentication. An attacker holding a hijacked cookie submits a wrong or reused password; the change is refused, but the victim's other sessions are already gone, repeatably. Ending sign-ins without proof is exactly what the settled session-management requirement puts behind re-authentication.
+  - **"Before" alone leaves a race.** A login with the old password that completes while the function runs survives a before-only end. An end after the write catches it.
+  - The cost of "after" is a recoverable partial state when the end fails, which is the trade password reset already made and states.
 - **Rejected:**
-  - **Ending after the function succeeds.** That was the option first put to the owner. A failure after the password has changed leaves sessions signed in with the old password alive and cannot be rolled back, which is the half-applied state `defensive-coding.md` asks to make impossible.
+  - **Ending before the function:** the four reasons above.
+  - **Before and after:** the before pass adds nothing an after pass doesn't, and keeps the sign-out-without-proof problem.
   - **An opt-in option**, like grants: it keeps the unsafe state as the default (`library-design.md` rule 1).
 
 ### D2. Documentation
@@ -57,25 +61,33 @@
 - Godoc for `EnablePasswordChangeGate` (the order of steps), `WithPasswordChangeEndpoint`, `ChangePasswordFunc` and the new option.
 - The resolve endpoint's description in `httpsec/doc.go`.
 - The README password-change section.
-- The CHANGELOG gets **Security** (F10) and **Breaking** entries.
+- The CHANGELOG gets `### Security` (F10) and `### BREAKING` entries. The breaking entry names both effects: other devices are signed out, and grants those sign-ins hold without `offline_access` end with them.
 
 ## Failure modes
 
 | Failure | State | What the caller sees |
 |---|---|---|
-| Store fails while ending other sessions | Handled, tested (1.3) | A dependency failure. The function is not called. The password and all sessions are unchanged |
-| Caller hangs up while sessions are ending | Handled, tested (1.3) | Answer matching the context's error. Nothing changed, or the end committed and the change never ran. Either way the user can retry |
-| The consumer's function refuses (reused password) after the end | Accepted, documented (D1) | The other sessions are ended, the password is unchanged, and the caller's session still owes the change |
-| Rotation on, cookie delivery | Handled, tested (1.4) | The successor is kept, because it is `current`. The cookie names it |
-| Rotation off (`WithoutSessionRotation`) | Handled, tested (1.4) | The arriving session is `current` and is kept |
-| A renewal racing the end mints a successor of another session | Handled by `EndOtherSignIns`'s atomic step (settled `sessions` requirement) | That successor is ended with its family |
-| Recovery-pending session past its lowered deadline | Handled (existing) | Refused before any end, as today |
+| The consumer's function refuses (wrong current password, reused password) | Handled, tested (1.3) | Nothing is ended. The refusal is answered as today |
+| A stolen session submits a refused change | Handled, tested (1.3) | Nothing is ended, so no sign-out without proof |
+| Store fails while ending, after the change | Handled, tested (1.3) | The change succeeds; a security event reports that sessions were not ended, and the failure is logged |
+| `ErrDeleteDidNotSettle`, or the bound expires between delete passes | Accepted, documented (D1) | Sessions removed by earlier passes stay removed; no end report is sent for them until the user ends sessions again from session management |
+| Caller hangs up after the change | Handled, tested (1.3) | The end runs on a detached, bounded context and completes |
+| A login with the old password completes while the function runs | Handled, tested (1.5) | Its session is ended by the after-change end |
+| Rotation on, cookie delivery | Handled, tested (1.4) | The arriving session (`gated`) is kept and loads inside its grace window; the successor, its family's head, is kept and named by the cookie |
+| Rotation off (`WithoutSessionRotation`) | Handled, tested (1.4) | The arriving session is `gated` and is kept |
+| Bearer or session-reference delivery, where nothing rotates | Handled, tested (1.4) | The arriving session is kept; others end |
+| An MFA-pending session at the endpoint | Handled (existing) | The second-factor gate refuses it first; nothing is ended |
+| Recovery-pending session past its lowered deadline | Handled (existing) | Refused before rotation, so before any end |
+| A renewal racing the end mints a successor of another session | Handled by `EndOtherSignIns` (settled `sessions` requirement) | That successor is ended with its family |
+| Provider grants of the ended sign-ins | Handled, tested (1.6) | Those without `offline_access` end with their sign-ins; `offline_access` grants and the caller's own keep working, unless grant revocation is opted in |
+| Slow end observers (back-channel logout delivery, signals) | Accepted, documented (D1) | They run inside the detached bound; the change has already succeeded, so the answer waits at most the bound |
+| Session signals to other streams | Handled (existing observer path) | Other devices learn their sessions ended |
 | Opt-out given with no change endpoint | Handled, tested (1.2) | `ErrConfig` |
-| End observers (back-channel logout, signals) | Handled (existing observer path) | Ended sessions are reported like any other end |
 
 ## Risks / Trade-offs
 
-- [Users are signed out of other devices after upgrading] → This is the intended security behaviour. It is stated under **Breaking**, with the opt-out named.
+- [Users are signed out of other devices after upgrading] → This is the intended security behaviour. It is stated under **BREAKING**, with the opt-out named.
+- [A failed end leaves other sessions alive after the change] → Visible as a security event and recoverable from session management; the same trade password reset makes.
 
 ## Migration Plan
 
@@ -86,8 +98,8 @@ None for data. Consumers who want the old behaviour add `WithoutPasswordChangeSe
 ### Researched (accessed 2026-12-02)
 
 - **D1, the requirement.**
-  - [ASVS 4.0.3 V3.3.3](https://raw.githubusercontent.com/OWASP/ASVS/v4.0.3/4.0/en/0x12-V3-Session-management.md) and [ASVS 5.0.0 V7.4.3](https://raw.githubusercontent.com/OWASP/ASVS/v5.0.0/5.0/en/0x16-V7-Session-Management.md) require the option to end all other sessions after a password change.
-  - Version 5.0 widens this to any change of an authentication factor.
+  - [ASVS 4.0.3 V3.3.3](https://raw.githubusercontent.com/OWASP/ASVS/v4.0.3/4.0/en/0x12-V3-Session-management.md) requires the option to end all other sessions "after a successful password change", and [ASVS 5.0.0 V7.4.3](https://raw.githubusercontent.com/OWASP/ASVS/v5.0.0/5.0/en/0x16-V7-Session-Management.md) "after a successful change or removal of any authentication factor". The word "successful" supports ending after the write.
+- **D1, ending sign-ins needs proof.** [ASVS 4.0.3 V3.3.4](https://raw.githubusercontent.com/OWASP/ASVS/v4.0.3/4.0/en/0x12-V3-Session-management.md) and [ASVS 5.0.0 V7.5.2](https://raw.githubusercontent.com/OWASP/ASVS/v5.0.0/5.0/en/0x16-V7-Session-Management.md) put terminating sessions behind re-authentication. That rules out ending them on an unproven, refused change.
 - **D1, practice.**
   - [OWASP Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html) asks the user, or invalidates sessions automatically.
   - [OWASP Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) renews the session ID on a password change. scrty already does this by rotation.
@@ -97,4 +109,4 @@ None for data. Consumers who want the old behaviour add `WithoutPasswordChangeSe
 
 ### Primary documentation
 
-- **D1, the order (end first).** Reasoned from scrty's own settled specs (`passkey-authentication` "A removal whose sessions cannot be ended changes nothing", `http-security-chain` "A password change keeps provider grants unless the consumer chooses otherwise").
+- **D1, the order (end after the write) and keeping the arriving session.** Reasoned from scrty's own settled specs: `password-reset` "A completed reset ends sign-ins, clears lockout and does not sign in", `security-administration` (password set), `account-recovery`, `browser-session` "Privilege changes rotate the cookie session", `http-security-chain` (ending sign-ins requires a recent authentication), and the `session.Store` contract.
