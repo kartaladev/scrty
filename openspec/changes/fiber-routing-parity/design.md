@@ -106,7 +106,7 @@
 |---|---|---|
 | fiber defaults, deny rule on `/admin/**`, request `/ADMIN/users` | Handled, tested (1.2, 3.1) | Refused by the rule. The handler does not run |
 | fiber defaults, deny rule on `/admin/users` (exact) or `/admin/*`, request `/admin/users/` | Handled, tested (1.3, 3.1) | Refused by the rule, because the trailing slash is trimmed as fiber does |
-| Any request with `//` (trailing or interior) | Handled by the existing empty-segment refusal | 400 before any rule runs; the matcher's trimming of several slashes is reachable only in unit tests |
+| Any request with `//` (trailing or interior) | Handled by the existing empty-segment refusal | 400 before any rule runs; the matcher's trimming of several slashes is reachable only when a consumer calls a matcher outside the chain, where `//` has not been refused |
 | fiber defaults plus `WithHTTPSDeployment` or `EnableTrustedProxies`, request `/ADMIN/users` | Handled, tested (1.6, 3.1) | Refused: `resolvedRequest` forwards the declaration |
 | A consumer `Request` wrapper that does not forward `FoldsRoutes` | Accepted, documented (D3) | Exact matching behind that wrapper; the godoc says to forward |
 | Consumer predicate combined with a built-in matcher (`RequestWithPathPrefix("/admin").And(myPred)`) | Accepted, documented (D3) | The consumer's half compares `Path()` as sent; the godoc shows reading `FoldsRoutes` |
@@ -114,6 +114,7 @@
 | Permit naming a resource below a `*` route, requested with a trailing slash (`/readme.txt/` before `/*`) | Accepted, documented (D4) | The trailing-slash variant is permitted too, and the handler sees `readme.txt/`. Use an exact predicate or `StrictRouting: true` |
 | Request ending in an encoded slash (`/public%2F`) on fiber defaults, permit on exact `/public` | Handled, tested (review fix) | Not trimmed, because fiber does not trim it either: the permit does not select it |
 | Request ending in an encoded slash (`/admin/x%2F`) on fiber defaults, deny on the pattern `/admin/*` | Handled, tested (review fix) | fiber routes it to `/admin/:id` with the encoded slash inside the parameter; a pattern whose last segment is `*` trims every trailing slash, so the deny selects it. A pattern ending in a literal trims only literal slashes |
+| Deny on an exact path or a literal-last pattern (`/admin/x`) above a `:param` route, request `/admin/x%2F` | Accepted, documented (D1) | Not selected: fiber routes it to the parameter route with the value `x%2F`, not to `/admin/x`. Trimming would let the same rule as a permit select a request fiber routes elsewhere, and a matcher cannot tell a deny from a permit. Deny the parameter route itself |
 | Request ending in an encoded slash (`/admin%2F`) on fiber with `UnescapePath`, deny on exact `/admin` | Handled, tested (review fix) | fiber decodes, trims and routes it to `/admin`; the request declares `DecodedPath`, the slash is trimmed, and the deny selects it |
 | Header profiles and session-bearer confinement on fiber | Handled, tested (3.1) | Their matchers fold too, so they select what fiber routes. Stated under **Breaking** |
 | Exact-match exemptions (CSRF on `EscapedPath`, session-cookie guard, recovery gate) and built-in endpoint dispatch | Accepted (fail closed) | They stay exact, so a case variant gets the stricter treatment |
