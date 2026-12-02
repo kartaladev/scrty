@@ -1619,6 +1619,8 @@ func TestProvider_BackChannelDelivery_Verdict(t *testing.T) {
 		{name: "no answer at the bound, before the token left", ctx: expired, reason: "timeout"},
 		{name: "a post's error at the bound", ctx: expired, posting: true, answer: failure("post"), answered: true, reason: "timeout"},
 		{name: "a 500 arriving together with the bound", ctx: expired, posting: true, answer: failure("status"), answered: true, reason: "status"},
+		{name: "a policy refusal arriving together with the bound", ctx: expired, posting: true, answer: failure("refused"), answered: true, reason: "refused"},
+		{name: "a policy refusal arriving together with Shutdown", ctx: stopped, posting: true, answer: failure("refused"), answered: true, reason: "refused"},
 		{name: "no answer at Shutdown, with the token on its way", ctx: stopped, posting: true, reason: "shutdown"},
 		{name: "no answer at Shutdown, before the token left", ctx: stopped, cutOff: true},
 		{name: "a post's error at Shutdown", ctx: stopped, posting: true, answer: failure("post"), answered: true, reason: "shutdown"},

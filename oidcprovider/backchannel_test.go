@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -729,6 +730,18 @@ func TestProvider_BackChannelDelivery_Failures(t *testing.T) {
 			assert: func(t *testing.T, x *ending, tokens []string) {
 				assert.Equal(t, []string{"sign"}, x.reasons())
 				assert.Empty(t, tokens)
+			},
+		},
+		{
+			name: "a consumer's delivery answering a refusal of its own policy is a delivery failure, not a refused one",
+			delivery: func(context.Context, string, string) error {
+				return fmt.Errorf("own client: %w", outbound.ErrDestinationRefused)
+			},
+			assert: func(t *testing.T, x *ending, tokens []string) {
+				assert.Equal(t, []string{"delivery"}, x.reasons())
+				require.Len(t, x.failed(), 1)
+				assert.ErrorIs(t, x.failed()[0].Err, outbound.ErrDestinationRefused, "the cause still carries the refusal")
+				assert.Len(t, tokens, 1)
 			},
 		},
 		{

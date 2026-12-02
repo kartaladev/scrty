@@ -414,7 +414,8 @@ const (
 	//   - refused: the destination policy refused the address the URI resolved
 	//     to; opt out with oidcprovider.WithPrivateClientDestinations;
 	//   - status: the default delivery got an answer that is no success;
-	//   - delivery: a consumer's delivery returned an error;
+	//   - delivery: a consumer's delivery returned an error, even one
+	//     wrapping a refusal by that delivery's own destination policy;
 	//   - timeout: the bound on one delivery ended it;
 	//   - panic, goexit: a delivery panicked, or ended its goroutine;
 	//   - busy: calls left behind take every place a new one could run in;
