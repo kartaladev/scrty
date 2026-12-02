@@ -47,7 +47,7 @@ Table tests follow `table-test`. Test doubles follow `use-mockgen` (the `authent
 
 ## 2. The chain passes form login's slots (D2)
 
-- [ ] 2.1 Add `TestPasswordReset_RedeemHoldsFormLoginSlot`, a table over the endpoint with the slots double as the form-login authenticator:
+- [x] 2.1 Add `TestPasswordReset_RedeemHoldsFormLoginSlot`, a table over the endpoint with the slots double as the form-login authenticator:
   - a slot free → the change succeeds; one acquire and one release;
   - every slot busy, valid token → 503 with `Retry-After: 1`, the token unspent, no limiter charge, no refused-redemption event;
   - every slot busy, empty body, missing token or an unparseable body → the invalid-reset answer, no acquisition;
@@ -55,7 +55,7 @@ Table tests follow `table-test`. Test doubles follow `use-mockgen` (the `authent
   - a chain without form login → no acquisition, behaviour unchanged.
 
   Red: the handler passes no option, so the acquisition and busy rows fail. Verified by the focused run.
-- [ ] 2.2 Implement D2: `slots` from `c.formLogin()` in `wirePasswordReset`, the option passed to `Redeem`, and `answerBusy` on a busy error before `chargesSource`. Verified by the `httpsec` scope with `-race`.
+- [x] 2.2 Implement D2: `slots` from `c.formLogin()` in `wirePasswordReset`, the option passed to `Redeem`, and `answerBusy` on a busy error before `chargesSource`. Verified by the `httpsec` scope with `-race`.
 
 ## 3. Documentation (D3)
 

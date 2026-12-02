@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/event"
@@ -71,6 +72,11 @@ type passwordResetInterceptor struct {
 	// over at assembly, in which a completed reset clears the user's failures.
 	attempts []passwordAttemptStore
 
+	// slots are the verification slots of the chain's form login, handed over
+	// at assembly, which a redemption holds while it derives password keys.
+	// nil when the chain has no form login, or its authenticator offers none.
+	slots authenticate.VerificationSlots
+
 	log     *slog.Logger
 	sampler *refusalSampler
 	now     func() time.Time
@@ -131,6 +137,12 @@ func (c *config) wirePasswordReset() error {
 
 	stores := c.passwordAttemptStores()
 
+	var slots authenticate.VerificationSlots
+
+	if login := c.formLogin(); login != nil {
+		slots, _ = login.authn.(authenticate.VerificationSlots)
+	}
+
 	return eachInterceptor(c, func(i *passwordResetInterceptor) error {
 		var err error
 
@@ -147,6 +159,7 @@ func (c *config) wirePasswordReset() error {
 		}
 
 		i.attempts = stores
+		i.slots = slots
 
 		return nil
 	})
@@ -299,11 +312,17 @@ func (i *passwordResetInterceptor) redeem(ex *Exchange) error {
 
 	fields := readPasswordResetFields(ex.Request, body, passwordResetTokenParam, passwordResetPasswordParam)
 
-	res, err := i.resets.Redeem(ctx, fields[0], fields[1])
+	res, err := i.resets.Redeem(ctx, fields[0], fields[1], passwordreset.WithVerificationSlots(i.slots))
 	// The manager returns its ports' errors unchanged; one whose chain cannot
 	// be walked is answered as a plain outage, recorded once.
 	err = porterr.SanitizeTo(ctx, i.log, err, porterr.ErrUnwalkable)
 	if err != nil {
+		// No slot freed in time: nothing was consumed, so the source is not
+		// charged and nothing is reported. The token stays redeemable.
+		if verificationBusy(err) {
+			return answerBusy(ex, err)
+		}
+
 		if i.chargesSource(err) {
 			recordSourceFailure(ctx, i.redeemGuard, src)
 		}
