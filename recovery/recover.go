@@ -42,6 +42,7 @@ const (
 	msgListingFailed       = "recovery: authenticator listing failed"
 	msgRiskFailed          = "recovery: risk hook failed"
 	msgSpendFailed         = "recovery: a proof could not be spent"
+	msgPasswordCheckBusy   = "recovery: the password check reported busy after the codes were checked; answered as an outage"
 )
 
 // The fixed texts of errors returned for a failed dependency.
@@ -132,10 +133,15 @@ type Request struct {
 // should return that error, and never disguise the outage as a wrong password
 // or a lock, which would count it against the user as a guess.
 //
-// An error matching authenticate.ErrVerificationBusy is treated the same way:
-// no verification slot freed in time, so the password was never looked at.
-// The recovery returns it unchanged and unmarked, counts nothing against the
-// user, and spends nothing; httpsec answers it 503 and charges no source.
+// A check MAY return an error matching authenticate.ErrVerificationBusy: no
+// verification slot freed in time, so the password was never looked at. The
+// check runs after the codes, so a busy answer would tell a valid code from a
+// wrong one: the recovery answers it as the outage it stands for, returning a
+// bare authenticate.ErrUnavailable in its place (the check's error is logged,
+// by its type), unmarked, counted against nothing and spending nothing, and
+// httpsec answers it 401 and charges the source, as for any outage. An error
+// matching both is the outage, returned unchanged. httpsec answers 503 only for
+// its own slot acquisition, taken before the recovery runs.
 type PasswordCheck func(ctx context.Context, username string, password []byte) error
 
 // Check is a consumer's refusal check. It runs after every proof has been
@@ -192,7 +198,8 @@ func (e *refusedAfterCode) Unwrap() error { return e.err }
 // recovery codes it presented had passed their check. It marks exactly these:
 //   - any error from the password check, whether a wrong password, a lockout
 //     or another failure the check reports, except authenticate.ErrUnavailable
-//     and authenticate.ErrVerificationBusy (see PasswordCheck);
+//     and authenticate.ErrVerificationBusy, which is answered as it
+//     (see PasswordCheck);
 //   - an MFA method the user is not enrolled on;
 //   - in the reported mode, a reported loss the user does not hold;
 //   - a reset policy error;
@@ -254,13 +261,13 @@ func (r *Recoverer) verify(ctx context.Context, req Request) (*verified, error) 
 	if v.has(ProofPassword) {
 		err := r.passwordCheck(ctx, req.Username, req.Password)
 		err = porterr.SanitizeTo(ctx, r.logger, err, authenticate.ErrUnavailable)
+		err = r.lateBusyAsOutage(ctx, err)
 		if err != nil {
-			// The user store could not answer, or no verification slot freed
-			// in time, so no proof was refused and the password was never
-			// looked at: returned as it is, unmarked, and nothing is counted
-			// against the user. The HTTP layer charges an outage to the
-			// source, and a busy answer to none.
-			if errors.Is(err, authenticate.ErrUnavailable) || errors.Is(err, authenticate.ErrVerificationBusy) {
+			// The user store could not answer, so no proof was refused and
+			// the password was never looked at: returned as it is, unmarked,
+			// and nothing is counted against the user. The HTTP layer charges
+			// it to the source.
+			if errors.Is(err, authenticate.ErrUnavailable) {
 				return nil, err
 			}
 
@@ -284,6 +291,26 @@ func (r *Recoverer) verify(ctx context.Context, req Request) (*verified, error) 
 	}
 
 	return v, nil
+}
+
+// lateBusyAsOutage returns err, a password check's error, with a busy
+// refusal (authenticate.ErrVerificationBusy) that is not also an outage
+// replaced by a bare authenticate.ErrUnavailable, and anything else as it is.
+//
+// The check runs after the user is loaded, its limit checked and the codes
+// checked, so a busy answer here, unlike one decided before the user is
+// loaded, would tell a valid code from a wrong one. It stands for a check that
+// could not judge the password, which is what an outage is, so it is answered
+// as one. The check's own error is logged, by its type, never returned: its
+// text and its chain are the consumer's.
+func (r *Recoverer) lateBusyAsOutage(ctx context.Context, err error) error {
+	if !errors.Is(err, authenticate.ErrVerificationBusy) || errors.Is(err, authenticate.ErrUnavailable) {
+		return err
+	}
+
+	r.logger.LogAttrs(ctx, slog.LevelWarn, msgPasswordCheckBusy, diag.Failure("password-check-busy", err)...)
+
+	return authenticate.ErrUnavailable
 }
 
 // passwordLoadEndedByCaller reports whether a password check's error is the
@@ -388,6 +415,21 @@ func (r *Recoverer) shape(req Request) ([]ProofKind, mfa.Method, []Authenticator
 	}
 
 	return proofs, method, reported, nil
+}
+
+// CheckShape reports whether Recover would refuse req for its form alone:
+// nil when the form is accepted, else the error matching ErrMalformed that
+// Recover would return, before any port is called.
+//
+// It reads nothing and records nothing, and Recover still checks the form
+// itself. It is for a caller that must decide something before Recover runs
+// only for a request Recover will judge: httpsec takes a password
+// verification slot only for a completion whose form is accepted, so a
+// malformed one is answered as malformed however busy the slots are.
+func (r *Recoverer) CheckShape(req Request) error {
+	_, _, _, err := r.shape(req)
+
+	return err
 }
 
 // resolveForRecover loads the named user. An unknown, disabled or

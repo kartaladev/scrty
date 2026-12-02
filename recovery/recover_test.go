@@ -115,6 +115,9 @@ func TestRecoverer_Shape(t *testing.T) {
 			require.NoError(t, err)
 
 			req := tc.req(e)
+			// CheckShape gives the refusal Recover would, ahead of it.
+			assert.ErrorIs(t, r.CheckShape(req), recovery.ErrMalformed, "CheckShape accepted a malformed request")
+
 			_, err = r.Verify(t.Context(), req)
 			require.ErrorIs(t, err, recovery.ErrMalformed)
 			assert.False(t, recovery.RefusedAfterValidCode(err))
@@ -128,6 +131,27 @@ func TestRecoverer_Shape(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRecoverer_CheckShapeAcceptsWellFormed pins that CheckShape lets every
+// well-formed pairing through, calling no port: the refusals are pinned by
+// TestRecoverer_Shape.
+func TestRecoverer_CheckShapeAcceptsWellFormed(t *testing.T) {
+	t.Parallel()
+
+	e := newRecoverEnv(t)
+	r, err := recovery.NewRecoverer(e.deps(), e.opts()...)
+	require.NoError(t, err)
+
+	for _, req := range []recovery.Request{
+		{Username: anaUsername, Saved: e.saved[0], Issued: e.issued},
+		{Username: anaUsername, Saved: e.saved[0], Password: []byte(anaPassword)},
+		{Username: anaUsername, Issued: e.issued, MFAMethod: "totp", MFACode: "123456"},
+	} {
+		assert.NoError(t, r.CheckShape(req))
+	}
+
+	assert.Zero(t, e.passwordCalls.Load())
 }
 
 func TestRecoverer_Verify(t *testing.T) {
@@ -359,19 +383,34 @@ func TestRecoverer_Verify(t *testing.T) {
 			},
 		},
 		{
-			name: "a busy password check is neither counted nor marked",
+			name: "a busy password check is answered as an outage, neither counted nor marked",
 			setup: func(e *recoverEnv) {
 				e.passwordErr = fmt.Errorf("consumer check: %w", authenticate.ErrVerificationBusy)
 			},
 			req: savedAndPassword(anaPassword),
 			assert: func(t *testing.T, e *recoverEnv, _ *recovery.Recoverer, _ *recovery.Verified, err error) {
-				require.ErrorIs(t, err, authenticate.ErrVerificationBusy, "the busy error was not returned")
+				require.ErrorIs(t, err, authenticate.ErrUnavailable, "the late busy was not answered as an outage")
+				assert.NotErrorIs(t, err, authenticate.ErrVerificationBusy,
+					"a busy that came after the codes were checked was returned as busy, which would tell a valid code")
+				assert.NotContains(t, err.Error(), "consumer check")
 				assert.NotErrorIs(t, err, recovery.ErrRefused, "busy read as a refused proof")
 				assert.NotErrorIs(t, err, authenticate.ErrAuthenticationFailed, "busy read as a refused proof")
 				assert.False(t, recovery.RefusedAfterValidCode(err),
 					"busy was marked as a refusal after a valid code")
 				assert.Zero(t, e.failures.Load(), "busy was counted against the user's recovery limit")
 				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code stays redeemable")
+			},
+		},
+		{
+			name: "a password check error both unavailable and busy is returned as the outage it is",
+			setup: func(e *recoverEnv) {
+				e.passwordErr = errors.Join(authenticate.ErrUnavailable, authenticate.ErrVerificationBusy)
+			},
+			req: savedAndPassword(anaPassword),
+			assert: func(t *testing.T, e *recoverEnv, _ *recovery.Recoverer, _ *recovery.Verified, err error) {
+				require.ErrorIs(t, err, authenticate.ErrUnavailable)
+				assert.False(t, recovery.RefusedAfterValidCode(err))
+				assert.Zero(t, e.failures.Load(), "the outage was counted against the user's recovery limit")
 			},
 		},
 		{

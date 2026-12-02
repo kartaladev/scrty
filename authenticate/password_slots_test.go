@@ -818,14 +818,18 @@ func TestPasswordUpgrade_EncodeTakesASlot(t *testing.T) {
 		holdOther bool
 		// cancel ends the request's context while Result waits.
 		cancel bool
-		waits  bool
-		assert func(t *testing.T, f *slotsFixture, upgraded []byte, ok bool, freeDuringEncode int64)
+		// maxWait is the authenticator's acquisition wait; expire lets it
+		// pass while Result waits, before the other caller's slot is freed.
+		maxWait time.Duration
+		expire  bool
+		waits   bool
+		assert  func(t *testing.T, f *slotsFixture, upgraded []byte, ok bool, freeDuringEncode int64)
 	}
 
 	cases := []testCase{
 		{
 			name:      "with every slot held, the encode waits, then releases before returning",
-			holdOther: true, waits: true,
+			holdOther: true, waits: true, maxWait: time.Hour,
 			assert: func(t *testing.T, f *slotsFixture, upgraded []byte, ok bool, freeDuringEncode int64) {
 				t.Helper()
 
@@ -857,12 +861,24 @@ func TestPasswordUpgrade_EncodeTakesASlot(t *testing.T) {
 		},
 		{
 			name:      "a request that ends while waiting is not upgraded, and takes no slot",
-			holdOther: true, cancel: true, waits: true,
+			holdOther: true, cancel: true, waits: true, maxWait: time.Hour,
 			assert: func(t *testing.T, f *slotsFixture, _ []byte, ok bool, freeDuringEncode int64) {
 				t.Helper()
 
 				assert.False(t, ok)
 				assert.Equal(t, int64(-1), freeDuringEncode, "the password was encoded after the request ended")
+				assert.Equal(t, int64(1), f.enc.encodes.Load(), "something beyond the reference hash was encoded")
+			},
+		},
+		{
+			name:      "with every slot held past the wait, Result returns within it and the upgrade is skipped",
+			holdOther: true, waits: true, maxWait: 2 * time.Second, expire: true,
+			assert: func(t *testing.T, f *slotsFixture, upgraded []byte, ok bool, freeDuringEncode int64) {
+				t.Helper()
+
+				assert.False(t, ok, "the hash was upgraded after the wait passed")
+				assert.Nil(t, upgraded)
+				assert.Equal(t, int64(-1), freeDuringEncode, "the password was encoded after the wait passed")
 				assert.Equal(t, int64(1), f.enc.encodes.Load(), "something beyond the reference hash was encoded")
 			},
 		},
@@ -874,7 +890,7 @@ func TestPasswordUpgrade_EncodeTakesASlot(t *testing.T) {
 
 			synctest.Test(t, func(t *testing.T) {
 				var logs bytes.Buffer
-				f := newSlotsFixture(t, 1, 0, authenticate.WithPasswordLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+				f := newSlotsFixture(t, 1, tc.maxWait, authenticate.WithPasswordLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 				f.enc.needsUpgrade = true
 				var freeDuringEncode atomic.Int64
 				freeDuringEncode.Store(-1)
@@ -911,6 +927,12 @@ func TestPasswordUpgrade_EncodeTakesASlot(t *testing.T) {
 				synctest.Wait()
 				assert.Equal(t, !tc.waits, finished.Load(), "waited for a slot: want %v", tc.waits)
 
+				if tc.expire {
+					time.Sleep(tc.maxWait)
+					synctest.Wait()
+					assert.True(t, finished.Load(), "Result still waited once the wait had passed")
+				}
+
 				if tc.cancel {
 					cancel()
 				} else {
@@ -920,7 +942,8 @@ func TestPasswordUpgrade_EncodeTakesASlot(t *testing.T) {
 				releaseHeld()
 				releaseOther()
 
-				if tc.cancel {
+				if tc.cancel || tc.expire {
+					assert.Contains(t, logs.String(), "level=INFO")
 					assert.Contains(t, logs.String(), "password-upgrade")
 				}
 				tc.assert(t, f, upgraded, ok, freeDuringEncode.Load())
@@ -1017,6 +1040,44 @@ func TestFirstOf_AcquireVerification(t *testing.T) {
 			assert: granted,
 		},
 		{
+			name: "a consumer wrapper forwarding the slots of the built-in provider, the wrapper's slots are taken",
+			build: func(t *testing.T) (*authenticate.FirstOf, *authenticate.UsernamePasswordAuthenticator, []*authenticate.UsernamePasswordAuthenticator) {
+				t.Helper()
+				inner := usernameMember(t)
+				m, err := authenticate.NewFirstOf(slotsWrapper{inner: inner})
+				require.NoError(t, err)
+
+				return m, inner, nil
+			},
+			assert: granted,
+		},
+		{
+			name: "a consumer wrapper offered first, ahead of a built-in provider, the wrapper's slots are taken",
+			build: func(t *testing.T) (*authenticate.FirstOf, *authenticate.UsernamePasswordAuthenticator, []*authenticate.UsernamePasswordAuthenticator) {
+				t.Helper()
+				wrapped, second := usernameMember(t), usernameMember(t)
+				m, err := authenticate.NewFirstOf(slotsWrapper{inner: wrapped}, second)
+				require.NoError(t, err)
+
+				return m, wrapped, []*authenticate.UsernamePasswordAuthenticator{second}
+			},
+			assert: granted,
+		},
+		{
+			name: "a member offering no slots ahead of a nested wrapper, the nested wrapper's slots are taken",
+			build: func(t *testing.T) (*authenticate.FirstOf, *authenticate.UsernamePasswordAuthenticator, []*authenticate.UsernamePasswordAuthenticator) {
+				t.Helper()
+				wrapped, second := usernameMember(t), usernameMember(t)
+				inner, err := authenticate.NewFirstOf(plainDelegate{}, slotsWrapper{inner: wrapped})
+				require.NoError(t, err)
+				outer, err := authenticate.NewFirstOf(plainDelegate{}, inner, second)
+				require.NoError(t, err)
+
+				return outer, wrapped, []*authenticate.UsernamePasswordAuthenticator{second}
+			},
+			assert: granted,
+		},
+		{
 			name: "no member offers slots, granted at once and the release does nothing",
 			build: func(t *testing.T) (*authenticate.FirstOf, *authenticate.UsernamePasswordAuthenticator, []*authenticate.UsernamePasswordAuthenticator) {
 				t.Helper()
@@ -1056,4 +1117,19 @@ func TestFirstOf_AcquireVerification(t *testing.T) {
 			}
 		})
 	}
+}
+
+// slotsWrapper is a consumer's wrapper around the built-in provider that
+// forwards its verification slots, and nothing that would make FirstOf
+// recognise it as a password provider or a resolver.
+type slotsWrapper struct {
+	inner *authenticate.UsernamePasswordAuthenticator
+}
+
+func (w slotsWrapper) Authenticate(ctx context.Context, c identity.Credentials) (*authenticate.Authentication, error) {
+	return w.inner.Authenticate(ctx, c)
+}
+
+func (w slotsWrapper) AcquireVerification(ctx context.Context) (context.Context, func(), error) {
+	return w.inner.AcquireVerification(ctx)
 }

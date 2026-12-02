@@ -111,14 +111,27 @@ var ErrUnavailable = errors.New("authenticate: the user store is unavailable")
 // ErrVerificationBusy reports that no password verification slot could be
 // taken in time, so the credentials were never looked at.
 //
-// Only [VerificationSlots.AcquireVerification] returns it: when every slot
-// stays held for the acquisition wait, or when the caller's context ends
-// first, in which case it is joined with the context's error (and its cause,
-// when that differs). It is decided before anything account-specific runs, so
-// it says nothing about the account, and it is not a refusal: it never matches
-// ErrAuthenticationFailed or ErrUnavailable, and a caller that counts failed
-// logins must not count it. A derivation made without a held slot inside the
-// authenticator never returns it; it waits on its context instead.
+// scrty returns it from [VerificationSlots.AcquireVerification] only: when
+// every slot stays held for the acquisition wait, or when the caller's context
+// ends first, in which case it is joined with the context's error (and its
+// cause, when that differs). It never matches ErrAuthenticationFailed or
+// ErrUnavailable, and a caller that counts failed logins must not count it. A
+// derivation made without a held slot inside the built-in authenticator never
+// returns it; it waits on its context instead.
+//
+// A consumer's port MAY return it: its own VerificationSlots, its own
+// Authenticator, or a recovery password check. What it is answered with
+// depends on where it arrives, not on who returned it:
+//   - from an acquisition made before anything account-specific runs, it says
+//     nothing about the account, and the HTTP chain answers it 503 with
+//     Retry-After;
+//   - from an Authenticator or a password check asked after the account was
+//     loaded or judged (its lock, its recovery limit, its codes), a busy answer
+//     would tell those states apart, so the chain and the recovery core answer
+//     it as the ErrUnavailable outage it stands for, charged as an outage is,
+//     with no Retry-After.
+//
+// An error matching both it and ErrUnavailable is the outage everywhere.
 var ErrVerificationBusy = errors.New("authenticate: password verification busy")
 
 // ErrNoEligibleAuthenticator reports that every provider skipped the presented
@@ -248,7 +261,7 @@ type DecoyVerifier interface {
 // as busy before anything account-specific runs.
 //
 // The built-in UsernamePasswordAuthenticator offers it, and so does FirstOf,
-// through the member that decides passwords. A consumer's wrapper around the
+// through the first member, in offer order, that offers it. A consumer's wrapper around the
 // built-in authenticator should forward it, as it forwards IdentifierResolver
 // and DecoyVerifier: without it a caller cannot be answered busy, and its
 // requests wait for a slot inside the authenticator instead. Memory stays
@@ -268,5 +281,8 @@ type VerificationSlots interface {
 	// On failure it returns ctx unchanged, a release that does nothing, and an
 	// error matching ErrVerificationBusy, joined with the context's error when
 	// the context ended the wait.
+	//
+	// A consumer's implementation should make release idempotent; the HTTP
+	// chain calls each release it is given at most once either way.
 	AcquireVerification(ctx context.Context) (held context.Context, release func(), err error)
 }

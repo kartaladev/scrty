@@ -305,7 +305,7 @@ func (i *recoveryInterceptor) resolve(c *config) error {
 	opts = append(opts, i.coreOpts...)
 
 	if login != nil {
-		opts = append(opts, recovery.WithPasswordCheck(login.checkPassword))
+		opts = append(opts, recovery.WithPasswordCheck(releaseAfterCheck(login.checkPassword)))
 		i.slots = login.authn
 	}
 
@@ -473,28 +473,33 @@ func (i *recoveryInterceptor) complete(ex *Exchange) error {
 	// password, so a slot taken any later would let a busy answer tell a known
 	// user from an unknown one, or a valid code from a wrong one. A busy
 	// refusal spends, charges and counts nothing. A completion without a
-	// password takes no slot.
-	recoverCtx, release := ctx, func() {}
+	// password takes no slot, and nor does one the core will refuse for its
+	// form: it is answered as malformed however busy the slots are.
+	//
+	// The slot is released as soon as the password check returns
+	// (releaseAfterCheck), so the session work, the revocations and the
+	// notice that follow hold none; the deferred release covers a recovery
+	// refused before the check ran. Release is idempotent
+	// (acquireVerification).
+	recoverCtx := ctx
 	if len(req.Password) > 0 && i.slots != nil {
-		recoverCtx, release, err = acquireVerification(ctx, i.slots, i.busyDeps())
+		if err := i.recoverer.CheckShape(req); err != nil {
+			return err
+		}
+
+		held, release, err := acquireVerification(ctx, i.slots, i.busyDeps())
 		if err != nil {
 			return answerBusy(ex, err)
 		}
+		defer release()
+
+		recoverCtx = withSlotRelease(held, release)
 	}
-	defer release()
 
 	res, err := i.recoverer.Recover(recoverCtx, req)
-	release()
-
 	if err != nil {
 		if countsAgainstRecoverySource(i.countRefusals, err) {
 			recordSourceFailure(ctx, i.guard, src)
-		}
-
-		// A consumer's password check that could not take a slot judged
-		// nothing: recorded as busy, charged nowhere.
-		if errors.Is(err, authenticate.ErrVerificationBusy) {
-			return answerBusy(ex, refuseBusy(ctx, i.busyDeps(), err))
 		}
 
 		// The recovery's error, unchanged: the core already answers every
@@ -504,6 +509,32 @@ func (i *recoveryInterceptor) complete(ex *Exchange) error {
 	}
 
 	return i.answer(ex, res)
+}
+
+// slotReleaseKey is the context key the complete endpoint's slot release
+// travels under, from the endpoint to the password check the core calls.
+type slotReleaseKey struct{}
+
+// withSlotRelease returns ctx carrying release, the release of the
+// verification slot the completion holds.
+func withSlotRelease(ctx context.Context, release func()) context.Context {
+	return context.WithValue(ctx, slotReleaseKey{}, release)
+}
+
+// releaseAfterCheck returns check releasing, once it returns, the slot its
+// context carries (withSlotRelease), on every exit, a panicking check
+// included. The password check is the last thing in a recovery that derives,
+// so nothing after it — the session's issue and write, the revocations, the
+// codes' reissue, the notice — holds the slot. A context carrying none is
+// checked as it is.
+func releaseAfterCheck(check recovery.PasswordCheck) recovery.PasswordCheck {
+	return func(ctx context.Context, username string, password []byte) error {
+		if release, ok := ctx.Value(slotReleaseKey{}).(func()); ok && release != nil {
+			defer release()
+		}
+
+		return check(ctx, username, password)
+	}
 }
 
 // busyDeps is where the complete endpoint records a busy refusal.
@@ -607,12 +638,12 @@ func (i *recoveryInterceptor) issueRecovered(ctx context.Context, s *session.Ses
 // consumer turned that off. Every other failure is counted: a refused code, an
 // unknown or throttled user, and any dependency outage the recovery met.
 //
-// Nor is a password proof refused as busy (authenticate.ErrVerificationBusy):
-// no verification slot freed in time, so nothing was looked at, and it is
-// answered alike for every user and code.
-//
 // That includes an error matching authenticate.ErrUnavailable, which the
-// password proof returns when its user store could not answer. No password
+// password proof returns when its user store could not answer, and which the
+// core returns in place of a busy answer from the password check: that check
+// runs after the codes, so a busy answer would tell a valid code apart. A
+// completion refused as busy at the endpoint's own acquisition never reaches
+// here: it is answered before the recovery runs. No password
 // was compared, and the recovery counts nothing against the user's recovery
 // limit, but the source pays, because its limit is what bounds the password
 // work an outage costs. A load the caller's own cancellation ended
@@ -621,7 +652,7 @@ func (i *recoveryInterceptor) issueRecovered(ctx context.Context, s *session.Ses
 // recorded against the account or the user's recovery limit.
 func countsAgainstRecoverySource(countRefusals bool, err error) bool {
 	if errors.Is(err, recovery.ErrMalformed) || errors.Is(err, errRecoveryNotIssued) ||
-		errors.Is(err, recovery.ErrDependency) || errors.Is(err, authenticate.ErrVerificationBusy) {
+		errors.Is(err, recovery.ErrDependency) {
 		return false
 	}
 

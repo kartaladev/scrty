@@ -49,9 +49,13 @@ func requestRehash(ctx context.Context, fn RehashFunc) (context.Context, *authen
 // runRehash hands what the provider prepared to fn, once the request's outcome
 // is decided. A write that fails is logged and nothing more.
 //
-// The client's cancellation is not passed on: the key derivation is spent and
-// the password is proved, so a client that hangs up after sending it does not
-// cancel the store write.
+// The new hash's encode, inside Result, waits for a verification slot at most
+// the provider's acquisition wait and at most until the request's context
+// ends: saturated slots, or a client that hangs up while it waits, skip the
+// upgrade (logged at Info by the provider), and nothing is written. Once the
+// hash is encoded, the client's cancellation is not passed on: the derivation
+// is spent and the password is proved, so a client that hangs up after that
+// does not cancel the store write.
 func runRehash(ctx context.Context, log *slog.Logger, fn RehashFunc, up *authenticate.PasswordUpgrade) {
 	if fn == nil || up == nil {
 		return

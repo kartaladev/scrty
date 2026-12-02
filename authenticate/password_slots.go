@@ -121,6 +121,43 @@ func (a *UsernamePasswordAuthenticator) waitSlot(ctx context.Context) (func(), e
 	}
 }
 
+// errSlotWaitPassed reports that waitSlotBounded gave up once the
+// acquisition wait passed with every slot busy.
+var errSlotWaitPassed = errors.New("authenticate: the verification slot wait passed")
+
+// waitSlotBounded is waitSlot bounded by the acquisition wait as well
+// (WithPasswordVerificationLimit): it gives up with errSlotWaitPassed once
+// maxWait passes with every slot busy, at once for a wait of zero, and with
+// ctx's error and its cause when ctx ends first. It is for a derivation that
+// may be skipped, never one a verdict depends on.
+func (a *UsernamePasswordAuthenticator) waitSlotBounded(ctx context.Context) (func(), error) {
+	if a.holdsSlot(ctx) {
+		return noRelease, nil
+	}
+
+	select {
+	case a.sem <- struct{}{}:
+		return a.releaser(), nil
+	default:
+	}
+
+	if a.maxWait == 0 {
+		return nil, errSlotWaitPassed
+	}
+
+	timer := time.NewTimer(a.maxWait)
+	defer timer.Stop()
+
+	select {
+	case a.sem <- struct{}{}:
+		return a.releaser(), nil
+	case <-timer.C:
+		return nil, errSlotWaitPassed
+	case <-ctx.Done():
+		return nil, errors.Join(contextErrs(ctx)...)
+	}
+}
+
 // releaser returns the idempotent release of one slot just taken.
 func (a *UsernamePasswordAuthenticator) releaser() func() {
 	return sync.OnceFunc(func() { <-a.sem })

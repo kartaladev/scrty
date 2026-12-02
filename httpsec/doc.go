@@ -253,10 +253,16 @@
 // A password attempt that finds every verification slot of the authenticator
 // busy (authenticate.WithPasswordVerificationLimit) is refused with
 // authenticate.ErrVerificationBusy, which StatusForError maps to 503, and the
-// response carries Retry-After: 1. The refusal comes before the account is
-// loaded or judged and counts as no failure, so it says nothing about the
-// account. An authenticator that does not offer authenticate.VerificationSlots
-// is not bounded here and cannot be answered busy.
+// response carries Retry-After: 1. The chain answers 503 only for its own
+// acquisition, made before the account is loaded or judged, and counts it as
+// no failure, so it says nothing about the account. An authenticator, or a
+// recovery password check, that returns the busy error itself does so after
+// the account was judged, where a 503 would tell a locked account or a valid
+// recovery code apart: that late busy is answered as the user-store outage
+// (authenticate.ErrUnavailable) it stands for, 401 and charged to the source
+// as an outage is, with no Retry-After. An error matching both is the outage.
+// An authenticator that does not offer authenticate.VerificationSlots is not
+// bounded here and cannot be answered busy.
 //
 // The ready-made renderer is the prblmsec module,
 // github.com/kartaladev/scrty/httpsec/prblmsec: it answers each refusal as an

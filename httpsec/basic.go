@@ -242,11 +242,10 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 	// chain cannot be walked becomes a fault matching ErrUnavailable, so it is
 	// answered, charged and recorded exactly as a user-store outage is.
 	err = porterr.SanitizeTo(ctx, b.log, err, authenticate.ErrUnavailable)
-	if errors.Is(err, authenticate.ErrVerificationBusy) {
-		// A consumer's authenticator that could not take a slot judged
-		// nothing: charged, recorded and reported nowhere.
-		return nil, refuseBusy(ctx, busy, err)
-	}
+	// A consumer's authenticator that reports busy after the lock was judged
+	// is answered as the outage it stands for, so it cannot tell a concealed
+	// locked account from a free one (lateBusyAsOutage).
+	err = lateBusyAsOutage(ctx, busy, err)
 
 	if err != nil {
 		// A user store that could not answer judged no credential, and a load

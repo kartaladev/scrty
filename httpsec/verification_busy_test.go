@@ -17,9 +17,11 @@ import (
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authenticate/factor"
 	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/must"
+	"github.com/kartaladev/scrty/notify"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 	"github.com/kartaladev/scrty/ratelimit"
@@ -249,6 +251,37 @@ func (a slotlessAuthenticator) VerifyDecoy(ctx context.Context, c identity.Crede
 	return a.inner.VerifyDecoy(ctx, c)
 }
 
+// tokenSlots is a consumer's wrapper around the built-in authenticator whose
+// verification slots are its own channel of tokens: an acquisition sends one
+// and its release receives one. The release is deliberately not idempotent,
+// as a consumer's may not be: a second call takes another holder's token, or
+// waits for one.
+type tokenSlots struct {
+	inner  *authenticate.UsernamePasswordAuthenticator
+	tokens chan struct{}
+}
+
+func (a tokenSlots) Authenticate(ctx context.Context, c identity.Credentials) (*authenticate.Authentication, error) {
+	return a.inner.Authenticate(ctx, c)
+}
+
+func (a tokenSlots) ResolveIdentifier(ctx context.Context, identifier string) (authenticate.ResolvedIdentifier, error) {
+	return a.inner.ResolveIdentifier(ctx, identifier)
+}
+
+func (a tokenSlots) VerifyDecoy(ctx context.Context, c identity.Credentials) bool {
+	return a.inner.VerifyDecoy(ctx, c)
+}
+
+func (a tokenSlots) AcquireVerification(ctx context.Context) (context.Context, func(), error) {
+	select {
+	case a.tokens <- struct{}{}:
+		return ctx, func() { <-a.tokens }, nil
+	default:
+		return ctx, func() {}, authenticate.ErrVerificationBusy
+	}
+}
+
 // busyOut is what one request through a busy rig produced.
 type busyOut served
 
@@ -398,22 +431,92 @@ func TestPasswordFlows_VerificationBusy(t *testing.T) {
 		return nil, []httpsec.Option{challengeFor(httpsec.ChallengeFlowFormLogin, v)}
 	}
 
-	// consumerBusy is a consumer's authenticator offering no slots, so the
-	// chain takes none and judges the account before asking it; it answers
-	// busy, which records and charges nothing.
-	consumerBusy := func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
-		r.judgesLocks()
-		r.users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).Times(0)
-		r.attempts.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
-		r.attempts.EXPECT().Reset(gomock.Any(), gomock.Any()).Times(0)
-		r.limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Times(0)
+	// consumerFails is a consumer's authenticator offering no slots, so the
+	// chain takes none and judges the account before asking it; it fails
+	// once with err. charges is how many failures the source is charged with
+	// across the row's requests; nothing is recorded against an account.
+	consumerFails := func(err error, charges int) func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+		return func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+			r.judgesLocks()
+			r.users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).Times(0)
+			r.attempts.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+			r.attempts.EXPECT().Reset(gomock.Any(), gomock.Any()).Times(0)
+			r.limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).Times(charges)
 
-		authn := NewMockAuthenticator(gomock.NewController(t))
-		authn.EXPECT().Authenticate(gomock.Any(), gomock.Any()).
-			Return(nil, errors.Join(authenticate.ErrVerificationBusy, errors.New("consumer: pool exhausted")))
+			authn := NewMockAuthenticator(gomock.NewController(t))
+			authn.EXPECT().Authenticate(gomock.Any(), gomock.Any()).Return(nil, err)
 
-		return authn, nil
+			return authn, nil
+		}
 	}
+
+	// lateBusy is a consumer authenticator's own busy error, returned after
+	// the chain judged the account.
+	lateBusy := errors.Join(authenticate.ErrVerificationBusy, errors.New("consumer: pool exhausted"))
+
+	// outage pins the answer a user-store outage gets: 401, no Retry-After,
+	// a Basic challenge on Basic, and not the busy refusal.
+	outage := func(basic bool) func(t *testing.T, r *busyRig, outs []busyOut) {
+		return func(t *testing.T, r *busyRig, outs []busyOut) {
+			t.Helper()
+
+			require.Len(t, outs, 1)
+			out := outs[0]
+			require.ErrorIs(t, out.err, authenticate.ErrUnavailable)
+			assert.NotErrorIs(t, out.err, authenticate.ErrAuthenticationFailed, "an outage read as a refused credential")
+			assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(out.err))
+			assert.Empty(t, out.rec.Header().Get("Retry-After"), "an outage was answered as busy")
+			assert.NotContains(t, out.err.Error(), "pool exhausted")
+			assert.False(t, out.handlerRan, "the application was reached")
+			assert.Empty(t, r.events.named(event.AuthnLoginFail), "an outage was reported as a failed login")
+			if basic {
+				assert.NotEmpty(t, out.rec.Header().Get("WWW-Authenticate"), "the outage was not challenged")
+			}
+		}
+	}
+
+	// sameAnswer pins that a concealed locked account and a free one whose
+	// consumer authenticator answered busy get the same response.
+	sameAnswer := func(t *testing.T, _ *busyRig, outs []busyOut) {
+		t.Helper()
+
+		require.Len(t, outs, 2)
+		require.ErrorIs(t, outs[0].err, lockout.ErrAccountLocked, "precondition: the first is the locked account")
+		assert.NotErrorIs(t, outs[1].err, authenticate.ErrVerificationBusy, "the late busy was answered as busy")
+		assert.Equal(t, httpsec.StatusForError(outs[0].err), httpsec.StatusForError(outs[1].err))
+		assert.Equal(t, outs[0].rec.Header(), outs[1].rec.Header())
+		assert.Equal(t, outs[0].rec.Body.String(), outs[1].rec.Body.String())
+	}
+
+	// onceReleased puts a consumer authenticator over the built-in one, whose
+	// slots are a channel of tokens and whose release is a bare receive: not
+	// idempotent, so a second release takes another holder's token. Another
+	// holder keeps one token for the whole row, and the assert pins it is
+	// still there.
+	onceReleased := func() (
+		func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option),
+		func(t *testing.T, r *busyRig, outs []busyOut),
+	) {
+		tokens := make(chan struct{}, 2)
+		tokens <- struct{}{} // the other holder's
+
+		wire := func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+			judged(t, r)
+
+			return tokenSlots{inner: r.authn, tokens: tokens}, nil
+		}
+		check := func(t *testing.T, _ *busyRig, outs []busyOut) {
+			t.Helper()
+
+			require.Len(t, outs, 1)
+			require.NoError(t, outs[0].err)
+			assert.Len(t, tokens, 1, "the request released other than once: another holder's token was taken or its own kept")
+		}
+
+		return wire, check
+	}
+	basicOnceWire, basicOnceCheck := onceReleased()
+	formOnceWire, formOnceCheck := onceReleased()
 
 	// shortDeadline is a client that gives up after a moment, so a request
 	// that waits for a slot ends at its deadline.
@@ -502,23 +605,54 @@ func TestPasswordFlows_VerificationBusy(t *testing.T) {
 			},
 		},
 		{
-			name: "form login, a consumer authenticator answering busy: 503, nothing recorded or charged",
-			flow: busyFormLogin(), wire: consumerBusy,
+			name: "form login, a consumer authenticator answering busy after the lock check: answered and charged as an outage",
+			flow: busyFormLogin(), wire: consumerFails(lateBusy, 1),
 			usernames: []string{busyUsername}, password: busyPassword,
-			assert: func(t *testing.T, r *busyRig, outs []busyOut) {
-				require.Len(t, outs, 1)
-				busyRefusal(t, r, outs[0])
-				assert.NotContains(t, outs[0].err.Error(), "pool exhausted")
-			},
+			assert: outage(false),
 		},
 		{
-			name: "basic, a consumer authenticator answering busy: 503, nothing recorded or charged",
-			flow: busyBasic(), wire: consumerBusy,
+			name: "basic, a consumer authenticator answering busy after the lock check: answered, challenged and charged as an outage",
+			flow: busyBasic(), wire: consumerFails(lateBusy, 1),
 			usernames: []string{busyUsername}, password: busyPassword,
-			assert: func(t *testing.T, r *busyRig, outs []busyOut) {
-				require.Len(t, outs, 1)
-				busyRefusal(t, r, outs[0])
-			},
+			assert: outage(true),
+		},
+		{
+			name: "form login, a consumer authenticator answering busy: a concealed locked account and a free one answer alike",
+			flow: busyFormLogin(), wire: consumerFails(lateBusy, 2),
+			usernames: []string{busyLocked, busyUsername}, password: busyPassword,
+			assert: sameAnswer,
+		},
+		{
+			name: "basic, a consumer authenticator answering busy: a concealed locked account and a free one answer alike",
+			flow: busyBasic(), wire: consumerFails(lateBusy, 2),
+			usernames: []string{busyLocked, busyUsername}, password: busyPassword,
+			assert: sameAnswer,
+		},
+		{
+			name:      "form login, a consumer error both unavailable and busy: the outage wins, charged, no Retry-After",
+			flow:      busyFormLogin(),
+			wire:      consumerFails(errors.Join(authenticate.ErrUnavailable, authenticate.ErrVerificationBusy), 1),
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: outage(false),
+		},
+		{
+			name:      "basic, a consumer error both unavailable and busy: the outage wins, challenged, charged, no Retry-After",
+			flow:      busyBasic(),
+			wire:      consumerFails(errors.Join(authenticate.ErrUnavailable, authenticate.ErrVerificationBusy), 1),
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: outage(true),
+		},
+		{
+			name: "basic, a consumer's release that is not idempotent: released exactly once",
+			flow: busyBasic(), wire: basicOnceWire,
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: basicOnceCheck,
+		},
+		{
+			name: "form login, a consumer's release that is not idempotent: released exactly once",
+			flow: busyFormLogin(), wire: formOnceWire,
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: formOnceCheck,
 		},
 		{
 			name: "form login, a client that hangs up while every slot is held: logged as a hang-up, not as busy",
@@ -771,6 +905,34 @@ func TestRecoveryComplete_VerificationBusy(t *testing.T) {
 		assert.Equal(t, "1", rec.Header().Get("Retry-After"))
 	}
 
+	// outageAnswer is the answer an outage gets: 401 and no Retry-After.
+	outageAnswer := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.Empty(t, rec.Header().Get("Retry-After"), "answered as busy")
+	}
+
+	// consumerCheck replaces the chain's password check with a consumer's
+	// that fails with err, on a chain without form login.
+	consumerCheck := func(err error) func(t *testing.T, h *recoveryHarness) {
+		return func(_ *testing.T, h *recoveryHarness) {
+			h.noFormLogin = true
+			h.recOpts = append(h.recOpts, httpsec.WithRecoveryTokens(h.tokens))
+			h.coreOpts = append(h.coreOpts, recovery.WithPasswordCheck(
+				func(context.Context, string, []byte) error { return err }))
+		}
+	}
+
+	// blocked is the sender of the row whose notice send blocks until the
+	// row lets it go.
+	blocked := &heldSender{entered: make(chan struct{}, 1), unblock: make(chan struct{})}
+
+	// onceTokens are the slots of the row whose release is not idempotent,
+	// one of them held by another caller for the whole row.
+	onceTokens := make(chan struct{}, 2)
+	onceTokens <- struct{}{}
+
 	cases := []testCase{
 		{
 			name:        "every slot held: an unknown user, a wrong code and a valid code all answer the same busy response",
@@ -814,13 +976,12 @@ func TestRecoveryComplete_VerificationBusy(t *testing.T) {
 			},
 		},
 		{
-			name: "a consumer's password check answering busy: 503, neither counted nor charged, and the code unspent",
+			name: "a consumer's password check answering busy: answered as an outage, charged to the source only, and the code unspent",
 			arrange: func(t *testing.T, h *recoveryHarness) {
-				chargesNothing(t, h)
-				h.noFormLogin = true
-				h.recOpts = append(h.recOpts, httpsec.WithRecoveryTokens(h.tokens))
-				h.coreOpts = append(h.coreOpts, recovery.WithPasswordCheck(
-					func(context.Context, string, []byte) error { return authenticate.ErrVerificationBusy }))
+				h.recOpts = append(h.recOpts,
+					httpsec.WithRecoveryLimiter(countingLimiter(t, 1)),
+					httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)))
+				consumerCheck(errors.Join(authenticate.ErrVerificationBusy, errors.New("consumer: pool exhausted")))(t, h)
 			},
 			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {
 				code := h.saved(t)
@@ -834,8 +995,112 @@ func TestRecoveryComplete_VerificationBusy(t *testing.T) {
 			},
 			assert: func(t *testing.T, _ *recoveryHarness, recs []*httptest.ResponseRecorder) {
 				require.Len(t, recs, 2)
-				busyAnswer(t, recs[0])
+				outageAnswer(t, recs[0])
 				assert.Equal(t, http.StatusOK, recs[1].Code, "the busy recovery spent the code")
+			},
+		},
+		{
+			name:    "a consumer's password check answering busy: a wrong code and a valid code answer alike",
+			arrange: consumerCheck(authenticate.ErrVerificationBusy),
+			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {
+				code := h.saved(t)
+
+				return []*httptest.ResponseRecorder{
+					complete(t, h, recoveryForm(
+						httpsec.RecoverySavedCodeParam, code+"X", httpsec.RecoveryPasswordParam, e2ePassword)),
+					complete(t, h, recoveryForm(
+						httpsec.RecoverySavedCodeParam, code, httpsec.RecoveryPasswordParam, e2ePassword)),
+				}
+			},
+			assert: func(t *testing.T, _ *recoveryHarness, recs []*httptest.ResponseRecorder) {
+				require.Len(t, recs, 2)
+				outageAnswer(t, recs[0])
+				assert.Equal(t, recs[0].Code, recs[1].Code, "a valid code answered differently from a wrong one")
+				assert.Equal(t, recs[0].Header(), recs[1].Header())
+				assert.Equal(t, recs[0].Body.String(), recs[1].Body.String())
+			},
+		},
+		{
+			name: "a consumer error both unavailable and busy from the password check: the outage wins, charged to the source",
+			arrange: func(t *testing.T, h *recoveryHarness) {
+				h.recOpts = append(h.recOpts,
+					httpsec.WithRecoveryLimiter(countingLimiter(t, 1)),
+					httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)))
+				consumerCheck(errors.Join(authenticate.ErrUnavailable, authenticate.ErrVerificationBusy))(t, h)
+			},
+			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {
+				return []*httptest.ResponseRecorder{complete(t, h, recoveryForm(
+					httpsec.RecoverySavedCodeParam, h.saved(t), httpsec.RecoveryPasswordParam, e2ePassword))}
+			},
+			assert: func(t *testing.T, _ *recoveryHarness, recs []*httptest.ResponseRecorder) {
+				require.Len(t, recs, 1)
+				outageAnswer(t, recs[0])
+			},
+		},
+		{
+			name: "every slot held: a malformed completion carrying a password is refused as malformed, not busy",
+			held: true,
+			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {
+				// A password and no recovery code: one proof, where two are
+				// needed.
+				return []*httptest.ResponseRecorder{complete(t, h, recoveryForm(
+					httpsec.RecoveryPasswordParam, e2ePassword))}
+			},
+			assert: func(t *testing.T, _ *recoveryHarness, recs []*httptest.ResponseRecorder) {
+				require.Len(t, recs, 1)
+				assert.Equal(t, http.StatusBadRequest, recs[0].Code)
+				assert.Empty(t, recs[0].Header().Get("Retry-After"))
+			},
+		},
+		{
+			name: "a recovery whose notice send blocks holds no slot while it waits: a form login still takes one",
+			arrange: func(_ *testing.T, h *recoveryHarness) {
+				h.send = blocked
+				h.coreOpts = append(h.coreOpts, recovery.WithSynchronousDelivery())
+			},
+			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {
+				code := h.saved(t)
+
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					done <- complete(t, h, recoveryForm(
+						httpsec.RecoverySavedCodeParam, code, httpsec.RecoveryPasswordParam, e2ePassword))
+				}()
+
+				select {
+				case <-blocked.entered:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the recovery never sent its notice")
+				}
+
+				login := h.through(formRequest(t.Context(), httpsec.DefaultLoginPath,
+					url.Values{"username": {e2eAddress}, "password": {e2ePassword}}.Encode()))
+				close(blocked.unblock)
+
+				return []*httptest.ResponseRecorder{login, <-done}
+			},
+			assert: func(t *testing.T, _ *recoveryHarness, recs []*httptest.ResponseRecorder) {
+				require.Len(t, recs, 2)
+				assert.NotEqual(t, http.StatusServiceUnavailable, recs[0].Code,
+					"the login found the slot still held by a recovery waiting on its notice")
+				assert.Equal(t, http.StatusOK, recs[0].Code)
+				assert.Equal(t, http.StatusOK, recs[1].Code, "the recovery did not complete")
+			},
+		},
+		{
+			name: "a consumer's release that is not idempotent: the recovery releases exactly once",
+			arrange: func(_ *testing.T, h *recoveryHarness) {
+				h.authn = tokenSlots{inner: h.authn.(*authenticate.UsernamePasswordAuthenticator), tokens: onceTokens}
+			},
+			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {
+				return []*httptest.ResponseRecorder{complete(t, h, recoveryForm(
+					httpsec.RecoverySavedCodeParam, h.saved(t), httpsec.RecoveryPasswordParam, e2ePassword))}
+			},
+			assert: func(t *testing.T, _ *recoveryHarness, recs []*httptest.ResponseRecorder) {
+				require.Len(t, recs, 1)
+				assert.Equal(t, http.StatusOK, recs[0].Code, "the recovery did not complete")
+				assert.Len(t, onceTokens, 1,
+					"the recovery released other than once: another holder's token was taken or its own kept")
 			},
 		},
 	}
@@ -871,5 +1136,26 @@ func TestRecoveryComplete_VerificationBusy(t *testing.T) {
 
 			tc.assert(t, h, tc.act(t, h))
 		})
+	}
+}
+
+// heldSender is a sender that waits for delivery: it signals entered,
+// then blocks until unblock is closed or the send's context ends.
+type heldSender struct {
+	entered chan struct{}
+	unblock chan struct{}
+}
+
+func (s *heldSender) Send(ctx context.Context, _ notify.Message) error {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+
+	select {
+	case <-s.unblock:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }

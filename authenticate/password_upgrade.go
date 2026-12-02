@@ -2,6 +2,7 @@ package authenticate
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 
@@ -73,10 +74,13 @@ func RequestPasswordUpgrade(ctx context.Context) (context.Context, *PasswordUpgr
 //
 // The encode takes one of the provider's derivation slots
 // (WithPasswordVerificationLimit), or none when the request's context still
-// holds one (VerificationSlots). Without one it waits, bounded only by that
-// context, and is never refused as busy; a context that ends while waiting
-// answers ok == false, with nothing encoded. The slot is released before Result
-// returns, so the caller's store write holds none.
+// holds one (VerificationSlots). Without one it waits at most the provider's
+// acquisition wait, and at most until that context ends, whichever comes
+// first: the login is already decided, so its answer must not wait on an
+// upgrade. Either way the upgrade is skipped, logged at Info, and the answer
+// is ok == false with nothing encoded; the hash is upgraded at a later login.
+// The slot is released before Result returns, so the caller's store write
+// holds none.
 func (u *PasswordUpgrade) Result() (user *identity.Details, replaced, upgraded []byte, ok bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -133,15 +137,23 @@ func (u *PasswordUpgrade) settle() {
 	u.pending, u.presented, u.ctx = false, "", nil
 
 	// The encode is a derivation like any other, so it takes one of the
-	// provider's slots, waiting on the request's context alone: the login is
-	// already decided, so waiting reveals nothing. It is released before
-	// Result returns, so the caller's store write holds no slot.
-	release, err := u.owner.waitSlot(ctx)
+	// provider's slots. The login is already decided, so waiting reveals
+	// nothing, but the login's answer waits on Result: the wait is bounded
+	// by the provider's acquisition wait as well as the request's context,
+	// so saturated slots skip the upgrade rather than hold the answer. The
+	// slot is released before Result returns, so the caller's store write
+	// holds none.
+	release, err := u.owner.waitSlotBounded(ctx)
 	if err != nil {
-		// Not a fault: the request ended while every slot was busy. The hash
-		// stays as it is and is upgraded at a later login.
-		u.logger.LogAttrs(ctx, slog.LevelInfo, "password hash upgrade abandoned: the request ended while waiting for a verification slot",
-			slog.String("reason", "password-upgrade"))
+		// Not a fault: every slot stayed busy until the wait passed or the
+		// request ended. The hash stays as it is and is upgraded at a later
+		// login.
+		msg := "password hash upgrade skipped: every verification slot stayed busy for the acquisition wait"
+		if !errors.Is(err, errSlotWaitPassed) {
+			msg = "password hash upgrade abandoned: the request ended while waiting for a verification slot"
+		}
+
+		u.logger.LogAttrs(ctx, slog.LevelInfo, msg, slog.String("reason", "password-upgrade"))
 
 		u.user, u.replaced = nil, nil
 
