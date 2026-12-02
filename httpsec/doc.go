@@ -410,9 +410,10 @@
 // or "issuer-missing", with the provider's registered name; the received value
 // is never logged. The check runs before the flow is found, so a forged
 // callback naming no flow of the browser's reaches it too: an issuer refusal,
-// like an invalid state, emits no failed-login event. To give up the check for a provider whose "iss" legitimately
-// differs from its issuer, set that provider's IssuerResponse to
-// oidc.IssuerResponseIgnored, which also gives up the mix-up defence it provides.
+// like an invalid state, emits no failed-login event. To give up the check for
+// a provider whose "iss" legitimately differs from its issuer, set that
+// provider's IssuerResponse to oidc.IssuerResponseIgnored, which also gives up
+// the mix-up defence it provides.
 //
 // # Sweeping expired state
 //

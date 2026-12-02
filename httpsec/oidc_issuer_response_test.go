@@ -246,57 +246,59 @@ func TestOIDCCallback_PassesIssuer(t *testing.T) {
 }
 
 // TestOIDCCallback_ParkedRequestRefusedOnIssuer pins that a login for a parked
-// request refused on "iss" is answered plainly: the flow is unspent, so the
-// browser is not returned to the login page and keeps its flow cookie.
+// request refused on "iss", whether the response carries a code or the
+// provider's error, is answered plainly: the flow is unspent, so the browser is
+// not returned to the login page, keeps its flow cookie, the request stays
+// parked and the genuine callback that follows completes.
 func TestOIDCCallback_ParkedRequestRefusedOnIssuer(t *testing.T) {
 	t.Parallel()
 
-	f := newCompletionFlow(t, completionSetup{})
-	handle, flow := f.park(t, flowWeb)
-	login := f.startSSO(t, parkedAt(handle))
+	type testCase struct {
+		name string
 
-	query := url.Values{"code": {login.nonce}, "state": {login.state}, "iss": {"https://a.example"}}.Encode()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-		f.issuer+httpsec.DefaultOIDCCallbackPath+testOIDCProvider+"?"+query, nil)
+		// query is the callback's query, carrying the foreign iss.
+		query func(login ssoLogin) url.Values
+	}
 
-	a := f.serve(t, req, []flowChange{
-		flowCookieOf(httpsec.DefaultOIDCFlowCookieName, login.rpFlow), flowCookieOf(flowCookie, flow),
-	})
+	cases := []testCase{
+		{
+			name: "a code response with a foreign iss",
+			query: func(l ssoLogin) url.Values {
+				return url.Values{"code": {l.nonce}, "state": {l.state}, "iss": {"https://a.example"}}
+			},
+		},
+		{
+			name: "an error response with a foreign iss",
+			query: func(l ssoLogin) url.Values {
+				return url.Values{"error": {"access_denied"}, "state": {l.state}, "iss": {"https://a.example"}}
+			},
+		},
+	}
 
-	require.ErrorIs(t, a.err, oidc.ErrIssuerMismatch)
-	assert.Empty(t, a.header.Get("Location"), "no return to the login page")
-	assert.Nil(t, a.cookie(httpsec.DefaultOIDCFlowCookieName), "the flow cookie is kept")
-	assert.Equal(t, oidcprovider.StageLogin, f.stage(t, handle, flow), "the request stays parked")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	genuine := f.callBack(t, login, flowCookieOf(flowCookie, flow))
-	require.NoError(t, genuine.err, "the flow survived the refused callback")
-}
+			f := newCompletionFlow(t, completionSetup{})
+			handle, flow := f.park(t, flowWeb)
+			login := f.startSSO(t, parkedAt(handle))
 
-// TestOIDCCallback_ParkedRequestErrorResponseRefusedOnIssuer pins that an error
-// response of a parked request's login, carrying its real state and a foreign
-// "iss", is answered plainly: no return to the login page, the flow cookie kept
-// and the request still parked, so the genuine callback completes.
-func TestOIDCCallback_ParkedRequestErrorResponseRefusedOnIssuer(t *testing.T) {
-	t.Parallel()
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+				f.issuer+httpsec.DefaultOIDCCallbackPath+testOIDCProvider+"?"+tc.query(login).Encode(), nil)
 
-	f := newCompletionFlow(t, completionSetup{})
-	handle, flow := f.park(t, flowWeb)
-	login := f.startSSO(t, parkedAt(handle))
+			a := f.serve(t, req, []flowChange{
+				flowCookieOf(httpsec.DefaultOIDCFlowCookieName, login.rpFlow), flowCookieOf(flowCookie, flow),
+			})
 
-	query := url.Values{"error": {"access_denied"}, "state": {login.state}, "iss": {"https://a.example"}}.Encode()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-		f.issuer+httpsec.DefaultOIDCCallbackPath+testOIDCProvider+"?"+query, nil)
+			// Uniform invariant: every row ends as an unspent-flow refusal on iss.
+			require.ErrorIs(t, a.err, oidc.ErrIssuerMismatch)
+			assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(a.err))
+			assert.Empty(t, a.header.Get("Location"), "no return to the login page")
+			assert.Nil(t, a.cookie(httpsec.DefaultOIDCFlowCookieName), "the flow cookie is kept")
+			assert.Equal(t, oidcprovider.StageLogin, f.stage(t, handle, flow), "the request stays parked")
 
-	a := f.serve(t, req, []flowChange{
-		flowCookieOf(httpsec.DefaultOIDCFlowCookieName, login.rpFlow), flowCookieOf(flowCookie, flow),
-	})
-
-	require.ErrorIs(t, a.err, oidc.ErrIssuerMismatch)
-	assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(a.err))
-	assert.Empty(t, a.header.Get("Location"), "no return to the login page")
-	assert.Nil(t, a.cookie(httpsec.DefaultOIDCFlowCookieName), "the flow cookie is kept")
-	assert.Equal(t, oidcprovider.StageLogin, f.stage(t, handle, flow), "the request stays parked")
-
-	genuine := f.callBack(t, login, flowCookieOf(flowCookie, flow))
-	require.NoError(t, genuine.err, "the flow survived the refused callback")
+			genuine := f.callBack(t, login, flowCookieOf(flowCookie, flow))
+			require.NoError(t, genuine.err, "the flow survived the refused callback")
+		})
+	}
 }

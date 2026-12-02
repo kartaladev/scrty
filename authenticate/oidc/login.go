@@ -152,8 +152,8 @@ type CallbackParams struct {
 // through the broker: by BrokerUpstream, with the token response's access
 // token as an Upstream, when the broker implements UpstreamBroker and its
 // AcceptsUpstream reports true for the provider, and by Broker otherwise. The
-// access token lives only in that Upstream, for this call: it is never part of the
-// result, a flow, a log or an error, and the refresh token is discarded. It
+// access token lives only in that Upstream, for this call: it is never part
+// of the result, a flow, a log or an error, and the refresh token is discarded. It
 // returns the principal, the provider, its issuer, the provider session (the
 // token's sid, empty when there is none), the raw ID token, the flow's
 // untrusted Next, and the amr and acr the token asserted (see
@@ -184,9 +184,9 @@ type CallbackParams struct {
 // unregistered provider (ErrUnknownProvider), an empty code (ErrInvalidState),
 // a refused "iss" (ErrIssuerMismatch, ErrIssuerMissing), a metadata outage
 // during that check (ErrDiscoveryFailed), a flow the store refuses
-// (ErrInvalidState), and a store fault, which comes back
-// wrapped with fixed library text — still matching the store's own error by
-// identity — and logged at ERROR. After completion the flow is spent, and a
+// (ErrInvalidState), and a store fault, which comes back wrapped with fixed
+// library text — still matching the store's own error by identity — and
+// logged at ERROR. After completion the flow is spent, and a
 // failure is returned without the marker: ErrInvalidState when the store
 // completed a flow of another provider or state, ErrDiscoveryFailed,
 // ErrExchangeFailed, ErrInvalidIDToken, or the broker's error as the broker

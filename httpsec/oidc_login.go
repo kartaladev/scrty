@@ -118,8 +118,9 @@ const (
 // A callback is bound to the browser's flow by the flow cookie and to the flow
 // itself by the echoed state. One that cannot present the cookie, a code and a
 // state, or that sends any of code, state, error or iss more than once, is
-// refused as an invalid state before the manager is asked, so it causes no store operation and sends no cookie-clearing header: a forged
-// callback riding the victim's cookie cannot end the victim's login.
+// refused as an invalid state before the manager is asked, so it causes no
+// store operation and sends no cookie-clearing header: a forged callback riding
+// the victim's cookie cannot end the victim's login.
 //
 // The flow cookie is cleared only once the flow is spent, which the manager
 // signals by the absence of oidc.ErrFlowUnspent on its error. On success the
@@ -142,8 +143,8 @@ func (i *oidcInterceptor) callback(ex *Exchange, provider string) error {
 	handle, _ := ex.Request.Cookie(i.cookieName)
 
 	// RFC 6749 §3.1 forbids sending a parameter twice. A repeated code, state,
-	// error or iss is refused outright rather than judged by whichever value comes
-	// first, so a forged value cannot ride beside a genuine one.
+	// error or iss is refused outright rather than judged by whichever value
+	// comes first, so a forged value cannot ride beside a genuine one.
 	if repeatedQuery(ex.Request, "code", "state", "error", "iss") {
 		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonInvalidState, provider)
 
@@ -358,11 +359,10 @@ func callbackCode(f callbackFailure) string {
 // is answered as an invalid state, and an error response whose iss names
 // another issuer, or none where one is required, is answered with that refusal
 // (oidc.ErrIssuerMismatch, oidc.ErrIssuerMissing), the flow left live. The
-// provider's text is never returned. A flow
-// store that cannot end the flow is refused with the manager's error, whose
-// text is fixed and never the store's. With completion on, an ended flow whose
-// destination is a parked request's login page returns there with
-// access_denied instead (returnParked).
+// provider's text is never returned. A flow store that cannot end the flow is
+// refused with the manager's error, whose text is fixed and never the store's.
+// With completion on, an ended flow whose destination is a parked request's
+// login page returns there with access_denied instead (returnParked).
 func (i *oidcInterceptor) providerError(ex *Exchange, provider, handle string) error {
 	state := ex.Request.Query("state")
 	issuer, issuerPresent := issuerParam(ex.Request)
@@ -472,8 +472,8 @@ func repeatedQuery(r Request, names ...string) bool {
 
 // issuerParam reads the response's "iss" (RFC 9207): its value, and whether
 // the key is in the query at all (QueryValues answers for every key the query
-// names), so "?iss" and "?iss=" are present with an
-// empty value. A repeated "iss" never gets here (repeatedQuery).
+// names), so "?iss" and "?iss=" are present with an empty value. A repeated
+// "iss" never gets here (repeatedQuery).
 func issuerParam(r Request) (value string, present bool) {
 	return r.Query("iss"), len(r.QueryValues("iss")) > 0
 }

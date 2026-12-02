@@ -194,8 +194,7 @@ type Registry struct {
 // It returns an error wrapping ErrConfig, naming the provider and the field,
 // when no provider is given, when two share a name, when two share an issuer
 // (compared exactly, as given) but pin different authorization, token or
-// key-set endpoints, or when any provider is
-// invalid: an empty name or one not usable as a single URL path segment; a
+// key-set endpoints, or when any provider is invalid: an empty name or one not usable as a single URL path segment; a
 // missing issuer, client id or redirect URL; an issuer, redirect URL,
 // end-session, UserInfo or pinned endpoint that is not an absolute URL with a scheme, a
 // host name and no credentials; an issuer with a query or a fragment, or a
