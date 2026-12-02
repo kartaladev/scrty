@@ -288,9 +288,10 @@ func (u *Users) Get(ctx context.Context, userID identity.UserID) (User, error) {
 // and no roles. A username with leading or trailing white space is
 // ErrInvalidInput, and so is one the username policy refuses
 // (WithUsernamePolicy; by default a Unicode format character such as U+200B
-// anywhere, or text not in NFC), before the store is called. A taken username, or an email taken by a live user, is an
-// error matching ErrAlreadyExists that names the field, decided by the store's
-// write so concurrent creations produce one user. An empty email stores none.
+// anywhere, or text not in NFC), before the store is called. A taken username,
+// or an email taken by a live user, is an error matching ErrAlreadyExists that
+// names the field, decided by the store's write so concurrent creations
+// produce one user. An empty email stores none.
 func (u *Users) Create(ctx context.Context, nu NewUser) (User, error) {
 	actor, err := ActorFrom(ctx)
 	if err != nil {
