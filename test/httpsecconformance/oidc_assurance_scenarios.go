@@ -12,6 +12,7 @@ import (
 
 	"github.com/kartaladev/scrty/authenticate/factor"
 	"github.com/kartaladev/scrty/authenticate/mfa"
+	"github.com/kartaladev/scrty/authenticate/oidc"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/session"
@@ -76,7 +77,7 @@ func assertedLogin(claims map[string]any) func(t *testing.T, e *Effects) {
 
 		q := callbackQuery(t, fx.CallbackPath)
 
-		res, err := fx.RelyingParty.Callback(t.Context(), OIDCProvider, q.Get("code"), q.Get("state"), fx.FlowHandle)
+		res, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle})
 		require.NoError(t, err)
 
 		fx.HandoffCode, err = fx.Handoffs.Issue(t.Context(), res)

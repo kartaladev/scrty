@@ -27,7 +27,7 @@ func TestAbortFlowNext(t *testing.T) {
 		{
 			name: "the matching state ends the flow and reports its destination",
 			act: func(t *testing.T, e *callbackEnv) (oidc.AbortedFlow, error) {
-				return e.m.AbortFlowNext(t.Context(), "corp", e.flow.State, e.auth.Handle)
+				return e.m.AbortFlowNext(t.Context(), oidc.CallbackParams{Provider: "corp", State: e.flow.State, Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, got oidc.AbortedFlow, err error) {
 				require.NoError(t, err)
@@ -37,7 +37,7 @@ func TestAbortFlowNext(t *testing.T) {
 		{
 			name: "a wrong state ends nothing and reports no destination",
 			act: func(t *testing.T, e *callbackEnv) (oidc.AbortedFlow, error) {
-				return e.m.AbortFlowNext(t.Context(), "corp", "attacker", e.auth.Handle)
+				return e.m.AbortFlowNext(t.Context(), oidc.CallbackParams{Provider: "corp", State: "attacker", Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, got oidc.AbortedFlow, err error) {
 				require.NoError(t, err)
@@ -47,7 +47,7 @@ func TestAbortFlowNext(t *testing.T) {
 		{
 			name: "an empty state ends nothing and reports no destination",
 			act: func(t *testing.T, e *callbackEnv) (oidc.AbortedFlow, error) {
-				return e.m.AbortFlowNext(t.Context(), "corp", "", e.auth.Handle)
+				return e.m.AbortFlowNext(t.Context(), oidc.CallbackParams{Provider: "corp", Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, got oidc.AbortedFlow, err error) {
 				require.NoError(t, err)
@@ -63,7 +63,7 @@ func TestAbortFlowNext(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (oidc.AbortedFlow, error) {
-				return e.m.AbortFlowNext(t.Context(), "corp", "s", "h")
+				return e.m.AbortFlowNext(t.Context(), oidc.CallbackParams{Provider: "corp", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, got oidc.AbortedFlow, err error) {
 				require.NoError(t, err)
@@ -79,7 +79,7 @@ func TestAbortFlowNext(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (oidc.AbortedFlow, error) {
-				return e.m.AbortFlowNext(t.Context(), "corp", "s", "h")
+				return e.m.AbortFlowNext(t.Context(), oidc.CallbackParams{Provider: "corp", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, got oidc.AbortedFlow, err error) {
 				require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestAbortFlowNext(t *testing.T) {
 		{
 			name: "an unknown provider ends nothing",
 			act: func(t *testing.T, e *callbackEnv) (oidc.AbortedFlow, error) {
-				return e.m.AbortFlowNext(t.Context(), "nope", e.flow.State, e.auth.Handle)
+				return e.m.AbortFlowNext(t.Context(), oidc.CallbackParams{Provider: "nope", State: e.flow.State, Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, got oidc.AbortedFlow, err error) {
 				require.ErrorIs(t, err, oidc.ErrUnknownProvider)
@@ -104,7 +104,7 @@ func TestAbortFlowNext(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (oidc.AbortedFlow, error) {
-				return e.m.AbortFlowNext(t.Context(), "corp", "s", "h")
+				return e.m.AbortFlowNext(t.Context(), oidc.CallbackParams{Provider: "corp", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, got oidc.AbortedFlow, err error) {
 				require.ErrorIs(t, err, errDBDown)

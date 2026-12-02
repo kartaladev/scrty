@@ -257,3 +257,163 @@ func TestRegistry_RefusesShortHMACSecret(t *testing.T) {
 		})
 	}
 }
+
+func TestNewRegistry_RefusesUnknownIssuerResponse(t *testing.T) {
+	t.Parallel()
+
+	build := func(policy oidc.IssuerResponsePolicy) oidc.Provider {
+		return oidc.Provider{
+			Name: "corp", Issuer: "https://idp.example", ClientID: "client",
+			RedirectURL: "https://app.example/sso/callback/corp", IssuerResponse: policy,
+		}
+	}
+
+	type testCase struct {
+		name   string
+		policy oidc.IssuerResponsePolicy
+		assert func(t *testing.T, r *oidc.Registry, err error)
+	}
+	refused := func(t *testing.T, r *oidc.Registry, err error) {
+		require.ErrorIs(t, err, oidc.ErrConfig, "built without error")
+		assert.Nil(t, r)
+		assert.Contains(t, err.Error(), "corp")
+		assert.Contains(t, err.Error(), "issuer response")
+	}
+	acceptedAs := func(want oidc.IssuerResponsePolicy) func(t *testing.T, r *oidc.Registry, err error) {
+		return func(t *testing.T, r *oidc.Registry, err error) {
+			require.NoError(t, err)
+			p, ok := r.Lookup("corp")
+			require.True(t, ok)
+			assert.Equal(t, want, p.IssuerResponse, "the setting is kept as given")
+		}
+	}
+
+	cases := []testCase{
+		{name: "the zero value is Auto", policy: 0, assert: acceptedAs(oidc.IssuerResponseAuto)},
+		{name: "Required is accepted", policy: oidc.IssuerResponseRequired, assert: acceptedAs(oidc.IssuerResponseRequired)},
+		{name: "Ignored is accepted", policy: oidc.IssuerResponseIgnored, assert: acceptedAs(oidc.IssuerResponseIgnored)},
+		{name: "one past the last setting", policy: oidc.IssuerResponseIgnored + 1, assert: refused},
+		{name: "a negative value", policy: -1, assert: refused},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := oidc.NewRegistry(build(tc.policy))
+			tc.assert(t, r, err)
+		})
+	}
+}
+
+func TestNewRegistry_SharedIssuer(t *testing.T) {
+	t.Parallel()
+
+	const issuer = "https://idp.example"
+	discovered := func(name, iss string) oidc.Provider {
+		return oidc.Provider{
+			Name: name, Issuer: iss, ClientID: "client-" + name,
+			RedirectURL: "https://app.example/sso/callback/" + name,
+		}
+	}
+	pinned := func(name, iss string, edit ...func(*oidc.Provider)) oidc.Provider {
+		p := discovered(name, iss)
+		p.AuthorizationEndpoint = iss + "/authorize"
+		p.TokenEndpoint = iss + "/token"
+		p.JWKSURI = iss + "/jwks"
+		for _, e := range edit {
+			e(&p)
+		}
+		return p
+	}
+
+	type testCase struct {
+		name      string
+		providers []oidc.Provider
+		assert    func(t *testing.T, r *oidc.Registry, err error)
+	}
+	// refused asserts a refusal naming both providers and which endpoint
+	// differs, but not the differing value itself.
+	refused := func(first, second, differs, value string) func(t *testing.T, r *oidc.Registry, err error) {
+		return func(t *testing.T, r *oidc.Registry, err error) {
+			require.ErrorIs(t, err, oidc.ErrConfig, "built without error")
+			assert.Nil(t, r)
+			assert.Contains(t, err.Error(), `"`+first+`"`, "the refusal names the first provider")
+			assert.Contains(t, err.Error(), `"`+second+`"`, "the refusal names the second provider")
+			assert.Contains(t, err.Error(), issuer)
+			assert.Contains(t, err.Error(), "a different "+differs, "the refusal names the endpoint that differs")
+			assert.NotContains(t, err.Error(), value, "the refusal never carries the differing endpoint's value")
+		}
+	}
+	accepted := func(names ...string) func(t *testing.T, r *oidc.Registry, err error) {
+		return func(t *testing.T, r *oidc.Registry, err error) {
+			require.NoError(t, err)
+			require.NotNil(t, r)
+			assert.Equal(t, names, r.Names())
+		}
+	}
+
+	cases := []testCase{
+		{name: "a different pinned token endpoint is two servers claiming one issuer",
+			providers: []oidc.Provider{
+				pinned("a", issuer),
+				pinned("b", issuer, func(p *oidc.Provider) { p.TokenEndpoint = "https://other.example/token" }),
+			},
+			assert: refused("a", "b", "token endpoint", "other.example")},
+		{name: "a different pinned authorization endpoint conflicts",
+			providers: []oidc.Provider{
+				pinned("a", issuer),
+				pinned("b", issuer, func(p *oidc.Provider) { p.AuthorizationEndpoint = "https://other.example/authorize" }),
+			},
+			assert: refused("a", "b", "authorization endpoint", "other.example")},
+		{name: "a different pinned key-set URI conflicts",
+			providers: []oidc.Provider{
+				pinned("a", issuer),
+				pinned("b", issuer, func(p *oidc.Provider) { p.JWKSURI = "https://other.example/jwks" }),
+			},
+			assert: refused("a", "b", "key-set URI", "other.example")},
+		{name: "the conflict is found past an unrelated and a discovered provider",
+			providers: []oidc.Provider{
+				pinned("a", issuer), discovered("c", "https://c.example"), discovered("d", issuer),
+				pinned("b", issuer, func(p *oidc.Provider) { p.JWKSURI = "https://other.example/jwks" }),
+			},
+			assert: refused("a", "b", "key-set URI", "other.example")},
+		{name: "endpoints are compared as given, so a spelled-out default port conflicts",
+			providers: []oidc.Provider{
+				pinned("a", issuer),
+				pinned("b", issuer, func(p *oidc.Provider) { p.TokenEndpoint = "https://idp.example:443/token" }),
+			},
+			assert: refused("a", "b", "token endpoint", ":443")},
+		{name: "every endpoint that differs is named",
+			providers: []oidc.Provider{
+				pinned("a", issuer),
+				pinned("b", issuer, func(p *oidc.Provider) {
+					p.TokenEndpoint = "https://other.example/token"
+					p.JWKSURI = "https://other.example/jwks"
+				}),
+			},
+			assert: refused("a", "b", "token endpoint and key-set URI", "other.example")},
+		{name: "two discovered registrations at one server are accepted",
+			providers: []oidc.Provider{discovered("a", issuer), discovered("b", issuer)},
+			assert:    accepted("a", "b")},
+		{name: "two registrations pinning the same metadata are accepted",
+			providers: []oidc.Provider{pinned("a", issuer), pinned("b", issuer)},
+			assert:    accepted("a", "b")},
+		{name: "a discovered and a pinned registration at one issuer are accepted",
+			providers: []oidc.Provider{discovered("a", issuer), pinned("b", issuer)},
+			assert:    accepted("a", "b")},
+		{name: "issuers differing only by a trailing slash are different issuers, whatever they pin",
+			providers: []oidc.Provider{
+				pinned("a", issuer),
+				pinned("b", issuer+"/", func(p *oidc.Provider) { p.TokenEndpoint = "https://other.example/token" }),
+			},
+			assert: accepted("a", "b")},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := oidc.NewRegistry(tc.providers...)
+			tc.assert(t, r, err)
+		})
+	}
+}

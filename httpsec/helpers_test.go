@@ -3133,6 +3133,16 @@ func newOIDCHarness(t *testing.T, managerOpts ...oidc.Option) *oidcHarness {
 func newOIDCHarnessAt(t *testing.T, callbackPrefix string, managerOpts ...oidc.Option) *oidcHarness {
 	t.Helper()
 
+	return newOIDCHarnessEdited(t, callbackPrefix, nil, managerOpts...)
+}
+
+// newOIDCHarnessEdited is newOIDCHarnessAt with the provider's registration
+// as edit leaves it (nil keeps it as it is).
+func newOIDCHarnessEdited(
+	t *testing.T, callbackPrefix string, edit func(*oidc.Provider), managerOpts ...oidc.Option,
+) *oidcHarness {
+	t.Helper()
+
 	ctrl := gomock.NewController(t)
 	p := newOIDCTestProvider(t)
 
@@ -3160,6 +3170,10 @@ func newOIDCHarnessAt(t *testing.T, callbackPrefix string, managerOpts ...oidc.O
 
 	reg := p.provider()
 	reg.RedirectURL = "https://app.example.com" + callbackPrefix + testOIDCProvider
+
+	if edit != nil {
+		edit(&reg)
+	}
 
 	registry, err := oidc.NewRegistry(reg)
 	require.NoError(t, err)

@@ -108,6 +108,8 @@ const (
 	callbackReasonNotLinked     = "not-linked"
 	callbackReasonIssueFailed   = "handoff-issue"
 	callbackReasonServerError   = "server-error"
+	callbackReasonIssuerWrong   = "issuer-mismatch"
+	callbackReasonIssuerMissing = "issuer-missing"
 )
 
 // callback answers a GET on the callback prefix followed by a provider's name:
@@ -115,9 +117,10 @@ const (
 //
 // A callback is bound to the browser's flow by the flow cookie and to the flow
 // itself by the echoed state. One that cannot present the cookie, a code and a
-// state, or that sends any of code, state or error more than once, is refused as an invalid state before the manager is asked, so
-// it causes no store operation and sends no cookie-clearing header: a forged
-// callback riding the victim's cookie cannot end the victim's login.
+// state, or that sends any of code, state, error or iss more than once, is
+// refused as an invalid state before the manager is asked, so it causes no
+// store operation and sends no cookie-clearing header: a forged callback riding
+// the victim's cookie cannot end the victim's login.
 //
 // The flow cookie is cleared only once the flow is spent, which the manager
 // signals by the absence of oidc.ErrFlowUnspent on its error. On success the
@@ -139,10 +142,10 @@ func (i *oidcInterceptor) callback(ex *Exchange, provider string) error {
 
 	handle, _ := ex.Request.Cookie(i.cookieName)
 
-	// RFC 6749 §3.1 forbids sending a parameter twice. A repeated code, state
-	// or error is refused outright rather than judged by whichever value comes
-	// first, so a forged value cannot ride beside a genuine one.
-	if repeatedQuery(ex.Request, "code", "state", "error") {
+	// RFC 6749 §3.1 forbids sending a parameter twice. A repeated code, state,
+	// error or iss is refused outright rather than judged by whichever value
+	// comes first, so a forged value cannot ride beside a genuine one.
+	if repeatedQuery(ex.Request, "code", "state", "error", "iss") {
 		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonInvalidState, provider)
 
 		return oidc.ErrInvalidState
@@ -153,13 +156,17 @@ func (i *oidcInterceptor) callback(ex *Exchange, provider string) error {
 	}
 
 	code, state := ex.Request.Query("code"), ex.Request.Query("state")
+	issuer, issuerPresent := issuerParam(ex.Request)
 	if handle == "" || code == "" || state == "" {
 		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonInvalidState, provider)
 
 		return oidc.ErrInvalidState
 	}
 
-	res, err := i.manager.Callback(ex.Context(), provider, code, state, handle)
+	res, err := i.manager.Callback(ex.Context(), oidc.CallbackParams{
+		Provider: provider, Code: code, State: state, Handle: handle,
+		Issuer: issuer, IssuerPresent: issuerPresent,
+	})
 
 	// The failure may be the consumer's broker's, so it is read once,
 	// through the bounded walk (readCallbackFailure). One the walk gives up
@@ -234,10 +241,12 @@ func (i *oidcInterceptor) callback(ex *Exchange, provider string) error {
 // both a refusal and an outage counts as the refusal, as callbackCode answers
 // it, so the failed login is always recorded. A provider that could not be
 // reached (oidc.ErrExchangeFailed, oidc.ErrDiscoveryFailed,
-// oidc.ErrUserInfoFailed) on its own, a
-// flow store fault, an invalid state, which is a forged or stale callback
-// rather than a login attempt, and a request whose own context ended before
-// the verdict report nothing.
+// oidc.ErrUserInfoFailed) on its own, a flow store fault, an invalid state, an
+// issuer refusal (oidc.ErrIssuerMismatch, oidc.ErrIssuerMissing) and a request
+// whose own context ended before the verdict report nothing. An invalid state
+// is a forged or stale callback rather than a login attempt, and an issuer
+// refusal, like it, is decided before the flow is found, so the request may
+// name no flow of the browser's: it is logged by reason only.
 //
 // failure is the callback's error as readCallbackFailure read it.
 func emitCallbackRefused(ctx context.Context, failure callbackFailure) {
@@ -259,7 +268,12 @@ type callbackFailure struct {
 	// invalidState and notLinked are the failures the interceptor logs.
 	invalidState, notLinked bool
 
-	// refusal and hungUp decide the refusal event (emitCallbackRefused);
+	// issuerMismatch and issuerMissing are the refusals on the response's iss,
+	// which the interceptor logs by reason.
+	issuerMismatch, issuerMissing bool
+
+	// refusal and hungUp decide the refusal event (emitCallbackRefused); an
+	// issuer refusal is not a refusal here, for it emits no event;
 	// outage decides the code only when refusal is unset.
 	refusal, outage, hungUp bool
 
@@ -288,11 +302,13 @@ func readCallbackFailure(ctx context.Context, err error) callbackFailure {
 	walk := walkRefusal(err)
 
 	f := callbackFailure{
-		flowUnspent:  walk.is(oidc.ErrFlowUnspent),
-		invalidState: walk.is(oidc.ErrInvalidState),
-		notLinked:    walk.is(oidc.ErrNoLinkedAccount),
-		refusal:      walk.is(oidc.ErrInvalidIDToken, oidc.ErrNoLinkedAccount, oidc.ErrProvisioningRefused),
-		outage:       walk.is(oidc.ErrExchangeFailed, oidc.ErrDiscoveryFailed, oidc.ErrUserInfoFailed),
+		flowUnspent:    walk.is(oidc.ErrFlowUnspent),
+		invalidState:   walk.is(oidc.ErrInvalidState),
+		notLinked:      walk.is(oidc.ErrNoLinkedAccount),
+		refusal:        walk.is(oidc.ErrInvalidIDToken, oidc.ErrNoLinkedAccount, oidc.ErrProvisioningRefused),
+		issuerMismatch: walk.is(oidc.ErrIssuerMismatch),
+		issuerMissing:  walk.is(oidc.ErrIssuerMissing),
+		outage:         walk.is(oidc.ErrExchangeFailed, oidc.ErrDiscoveryFailed, oidc.ErrUserInfoFailed),
 
 		reauthenticate:  walk.is(ErrOIDCReauthenticate),
 		unknownProvider: walk.is(oidc.ErrUnknownProvider),
@@ -339,23 +355,38 @@ func callbackCode(f callbackFailure) string {
 // The flow is ended only when the echoed state completes it, and only then is
 // the cookie cleared and the provider's error text logged: an error link
 // carrying no state, or a wrong one, changes nothing, so it cannot cancel
-// someone else's login or write text of its choosing into the log. Either way
-// the answer is an invalid state; the provider's text is never returned. A flow
-// store that cannot end the flow is refused with the manager's error, whose
-// text is fixed and never the store's. With completion on, an ended flow whose
-// destination is a parked request's login page returns there with
-// access_denied instead (returnParked).
+// someone else's login or write text of its choosing into the log. Such a link
+// is answered as an invalid state, and an error response whose iss names
+// another issuer, or none where one is required, is answered with that refusal
+// (oidc.ErrIssuerMismatch, oidc.ErrIssuerMissing), the flow left live. The
+// provider's text is never returned. A flow store that cannot end the flow is
+// refused with the manager's error, whose text is fixed and never the store's.
+// With completion on, an ended flow whose destination is a parked request's
+// login page returns there with access_denied instead (returnParked).
 func (i *oidcInterceptor) providerError(ex *Exchange, provider, handle string) error {
 	state := ex.Request.Query("state")
+	issuer, issuerPresent := issuerParam(ex.Request)
 	if handle == "" || state == "" {
 		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonUnboundError, provider)
 
 		return oidc.ErrInvalidState
 	}
 
-	aborted, err := i.manager.AbortFlowNext(ex.Context(), provider, state, handle)
+	aborted, err := i.manager.AbortFlowNext(ex.Context(), oidc.CallbackParams{
+		Provider: provider, State: state, Handle: handle,
+		Issuer: issuer, IssuerPresent: issuerPresent,
+	})
 	if err != nil {
-		// A store fault, which the manager has already logged.
+		// An error response naming another issuer, or none where one is
+		// required, is refused and leaves the flow live. It is logged by reason
+		// only and emits no event: the issuer is checked before the flow is
+		// found, so the request may name no flow at all. Any other failure is a
+		// store fault, which the manager has already logged.
+		failure := readCallbackFailure(ex.Context(), err)
+		if failure.abort == nil && (failure.issuerMismatch || failure.issuerMissing) {
+			i.logCallbackFailure(ex, provider, failure)
+		}
+
 		return err
 	}
 
@@ -439,6 +470,14 @@ func repeatedQuery(r Request, names ...string) bool {
 	return false
 }
 
+// issuerParam reads the response's "iss" (RFC 9207): its value, and whether
+// the key is in the query at all (QueryValues answers for every key the query
+// names), so "?iss" and "?iss=" are present with an empty value. A repeated
+// "iss" never gets here (repeatedQuery).
+func issuerParam(r Request) (value string, present bool) {
+	return r.Query("iss"), len(r.QueryValues("iss")) > 0
+}
+
 // clearFlowCookie deletes the flow cookie, with the attributes it was set with
 // so every browser matches it.
 func (i *oidcInterceptor) clearFlowCookie(ex *Exchange) {
@@ -466,6 +505,11 @@ func (i *oidcInterceptor) logCallbackFailure(ex *Exchange, provider string, fail
 		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonInvalidState, provider)
 	case failure.notLinked:
 		i.logCallbackRefusal(ex, slog.LevelInfo, callbackReasonNotLinked, provider)
+	case failure.issuerMismatch:
+		// The reason only: the received value is the sender's, never logged.
+		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonIssuerWrong, provider)
+	case failure.issuerMissing:
+		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonIssuerMissing, provider)
 	}
 }
 

@@ -1686,7 +1686,7 @@ func TestFlushRefusalLogsReachesComponents(t *testing.T) {
 				require.NoError(t, err)
 
 				for range 3 {
-					_, err := m.Callback(t.Context(), testOIDCProvider, "the-code", "the-state", "the-handle")
+					_, err := m.Callback(t.Context(), oidc.CallbackParams{Provider: testOIDCProvider, Code: "the-code", State: "the-state", Handle: "the-handle"})
 					require.Error(t, err)
 				}
 
@@ -1734,7 +1734,7 @@ func TestFlushRefusalLogsReachesComponents(t *testing.T) {
 				require.NoError(t, err)
 
 				for range 3 {
-					_, err := m.Callback(t.Context(), testOIDCProvider, "the-code", "the-state", "the-handle")
+					_, err := m.Callback(t.Context(), oidc.CallbackParams{Provider: testOIDCProvider, Code: "the-code", State: "the-state", Handle: "the-handle"})
 					require.Error(t, err)
 				}
 
@@ -1867,7 +1867,7 @@ func TestFlushRefusalLogsReachesEveryComponentOnOneChain(t *testing.T) {
 	}
 
 	for range 3 {
-		_, err := m.Callback(t.Context(), testOIDCProvider, "the-code", "the-state", "the-handle")
+		_, err := m.Callback(t.Context(), oidc.CallbackParams{Provider: testOIDCProvider, Code: "the-code", State: "the-state", Handle: "the-handle"})
 		require.Error(t, err)
 	}
 

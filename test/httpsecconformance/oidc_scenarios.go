@@ -72,10 +72,20 @@ type OIDCFixture struct {
 // newOIDCFixture wires a provider, a link from OIDCSubject to UserID, and the
 // relying party and handoff store a chain's EnableOIDCLogin is given, and
 // records them on e.
-func newOIDCFixture(t *testing.T, e *Effects) *OIDCFixture {
+func newOIDCFixture(t *testing.T, e *Effects, idpOpts ...oidctest.IdentityProviderOption) *OIDCFixture {
 	t.Helper()
 
-	idp := oidctest.NewIdentityProvider(t)
+	return newOIDCFixtureEdited(t, e, nil, idpOpts...)
+}
+
+// newOIDCFixtureEdited is newOIDCFixture with edit, when not nil, applied to
+// the provider before it is registered.
+func newOIDCFixtureEdited(
+	t *testing.T, e *Effects, edit func(*oidc.Provider), idpOpts ...oidctest.IdentityProviderOption,
+) *OIDCFixture {
+	t.Helper()
+
+	idp := oidctest.NewIdentityProvider(t, idpOpts...)
 
 	links := oidc.NewMemoryLinkStore()
 	require.NoError(t, links.Insert(t.Context(), oidc.Link{
@@ -89,7 +99,12 @@ func newOIDCFixture(t *testing.T, e *Effects) *OIDCFixture {
 	broker, err := oidc.NewBroker(links, fixtureUsers{})
 	require.NoError(t, err)
 
-	registry, err := oidc.NewRegistry(idp.Provider(OIDCProvider, oidc.ClientSecretPost))
+	provider := idp.Provider(OIDCProvider, oidc.ClientSecretPost)
+	if edit != nil {
+		edit(&provider)
+	}
+
+	registry, err := oidc.NewRegistry(provider)
 	require.NoError(t, err)
 
 	relyingParty, err := oidc.NewRelyingParty(registry, broker, oidc.WithOutboundClient(idp.Outbound(t)))
@@ -117,9 +132,16 @@ func oidcOptions(e *Effects) []httpsec.Option {
 // oidcBuild is the Build of a scenario that needs only the wiring, with
 // prepare run on the fixture before the request is sent.
 func oidcBuild(prepare func(t *testing.T, e *Effects)) func(t *testing.T) ChainSpec {
+	return oidcBuildWith(nil, prepare)
+}
+
+// oidcBuildWith is oidcBuild over a provider built with idpOpts.
+func oidcBuildWith(
+	idpOpts []oidctest.IdentityProviderOption, prepare func(t *testing.T, e *Effects),
+) func(t *testing.T) ChainSpec {
 	return func(t *testing.T) ChainSpec {
 		effects := newEffects(t)
-		newOIDCFixture(t, effects)
+		newOIDCFixture(t, effects, idpOpts...)
 
 		if prepare != nil {
 			prepare(t, effects)
@@ -158,7 +180,7 @@ func completeLogin(t *testing.T, e *Effects) {
 
 	q := callbackQuery(t, fx.CallbackPath)
 
-	res, err := fx.RelyingParty.Callback(t.Context(), OIDCProvider, q.Get("code"), q.Get("state"), fx.FlowHandle)
+	res, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle})
 	require.NoError(t, err)
 
 	fx.HandoffCode, err = fx.Handoffs.Issue(t.Context(), res)
@@ -234,6 +256,8 @@ func oidcScenarios() []Scenario {
 		oidcAuthorizeRedirects(),
 		oidcCallbackConveysAHandoff(),
 		oidcForgedCallbackIsRefused(),
+		oidcForeignIssuerIsRefused(),
+		oidcBareIssuerIsPresentAndRefused(),
 		oidcRedemptionOpensAFederatedSession(),
 		oidcHandoffInTheQueryIsRefused(),
 		oidcBackchannelEndsTheSession(),
@@ -343,8 +367,79 @@ func oidcForgedCallbackIsRefused() Scenario {
 
 			fx := res.Effects.OIDC
 			q := callbackQuery(t, fx.CallbackPath)
-			_, err := fx.RelyingParty.Callback(t.Context(), OIDCProvider, q.Get("code"), q.Get("state"), fx.FlowHandle)
+			_, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle})
 			assert.NoError(t, err, "the refused callback left the browser's flow completable")
+		},
+	}
+}
+
+func oidcForeignIssuerIsRefused() Scenario {
+	return Scenario{
+		Name: "OIDC callback naming another issuer is 401 without clearing the cookie",
+		Build: oidcBuildWith([]oidctest.IdentityProviderOption{
+			oidctest.WithAdvertisedIssuerResponse(), oidctest.WithIssuerInAuthorizationResponse(),
+		}, beginLogin),
+		Request: func(spec ChainSpec) RequestSpec {
+			fx := spec.Effects.OIDC
+
+			// The genuine callback with its iss replaced (RFC 9207): the code and
+			// state are the provider's own, so only the issuer can be refused.
+			u, _ := url.Parse(fx.CallbackPath) // Build's own path, parsed there already
+			q := u.Query()
+			q.Set("iss", "https://other.example")
+			u.RawQuery = q.Encode()
+
+			return withFlowCookie(u.String(), fx.FlowHandle)
+		},
+		Assert: func(t *testing.T, res Result) {
+			assert.Equal(t, http.StatusUnauthorized, res.Status)
+			assert.Empty(t, res.Body)
+			require.ErrorIs(t, res.Refusal, oidc.ErrIssuerMismatch)
+			assert.Empty(t, res.Header.Values("Set-Cookie"), "no cookie-clearing header")
+			assert.Empty(t, res.Header.Get("Location"))
+			assert.False(t, res.NoRouteRan)
+
+			fx := res.Effects.OIDC
+			q := callbackQuery(t, fx.CallbackPath)
+			require.Equal(t, fx.IDP.Issuer(), q.Get("iss"), "the genuine callback carries the provider's own iss")
+
+			_, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{
+				Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle,
+				Issuer: q.Get("iss"), IssuerPresent: true,
+			})
+			assert.NoError(t, err, "the refused callback left the browser's flow completable")
+		},
+	}
+}
+
+// oidcBareIssuerIsPresentAndRefused pins that a bare "iss" (a key with no "=")
+// is a present, empty issuer on every adapter: against a provider that
+// requires the parameter it is a mismatch, not a missing one.
+func oidcBareIssuerIsPresentAndRefused() Scenario {
+	return Scenario{
+		Name: "OIDC callback with a bare iss key is refused as a mismatch, not as missing",
+		Build: func(t *testing.T) ChainSpec {
+			effects := newEffects(t)
+			newOIDCFixtureEdited(t, effects,
+				func(p *oidc.Provider) { p.IssuerResponse = oidc.IssuerResponseRequired })
+			beginLogin(t, effects)
+
+			return ChainSpec{Options: oidcOptions(effects), Effects: effects, NoRoute: true}
+		},
+		Request: func(spec ChainSpec) RequestSpec {
+			fx := spec.Effects.OIDC
+
+			// The genuine callback's code and state, with "iss" as a bare key.
+			return withFlowCookie(fx.CallbackPath+"&iss", fx.FlowHandle)
+		},
+		Assert: func(t *testing.T, res Result) {
+			assert.Equal(t, http.StatusUnauthorized, res.Status)
+			assert.Empty(t, res.Body)
+			require.ErrorIs(t, res.Refusal, oidc.ErrIssuerMismatch)
+			assert.NotErrorIs(t, res.Refusal, oidc.ErrIssuerMissing)
+			assert.Empty(t, res.Header.Values("Set-Cookie"), "no cookie-clearing header")
+			assert.Empty(t, res.Header.Get("Location"))
+			assert.False(t, res.NoRouteRan)
 		},
 	}
 }

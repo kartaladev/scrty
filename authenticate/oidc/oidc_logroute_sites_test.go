@@ -120,7 +120,9 @@ func TestLogRoute_SummaryOtherSites_Callback(t *testing.T) { //nolint:parallelte
 			require.NoError(t, err)
 
 			a, b, def := siteChains(t,
-				func(ctx context.Context) { _, _ = m.Callback(ctx, "corp", "the-code", "s", "h") },
+				func(ctx context.Context) {
+					_, _ = m.Callback(ctx, oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h"})
+				},
 				func() { require.NoError(t, m.FlushRefusalLogs()) })
 
 			assert.Equal(t, 1, keyedSummaries(a, summary, tc.key), "the summary is on the chain that wrote the record")

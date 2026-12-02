@@ -126,7 +126,9 @@ func TestCallback_FailureAfterSpendCarriesNext(t *testing.T) {
 			e := newCallbackEnv(t, now, parkedFlowStore)
 			tc.setup(t, e)
 
-			got, err := e.m.Callback(t.Context(), "corp", "the-code", "s", "h")
+			// A matching iss needs no metadata before the spend, so every
+			// failure here comes after it.
+			got, err := e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h", Issuer: e.p.Issuer()})
 
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, oidc.ErrFlowUnspent, "the flow is spent")
@@ -160,7 +162,7 @@ func TestCallback_UnspentFailureHasNoNext(t *testing.T) {
 		{
 			name: "an unknown state",
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "corp", "the-code", "attacker", e.auth.Handle)
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "attacker", Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, oidc.ErrInvalidState)
@@ -170,7 +172,7 @@ func TestCallback_UnspentFailureHasNoNext(t *testing.T) {
 		{
 			name: "an empty code",
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "corp", "", e.flow.State, e.auth.Handle)
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", State: e.flow.State, Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, oidc.ErrInvalidState)
@@ -180,7 +182,7 @@ func TestCallback_UnspentFailureHasNoNext(t *testing.T) {
 		{
 			name: "an unknown provider",
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "nope", "the-code", e.flow.State, e.auth.Handle)
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "nope", Code: "the-code", State: e.flow.State, Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, oidc.ErrUnknownProvider)
@@ -195,7 +197,7 @@ func TestCallback_UnspentFailureHasNoNext(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "corp", "the-code", "s", "h")
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, errDBDown)
@@ -211,7 +213,7 @@ func TestCallback_UnspentFailureHasNoNext(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "corp", "the-code", "s", "h")
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, oidc.ErrInvalidState)
@@ -227,7 +229,7 @@ func TestCallback_UnspentFailureHasNoNext(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "corp", "the-code", "s", "h")
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, oidc.ErrInvalidState)

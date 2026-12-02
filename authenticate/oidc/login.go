@@ -114,16 +114,50 @@ func (m *RelyingParty) Authorize(ctx context.Context, provider, next string) (Au
 // store has consumed the flow.
 var errForeignFlow = fmt.Errorf("%w: the flow store completed a flow other than the one presented", ErrInvalidState)
 
+// CallbackParams are the parameters of an authorization response, as the
+// provider redirected the user back with them, together with the flow handle
+// the caller kept from Authorize. Callback takes a code response, and
+// AbortFlowNext and AbortFlow an error response, with Code empty.
+type CallbackParams struct {
+	// Provider is the name of the provider the response is for, as
+	// registered.
+	Provider string
+
+	// Code is the response's authorization code. It is empty for an error
+	// response.
+	Code string
+
+	// State is the response's state, which must match the flow's.
+	State string
+
+	// Handle names the flow, as Authorize returned it.
+	Handle string
+
+	// Issuer is the response's "iss" parameter (RFC 9207), as received. A
+	// non-empty Issuer counts as present, whatever IssuerPresent says.
+	//
+	// It holds one value, so a caller must refuse a response that repeats
+	// "iss" (for a parsed query q, len(q["iss"]) > 1) before calling, as
+	// httpsec does: passing the first of several would check only that one.
+	Issuer string
+
+	// IssuerPresent marks an "iss" that is present but empty ("iss="), which
+	// a caller reading the query's key set can tell apart from no "iss" at
+	// all. The parameter is absent only when IssuerPresent is false and
+	// Issuer is empty.
+	IssuerPresent bool
+}
+
 // Callback completes a login the provider has redirected back with a code.
 //
-// It completes the flow the handle names, bound to provider and state, then
-// exchanges the code with the flow's PKCE verifier, verifies the ID token
-// against the flow's nonce and resolves the identity through the broker: by
-// BrokerUpstream, with the token response's access token as an Upstream, when
-// the broker implements UpstreamBroker and its AcceptsUpstream reports true
-// for provider, and by Broker otherwise. The access
-// token lives only in that Upstream, for this call: it is never part of the
-// result, a flow, a log or an error, and the refresh token is discarded. It
+// It completes the flow params.Handle names, bound to params.Provider and
+// params.State, then exchanges params.Code with the flow's PKCE verifier,
+// verifies the ID token against the flow's nonce and resolves the identity
+// through the broker: by BrokerUpstream, with the token response's access
+// token as an Upstream, when the broker implements UpstreamBroker and its
+// AcceptsUpstream reports true for the provider, and by Broker otherwise. The
+// access token lives only in that Upstream, for this call: it is never part
+// of the result, a flow, a log or an error, and the refresh token is discarded. It
 // returns the principal, the provider, its issuer, the provider session (the
 // token's sid, empty when there is none), the raw ID token, the flow's
 // untrusted Next, and the amr and acr the token asserted (see
@@ -138,29 +172,49 @@ var errForeignFlow = fmt.Errorf("%w: the flow store completed a flow other than 
 // only Next, which is untrusted as on success. A failure before the flow is
 // spent, or a flow of another provider or state, returns the empty result.
 //
+// Before the flow is completed, the response's "iss" (params.Issuer and
+// params.IssuerPresent) is checked against the provider's issuer, as the
+// provider's IssuerResponse says (see IssuerResponsePolicy): a present "iss"
+// that is not exactly the issuer is ErrIssuerMismatch, and an absent one is
+// ErrIssuerMissing when the provider requires it or, under the default, when
+// its discovery document advertises
+// authorization_response_iss_parameter_supported. Only that last case reads
+// the provider's metadata, through the cache; when it cannot be fetched, or
+// gives the flag a value that is not a boolean (missing or null reads as
+// false), the callback fails with ErrDiscoveryFailed, an outage rather than
+// an authentication failure.
+//
 // Every failure at or before completing the flow leaves the flow live and is
 // joined with ErrFlowUnspent, so the caller keeps the flow cookie: an
-// unregistered provider (ErrUnknownProvider), an empty code or a flow the
-// store refuses (ErrInvalidState), and a store fault, which comes back
-// wrapped with fixed library text — still matching the store's own error by
-// identity — and logged at ERROR. After completion the flow is spent, and a
+// unregistered provider (ErrUnknownProvider), an empty code (ErrInvalidState),
+// a refused "iss" (ErrIssuerMismatch, ErrIssuerMissing), a metadata outage
+// or a mistyped flag during that check (ErrDiscoveryFailed), a flow the store
+// refuses
+// (ErrInvalidState), and a store fault, which comes back wrapped with fixed
+// library text — still matching the store's own error by identity — and
+// logged at ERROR. After completion the flow is spent, and a
 // failure is returned without the marker: ErrInvalidState when the store
 // completed a flow of another provider or state, ErrDiscoveryFailed,
 // ErrExchangeFailed, ErrInvalidIDToken, or the broker's error as the broker
 // returned it (ErrNoLinkedAccount, ErrProvisioningRefused, or a failure).
-func (m *RelyingParty) Callback(ctx context.Context, provider, code, state, handle string) (CallbackResult, error) {
+func (m *RelyingParty) Callback(ctx context.Context, params CallbackParams) (CallbackResult, error) {
 	unspent := func(err error) (CallbackResult, error) {
 		return CallbackResult{}, errors.Join(err, ErrFlowUnspent)
 	}
 
-	p, ok := m.registry.Lookup(provider)
+	p, ok := m.registry.Lookup(params.Provider)
 	if !ok {
 		return unspent(ErrUnknownProvider)
 	}
-	if code == "" {
+	if params.Code == "" {
 		return unspent(ErrInvalidState)
 	}
-	f, err := m.completeFlow(ctx, p.Name, state, handle)
+	// Before completion: a response from another authorization server must
+	// not spend the flow it names.
+	if err := m.checkIssuer(ctx, p, params); err != nil {
+		return unspent(err)
+	}
+	f, err := m.completeFlow(ctx, p.Name, params.State, params.Handle)
 	switch {
 	case errors.Is(err, errForeignFlow):
 		// The store completed, and so spent, a flow of another provider or state.
@@ -178,7 +232,7 @@ func (m *RelyingParty) Callback(ctx context.Context, provider, code, state, hand
 	if err != nil {
 		return spent(err)
 	}
-	raw, accessToken, err := m.exchange(ctx, p, md, code, f.Verifier)
+	raw, accessToken, err := m.exchange(ctx, p, md, params.Code, f.Verifier)
 	if err != nil {
 		return spent(err)
 	}
@@ -268,17 +322,27 @@ type AbortedFlow struct {
 // caller that sends the user back to where the request was parked.
 //
 // The rules are AbortFlow's: only Ended true permits clearing the flow cookie
-// or logging the provider's error text. A state that does not complete the
-// flow changes nothing and returns the zero AbortedFlow with no error. A flow
-// of another provider or state is ended with no Next. An unregistered provider
-// is ErrUnknownProvider and a store fault is returned wrapped; neither ends the
-// flow.
-func (m *RelyingParty) AbortFlowNext(ctx context.Context, provider, state, handle string) (AbortedFlow, error) {
-	p, ok := m.registry.Lookup(provider)
+// or logging the provider's error text. The response's "iss" is checked first,
+// exactly as Callback checks it, and a refusal (ErrIssuerMismatch,
+// ErrIssuerMissing, or ErrDiscoveryFailed when the check cannot read the
+// provider's metadata or its flag) ends nothing and is joined with ErrFlowUnspent. A state
+// that does not complete the flow changes nothing and returns the zero
+// AbortedFlow with no error. A flow of another provider or state is ended
+// with no Next. An unregistered provider is ErrUnknownProvider and a store
+// fault is returned wrapped; neither ends the flow. A non-empty params.Code
+// is ignored: an error response carries none, and the flow is never
+// completed with one here.
+func (m *RelyingParty) AbortFlowNext(ctx context.Context, params CallbackParams) (AbortedFlow, error) {
+	p, ok := m.registry.Lookup(params.Provider)
 	if !ok {
 		return AbortedFlow{}, ErrUnknownProvider
 	}
-	f, err := m.completeFlow(ctx, p.Name, state, handle)
+	// An error response is no more trusted than a code (RFC 9207 section
+	// 2.4): one from another authorization server must not end the flow.
+	if err := m.checkIssuer(ctx, p, params); err != nil {
+		return AbortedFlow{}, errors.Join(err, ErrFlowUnspent)
+	}
+	f, err := m.completeFlow(ctx, p.Name, params.State, params.Handle)
 	switch {
 	case errors.Is(err, errForeignFlow):
 		return AbortedFlow{Ended: true}, nil // the store spent it; it cannot be completed again
@@ -294,15 +358,62 @@ func (m *RelyingParty) AbortFlowNext(ctx context.Context, provider, state, handl
 // whether it did. It is AbortFlowNext without the destination.
 //
 // Only when it returns true may the caller clear the flow cookie or log the
-// provider's error text. A state that does not complete the flow, including an
-// empty one, changes nothing and returns false with no error, so a forged
-// error link cannot cancel someone else's login. An unregistered provider is
-// ErrUnknownProvider, and a store fault comes back wrapped with fixed library
-// text, still matching the store's own error by identity; neither ends the
-// flow.
-func (m *RelyingParty) AbortFlow(ctx context.Context, provider, state, handle string) (bool, error) {
-	res, err := m.AbortFlowNext(ctx, provider, state, handle)
+// provider's error text. The response's "iss" is checked first, as Callback
+// checks it; a refusal (ErrIssuerMismatch, ErrIssuerMissing, or
+// ErrDiscoveryFailed when the check cannot read the provider's metadata or
+// its flag) returns false, joined with ErrFlowUnspent. A state that does not complete
+// the flow, including an empty one, changes nothing and returns false with no
+// error, so a forged error link cannot cancel someone else's login. An
+// unregistered provider is ErrUnknownProvider, and a store fault comes back
+// wrapped with fixed library text, still matching the store's own error by
+// identity; neither ends the flow. A non-empty params.Code is ignored.
+func (m *RelyingParty) AbortFlow(ctx context.Context, params CallbackParams) (bool, error) {
+	res, err := m.AbortFlowNext(ctx, params)
 	return res.Ended, err
+}
+
+// checkIssuer applies the provider's IssuerResponse policy to the response's
+// "iss" (RFC 9207 section 2.4), before the flow is touched. It returns nil to
+// go on, ErrIssuerMismatch or ErrIssuerMissing to refuse, or an
+// ErrDiscoveryFailed error when the policy needs the discovery document and
+// it cannot be fetched or its flag is not a boolean. Neither the refusal nor any log carries the received value.
+//
+// A present "iss" is compared with p.Issuer exactly, with no normalisation
+// and no metadata read: discovery already requires the document's issuer to
+// be p.Issuer. Only an absent "iss" under IssuerResponseAuto reads the
+// metadata, through the cache, to learn whether the server advertises the
+// parameter; a pinned provider's metadata never does.
+func (m *RelyingParty) checkIssuer(ctx context.Context, p Provider, params CallbackParams) error {
+	if p.IssuerResponse == IssuerResponseIgnored {
+		return nil
+	}
+	if params.Issuer != "" || params.IssuerPresent {
+		if params.Issuer != p.Issuer {
+			return ErrIssuerMismatch
+		}
+		return nil
+	}
+	switch p.IssuerResponse {
+	case IssuerResponseRequired:
+		return ErrIssuerMissing
+	case IssuerResponseAuto:
+		md, err := m.metadataFor(ctx, p.Name)
+		if err != nil {
+			return err
+		}
+		advertised, err := md.issuerResponseAdvertised(p.Name)
+		if err != nil {
+			return err
+		}
+		if advertised {
+			return ErrIssuerMissing
+		}
+		return nil
+	default:
+		// NewRegistry refuses any other value; refuse rather than skip the
+		// check should one ever get here.
+		return ErrIssuerMissing
+	}
 }
 
 // completeFlow completes the flow through the store and checks that the flow

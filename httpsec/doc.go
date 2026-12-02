@@ -383,6 +383,38 @@
 // throttled source address, the opaque user reference in MFA and policy
 // records), is ever added to a record.
 //
+// # The SSO callback and the authorization response's iss
+//
+// EnableOIDCLogin's callback reads the response's "iss" parameter (RFC 9207)
+// and forwards it, as received, to the relying party in oidc.CallbackParams,
+// for a code response and an error response alike. The relying party checks
+// it against the provider's issuer before the flow is spent, as the
+// provider's IssuerResponse says: by default a present "iss" must equal the
+// issuer exactly, and an absent one is refused only when the provider's
+// discovery document advertises authorization_response_iss_parameter_supported.
+// A response that names another issuer, or lacks a required one, is refused
+// with the answer an authentication failure gets.
+//
+// A repeated "iss" (or a repeated code, state or error) is refused at the
+// handler, whatever the provider's IssuerResponse, because a parameter
+// that appears twice can mean two things to two readers. So is an error link
+// with no state, or without the flow cookie: it is refused as an invalid
+// state before the relying party is asked, so no issuer check runs and
+// nothing is spent.
+//
+// A refusal on "iss" leaves the flow unspent and its cookie in place, so a
+// response forged by another authorization server cannot cancel the login: the
+// genuine callback that follows still completes. A parked request is not
+// resumed on such a refusal; the user gets the plain refusal. Each refusal is
+// logged through the sampled refusal log by its reason only, "issuer-mismatch"
+// or "issuer-missing", with the provider's registered name; the received value
+// is never logged. The check runs before the flow is found, so a forged
+// callback naming no flow of the browser's reaches it too: an issuer refusal,
+// like an invalid state, emits no failed-login event. To give up the check for
+// a provider whose "iss" legitimately differs from its issuer, set that
+// provider's IssuerResponse to oidc.IssuerResponseIgnored, which also gives up
+// the mix-up defence it provides.
+//
 // # Sweeping expired state
 //
 // Some built-ins keep one-time state in managers the chain builds itself: the

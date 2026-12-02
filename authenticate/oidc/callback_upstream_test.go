@@ -70,7 +70,7 @@ func newUpstreamCallbackEnv(t *testing.T, provider string, broker func(issuer st
 
 func (e *upstreamCallbackEnv) callback(t *testing.T) (oidc.CallbackResult, error) {
 	t.Helper()
-	return e.m.Callback(t.Context(), e.provider, "the-code", e.flow.State, e.auth.Handle)
+	return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: e.provider, Code: "the-code", State: e.flow.State, Handle: e.auth.Handle})
 }
 
 // recordingHandoffStore is the memory handoff store, keeping every record it
