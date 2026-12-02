@@ -752,7 +752,7 @@ func TestPasswordChange_EndsSignInsMadeDuringTheChange(t *testing.T) {
 
 	go func() {
 		out := served{rec: httptest.NewRecorder()}
-		run := w.chain.Assemble(func(*httpsec.Exchange) error { return nil })
+		run := w.chain.Assemble(func(*httpsec.Exchange) error { return nil }) //nolint:contextcheck // the exchange carries the request context
 		out.err = run(httpsec.NewExchange(ctx, httpsec.NewHTTPRequest(req), httpsec.NewHTTPResponseWriter(out.rec)))
 		done <- out
 	}()
