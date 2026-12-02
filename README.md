@@ -78,7 +78,12 @@ client, a test or a proxy rule can name the same thing the library does. Nothing
 
 The sign-in methods sit under `/sign-in`, the relying-party (SSO) side under `/sso`, and `/oauth2`
 means only "scrty is the provider". The password-change endpoint has no default: it exists only
-when you give `httpsec.WithPasswordChangeEndpoint` a path.
+when you give `httpsec.WithPasswordChangeEndpoint` a path. A successful change there ends the
+user's other sessions by default (the caller's own session stays), after your function succeeds and
+never when it refuses; `httpsec.WithoutPasswordChangeSessionRevocation` keeps them, which lets a
+session signed in with the old password outlive the change. To let the user choose, opt out and call
+`session.Sessions.EndOtherSignIns` from your own function once the new password is written. Grants of
+the ended sign-ins that lack `offline_access` end with them.
 
 `Chain.Endpoints()` lists every operation the chain answers, each at its resolved path, with a
 stable `OperationID` (`scrty.sign-in.password`, `scrty.mfa.verify`, ...), the methods it answers
@@ -1093,7 +1098,7 @@ option that changes it:
 | Account recovery completes | all the user's grants revoked, through the chain's provider: once before its codes are spent, and again after its sessions end | `recovery.WithoutRecoveryGrantRevocation` keeps them; `recovery.WithGrantRevoker` names another revoker |
 | Second-factor enrolment reset (`mfa.ResetEnrolment`) | all revoked when `ResetDeps.Grants` is given; with it nil, **none**, since the package cannot see a provider, so a consumer using the provider must set it | `mfa.WithoutResetGrantRevocation` keeps them |
 | A suspected passkey clone suspends a credential | none until decided: the chain refuses a manager told neither | `passkey.WithGrantRevoker(provider)` revokes all; `passkey.WithoutCloneGrantRevocation` keeps them |
-| Password change | grants kept | `httpsec.WithPasswordChangeGrantRevocation` revokes all before the new password is written |
+| Password change | grants kept, except that the other sessions the change ends (default) take their grants without `offline_access` with them | `httpsec.WithPasswordChangeGrantRevocation` revokes all before the new password is written; `httpsec.WithoutPasswordChangeSessionRevocation` keeps the other sessions and their grants |
 
 `mfa.ResetEnrolment` revokes nothing when `ResetDeps.Grants` is nil, because it cannot see a provider and
 no change is wanted where none is in use. A consumer using the provider sets `Grants` to `provider`, or a reset

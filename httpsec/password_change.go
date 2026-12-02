@@ -30,7 +30,16 @@ import (
 // this path, so whatever a consumer's clients expect to read is what they
 // read. An error it returns is the request's refusal, unchanged.
 //
-// When it succeeds, the chain clears the caller's lockout failures in the
+// When it succeeds, the chain ends the user's other sessions immediately
+// after, before its events, the lockout clearing and the save (see
+// EnablePasswordChangeGate): the session the request arrived
+// with and its rotated successor are kept. Default: on. A function that wants
+// the user to choose is given WithoutPasswordChangeSessionRevocation and ends
+// them itself, with session.Sessions.EndOtherSignIns, once the new password is
+// written. When it fails, nothing is ended, so a refusal never signs anyone
+// out.
+//
+// When it succeeds, the chain also clears the caller's lockout failures in the
 // attempt stores of its form login and Basic authentication: under the
 // principal's account, which is where logins by an authenticator that exposes
 // an authenticate.IdentifierResolver are judged whatever the username has
@@ -52,8 +61,9 @@ import (
 // a change that did not happen: return the refusal as an error instead.
 type ChangePasswordFunc func(ex *Exchange) error
 
-// passwordChangeGrantCause is the cause a password change revokes grants with.
-const passwordChangeGrantCause = "password_change"
+// passwordChangeCause is the cause a password change revokes grants with and
+// reports the sign-ins it ends under.
+const passwordChangeCause = "password_change"
 
 // userGrantRevoker revokes every grant an application holds for a user, those
 // with offline access included. *oidcprovider.Provider satisfies it, and it is
@@ -106,12 +116,21 @@ type passwordChangeGate struct {
 	revokeGrants bool
 	grants       userGrantRevoker
 
+	// keepOtherSessions is WithoutPasswordChangeSessionRevocation. Unset, the
+	// default, a successful change ends every other session of the user.
+	keepOtherSessions bool
+
 	// deliver is the chain's credential delivery and grace the window a
 	// rotation keeps the old identifier working for, both handed over at
 	// assembly. On a cookie chain a change rotates the session and re-sets
 	// the cookie through deliver; on any other chain it rotates nothing.
 	deliver credentialDelivery
 	grace   time.Duration
+
+	// now is the chain's clock, handed over at assembly, which tells whether
+	// the arriving session is still well inside its grace window when the
+	// end runs; see keptOnEnd.
+	now func() time.Time
 }
 
 // wirePasswordChange hands every password-change gate the chain's logout path,
@@ -130,6 +149,7 @@ func (c *config) wirePasswordChange() {
 		g.grants = c.grantRevoker()
 		g.deliver = c.delivery()
 		g.grace = privilegeRotationGrace(c.renewal)
+		g.now = c.now
 
 		return nil
 	})
@@ -282,7 +302,9 @@ func (g *passwordChangeGate) isResolveRequest(r Request) bool {
 // succeeds; see clearFailures.
 //
 // With WithPasswordChangeGrantRevocation the user's grants are revoked just
-// before the consumer's function runs.
+// before the consumer's function runs. After the function succeeds, and before
+// the events, the clearing and the save, the user's other sessions end unless
+// WithoutPasswordChangeSessionRevocation was given; see endOtherSessions.
 func (g *passwordChangeGate) resolve(ex *Exchange) error {
 	// The endpoint changes this caller's own password, so there has to be a
 	// caller: without a session it would be an unauthenticated password change
@@ -371,7 +393,7 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 	// Before the change, as the option promises: a revocation that fails leaves
 	// the password as it was, and the caller can try again.
 	if g.revokeGrants {
-		if err := g.grants.RevokeUserGrants(ctx, s.UserID, passwordChangeGrantCause); err != nil {
+		if err := g.grants.RevokeUserGrants(ctx, s.UserID, passwordChangeCause); err != nil {
 			return err
 		}
 	}
@@ -387,20 +409,36 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 		return err
 	}
 
+	// A function that switched the active role rotated the session again, so
+	// the resolution is saved on the latest successor, as the role source holds
+	// it in memory. It is worked out before the end, which keeps it whenever
+	// the arriving session cannot be kept; a target that is refused is
+	// answered only after the end, events and clearing, as the change stands.
+	target, targetErr := resolutionTarget(gated, s, src)
+
+	// After the change, never before it: a refused change must end nothing,
+	// since the endpoint asks for no recent proof and ending sign-ins without
+	// one is what session management guards; and a sign-in with the old
+	// password that completed while the function ran is caught here.
+	if !g.keepOtherSessions {
+		var made []*session.Session
+		if src != nil {
+			made = src.successors()
+		}
+
+		g.endOtherSessions(ctx, gated, s, target, made)
+	}
+
 	// The password is changed by now, whether or not the session then saves.
 	emitEvent(ctx, sessionEvent(event.AuthnPasswordChange, event.OutcomeSuccess, s))
 	ex.credentialChanged(s.UserID, CredentialPassword)
 
 	g.clearFailures(ctx, who)
 
-	// A function that switched the active role rotated the session again, so
-	// the resolution is saved on the latest successor, as the role source holds
-	// it in memory. Save keeps the selection the switch recorded in the store,
-	// so nothing is loaded, and the successor's first presentation is left to
-	// the browser.
-	target, err := resolutionTarget(gated, s, src)
-	if err != nil {
-		return err
+	// Save keeps the selection a switch recorded in the store, so nothing is
+	// loaded, and the successor's first presentation is left to the browser.
+	if targetErr != nil {
+		return targetErr
 	}
 
 	previous := *target
@@ -417,6 +455,140 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 	}
 
 	return nil
+}
+
+// msgSessionsNotEnded is the record of a password change after which the
+// user's other sessions could not be ended. The change stands.
+const msgSessionsNotEnded = "httpsec: the user's other sessions could not be ended after a password change"
+
+// endOtherSessions ends every session of the user but gated, the session the
+// request arrived with, once their password has changed. Keeping gated keeps
+// its family's head too, the rotation's successor or a role switch's, so both
+// the cookie just set and an in-flight request on the arriving identifier,
+// inside its grace window, keep working.
+//
+// It runs on reqCtx detached from the caller's cancellation and bounded by
+// detach.RevocationTimeout: the password has changed, so a caller who hangs up
+// must not leave the old sessions alive, and a slow store must not hold the
+// answer for ever.
+//
+// gated may be gone by then: the consumer's function may have ended the other
+// sessions itself with the exchange's session, or another writer may have
+// deleted it. A keep that names no stored session ends every session of the
+// user, the one the response is about to save included, so the end keeps
+// saved, that very session, whenever gated cannot be shown to be there; see
+// keptOnEnd. saved is the session the resolution is saved on: s, or the
+// latest successor a role switch inside the function made; nil, when no
+// target could be worked out, stands for s.
+//
+// A failure cannot undo the change, so it does not change the answer: it is
+// logged by a fixed reason and the error's type, never its text or a session
+// identifier, and reported as a SignInEnded failure naming the user and the
+// digest of s, as the success is. Sessions an earlier delete pass removed stay
+// removed. One SignInEnded success is reported when another sign-in ended, as
+// session management reports it: the superseded sessions of the caller's own
+// sign-in that the end removes, the arriving one or a rotation a role switch
+// replaced, are not counted.
+func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s, saved *session.Session, made []*session.Session) {
+	bounded, cancel := detach.Bounded(reqCtx, detach.RevocationTimeout)
+	defer cancel()
+
+	// Events go out on a context the caller's hang-up does not end, as the
+	// end itself does, so a sink that honours cancellation still hears them.
+	report := context.WithoutCancel(reqCtx)
+
+	if saved == nil {
+		saved = s
+	}
+
+	keep, own := g.keptOnEnd(bounded, gated, s, saved, made)
+
+	n, err := g.sessions.EndOtherSignIns(bounded, gated.UserID, keep)
+	if err != nil {
+		g.log.LogAttrs(report, slog.LevelError, msgSessionsNotEnded, diag.Failure("session-store", err)...)
+
+		e := sessionEvent(event.SignInEnded, event.OutcomeFailure, s)
+		e.Cause = passwordChangeCause
+		emitEvent(report, e)
+
+		return
+	}
+
+	if n > own {
+		e := sessionEvent(event.SignInEnded, event.OutcomeSuccess, s)
+		e.Cause = passwordChangeCause
+		emitEvent(report, e)
+	}
+}
+
+// keptOnEnd is the session endOtherSessions keeps, and how many sessions of
+// the caller's own sign-in the end may remove beside the other sign-ins: the
+// store keeps the kept session and its family's head, saved, and removes every
+// other member of the family.
+//
+// Where gated is saved, nothing rotated and gated is kept without a read.
+// Otherwise gated, the session the request arrived with, is kept while it
+// still loads, so saved and in-flight requests on gated both keep working; and
+// saved, the session the response names and saves, is kept when it does not.
+// saved is never loaded: it is the family's head, which loading never treats
+// as reuse. made is every successor a role switch or the change's rotation
+// created on the request, so the intermediate ones of several switches are
+// counted as the caller's own too.
+//
+// gated is loaded only while the chain's clock is in the first half of its
+// grace window, counted from the creation of the session that superseded it:
+// s, the change's rotation, or saved when the change rotated nothing and a
+// role switch did. Loading a superseded session past its window is reuse and
+// revokes its whole family, saved included, so a consumer's function that ran
+// long, or a manager clock ahead of the chain's by up to half the window, must
+// never get there. Past that point, or when the load fails for any reason,
+// saved is kept: gated, a member of saved's family, then ends at once, which
+// costs only in-flight requests on it, while keeping a gated that is gone
+// would end every session of the user, the one they changed the password
+// from included.
+//
+// The count is an upper bound: a member counted may already be gone, removed
+// by the consumer's function or another writer, and then an end that also
+// removed as many other sign-ins goes unreported. gated is not counted when
+// its load answered that it is not stored.
+func (g *passwordChangeGate) keptOnEnd(ctx context.Context, gated, s, saved *session.Session, made []*session.Session) (*session.Session, int) {
+	if gated.ID == saved.ID {
+		return gated, 0
+	}
+
+	successor := s
+	if s.ID == gated.ID {
+		successor = saved
+	}
+
+	if g.now != nil && g.now().Before(successor.CreatedAt.Add(g.grace/2)) {
+		_, err := g.sessions.Load(ctx, gated.ID)
+		if err == nil {
+			return gated, ownRemoved(gated, saved, append([]*session.Session{s}, made...)...)
+		}
+
+		if errors.Is(err, session.ErrNotFound) {
+			return saved, ownRemoved(saved, saved, append([]*session.Session{s}, made...)...)
+		}
+	}
+
+	return saved, ownRemoved(saved, saved, append([]*session.Session{gated, s}, made...)...)
+}
+
+// ownRemoved counts the distinct sessions among members that are neither
+// keep nor head, the two an end keeping keep leaves of its family.
+func ownRemoved(keep, head *session.Session, members ...*session.Session) int {
+	seen := make(map[string]struct{}, len(members))
+
+	for _, m := range members {
+		if m == nil || m.ID == keep.ID || m.ID == head.ID {
+			continue
+		}
+
+		seen[m.ID] = struct{}{}
+	}
+
+	return len(seen)
 }
 
 // errResolutionNotOwn refuses to save a password change's resolution on a
@@ -618,8 +790,25 @@ type PasswordChangeOption func(*passwordChangeGate) error
 //
 // A successful resolve also clears the caller's lockout failures (see
 // ChangePasswordFunc); there is no option to keep them, since they were
-// guesses at a password that no longer exists. It keeps the user's application
-// grants unless WithPasswordChangeGrantRevocation revokes them.
+// guesses at a password that no longer exists.
+//
+// Default: a successful change at the resolve endpoint ends every other session
+// of the user, keeping the session the request arrived with and its rotated
+// successor. WithoutPasswordChangeSessionRevocation turns that off. The steps
+// run in this order: rotation (cookie chains), grant revocation (only with
+// WithPasswordChangeGrantRevocation), the consumer's ChangePasswordFunc, the
+// end of the other sessions, then the AuthnPasswordChange event, the
+// credential_changed signal, the clearing of lockout failures and the save of
+// the resolved session. A change the function refuses ends nothing: ending
+// sign-ins is not done on an unproven request, and the endpoint asks for no
+// recent authentication. The end runs on a context detached from the caller's
+// cancellation and bounded by a fixed timeout. A failure to end them does not
+// undo the change: it is logged and reported as a SignInEnded failure event
+// with Cause "password_change", and the user can end sessions from session
+// management. Provider grants of the ended sign-ins that do not hold
+// offline_access end with them, as when the user ends their other sessions;
+// offline grants and the caller's own keep working unless
+// WithPasswordChangeGrantRevocation is given.
 //
 // On a chain with EnableSessionCookie, a POST to the resolve endpoint is a
 // privilege change: before the grants are revoked and before the consumer's
@@ -665,7 +854,11 @@ func EnablePasswordChangeGate(sessions *session.Sessions, opts ...PasswordChange
 				return err
 			}
 
-			return g.checkGrantRevocation(c)
+			if err := g.checkGrantRevocation(c); err != nil {
+				return err
+			}
+
+			return g.checkSessionRevocation()
 		})
 
 		c.useSessions(sessions)
@@ -700,6 +893,51 @@ func WithPasswordChangeGrantRevocation() PasswordChangeOption {
 	}
 }
 
+// WithoutPasswordChangeSessionRevocation keeps the user's other sessions
+// alive after a password change through the resolve endpoint.
+//
+// Default: off. A successful change ends every other session of the user,
+// keeping the session the request arrived with and its rotated successor.
+//
+// What it gives up: every other session outlives the change, including one
+// signed in with the old password, perhaps by whoever made the change
+// necessary. A consumer that wants to let the user choose turns the default
+// off with this option and, in its own ChangePasswordFunc, after reading its
+// own field from the request, calls session.Sessions.EndOtherSignIns with the
+// exchange's session once the new password is written.
+//
+// That call is not quite what the default does. On a cookie chain that
+// rotates at a password change, the exchange's session inside the function is
+// already the rotated successor, so ending the other sign-ins with it also
+// ends the session the request arrived with, at once: a request already in
+// flight on the old cookie fails although it is inside its grace window. The
+// default keeps that session for its window. With bearer or session-reference
+// delivery, or with the rotation off (WithoutSessionRotation), the exchange's
+// session is the arriving one and nothing is lost. A function that ends the
+// other sessions while the default is still on does no harm: the change keeps
+// the successor and succeeds.
+//
+// It applies to the resolve endpoint, so a gate without
+// WithPasswordChangeEndpoint is refused with a configuration error.
+func WithoutPasswordChangeSessionRevocation() PasswordChangeOption {
+	return func(g *passwordChangeGate) error {
+		g.keepOtherSessions = true
+
+		return nil
+	}
+}
+
+// checkSessionRevocation refuses WithoutPasswordChangeSessionRevocation on a
+// gate with no change to keep the sessions through.
+func (g *passwordChangeGate) checkSessionRevocation() error {
+	if g.keepOtherSessions && g.change == nil {
+		return newConfigError("WithoutPasswordChangeSessionRevocation needs WithPasswordChangeEndpoint: " +
+			"with no resolve endpoint there is no change to keep the sessions through")
+	}
+
+	return nil
+}
+
 // checkGrantRevocation refuses WithPasswordChangeGrantRevocation on a chain where
 // it could revoke nothing.
 func (g *passwordChangeGate) checkGrantRevocation(c *config) error {
@@ -729,9 +967,10 @@ func (g *passwordChangeGate) checkGrantRevocation(c *config) error {
 // cannot answer, while the consumer believed their callers had a way out of
 // the gate.
 //
-// When fn returns nil the password is taken as changed, and a chain with
-// EnableSessionSignals raises credential_changed with kind "password"; see
-// ChangePasswordFunc. A function that refused the request must not return nil.
+// When fn returns nil the password is taken as changed: the user's other
+// sessions end (default; WithoutPasswordChangeSessionRevocation keeps them),
+// and a chain with EnableSessionSignals raises credential_changed with kind
+// "password"; see ChangePasswordFunc and EnablePasswordChangeGate. A function that refused the request must not return nil.
 func WithPasswordChangeEndpoint(path string, fn ChangePasswordFunc) PasswordChangeOption {
 	return func(g *passwordChangeGate) error {
 		if err := checkEndpointPath("WithPasswordChangeEndpoint", path); err != nil {

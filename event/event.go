@@ -49,7 +49,9 @@ type Event struct {
 
 	// Cause is why the outcome came about, in a fixed word, and empty where
 	// the name says it all. It is the cause a grant was revoked for, the reason
-	// a back-channel logout delivery failed, or CauseGrantsNotRevoked on a
+	// a back-channel logout delivery failed, "password_change" on a
+	// SignInEnded for the other sign-ins a password change ended, or
+	// CauseGrantsNotRevoked on a
 	// RecoveryCompleted whose grants could not be revoked, or the refusing
 	// source of an AccessTokenRefused, named as the consumer configured it. It is never the text
 	// of an error, and never a value a request supplied. The one exception to the
@@ -313,8 +315,11 @@ const (
 	ReauthenticationFail = "scrty_reauthentication_fail"
 
 	// SignInEnded is a sign-in ended through session management, by its
-	// handle, or one or more of the user's other sign-ins ended at once;
-	// ending the others when there are none is not reported. User is the
+	// handle, or one or more of the user's other sign-ins ended at once, or
+	// the other sign-ins a successful password change at the chain's resolve
+	// endpoint ended (Cause "password_change"; a failure to end them is
+	// reported with OutcomeFailure and the same Cause); ending the others
+	// when there are none is not reported. User is the
 	// signed-in user, and Session the digest of the caller's own session, the
 	// one that asked: an ended sign-in is named by a handle, which is not a
 	// session identifier, and one request may end several.

@@ -848,6 +848,7 @@ func runPasswordChange(ctx context.Context, t *testing.T, p *deadlineProbe, fail
 	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
 	h.expectSaved(&savedSessions{}, nil)
 	h.acceptsActivityWriteBack()
+	h.expectOtherSessionsEnded()
 
 	// The first store's clearing is the one that fails, so the second one shows
 	// the failure of one store leaves the next still cleared.
