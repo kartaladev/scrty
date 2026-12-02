@@ -72,6 +72,16 @@ func TestNew_CookieChainNeedsFramingProtection(t *testing.T) {
 		assert.ErrorContains(t, err, "WithoutSecurityHeaders")
 	}
 
+	// refusedNonASCII is refusedFraming for a policy whose only frame-ancestors
+	// a browser drops for holding a non-ASCII character: the error points at
+	// the punycode form.
+	refusedNonASCII := func(t *testing.T, f *csrfFixture, chain *httpsec.Chain, err error) {
+		t.Helper()
+
+		refusedFraming(t, f, chain, err)
+		assert.ErrorContains(t, err, "punycode")
+	}
+
 	// routed enables the layer with its default document profile and one route
 	// profile per entry, each selecting requests under /api.
 	routed := func(profiles ...httpsec.HeaderProfile) httpsec.Option {
@@ -242,6 +252,52 @@ func TestNew_CookieChainNeedsFramingProtection(t *testing.T) {
 						httpsec.CSPDirective("frame-ancestors", "https://partner.example http://evil.example"))))}
 			},
 			assert: refusedFraming,
+		},
+		{
+			name: "a frame-ancestors holding a non-ASCII origin is refused",
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{session(f), httpsec.EnableCSRFProtection(), csp("frame-ancestors https://b\u00fccher.example")}
+			},
+			assert: refusedNonASCII,
+		},
+		{
+			name: "'none' beside a non-ASCII origin is refused",
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{session(f), httpsec.EnableCSRFProtection(),
+					csp("frame-ancestors 'none' https://b\u00fccher.example")}
+			},
+			assert: refusedNonASCII,
+		},
+		{
+			name: "a non-ASCII frame-ancestors followed by a wildcard one is refused",
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{session(f), httpsec.EnableCSRFProtection(),
+					csp("frame-ancestors https://b\u00fccher.example; frame-ancestors *")}
+			},
+			assert: refusedNonASCII,
+		},
+		{
+			name: "a typed frame-ancestors holding a non-ASCII origin is refused",
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{session(f), httpsec.EnableCSRFProtection(), httpsec.EnableSecurityHeaders(
+					httpsec.WithCSP(httpsec.StrictCSP(httpsec.CSPDirective("frame-ancestors", "https://b\u00fccher.example"))))}
+			},
+			assert: refusedNonASCII,
+		},
+		{
+			name: "a frame-ancestors holding the punycode form of an origin builds",
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{session(f), httpsec.EnableCSRFProtection(), csp("frame-ancestors https://xn--bcher-kva.example")}
+			},
+			assert: builds,
+		},
+		{
+			name: "a non-ASCII frame-ancestors followed by frame-ancestors 'none' builds",
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{session(f), httpsec.EnableCSRFProtection(),
+					csp("frame-ancestors https://b\u00fccher.example; frame-ancestors 'none'")}
+			},
+			assert: builds,
 		},
 		{
 			name: "directive and keyword in mixed case build",
@@ -546,6 +602,8 @@ func TestOIDCProvider_FramingCheckReadsThePolicyAsABrowserDoes(t *testing.T) {
 		{name: "frame-ancestors 'none' builds", csp: "frame-ancestors 'none'", assert: built},
 		{name: "a non-breaking space after the directive name is refused", csp: "frame-ancestors\u00a0'none'", assert: refused},
 		{name: "a directive name matching only under Unicode folding is refused", csp: "frame-ance\u017ftors 'none'", assert: refused},
+		{name: "directive and keyword in mixed case build", csp: "Frame-Ancestors 'NONE'", assert: built},
+		{name: "a frame-ancestors holding a non-ASCII origin is refused", csp: "frame-ancestors https://b\u00fccher.example", assert: refused},
 		{name: "comma-joined policies where the second forbids framing build", csp: "script-src 'self', frame-ancestors 'none'", assert: built},
 		{name: "comma-joined policies of which none forbids framing are refused", csp: "script-src 'self', frame-ancestors *", assert: refused},
 	}
