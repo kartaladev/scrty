@@ -205,8 +205,13 @@ func (e *Argon2idEncoder) validateCeilings() error {
 //
 // Sizing: each concurrent verification allocates the configured memory, 64 MiB by
 // default, for the duration of the call — verification costs as much as encoding.
-// Ten logins at once therefore want 640 MiB. What bounds the total is the rate
-// limit on login attempts, not this encoder.
+// The encoder itself bounds nothing: the peak is the memory times the number of
+// derivations running at once. The authenticator bounds that number with its
+// verification slots (authenticate.WithPasswordVerificationLimit), so size the
+// slots from the memory budget: slots times this memory is the most the
+// authenticator allocates. The source rate limit bounds sustained guessing, not
+// a burst of concurrent attempts. A caller that runs Match outside the
+// authenticator bounds its own concurrency.
 func NewArgon2idEncoder(opts ...Argon2idOption) (*Argon2idEncoder, error) {
 	e := &Argon2idEncoder{
 		memory:     defaultArgon2idMemory,

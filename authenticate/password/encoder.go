@@ -101,6 +101,12 @@ var ErrTooLong = errors.New("password: password exceeds the algorithm's maximum 
 // then treats a hash the override verifies as unrecognised and spends a
 // reference verification instead, or never upgrades a hash the override
 // considers weak. Such an encoder overrides Recognizes and NeedsUpgrade too.
+//
+// Match costs what the hash's own parameters say, and the reference
+// verification an unknown user costs uses the encoder's current ones. While
+// stored hashes carry older parameters, a user with such a hash and an unknown
+// user therefore take different times, and a client can tell them apart. Keep
+// that window short: have the caller upgrade hashes at login ([Upgrader]).
 type Encoder interface {
 	// Encode hashes input with a freshly read random salt.
 	Encode(input string) ([]byte, error)
@@ -193,6 +199,11 @@ var b64 = base64.RawStdEncoding
 // another algorithm the caller still accepts. It reports false for a hash with
 // stronger parameters, for one it cannot parse, and for one at the current
 // parameters. It derives nothing and never reports on any password.
+//
+// Until a user's hash is upgraded, that user costs the hash's older
+// parameters while an unknown user costs the encoder's current ones, a timing
+// difference visible during a parameter migration. The login-time upgrade
+// closes the window one user at a time; keep it enabled and the migration short.
 type Upgrader interface {
 	NeedsUpgrade(encoded []byte) bool
 }

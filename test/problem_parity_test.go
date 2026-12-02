@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,7 +150,19 @@ func (u parityUsers) LoadByUserID(_ context.Context, id identity.UserID) (*ident
 	return u.details(), nil
 }
 
-type parityAuthenticator struct{}
+// parityAuthenticator offers verification slots, refused as busy while busy
+// is set, as an authenticator whose every slot is held refuses them.
+type parityAuthenticator struct {
+	busy *atomic.Bool
+}
+
+func (a parityAuthenticator) AcquireVerification(ctx context.Context) (context.Context, func(), error) {
+	if a.busy.Load() {
+		return ctx, func() {}, authenticate.ErrVerificationBusy
+	}
+
+	return ctx, func() {}, nil
+}
 
 func (parityAuthenticator) Authenticate(_ context.Context, c identity.Credentials) (*authenticate.Authentication, error) {
 	up, ok := c.(*identity.UsernamePassword)
@@ -214,6 +227,10 @@ type parityWorld struct {
 	// upstreamCacheControl, when set, is the cache policy the consumer's own
 	// middleware puts on every response ahead of the chain.
 	upstreamCacheControl string
+
+	// slotsBusy, when set, has the fixture authenticator refuse every
+	// verification slot.
+	slotsBusy *atomic.Bool
 }
 
 func newParityWorld(t *testing.T) *parityWorld {
@@ -272,12 +289,16 @@ func newParityWorld(t *testing.T) *parityWorld {
 
 	opts := []prblm.Option{prblm.WithNamespace("/probs"), problems.Option()}
 
+	busy := &atomic.Bool{}
+	authn := parityAuthenticator{busy: busy}
+
 	return &parityWorld{
+		slotsBusy: busy,
 		options: []httpsec.Option{
 			httpsec.EnableFormLogin(httpsec.FormLoginDeps{
-				Authenticator: parityAuthenticator{}, Sessions: sessions, Tokens: gen, Attempts: attempts,
+				Authenticator: authn, Sessions: sessions, Tokens: gen, Attempts: attempts,
 			}),
-			httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{Authenticator: parityAuthenticator{}, Attempts: attempts}),
+			httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{Authenticator: authn, Attempts: attempts}),
 			httpsec.EnableBearerToken(httpsec.BearerTokenDeps{Verifier: gen, Sessions: sessions, Users: parityUsers{}}),
 			httpsec.EnableDPoP(httpsec.DPoP{
 				PublicURL: parityOrigin, Nonce: true,
@@ -563,6 +584,10 @@ func TestProblemParity(t *testing.T) {
 		// withProof makes the request carry a DPoP proof without a nonce.
 		withProof bool
 
+		// slotsBusy has the fixture authenticator refuse every verification
+		// slot.
+		slotsBusy bool
+
 		// upstreamCacheControl, when set, puts a consumer middleware ahead of
 		// the chain on every framework that sets this cache policy.
 		upstreamCacheControl string
@@ -615,6 +640,18 @@ func TestProblemParity(t *testing.T) {
 				assert.Equal(t, typePrefix+"authentication-failed", r.problem(t)["type"])
 				assert.Equal(t, 1, countPrefix(r.header.Values("WWW-Authenticate"), "Basic"),
 					"WWW-Authenticate: Basic appears exactly once: %v", r.header.Values("WWW-Authenticate"))
+			},
+		},
+		{
+			name:      "busy password refusal",
+			slotsBusy: true,
+			request: parityPost(httpsec.DefaultLoginPath,
+				map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+				"username="+parityUsername+"&password="+parityPassword),
+			assert: func(t *testing.T, r parityResponse) {
+				assert.Equal(t, http.StatusServiceUnavailable, r.status)
+				assert.Equal(t, []string{"1"}, r.header.Values("Retry-After"),
+					"the chain's retry hint is kept")
 			},
 		},
 		{
@@ -683,6 +720,7 @@ func TestProblemParity(t *testing.T) {
 
 				w := newParityWorld(t)
 				w.upstreamCacheControl = tc.upstreamCacheControl
+				w.slotsBusy.Store(tc.slotsBusy)
 				req := tc.request(t, w)
 
 				if tc.withProof {

@@ -134,6 +134,16 @@ The source check reads, and the failure is recorded only after the verification.
 
 | Failure | State | What the caller sees |
 |---|---|---|
+| A late busy rendered through a problem-details handler that gives `ErrUnavailable` and `ErrAuthenticationFailed` different types | Accepted (review): this is how every outage already renders beside a concealed lock; it is not specific to busy | The problem type differs from a failed sign-in's; the default handler answers both identically |
+| A consumer `AcquireVerification` that returns an error both unavailable and busy | Accepted, documented (review): answered as the outage (401, no `Retry-After`), and not charged, since no account work ran | 401 |
+| Recovery holds its slot across session issue, revocation and the notice send | Handled, tested (review fix): the slot is released as soon as the password check returns | Slow mail or revocation does not turn other logins into 503s |
+| `FirstOf` over a consumer wrapper that forwards `VerificationSlots` | Handled, tested (review fix): `FirstOf` takes the slots of the first member, in offer order, that offers them, looking through nested `FirstOf`s. This supersedes D1's "the identifier resolver's slots": a slot-offering member placed ahead of the resolver is the one used | The wrapper's slots bound the chain |
+| A consumer authenticator or `PasswordCheck` returns busy after account-dependent steps (lockout check, code check) | Handled, tested (review fix): a late busy is answered as the outage it stands for, never as 503, so it reveals no account or code state | `ErrUnavailable` (401) as for an outage, charged to the source as outages are and recorded against no account; only the chain's up-front acquisition answers 503 |
+| A consumer's slot release is not idempotent | Handled, tested (review fix): the chain wraps every release once | One release per acquisition |
+| An error that is both busy and unavailable | Handled, tested (review fix): the outage takes precedence everywhere, as in the status table | 401 outage, charged as outages are, no `Retry-After` |
+| A recovery completion that will be refused for its shape, under load | Handled, tested (review fix): the slot is taken only once the request's shape is accepted | 400, not 503 |
+| The upgrade encode after a success, under saturated slots | Handled, tested (review fix): it waits at most the configured wait, then skips the upgrade (logged) | The login answers at once; the hash is upgraded on a later login |
+| Slots held across the user load and the attempt store, so a slow store turns logins into 503s | Accepted (review): the busy answer must come before the account is touched, or it would reveal account state; holding the slot across the load is the price. A store slow enough to fill every slot answers fast 503s instead of queueing | 503 with `Retry-After: 1` until the store recovers |
 | A concurrent burst exceeds the source limit | Accepted (rate-limiting spec, unchanged) | Up to K attempts judged; the source refused after the window fills |
 | Burst beyond the slots, through the chain | Handled, tested (2.1) | At most `slots` derivations; others wait up to `maxWait`, then 503 |
 | Burst beyond the slots, for a direct caller | Handled, tested (1.2) | At most `slots` derivations; others wait on their context |
@@ -189,3 +199,13 @@ Ship it in the next release under **Security** and *Changed*. No consumer action
   - `http-error-propagation`: "One public table maps refusals to a status";
   - `password-encoding`: "A mismatch costs the same work as a match";
   - and the `ratelimit/guard.go` godoc.
+
+## Implementation decisions (2026-12-02)
+
+Made while implementing tasks 1.1–1.3, within the decisions above:
+
+- **Acquisition is re-entrant per authenticator.** A context that already holds this authenticator's slot is granted at once with a no-op release, so a flow that acquires ahead and then calls through `FirstOf` cannot deadlock on itself. Another authenticator's mark does not count.
+- **Derivations without a held slot wait on their context and are never refused as busy.** `Authenticate` holds one slot for the whole attempt, the user load included; a context that ends while waiting returns the existing "caller ended" error. `VerifyDecoy` reports handled without hashing, and the upgrade encode skips the upgrade (logged at Info). Only `AcquireVerification` answers `ErrVerificationBusy`.
+- **A cancelled context** is refused at acquisition with `ErrVerificationBusy` joined with the context's error and cause, and takes no slot.
+- **Accepted:** a derivation that has already read its context's mark can finish without a slot if the holder releases at that instant. The chain releases only after the judgement returns, so this does not arise through the chain.
+- **A client already gone before acquisition** (its context cancelled) is refused as busy joined with the cancellation: no password work runs and nothing is charged to the source. Before, it was charged. A sender who disconnects at once gains no answer and spends no derivation, so not charging it gives nothing away. A hang-up during the user load, after the slot is held, is still charged as before. The busy refusal is logged at Warn under `verification_busy`, a hang-up at Debug under `verification_caller_ended`.

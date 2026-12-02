@@ -1,6 +1,7 @@
 package httpsec_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -83,6 +84,16 @@ func TestStatusForError(t *testing.T) {
 			name: "user store unavailable",
 			err:  fmt.Errorf("login: %w", authenticate.ErrUnavailable),
 			want: 401,
+		},
+		{
+			name: "password verification busy",
+			err:  fmt.Errorf("login: %w", authenticate.ErrVerificationBusy),
+			want: 503,
+		},
+		{
+			name: "password verification busy, joined with the context that ended the wait",
+			err:  errors.Join(authenticate.ErrVerificationBusy, context.DeadlineExceeded),
+			want: 503,
 		},
 		{name: "session idle", err: policy.ErrSessionIdle, want: 401},
 		{name: "throttled source", err: ratelimit.ErrThrottled, want: 401},
@@ -488,6 +499,7 @@ var sentinelRegistry = map[string]map[string]error{
 		"authenticate.ErrNoEligibleAuthenticator": authenticate.ErrNoEligibleAuthenticator,
 		"authenticate.ErrUnavailable":             authenticate.ErrUnavailable,
 		"authenticate.ErrUnsupportedCredentials":  authenticate.ErrUnsupportedCredentials,
+		"authenticate.ErrVerificationBusy":        authenticate.ErrVerificationBusy,
 	},
 	"github.com/kartaladev/scrty/authorize": {
 		"authorize.ErrAccessDenied":           authorize.ErrAccessDenied,

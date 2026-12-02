@@ -30,7 +30,9 @@ import (
 //     username is refused as authenticate.ErrAuthenticationFailed, before the
 //     password is checked or anything is recorded.
 //  5. Form login's own password order (attemptPassword), the one a login
-//     runs: the password-login source guard, the pre-authentication phase, a
+//     runs: the password-login source guard, a verification slot (a busy
+//     refusal answers 503 with Retry-After and records nothing), the
+//     pre-authentication phase, a
 //     lock refused as a login refuses it, the password check, and a refused
 //     password recorded against the user. The source is charged what a login
 //     charges: a lock and a refused password check, an unavailable user
@@ -108,7 +110,7 @@ func (i *reauthInterceptor) reprove(ex *Exchange) error {
 			emitEvent(ctx, sessionEvent(event.ReauthenticationFail, event.OutcomeFailure, s))
 		}, nil)
 	if err != nil {
-		return err
+		return answerBusy(ex, err)
 	}
 
 	// The username is the caller's as published, so the account it proved is

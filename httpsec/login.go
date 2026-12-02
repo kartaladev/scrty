@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/kartaladev/scrty/authenticate"
@@ -398,7 +399,7 @@ func (l *formLogin) Intercept(ex *Exchange, next Next) error {
 			})
 		})
 	if err != nil {
-		return err
+		return answerBusy(ex, err)
 	}
 
 	// Read before the failures are cleared, and only on a request a sink
@@ -528,7 +529,18 @@ func (l *formLogin) attemptPasswordAs(
 		}
 	}
 
-	return l.judgePassword(ctx, username, password, now, func() {
+	// After the source check and the challenge, so a request either refuses
+	// holds no slot, and before the identifier is resolved, so busy is
+	// decided before anything about the account is read. Held until the
+	// judgement returns; the session work and the rehash that follow hold
+	// none.
+	held, release, err := acquireVerification(ctx, l.authn, l.busyDeps(now))
+	if err != nil {
+		return nil, passwordAttempt{}, err
+	}
+	defer release()
+
+	return l.judgePassword(held, username, password, now, func() {
 		recordSourceFailure(ctx, l.guard, src)
 	}, refused)
 }
@@ -808,6 +820,169 @@ const (
 	msgResolveCallerEnded = "httpsec: the caller left while the login identifier was resolved"
 )
 
+// The reasons and records of a password attempt refused because no
+// verification slot freed in time (refuseBusy). The messages are constants:
+// the refusal says nothing about the account, and neither does its record.
+const (
+	reasonVerificationBusy        = "verification_busy"
+	reasonVerificationCallerEnded = "verification_caller_ended"
+	reasonVerificationBusyLate    = "verification_busy_late"
+
+	msgVerificationBusy        = "httpsec: refusing a password attempt, every verification slot stayed busy"
+	msgVerificationCallerEnded = "httpsec: the caller left while waiting for a password verification slot"
+	msgVerificationBusyLate    = "httpsec: the authenticator reported busy after the account was judged; answered as an outage"
+)
+
+// retryAfterBusy is the Retry-After a busy refusal is answered with, in
+// seconds: a slot frees within one derivation, and one second is the least
+// the header can say.
+const retryAfterBusy = "1"
+
+// busyDeps is where an endpoint records a busy refusal.
+type busyDeps struct {
+	log     *slog.Logger
+	sampler *refusalSampler
+	flow    string
+	now     time.Time
+}
+
+// busyDeps is the form login's busyDeps, at now.
+func (l *formLogin) busyDeps(now time.Time) busyDeps {
+	return busyDeps{log: l.log, sampler: l.sampler, flow: l.flow, now: now}
+}
+
+// acquireVerification takes a verification slot of authn, when authn offers
+// them (authenticate.VerificationSlots), and returns ctx marked as holding it
+// and its release, which may be called any number of times and releases the
+// slot once. An authn offering none is let through with ctx unchanged and a
+// release that does nothing: its derivations are unbounded, or bounded
+// inside it, and it cannot be answered busy.
+//
+// A slot that could not be taken is refused (refuseBusy) with an error
+// matching authenticate.ErrVerificationBusy. The port may be the consumer's:
+// an error that cannot be walked, or one that is not the busy error, is
+// refused as the bare busy error, so a failing acquisition never lets the
+// attempt through unbounded and its text never reaches the client.
+func acquireVerification(
+	ctx context.Context,
+	authn authenticate.Authenticator,
+	d busyDeps,
+) (context.Context, func(), error) {
+	slots, ok := authn.(authenticate.VerificationSlots)
+	if !ok || nilcheck.IsNil(slots) {
+		return ctx, func() {}, nil
+	}
+
+	held, release, err := slots.AcquireVerification(ctx)
+	if err != nil {
+		if release != nil {
+			release()
+		}
+
+		err = porterr.SanitizeTo(ctx, d.log, err, authenticate.ErrVerificationBusy)
+		if !errors.Is(err, authenticate.ErrVerificationBusy) {
+			err = authenticate.ErrVerificationBusy
+		}
+
+		return ctx, func() {}, refuseBusy(ctx, d, err)
+	}
+
+	if held == nil {
+		held = ctx
+	}
+
+	if release == nil {
+		return held, func() {}, nil
+	}
+
+	// The port may be the consumer's, and its release may not be
+	// idempotent: the flows release once the judgement returns and again on
+	// their deferred exit, and a second call could return another holder's
+	// slot.
+	return held, sync.OnceFunc(release), nil
+}
+
+// refuseBusy records err, a password attempt refused because no verification
+// slot freed in time, and returns it.
+//
+// It is logged through the endpoint's sampler under the busy reason, at warn:
+// an operator who sees it often sizes the slots up. A caller that hung up
+// while it waited (hangup.ByCaller) is the caller's own doing, and is logged
+// as that at debug instead, so client disconnections do not read as a lack
+// of capacity. Neither record names the account.
+//
+// The refusal carries the busy error's fixed text, with err beneath it, so a
+// consumer authenticator's own busy error, whose text may name its pool or
+// the account, reaches no client while staying reachable by identity.
+func refuseBusy(ctx context.Context, d busyDeps, err error) error {
+	err = diag.Wrap(err, authenticate.ErrVerificationBusy.Error(), authenticate.ErrVerificationBusy) //nolint:forbidigo // the library's own sentinel text, not the dependency's
+
+	if hangup.ByCaller(ctx, err) {
+		logSampled(ctx, d.sampler, d.log, slog.LevelDebug, d.now,
+			d.flow+sampleKeySeparator+reasonVerificationCallerEnded, msgVerificationCallerEnded,
+			append([]slog.Attr{slog.String("flow", d.flow)},
+				diag.Failure(reasonVerificationCallerEnded, err)...)...)
+
+		return err
+	}
+
+	logSampled(ctx, d.sampler, d.log, slog.LevelWarn, d.now,
+		d.flow+sampleKeySeparator+reasonVerificationBusy, msgVerificationBusy,
+		append([]slog.Attr{slog.String("flow", d.flow)},
+			diag.Failure(reasonVerificationBusy, err)...)...)
+
+	return err
+}
+
+// answerBusy sets Retry-After on a busy refusal (verificationBusy) before it
+// leaves the chain, so whatever renders it, the default handler, a
+// consumer's or a problem document, keeps the hint. An error that is also an
+// outage gets none: it is answered as the outage. It returns err unchanged.
+func answerBusy(ex *Exchange, err error) error {
+	if verificationBusy(err) {
+		ex.Writer.SetHeader("Retry-After", retryAfterBusy)
+	}
+
+	return err
+}
+
+// verificationBusy reports whether err is a busy refusal: it matches
+// authenticate.ErrVerificationBusy and not authenticate.ErrUnavailable. An
+// error that matches both is the outage, as the status table answers it
+// (StatusForError), so it is charged, answered and logged as one.
+func verificationBusy(err error) bool {
+	return errors.Is(err, authenticate.ErrVerificationBusy) && !errors.Is(err, authenticate.ErrUnavailable)
+}
+
+// lateBusyAsOutage returns err, the error of an authenticator asked after the
+// account was resolved and judged, with a busy refusal (verificationBusy)
+// replaced by a bare authenticate.ErrUnavailable, and anything else as it is.
+//
+// Only the chain's own acquisition, made before anything account-specific
+// runs (acquireVerification), may answer busy. A consumer's authenticator that
+// reports busy after the lock was judged would otherwise answer an unlocked
+// account 503 and a concealed locked one 401, telling them apart; it stands
+// for a check that could not judge the password, which is what an outage is,
+// so it is answered, charged and recorded as one. Its error is logged, sampled
+// per flow, by its type and never its text, at debug when the caller hung up.
+func lateBusyAsOutage(ctx context.Context, d busyDeps, err error) error {
+	if !verificationBusy(err) {
+		return err
+	}
+
+	level := slog.LevelWarn
+	if hangup.ByCaller(ctx, err) {
+		level = slog.LevelDebug
+	}
+
+	logSampled(ctx, d.sampler, d.log, level, d.now,
+		d.flow+sampleKeySeparator+reasonVerificationBusyLate, msgVerificationBusyLate,
+		append([]slog.Attr{slog.String("flow", d.flow)},
+			diag.Failure(reasonVerificationBusyLate, err)...)...)
+
+	return authenticate.ErrUnavailable
+}
+
 // preAuthenticate is the pre-authentication phase's refusal of the attempt at,
 // or nil when the phase lets the password be checked.
 func (l *formLogin) preAuthenticate(ctx context.Context, at passwordAttempt) error {
@@ -834,8 +1009,9 @@ func evaluatePreAuthentication(ctx context.Context, engine *policy.Engine, at pa
 // second record locks no one, and it is written unreported
 // (recordUnreported), so one account's lock is reported once.
 //
-// A user store that could not answer (authenticate.ErrUnavailable) is returned
-// as it is and recorded as nothing against the account: no credential was
+// A user store that could not answer (authenticate.ErrUnavailable), and a
+// consumer authenticator that reports busy (lateBusyAsOutage), are returned
+// as an outage and recorded as nothing against the account: no credential was
 // judged, and counting it would let an outage lock or hold accounts whose
 // owners typed the right password. Nor is a load the request's own context
 // ended (see loadEndedByCaller) recorded against the account: no password was
@@ -851,8 +1027,10 @@ func (l *formLogin) verifyPassword(
 	auth, err := l.authn.Authenticate(ctx, identity.NewUsernamePassword(at.identifier, password))
 	// The authenticator may be the consumer's, and so is its error. One whose
 	// chain cannot be walked becomes a fault matching ErrUnavailable, so it is
-	// answered, charged and recorded exactly as a user-store outage is.
+	// answered, charged and recorded exactly as a user-store outage is, and so
+	// does one that reports busy this late (lateBusyAsOutage).
 	err = porterr.SanitizeTo(ctx, l.log, err, authenticate.ErrUnavailable)
+	err = lateBusyAsOutage(ctx, l.busyDeps(now), err)
 	if err != nil && !credentialRefused(ctx, err) {
 		return nil, err
 	}
@@ -892,10 +1070,13 @@ func resetUnreported(ctx context.Context, store policy.AttemptStore, typed polic
 
 // credentialRefused reports whether err, an authenticator's failure, is a
 // credential it judged and refused: neither a user store that could not
-// answer (authenticate.ErrUnavailable) nor a load the request's own context
-// ended (loadEndedByCaller).
+// answer (authenticate.ErrUnavailable), nor a verification that found no free
+// slot (verificationBusy), nor a load the request's own context ended
+// (loadEndedByCaller).
 func credentialRefused(ctx context.Context, err error) bool {
-	return !errors.Is(err, authenticate.ErrUnavailable) && !loadEndedByCaller(ctx, err)
+	return !errors.Is(err, authenticate.ErrUnavailable) &&
+		!verificationBusy(err) &&
+		!loadEndedByCaller(ctx, err)
 }
 
 // reportRefused calls refused, when there is one.

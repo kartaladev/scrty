@@ -123,6 +123,8 @@ func (b *basicAuth) Intercept(ex *Exchange, next Next) error {
 
 	auth, err := b.authenticate(ex, strings.TrimPrefix(header, basicPrefix))
 	if err != nil {
+		err = answerBusy(ex, err)
+
 		if ex.answeringChain().statusQuietly(ex.Context(), err) == http.StatusUnauthorized {
 			b.challenge(ex)
 		}
@@ -173,6 +175,22 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 		return nil, err
 	}
 
+	// A verification slot, after the source limit and the automation
+	// challenge, so a request either refuses holds none, and before the
+	// identifier is resolved, so busy is decided before anything about the
+	// account is read: answered alike for every account, and charged,
+	// recorded and reported nowhere. Released once the authenticator has
+	// answered; the stateless phase and the rehash hold none.
+	busy := busyDeps{log: b.log, sampler: b.sampler, flow: b.flow, now: now}
+
+	held, release, err := acquireVerification(ctx, b.authn, busy)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	ctx = held
+
 	// Resolved after the source limit and the automation challenge, so a
 	// request either refuses reads nothing about the account, and before the
 	// pre-authentication phase, so the lockout judges, counts and clears the
@@ -219,10 +237,16 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 	defer upgrade.Discard()
 
 	auth, err := b.authn.Authenticate(verifyCtx, identity.NewUsernamePassword(username, password))
+	release()
 	// The authenticator may be the consumer's, and so is its error. One whose
 	// chain cannot be walked becomes a fault matching ErrUnavailable, so it is
 	// answered, charged and recorded exactly as a user-store outage is.
 	err = porterr.SanitizeTo(ctx, b.log, err, authenticate.ErrUnavailable)
+	// A consumer's authenticator that reports busy after the lock was judged
+	// is answered as the outage it stands for, so it cannot tell a concealed
+	// locked account from a free one (lateBusyAsOutage).
+	err = lateBusyAsOutage(ctx, busy, err)
+
 	if err != nil {
 		// A user store that could not answer judged no credential, and a load
 		// the request's own context ended compared no password, so neither is

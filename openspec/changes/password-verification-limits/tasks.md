@@ -25,14 +25,14 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
 
 ## 1. Slots in the authenticator (D1)
 
-- [ ] 1.1 Add `WithPasswordVerificationLimit(slots int, maxWait time.Duration)` and its validation, as a table:
+- [x] 1.1 Add `WithPasswordVerificationLimit(slots int, maxWait time.Duration)` and its validation, as a table:
   - `0` slots and `-1` slots → `ErrConfig`, naming slots;
   - a negative wait → `ErrConfig`, naming the wait;
   - `1, 0` → accepted;
   - no option → `GOMAXPROCS` slots and 2 s, read through an `export_test.go` accessor.
 
   Verified by `go test -run TestNewUsernamePasswordAuthenticator_VerificationLimit -count=1 ./authenticate/`.
-- [ ] 1.2 Add `TestUsernamePassword_BoundsConcurrentDerivations`, with 2 slots, a gate encoder, and 10 concurrent direct `Authenticate` calls. It asserts:
+- [x] 1.2 Add `TestUsernamePassword_BoundsConcurrentDerivations`, with 2 slots, a gate encoder, and 10 concurrent direct `Authenticate` calls. It asserts:
   - peak in-flight `Match` ≤ 2;
   - none is refused;
   - after the gate opens, all 10 are judged.
@@ -42,7 +42,7 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
   - a context cancelled while waiting → the context's error, and no slot leaks.
 
   Red: on today's code the peak is 10. Verified by `go test -run TestUsernamePassword_BoundsConcurrentDerivations -race -count=1 ./authenticate/`.
-- [ ] 1.3 Add `VerificationSlots`, `AcquireVerification`, the mark, `FirstOf`, and the upgrade-encode slot in `password_upgrade.go`. Table rows:
+- [x] 1.3 Add `VerificationSlots`, `AcquireVerification`, the mark, `FirstOf`, and the upgrade-encode slot in `password_upgrade.go`. Table rows:
   - acquisition with 1 slot held and wait 0 → busy;
   - wait 0 with a free slot → granted;
   - an already-cancelled context → busy and the cause, with no slot taken;
@@ -62,14 +62,14 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
 
 ## 2. Chain password flows (D2)
 
-- [ ] 2.1 Add `ErrVerificationBusy` → 503 in the status table and to `TestStatusForErrorCoversEverySentinel`. In form login (`attemptPassword`), Basic and re-proof, acquire after the source check and the automation challenge, and release when `judgePassword` returns. Tests use the real authenticator (1 slot, wait 0), a gate encoder holding the slot, request contexts with a deadline, and mocks. A busy attempt gives:
+- [x] 2.1 Add `ErrVerificationBusy` → 503 in the status table and to `TestStatusForErrorCoversEverySentinel`. In form login (`attemptPassword`), Basic and re-proof, acquire after the source check and the automation challenge, and release when `judgePassword` returns. Tests use the real authenticator (1 slot, wait 0), a gate encoder holding the slot, request contexts with a deadline, and mocks. A busy attempt gives:
   - 503 with `Retry-After: 1`;
   - the user loader, `RecordFailure`, the attempt store and the event sink called `Times(0)`;
   - one sampled refusal log under `verification_busy`;
   - the slot count back to full after every path: pre-auth deny, resolver failure, wrong password, success.
 
   Red: without acquisition, the attempt waits until its deadline and is never answered 503. Verified by `go test -run 'Busy|TestStatusForErrorCoversEverySentinel' -count=1 ./httpsec/`.
-- [ ] 2.2 Add rows:
+- [x] 2.2 Add rows:
   - with every slot held, a concealed locked account and an unlocked one → byte-identical 503 responses;
   - a resolver-failure path while busy → the same 503, with no resolver call;
   - a throttled source, or a failed automation challenge, while every slot is held → refused by that, without waiting;
@@ -78,11 +78,11 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
   - a client that hangs up during acquisition → logged as a hangup, not `verification_busy`.
 
   Verified by `go test -run 'Busy' -count=1 ./httpsec/`.
-- [ ] 2.3 Add a problem-details rendering test: through `prblmsec` on net/http, gin and fiber, a busy refusal keeps `Retry-After: 1` and status 503. Verified by `(cd httpsec/prblmsec && go test -run Busy -count=1 ./...)`, `(cd httpsec/ginsec && go test -run Busy -count=1 ./...)` and `(cd httpsec/fibersec && go test -run Busy -count=1 ./...)`.
+- [x] 2.3 Add a problem-details rendering test: through `prblmsec` on net/http, gin and fiber, a busy refusal keeps `Retry-After: 1` and status 503. Verified by `(cd httpsec/prblmsec && go test -run Busy -count=1 ./...)`, `(cd httpsec/ginsec && go test -run Busy -count=1 ./...)` and `(cd httpsec/fibersec && go test -run Busy -count=1 ./...)`.
 
 ## 3. Recovery (D3)
 
-- [ ] 3.1 In `httpsec/recovery.go`, `complete` acquires after `sessionBinding` and before `Recover`, only when the request carries a password proof. On busy:
+- [x] 3.1 In `httpsec/recovery.go`, `complete` acquires after `sessionBinding` and before `Recover`, only when the request carries a password proof. On busy:
   - 503 with `Retry-After: 1`;
   - `countsAgainstRecoverySource` returns false;
   - no user load and no code check.
@@ -96,7 +96,7 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
 
 ## 4. Documentation (D4)
 
-- [ ] 4.1 Update:
+- [x] 4.1 Update:
   - the `NewArgon2idEncoder` sizing paragraph;
   - the `Encoder`/`Upgrader` godoc on the parameter-migration window (F5);
   - `WithPasswordVerificationLimit`: its default, memory sizing, the per-authenticator budget, and that `GOMAXPROCS` is read once;
@@ -108,7 +108,7 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
 
 ## 5. Integration
 
-- [ ] 5.1 Run the scoped verification and read its output.
+- [x] 5.1 Run the scoped verification and read its output.
 - [ ] 5.2 Final gate: run `make check` and `make spec-check`, and read their output after the last code edit.
 
 ## Workflow follow-up

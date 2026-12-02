@@ -19,6 +19,7 @@ import (
 //
 // It forwards the decoy check and the refusal-log flush to its delegates: it is
 // a logsample.Flusher, and FlushRefusalLogs reaches every delegate that is one.
+// It offers VerificationSlots through the first member that offers them.
 type FirstOf struct {
 	delegates []Authenticator
 	// resolver is the one delegate that logs in by email, nil when none does.
@@ -28,6 +29,10 @@ type FirstOf struct {
 	// email. It is nil when there is an email-login member, or no such
 	// provider.
 	password *UsernamePasswordAuthenticator
+	// slots is the VerificationSlots of the first member, in offer order and
+	// through nested FirstOfs, that offers them (firstSlots). Nil when none
+	// does.
+	slots VerificationSlots
 }
 
 // NewFirstOf returns a FirstOf that offers credentials to delegates in the
@@ -112,7 +117,38 @@ func NewFirstOf(delegates ...Authenticator) (*FirstOf, error) {
 
 	// Cloned so a caller that keeps and rewrites the slice it passed cannot
 	// change which providers run, or in which order, after construction.
-	return &FirstOf{delegates: slices.Clone(delegates), resolver: resolver, password: first}, nil
+	return &FirstOf{
+		delegates: slices.Clone(delegates),
+		resolver:  resolver,
+		password:  first,
+		slots:     firstSlots(delegates),
+	}, nil
+}
+
+// firstSlots is the VerificationSlots of the first member, in the order
+// credentials are offered and through nested FirstOfs, that offers them, nil
+// when none does. A nested FirstOf is looked through rather than taken: it
+// always offers the port, so taking it would say nothing about its members.
+//
+// The first member that offers slots is the first that can derive, so the
+// slot a caller takes ahead of an attempt is one that member's derivations
+// recognise. A consumer's wrapper that forwards the port is found here as
+// the built-in provider itself is.
+func firstSlots(delegates []Authenticator) VerificationSlots {
+	var slots VerificationSlots
+
+	walkMembers(delegates, func(d Authenticator) bool {
+		s, ok := d.(VerificationSlots)
+		if !ok || nilcheck.IsNil(s) {
+			return true
+		}
+
+		slots = s
+
+		return false
+	})
+
+	return slots
 }
 
 // Authenticate offers credentials to each delegate in turn and returns the first answer
@@ -331,3 +367,25 @@ func walkMembers(delegates []Authenticator, visit func(Authenticator) bool) bool
 
 	return true
 }
+
+// AcquireVerification takes a slot of the first member, in the order
+// credentials are offered and through nested FirstOfs, that offers
+// VerificationSlots: scrty's password provider, or a consumer's wrapper that
+// forwards the port. It is that member's AcquireVerification, with its wait,
+// its refusal and its mark. Order the members with the one that decides
+// passwords first, as ResolveIdentifier and OffersDecoy already ask: a slot
+// of another member bounds derivations the deciding member does not run.
+//
+// When no member offers slots, it grants one at once:
+// it returns ctx unchanged, a release that does nothing, and a nil error. A
+// FirstOf always implements VerificationSlots, so that says nothing about its
+// members; there is then no bound to wait for and no busy answer.
+func (m *FirstOf) AcquireVerification(ctx context.Context) (context.Context, func(), error) {
+	if m.slots == nil {
+		return ctx, noRelease, nil
+	}
+
+	return m.slots.AcquireVerification(ctx)
+}
+
+var _ VerificationSlots = (*FirstOf)(nil)
