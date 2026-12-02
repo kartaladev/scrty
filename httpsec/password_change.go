@@ -30,8 +30,9 @@ import (
 // this path, so whatever a consumer's clients expect to read is what they
 // read. An error it returns is the request's refusal, unchanged.
 //
-// When it succeeds, the chain ends the user's other sessions before anything
-// else it does (see EnablePasswordChangeGate): the session the request arrived
+// When it succeeds, the chain ends the user's other sessions immediately
+// after, before its events, the lockout clearing and the save (see
+// EnablePasswordChangeGate): the session the request arrived
 // with and its rotated successor are kept. Default: on. A function that wants
 // the user to choose is given WithoutPasswordChangeSessionRevocation and ends
 // them itself, with session.Sessions.EndOtherSignIns, once the new password is
