@@ -179,6 +179,41 @@ type Request interface {
 	ClientCertificate() *x509.Certificate
 }
 
+// RouteFolding is implemented by a Request whose router sends several
+// spellings of a path to one route. A Request declares it so the built-in
+// path matchers (RequestWithPath, RequestWithPathPrefix and
+// RequestWithPathPattern) select the same requests its router routes to the
+// path they name, and a deny rule cannot be passed by spelling the path
+// another way the router still routes.
+//
+// FoldsRoutes reports which spellings the router treats as one. caseFold
+// means it ignores the case of the ASCII letters A to Z, and only those:
+// every other byte, each byte of a non-ASCII letter included, must match
+// exactly. trailingSlash means it ignores trailing slashes: every trailing "/"
+// is dropped from the request path, while "/" itself stays "/". The answer
+// may differ from one request to the next, and is read on each match.
+//
+// A Request that does not implement RouteFolding, which includes the one
+// NewHTTPRequest returns, is matched exactly: case-sensitively, with a
+// trailing slash significant. So is one that answers false for both.
+//
+// Path itself is never folded. A consumer predicate that compares Path reads
+// it as the client sent it, and applies the router's folding by asking the
+// request for it:
+//
+//	caseFold := false
+//	if rf, ok := r.(httpsec.RouteFolding); ok {
+//		caseFold, _ = rf.FoldsRoutes()
+//	}
+//
+// The chain forwards the declaration through the request it wraps to resolve
+// the client (EnableTrustedProxies, WithHTTPSDeployment). A consumer who wraps
+// a Request in its own type must forward FoldsRoutes too: a wrapper that
+// embeds Request hides it, and the matchers then compare exactly behind it.
+type RouteFolding interface {
+	FoldsRoutes() (caseFold, trailingSlash bool)
+}
+
 // Cookie is a cookie an interceptor sets. It mirrors http.Cookie so the
 // net/http integration passes it through unchanged.
 type Cookie = http.Cookie

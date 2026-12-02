@@ -102,3 +102,36 @@ func TestCaseFold(t *testing.T) {
 		})
 	}
 }
+
+func TestHasPrefixFold(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name      string
+		s, prefix string
+		assert    func(t *testing.T, has bool)
+	}
+
+	has := func(t *testing.T, got bool) { t.Helper(); assert.True(t, got) }
+	hasNot := func(t *testing.T, got bool) { t.Helper(); assert.False(t, got) }
+
+	cases := []testCase{
+		{name: "same case", s: "/admin/users", prefix: "/admin/", assert: has},
+		{name: "ASCII case differs", s: "/ADMIN/users", prefix: "/admin/", assert: has},
+		{name: "prefix in capitals", s: "/admin/users", prefix: "/ADMIN/", assert: has},
+		{name: "equal strings", s: "/Admin", prefix: "/admin", assert: has},
+		{name: "empty prefix", s: "/admin", prefix: "", assert: has},
+		{name: "prefix longer than s", s: "/adm", prefix: "/admin", assert: hasNot},
+		{name: "different letters", s: "/admix/users", prefix: "/admin/", assert: hasNot},
+		{name: "Kelvin sign is not k", s: "/Key/x", prefix: "/key/", assert: hasNot},
+		{name: "non-ASCII must match exactly", s: "/Ä/x", prefix: "/ä/", assert: hasNot},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t, ascii.HasPrefixFold(tc.s, tc.prefix))
+		})
+	}
+}

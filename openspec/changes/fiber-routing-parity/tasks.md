@@ -23,8 +23,8 @@ Table tests follow `table-test`.
 
 ## 1. Matchers follow a declared fold (D1)
 
-- [ ] 1.1 Add `RouteFolding` to `httpsec` with its godoc (default: not implemented means exact comparison; how a consumer predicate reads it; a consumer wrapper must forward it). Verified by `go doc ./httpsec RouteFolding` and by 1.2 compiling against it.
-- [ ] 1.2 Add `TestPathMatchers_FollowDeclaredCaseFold`, a table over the exact, prefix and pattern matchers, using a test `Request` that declares case folding:
+- [x] 1.1 Add `RouteFolding` to `httpsec` with its godoc (default: not implemented means exact comparison; how a consumer predicate reads it; a consumer wrapper must forward it). Verified by `go doc ./httpsec RouteFolding` and by 1.2 compiling against it.
+- [x] 1.2 Add `TestPathMatchers_FollowDeclaredCaseFold`, a table over the exact, prefix and pattern matchers, using a test `Request` that declares case folding:
   - `/ADMIN/users` against the prefix `/admin` → match;
   - `/admin` against the exact argument `/Admin` → match;
   - the pattern `/api/*/orders` against `/API/v1/ORDERS` → match;
@@ -35,15 +35,15 @@ Table tests follow `table-test`.
   - `/Ä` against `/ä` → no match (red as the previous row).
 
   Red: the case rows fail on the case-sensitive comparison. Verified by the focused run, then the root scope.
-- [ ] 1.3 Add `TestPathMatchers_FollowDeclaredTrailingSlashFold`:
+- [x] 1.3 Add `TestPathMatchers_FollowDeclaredTrailingSlashFold`:
   - `/admin/users/` against the exact `/admin/users` → match;
   - `/admin/users//` against the exact `/admin/users` → match (unit only; the chain refuses `//` first);
   - `/admin/` against the pattern `/admin` → match;
   - `/` against `/` → match (passes on `main`: red by forcing the trim to return `""`);
   - with no fold declared, `/admin/` against `/admin` → no match (red by forcing the fold on).
-- [ ] 1.4 Add `TestPathMatchers_ExactWithoutDeclaration`: the existing case and slash scenarios still hold for a `Request` that does not implement `RouteFolding`. It passes before and after; its red step forces folding on. Verified by the focused run.
-- [ ] 1.5 Add `BenchmarkPathMatchers_Folded` for the exact, prefix and pattern matchers, on a path holding capitals, beside the existing matcher benchmark. Compare with `benchstat`, and record the figures in the dispatch report. Verified when the folded paths allocate nothing per call.
-- [ ] 1.6 Add `TestChain_KeepsRouteFoldingAcrossClientResolution`: a chain with `WithHTTPSDeployment`, and one with `EnableTrustedProxies`, over a test `Request` that declares case folding; a deny rule on the prefix `/admin` refuses `/ADMIN/users`. Red: `resolvedRequest` hides the declaration, so the request passes. Then add `FoldsRoutes` to `resolvedRequest`, forwarding to the wrapped request. Verified by the focused run, then the root scope.
+- [x] 1.4 Add `TestPathMatchers_ExactWithoutDeclaration`: the existing case and slash scenarios still hold for a `Request` that does not implement `RouteFolding`. It passes before and after; its red step forces folding on. Verified by the focused run.
+- [x] 1.5 Add `BenchmarkPathMatchers_Folded` for the exact, prefix and pattern matchers, on a path holding capitals, beside the existing matcher benchmark. Compare with `benchstat`, and record the figures in the dispatch report. Verified when the folded paths allocate nothing per call.
+- [x] 1.6 Add `TestChain_KeepsRouteFoldingAcrossClientResolution`: a chain with `WithHTTPSDeployment`, and one with `EnableTrustedProxies`, over a test `Request` that declares case folding; a deny rule on the prefix `/admin` refuses `/ADMIN/users`. Red: `resolvedRequest` hides the declaration, so the request passes. Then add `FoldsRoutes` to `resolvedRequest`, forwarding to the wrapped request. Verified by the focused run, then the root scope.
 
 ## 2. fibersec declares fiber's routing (D2)
 

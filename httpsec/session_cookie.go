@@ -9,6 +9,7 @@ import (
 
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/ctxlog"
 	"github.com/kartaladev/scrty/internal/errwalk"
 	"github.com/kartaladev/scrty/internal/porterr"
@@ -716,11 +717,11 @@ func nonCanonicalPrefix(name, prefix string) error {
 func (s *sessionCookie) checkAttributes() error {
 	if s.domain != "" {
 		switch {
-		case hasPrefixFold(s.name, cookiePrefixHost):
+		case ascii.HasPrefixFold(s.name, cookiePrefixHost):
 			return newConfigError("WithSessionCookieDomain was given %q, but the cookie is named %q, and "+
 				"a browser refuses a %s cookie that names a Domain; name it with the %s prefix to share it "+
 				"across subdomains", s.domain, s.name, cookiePrefixHost, cookiePrefixSecure)
-		case !strings.HasPrefix(s.name, cookiePrefixSecure) && hasPrefixFold(s.name, cookiePrefixSecure):
+		case !strings.HasPrefix(s.name, cookiePrefixSecure) && ascii.HasPrefixFold(s.name, cookiePrefixSecure):
 			return nonCanonicalPrefix(s.name, cookiePrefixSecure)
 		case !strings.HasPrefix(s.name, cookiePrefixSecure):
 			return newConfigError("WithSessionCookieDomain was given %q, but the cookie is named %q; a "+
@@ -732,7 +733,7 @@ func (s *sessionCookie) checkAttributes() error {
 	// A host-only cookie must carry the __Host- prefix, so a browser refuses
 	// to let a sibling or plain-HTTP origin overwrite it: an unprefixed or
 	// __Secure- name without a Domain is a cookie another origin can toss.
-	if s.domain == "" && !strings.HasPrefix(s.name, cookiePrefixHost) && hasPrefixFold(s.name, cookiePrefixHost) {
+	if s.domain == "" && !strings.HasPrefix(s.name, cookiePrefixHost) && ascii.HasPrefixFold(s.name, cookiePrefixHost) {
 		return nonCanonicalPrefix(s.name, cookiePrefixHost)
 	}
 

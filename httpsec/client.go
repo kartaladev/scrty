@@ -257,6 +257,14 @@ func (r *resolvedRequest) Host() string { return r.client.Host }
 // Secure is the resolved transport security.
 func (r *resolvedRequest) Secure() bool { return r.client.Secure }
 
+// FoldsRoutes forwards the RouteFolding declaration of the adapter's request,
+// which embedding Request alone would hide, so the path matchers fold behind
+// the wrapper as they do without it. It declares no folding when the adapter's
+// request declares none.
+func (r *resolvedRequest) FoldsRoutes() (caseFold, trailingSlash bool) {
+	return routeFolding(r.Request)
+}
+
 // hidden reports whether the header name is no longer visible: a removed
 // forwarded header, or one an interceptor removed with DelHeaders.
 func (r *resolvedRequest) hidden(name string) bool {

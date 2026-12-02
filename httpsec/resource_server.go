@@ -14,6 +14,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/factor"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/assurance"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/oidcprovider"
@@ -330,7 +331,7 @@ func (s *resourceServers) check() error {
 				continue // nested prefixes of one resource server are one judge, not two
 			}
 
-			if hasPrefixFold(a.prefix, b.prefix) || hasPrefixFold(b.prefix, a.prefix) {
+			if ascii.HasPrefixFold(a.prefix, b.prefix) || ascii.HasPrefixFold(b.prefix, a.prefix) {
 				return newConfigError("%s: the prefixes %q (%s) and %q (%s) overlap, so a path could be "+
 					"judged by either; give them prefixes that share no path", optionResourceServer,
 					a.prefix, a.id, b.prefix, b.id)

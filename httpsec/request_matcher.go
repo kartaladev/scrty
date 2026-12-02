@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/kartaladev/scrty/internal/ascii"
 )
 
 // RequestMatcher reports whether a Request is one a rule, or another matcher,
@@ -155,7 +157,48 @@ func checkPathArg(fn, arg string) {
 func RequestWithPath(path string) RequestMatcher {
 	checkPathArg("RequestWithPath", path)
 
-	return func(r Request) bool { return r.Path() == path }
+	folded := ascii.ToLower(path)
+	trimmed := trimTrailingSlashes(path)
+	trimmedFolded := ascii.ToLower(trimmed)
+
+	return func(r Request) bool {
+		p := r.Path()
+		caseFold, slashFold := routeFolding(r)
+
+		want, wantFolded := path, folded
+		if slashFold {
+			p = trimTrailingSlashes(p)
+			want, wantFolded = trimmed, trimmedFolded
+		}
+
+		if caseFold {
+			return ascii.EqualFold(p, wantFolded)
+		}
+
+		return p == want
+	}
+}
+
+// routeFolding reports the folding r's router declares through RouteFolding,
+// and none when r does not implement it.
+func routeFolding(r Request) (caseFold, trailingSlash bool) {
+	if rf, ok := r.(RouteFolding); ok {
+		return rf.FoldsRoutes()
+	}
+
+	return false, false
+}
+
+// trimTrailingSlashes returns p without its trailing slashes, every one of
+// them, as a router that folds trailing slashes reads it. A path made only of
+// slashes becomes "/", never "". It returns a substring of p, so it allocates
+// nothing.
+func trimTrailingSlashes(p string) string {
+	for len(p) > 1 && p[len(p)-1] == '/' {
+		p = p[:len(p)-1]
+	}
+
+	return p
 }
 
 // RequestWithPathPrefix returns a matcher that accepts a request whose decoded
@@ -185,9 +228,16 @@ func RequestWithPathPrefix(prefix string) RequestMatcher {
 	}
 
 	under := base + "/"
+	baseFolded, underFolded := ascii.ToLower(base), ascii.ToLower(under)
 
+	// A trailing slash on the request path already lies under the prefix, so
+	// a declared trailing-slash fold changes nothing here.
 	return func(r Request) bool {
 		p := r.Path()
+
+		if caseFold, _ := routeFolding(r); caseFold {
+			return ascii.EqualFold(p, baseFolded) || ascii.HasPrefixFold(p, underFolded)
+		}
 
 		return p == base || strings.HasPrefix(p, under)
 	}
@@ -228,6 +278,32 @@ func RequestWithPathPattern(pattern string) RequestMatcher {
 
 	checkPathArg(fn, pattern)
 
+	segs := parsePattern(fn, pattern)
+
+	// Under a declared trailing-slash fold the request path is compared
+	// without its trailing slashes, so the pattern is too.
+	trimmedSegs := segs
+	if trimmed := trimTrailingSlashes(pattern); trimmed != pattern {
+		trimmedSegs = parsePattern(fn, trimmed)
+	}
+
+	return func(r Request) bool {
+		p := r.Path()
+		caseFold, slashFold := routeFolding(r)
+
+		if slashFold {
+			return matchSegments(trimmedSegs, trimTrailingSlashes(p), caseFold)
+		}
+
+		return matchSegments(segs, p, caseFold)
+	}
+}
+
+// parsePattern parses pattern, already checked by checkPathArg, into its
+// segments, with each literal also kept ASCII-lowercased for a folded match. It
+// panics with an error wrapping ErrConfig, naming fn, as RequestWithPathPattern
+// documents.
+func parsePattern(fn, pattern string) []patternSegment {
 	raw := strings.Split(pattern[1:], "/")
 	segs := make([]patternSegment, 0, len(raw))
 
@@ -246,11 +322,11 @@ func RequestWithPathPattern(pattern string) RequestMatcher {
 		case strings.Contains(lit, "*"):
 			panic(newConfigError("%s was given the pattern %q, whose segment %q is not a whole-segment \"*\" or \"**\"", fn, pattern, lit))
 		default:
-			segs = append(segs, patternSegment{kind: segmentLiteral, literal: lit})
+			segs = append(segs, patternSegment{kind: segmentLiteral, literal: lit, folded: ascii.ToLower(lit)})
 		}
 	}
 
-	return func(r Request) bool { return matchSegments(segs, r.Path()) }
+	return segs
 }
 
 // segmentKind is what one segment of a path pattern matches.
@@ -266,16 +342,21 @@ const (
 type patternSegment struct {
 	kind    segmentKind
 	literal string
+	folded  string // literal with A-Z folded to a-z
 }
 
 // matches reports whether a segmentLiteral or segmentOne segment accepts the
-// path segment seg. segmentAny is handled by the walk in matchSegments.
-func (s patternSegment) matches(seg string) bool {
-	if s.kind == segmentOne {
+// path segment seg, folding ASCII case when caseFold is set. segmentAny is
+// handled by the walk in matchSegments.
+func (s patternSegment) matches(seg string, caseFold bool) bool {
+	switch {
+	case s.kind == segmentOne:
 		return seg != ""
+	case caseFold:
+		return ascii.EqualFold(seg, s.folded)
+	default:
+		return seg == s.literal
 	}
-
-	return seg == s.literal
 }
 
 // nextSegment returns the path segment of rest that starts at index at, and
@@ -295,8 +376,9 @@ func nextSegment(rest string, at int) (seg string, next int) {
 // revisiting, because the later one can absorb whatever the earlier would
 // have. Each backtrack advances that "**" by one segment, so the walk does at
 // most (path segments) × (pattern segments) steps, without recursion and
-// without allocating. A path that is not absolute matches no pattern.
-func matchSegments(segs []patternSegment, path string) bool {
+// without allocating. A path that is not absolute matches no pattern. Under
+// caseFold each literal segment is compared folding ASCII case only.
+func matchSegments(segs []patternSegment, path string, caseFold bool) bool {
 	if path == "" || path[0] != '/' {
 		return false
 	}
@@ -314,7 +396,7 @@ func matchSegments(segs []patternSegment, path string) bool {
 				continue
 			}
 
-			if seg, next := nextSegment(rest, si); segs[pi].matches(seg) {
+			if seg, next := nextSegment(rest, si); segs[pi].matches(seg, caseFold) {
 				pi++
 				si = next
 
