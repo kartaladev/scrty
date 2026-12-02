@@ -1,7 +1,6 @@
 package timing
 
 import (
-	"errors"
 	"math"
 	"math/rand/v2"
 	"testing"
@@ -95,15 +94,36 @@ func TestClassify(t *testing.T) {
 			// Known p10: the lowest 100 values are 1100us, so p10 = 1100us and
 			// P10Diff = 100us. Diffs are 100us/900us in equal numbers: mean 500us,
 			// every deviation +-400us, SD = 400us*sqrt(200/199) = 401.0037us.
-			// SamplesNeeded = ceil((401.0037/100)^2) = ceil(16*200/199) = 17.
-			name:  "deterministic gap and noise give an exact SamplesNeeded",
+			// Every bootstrap resample (blocks of 15 consecutive pairs) holds
+			// about half 1100us values, so its known p10 is 1100us and the CI
+			// is exactly [100us, 100us]: half-width 0. SamplesNeeded =
+			// max(1, ceil(200·(0/100)²)) = 1; the old (sd/gap)² gave 17.
+			name:  "a CI of half-width zero needs one sample, whatever the per-pair noise",
 			pairs: alternating(200, 1000*time.Microsecond, 1100*time.Microsecond, 1900*time.Microsecond),
 			assert: func(t *testing.T, res Result, err error) {
 				require.NoError(t, err)
 				assert.Equal(t, 100*time.Microsecond, res.P10Diff)
-				assert.InDelta(t, 401003.7, float64(res.NoiseSD), 1)
-				assert.Equal(t, int(math.Ceil(16.0*200/199)), res.SamplesNeeded)
-				assert.Equal(t, 17, res.SamplesNeeded)
+				assert.Equal(t, 100*time.Microsecond, res.CILow)
+				assert.Equal(t, 100*time.Microsecond, res.CIHigh)
+				assert.InDelta(t, 401003.7, float64(res.NoiseSD), 1, "the noise SD is still reported")
+				assert.Equal(t, 1, res.SamplesNeeded)
+			},
+		},
+		{
+			// n·(h/gap)², with h the CI's half-width, from the result's own CI:
+			// the gap and the noise are the same statistic. It must differ from
+			// (NoiseSD/gap)², which measures the per-pair mean's noise instead.
+			name:  "SamplesNeeded is n times the squared ratio of the CI half-width to the gap",
+			pairs: synth(6, 2000, 5*time.Millisecond, 20*time.Microsecond, 50*time.Microsecond),
+			assert: func(t *testing.T, res Result, err error) {
+				require.NoError(t, err)
+				require.Positive(t, res.P10Diff)
+				h := float64(res.CIHigh-res.CILow) / 2
+				require.Positive(t, h)
+				want := max(1, int(math.Ceil(2000*math.Pow(h/float64(res.P10Diff), 2))))
+				assert.Equal(t, want, res.SamplesNeeded)
+				old := max(1, int(math.Ceil(math.Pow(float64(res.NoiseSD)/float64(res.P10Diff), 2))))
+				assert.NotEqual(t, old, res.SamplesNeeded, "the old per-pair formula")
 			},
 		},
 		{
@@ -171,183 +191,56 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-func TestSelfCompare(t *testing.T) {
+func TestSamplesNeeded(t *testing.T) {
 	t.Parallel()
 
-	noisy := func(seed uint64, n int) []time.Duration {
-		r := rand.New(rand.NewPCG(seed, 7)) //nolint:gosec // deterministic statistics, not security
-		out := make([]time.Duration, n)
-		for i := range out {
-			out[i] = 5*time.Millisecond + time.Duration(r.Int64N(int64(80*time.Microsecond)))
-		}
-		return out
-	}
-
-	// ramp is a class sorted descending with strong drift: 3ms down to 1ms.
-	ramp := func(seed uint64, n int) []time.Duration {
-		r := rand.New(rand.NewPCG(seed, 7)) //nolint:gosec // deterministic statistics, not security
-		out := make([]time.Duration, n)
-		for i := range out {
-			out[i] = 3*time.Millisecond - 2*time.Millisecond*time.Duration(i)/time.Duration(n) +
-				time.Duration(r.Int64N(int64(20*time.Microsecond)))
-		}
-		return out
-	}
-
 	type testCase struct {
-		name   string
-		known  []time.Duration
-		assert func(t *testing.T, res Result, err error)
+		name          string
+		n             int
+		ciLow, ciHigh time.Duration
+		gap           time.Duration
+		assert        func(t *testing.T, got int)
 	}
+
 	cases := []testCase{
 		{
-			// Without the shuffle the first half (the slow end) is Known and the
-			// second half Unknown, a ~1ms gap that would read as observable.
-			name:  "a drifting class sorted slow-first is not observable once shuffled",
-			known: ramp(13, 2000),
-			assert: func(t *testing.T, res Result, err error) {
-				require.NoError(t, err)
-				assert.False(t, res.Observable)
-				assert.Less(t, res.P10Diff.Abs(), 100*time.Microsecond)
-
-				// The same class, unshuffled, IS observable: the shuffle matters.
-				c := ramp(13, 2000)
-				half := len(c) / 2
-				pairs := make([]Pair, half)
-				for i := range pairs {
-					pairs[i] = Pair{Known: c[i], Unknown: c[half+i]}
-				}
-				raw, rawErr := classify(pairs)
-				require.NoError(t, rawErr)
-				assert.True(t, raw.Observable)
-			},
+			// h = 50us, gap = 100us: 2000·(1/2)² = 500.
+			name: "n times the squared half-width over gap",
+			n:    2000, ciLow: 50 * time.Microsecond, ciHigh: 150 * time.Microsecond, gap: 100 * time.Microsecond,
+			assert: func(t *testing.T, got int) { assert.Equal(t, 500, got) },
 		},
 		{
-			name:  "odd-length class drops the odd element without error",
-			known: noisy(14, 4001),
-			assert: func(t *testing.T, res Result, err error) {
-				require.NoError(t, err)
-				assert.False(t, res.Observable)
-			},
+			// h = 10us, gap = 30us: 2000/9 = 222.2, rounded up.
+			name: "a fractional result is rounded up",
+			n:    2000, ciLow: 20 * time.Microsecond, ciHigh: 40 * time.Microsecond, gap: 30 * time.Microsecond,
+			assert: func(t *testing.T, got int) { assert.Equal(t, 223, got) },
 		},
 		{
-			name:  "one noisy class is not observable against itself",
-			known: noisy(11, 4000),
-			assert: func(t *testing.T, res Result, err error) {
-				require.NoError(t, err)
-				assert.False(t, res.Observable)
-			},
+			name: "a result below one is one",
+			n:    100, ciLow: 999 * time.Microsecond, ciHigh: 1001 * time.Microsecond, gap: time.Millisecond,
+			assert: func(t *testing.T, got int) { assert.Equal(t, 1, got) },
 		},
 		{
-			name:  "empty class is refused",
-			known: nil,
-			assert: func(t *testing.T, _ Result, err error) {
-				require.Error(t, err)
-			},
+			name: "a zero gap is unbounded",
+			n:    2000, ciLow: -time.Microsecond, ciHigh: time.Microsecond, gap: 0,
+			assert: func(t *testing.T, got int) { assert.Equal(t, math.MaxInt, got) },
 		},
 		{
-			name:  "tiny class is refused",
-			known: noisy(12, 10),
-			assert: func(t *testing.T, _ Result, err error) {
-				require.ErrorIs(t, err, ErrTooFewPairs)
-			},
+			name: "a negative gap is unbounded",
+			n:    2000, ciLow: -3 * time.Microsecond, ciHigh: -time.Microsecond, gap: -2 * time.Microsecond,
+			assert: func(t *testing.T, got int) { assert.Equal(t, math.MaxInt, got) },
+		},
+		{
+			name: "a result past math.MaxInt is unbounded, not wrapped",
+			n:    2000, ciLow: 0, ciHigh: time.Duration(math.MaxInt64), gap: 1,
+			assert: func(t *testing.T, got int) { assert.Equal(t, math.MaxInt, got) },
 		},
 	}
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			orig := append([]time.Duration(nil), tc.known...)
-			res, err := selfCompare(tc.known, 42)
-			tc.assert(t, res, err)
-			assert.Equal(t, orig, tc.known)
-		})
-	}
-}
-
-func TestMajorityObservable(t *testing.T) {
-	t.Parallel()
-
-	mk := func(obs ...bool) []Result {
-		rs := make([]Result, len(obs))
-		for i, o := range obs {
-			rs[i].Observable = o
-		}
-		return rs
-	}
-	type testCase struct {
-		name    string
-		results []Result
-		assert  func(t *testing.T, got bool)
-	}
-	cases := []testCase{
-		{"empty is false", nil, func(t *testing.T, got bool) { assert.False(t, got) }},
-		{"0 of 5 is false", mk(false, false, false, false, false), func(t *testing.T, got bool) { assert.False(t, got) }},
-		{"2 of 5 is false", mk(true, false, true, false, false), func(t *testing.T, got bool) { assert.False(t, got) }},
-		{"3 of 5 is true", mk(true, true, false, true, false), func(t *testing.T, got bool) { assert.True(t, got) }},
-		{"5 of 5 is true", mk(true, true, true, true, true), func(t *testing.T, got bool) { assert.True(t, got) }},
-		{"2 of 4 is not a strict majority", mk(true, true, false, false), func(t *testing.T, got bool) { assert.False(t, got) }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			tc.assert(t, majorityObservable(tc.results))
-		})
-	}
-}
-
-func TestSelfCheck(t *testing.T) {
-	t.Parallel()
-
-	noisy := func(seed uint64, n int) []time.Duration {
-		r := rand.New(rand.NewPCG(seed, 7)) //nolint:gosec // deterministic statistics, not security
-		out := make([]time.Duration, n)
-		for i := range out {
-			out[i] = 5*time.Millisecond + time.Duration(r.Int64N(int64(80*time.Microsecond)))
-		}
-		return out
-	}
-	seeds := []uint64{1, 2, 3, 4, 5}
-
-	type testCase struct {
-		name   string
-		known  []time.Duration
-		seeds  []uint64
-		assert func(t *testing.T, voided bool, results []Result, err error)
-	}
-	cases := []testCase{
-		{
-			name:  "pure noise with five seeds is not voided",
-			known: noisy(21, 4000),
-			seeds: seeds,
-			assert: func(t *testing.T, voided bool, results []Result, err error) {
-				require.NoError(t, err)
-				assert.False(t, voided)
-				assert.Len(t, results, len(seeds))
-			},
-		},
-		{
-			name:  "empty seed list is refused",
-			known: noisy(22, 4000),
-			seeds: nil,
-			assert: func(t *testing.T, _ bool, _ []Result, err error) {
-				require.ErrorIs(t, err, ErrNoSeeds)
-			},
-		},
-		{
-			name:  "a class too small to compare is refused",
-			known: noisy(23, 10),
-			seeds: seeds,
-			assert: func(t *testing.T, voided bool, _ []Result, err error) {
-				require.ErrorIs(t, err, ErrTooFewPairs)
-				assert.False(t, voided)
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			voided, results, err := selfCheck(tc.known, tc.seeds)
-			tc.assert(t, voided, results, err)
+			tc.assert(t, samplesNeeded(tc.n, tc.ciLow, tc.ciHigh, tc.gap))
 		})
 	}
 }
@@ -436,91 +329,6 @@ func TestDriftByBlock(t *testing.T) {
 			got, err := driftByBlock(tc.pairs, tc.blocks)
 			tc.assert(t, got, err)
 			assert.Equal(t, orig, tc.pairs, "input must not be mutated")
-		})
-	}
-}
-
-func TestSelfCheckWith(t *testing.T) {
-	t.Parallel()
-
-	errBoom := errors.New("boom")
-	seeds := []uint64{0, 1, 2, 3, 4}
-	// script returns a compare that reports obs[seed] as Observable.
-	script := func(obs ...bool) func(uint64) (Result, error) {
-		return func(seed uint64) (Result, error) {
-			return Result{Observable: obs[seed]}, nil
-		}
-	}
-
-	type testCase struct {
-		name    string
-		compare func(seed uint64) (Result, error)
-		seeds   []uint64
-		assert  func(t *testing.T, voided bool, results []Result, err error)
-	}
-	cases := []testCase{
-		{
-			name:    "3 of 5 observable voids the run",
-			compare: script(true, false, true, false, true),
-			seeds:   seeds,
-			assert: func(t *testing.T, voided bool, results []Result, err error) {
-				require.NoError(t, err)
-				assert.True(t, voided)
-				assert.Len(t, results, 5)
-			},
-		},
-		{
-			name:    "2 of 5 observable does not void the run",
-			compare: script(true, false, true, false, false),
-			seeds:   seeds,
-			assert: func(t *testing.T, voided bool, results []Result, err error) {
-				require.NoError(t, err)
-				assert.False(t, voided)
-				assert.Len(t, results, 5)
-			},
-		},
-		{
-			// An "any observable" vote would void here; only a majority may.
-			name:    "1 of 5 observable does not void the run",
-			compare: script(false, false, true, false, false),
-			seeds:   seeds,
-			assert: func(t *testing.T, voided bool, results []Result, err error) {
-				require.NoError(t, err)
-				assert.False(t, voided)
-				assert.Len(t, results, 5)
-			},
-		},
-		{
-			name: "an error from one seed is returned wrapped",
-			compare: func(seed uint64) (Result, error) {
-				if seed == 2 {
-					return Result{}, errBoom
-				}
-				return Result{Observable: true}, nil
-			},
-			seeds: seeds,
-			assert: func(t *testing.T, voided bool, results []Result, err error) {
-				require.ErrorIs(t, err, errBoom)
-				assert.Contains(t, err.Error(), "seed 2")
-				assert.False(t, voided)
-				assert.Nil(t, results)
-			},
-		},
-		{
-			name:    "empty seed list is refused",
-			compare: script(),
-			seeds:   nil,
-			assert: func(t *testing.T, voided bool, _ []Result, err error) {
-				require.ErrorIs(t, err, ErrNoSeeds)
-				assert.False(t, voided)
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			voided, results, err := selfCheckWith(tc.compare, tc.seeds)
-			tc.assert(t, voided, results, err)
 		})
 	}
 }

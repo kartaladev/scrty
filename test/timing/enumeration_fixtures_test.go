@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -372,30 +373,140 @@ func (f countingFactory) NewLimiter(namespace string, limit int, window time.Dur
 // countingAttempts is the PostgreSQL attempt store that also counts the keys a
 // login's failure was recorded under, for the login path check: a known
 // subject records the account's key and the identifier as typed, an unknown one
-// records the identifier alone. It forwards every other method, so the lockout
-// policy sees the store it would see unwrapped.
+// records the identifier alone. A key is counted only when the store accepted
+// the call (returned nil): a refused or partly written record is not what a
+// clean login records, so the path check fails the flow rather than measuring
+// it. It forwards every other method, so the lockout policy sees the store it
+// would see unwrapped; the policy sets no failure-streak limit, so the
+// promoted streak methods are never called.
 type countingAttempts struct {
-	*sqlstore.AttemptStore
+	lockout.Store
 
 	keys *atomic.Int64
 }
 
 func (a countingAttempts) RecordFailure(ctx context.Context, key string, at time.Time) error {
+	if err := a.Store.RecordFailure(ctx, key, at); err != nil {
+		return err
+	}
+
 	a.keys.Add(1)
 
-	return a.AttemptStore.RecordFailure(ctx, key, at)
+	return nil
 }
 
 // RecordFailures counts one key when the two are the same text and two
-// otherwise, which is what the store writes.
+// otherwise, which is what the store writes, and nothing on any error,
+// ErrTypedRecordNotStored included.
 func (a countingAttempts) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	if err := a.Store.RecordFailures(ctx, key, typed, at); err != nil {
+		return err
+	}
+
 	if key == typed {
 		a.keys.Add(1)
 	} else {
 		a.keys.Add(2)
 	}
 
-	return a.AttemptStore.RecordFailures(ctx, key, typed, at)
+	return nil
+}
+
+// maxErrorMessages bounds the messages an errorLog keeps between takes; the
+// count goes on past it.
+const maxErrorMessages = 8
+
+// failureWarnings is the allowlist of Warn-level messages the library writes
+// when a dependency fails but the flow still answers uniformly: the limiter
+// or guard could not be consulted, a failure could not be counted, the
+// limiter is full, a fallback ended, the password check was busy, a TOTP
+// attempt could not be given back. Every other Warn record (a refusal, a
+// throttle, a sampled summary) is the library working as designed and is not
+// a failure. The texts are those the library writes (ratelimit/guard.go,
+// internal/unavailable/wrap.go, recovery/recover.go, authenticate/mfa/totp.go);
+// a message that changes there stops matching, and the flow's call then goes
+// unflagged, so keep this list in step when those change.
+var failureWarnings = map[string]struct{}{
+	"ratelimit: refusing an attempt because the limiter could not be consulted":                        {},
+	"ratelimit: refusing an attempt because the limiter is full":                                       {},
+	"ratelimit: a failed attempt was not counted":                                                      {},
+	"ratelimit: a failed attempt was not counted because the limiter is full":                          {},
+	"ratelimit: the limiter could not say whether a source has recent failures; reporting that it has": {},
+	"ratelimit: backend available again":                                                               {},
+	"ratelimit: backend unavailable records suppressed":                                                {},
+	"recovery: the password check reported busy after the codes were checked; answered as an outage":   {},
+	"mfa: totp could not give back the verification attempt":                                           {},
+}
+
+// keptAttrs are the only attributes an errorLog keeps from a record: the
+// library's type-only diagnostics. Any other attribute may carry a source, a
+// subject or a dependency's detail.
+var keptAttrs = map[string]struct{}{
+	"flow": {}, "reason": {}, "error_type": {}, "cancelled": {}, "namespace": {},
+}
+
+// errorLog is the slog.Handler every wired component logs to. The flows log
+// a store error and still answer uniformly, so an erroring call looks like a
+// valid sample; measure takes the records after each call and fails the flow
+// on any: an Error-level record, or a Warn-level one whose message is in
+// failureWarnings. It keeps each record's message and its keptAttrs only,
+// never another attribute. Other records are not kept. It is safe for
+// concurrent use: the queued sender logs from its own workers.
+type errorLog struct {
+	mu   sync.Mutex
+	n    int      // failure records since the last take
+	msgs []string // the first maxErrorMessages of them, message and kept attributes
+}
+
+var _ slog.Handler = (*errorLog)(nil)
+
+// Enabled admits Warn so the allowlisted records are built; Handle drops the
+// others.
+func (l *errorLog) Enabled(_ context.Context, level slog.Level) bool { return level >= slog.LevelWarn }
+
+func (l *errorLog) Handle(_ context.Context, r slog.Record) error {
+	if r.Level < slog.LevelError {
+		if _, ok := failureWarnings[r.Message]; !ok {
+			return nil
+		}
+	}
+
+	text := r.Message
+
+	r.Attrs(func(a slog.Attr) bool {
+		if _, ok := keptAttrs[a.Key]; ok {
+			text += fmt.Sprintf(" %s=%v", a.Key, a.Value.Resolve())
+		}
+
+		return true
+	})
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.n++
+	if len(l.msgs) < maxErrorMessages {
+		l.msgs = append(l.msgs, text)
+	}
+
+	return nil
+}
+
+// WithAttrs and WithGroup return l itself: logger-level attributes are never
+// read, and every derived logger must report to the same log.
+func (l *errorLog) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *errorLog) WithGroup(string) slog.Handler      { return l }
+
+// take returns the failure records' count and kept messages since the last
+// take, and clears them.
+func (l *errorLog) take() (int, []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	n, msgs := l.n, l.msgs
+	l.n, l.msgs = 0, nil
+
+	return n, msgs
 }
 
 // eventLog records a chain's security events.
@@ -430,6 +541,9 @@ type env struct {
 
 	box    *outbox
 	queued *notify.QueuedSender
+	// errs is the log every wired component writes to (design D1: a library
+	// error answered uniformly is not a sample).
+	errs *errorLog
 
 	recoverer  *recovery.Recoverer
 	codes      *recovery.Codes
@@ -454,9 +568,15 @@ type env struct {
 func newEnv(ctx context.Context, t *testing.T, name string, db *sql.DB, withHTTP bool) *env {
 	t.Helper()
 
-	e := &env{name: name, db: db, box: &outbox{}, userCounts: &counts{}, codeCounts: &counts{}}
+	e := &env{name: name, db: db, box: &outbox{}, userCounts: &counts{}, codeCounts: &counts{}, errs: &errorLog{}}
 
-	queued, err := notify.NewQueuedSender(e.box)
+	// One logger for every component, so any Error-level record fails the
+	// flow that caused it. The chains pass theirs to the components they
+	// call, but each component is given it as well, so a call made outside a
+	// chain is covered too.
+	logger := slog.New(e.errs)
+
+	queued, err := notify.NewQueuedSender(e.box, notify.WithQueueLogger(logger))
 	require.NoError(t, err)
 
 	e.queued = queued
@@ -470,19 +590,24 @@ func newEnv(ctx context.Context, t *testing.T, name string, db *sql.DB, withHTTP
 		}
 	})
 
-	identityStore, err := sqlstore.NewIdentityStore(db)
+	identityStore, err := sqlstore.NewIdentityStore(db, sqlstore.WithLogger(logger))
 	require.NoError(t, err)
 
 	oneTime, err := sqlstore.NewOneTimeStore(db)
 	require.NoError(t, err)
 
-	pgFactory, err := sqlstore.NewLimiterFactory(db)
+	// The operation timeout is raised from its 250ms default: a limiter call
+	// that is cut off counts as an outage, and a loaded measurement host must
+	// not turn a slow query into one (a call that errors inside the library
+	// is not a sample). 5s is far above any healthy call.
+	pgFactory, err := sqlstore.NewLimiterFactory(db, sqlstore.WithLimiterLogger(logger),
+		sqlstore.WithLimiterOperationTimeout(5*time.Second))
 	require.NoError(t, err)
 
 	memSessions, err := session.NewMemoryStore()
 	require.NoError(t, err)
 
-	sessions, err := session.New(session.WithStore(memSessions))
+	sessions, err := session.New(session.WithStore(memSessions), session.WithLogger(logger))
 	require.NoError(t, err)
 
 	// Recovery: PostgreSQL saved-code, record and issued-code stores; the
@@ -491,13 +616,14 @@ func newEnv(ctx context.Context, t *testing.T, name string, db *sql.DB, withHTTP
 	require.NoError(t, err)
 
 	e.codes, err = recovery.NewCodes(recovery.WithCodesStore(codeStore),
-		recovery.WithCodesLimiterFactory(countingFactory{inner: pgFactory, c: e.codeCounts}))
+		recovery.WithCodesLimiterFactory(countingFactory{inner: pgFactory, c: e.codeCounts}),
+		recovery.WithCodesLogger(logger))
 	require.NoError(t, err)
 
 	records, err := sqlstore.NewRecoveryRecordStore(db)
 	require.NoError(t, err)
 
-	totp, err := mfa.NewTOTP(mfa.NewMemoryEnrolmentStore(), "Timing")
+	totp, err := mfa.NewTOTP(mfa.NewMemoryEnrolmentStore(), "Timing", mfa.WithLogger(logger))
 	require.NoError(t, err)
 
 	kind, err := recovery.MFAEnrolments(totp)
@@ -512,25 +638,27 @@ func newEnv(ctx context.Context, t *testing.T, name string, db *sql.DB, withHTTP
 		recovery.WithIssuedCodeStore(oneTime),
 		recovery.WithIssuedCodeLimit(raisedLimit),
 		recovery.WithUserLimiterFactory(countingFactory{inner: pgFactory, c: e.userCounts, raise: true}),
+		recovery.WithLogger(logger),
 	)
 	require.NoError(t, err)
 
 	// Password reset.
-	pwPolicy, err := password.NewPolicy()
+	pwPolicy, err := password.NewPolicy(password.WithPolicyLogger(logger))
 	require.NoError(t, err)
 
 	e.resets, err = passwordreset.New(passwordreset.Deps{
 		Users: identityStore, Policy: pwPolicy, Tokens: oneTime, Sender: queued,
 		LinkOrigin: linkOrigin, Sessions: sessions,
-	}, passwordreset.WithIssuanceLimit(raisedLimit), passwordreset.WithoutGrantRevocation())
+	}, passwordreset.WithIssuanceLimit(raisedLimit), passwordreset.WithoutGrantRevocation(),
+		passwordreset.WithLogger(logger))
 	require.NoError(t, err)
 
 	// Magic link.
-	linkTokens, err := onetime.New("timing-magic-link", onetime.WithStore(oneTime))
+	linkTokens, err := onetime.New("timing-magic-link", onetime.WithStore(oneTime), onetime.WithLogger(logger))
 	require.NoError(t, err)
 
 	e.links, err = magiclink.New(linkTokens, identityStore, queued, linkOrigin,
-		magiclink.WithIssuanceLimit(raisedLimit))
+		magiclink.WithIssuanceLimit(raisedLimit), magiclink.WithLogger(logger))
 	require.NoError(t, err)
 
 	// Password login: the chain's form login over the password authenticator
@@ -540,20 +668,22 @@ func newEnv(ctx context.Context, t *testing.T, name string, db *sql.DB, withHTTP
 	attempts, err := sqlstore.NewAttemptStore(db)
 	require.NoError(t, err)
 
-	lock, err := lockout.New(lockout.WithAttemptStore(countingAttempts{AttemptStore: attempts, keys: &e.loginKeys}),
-		lockout.WithWaitThreshold(999_999), lockout.WithWindowFailureLimit(1_000_000))
+	lock, err := lockout.New(lockout.WithAttemptStore(countingAttempts{Store: attempts, keys: &e.loginKeys}),
+		lockout.WithWaitThreshold(999_999), lockout.WithWindowFailureLimit(1_000_000), lockout.WithLogger(logger))
 	require.NoError(t, err)
 
 	engine, err := policy.NewEngine(lock)
 	require.NoError(t, err)
 
 	//nolint:contextcheck // a constructor that takes no context: it derives the decoy hash once
-	authn, err := authenticate.NewUsernamePasswordAuthenticator(identityStore)
+	authn, err := authenticate.NewUsernamePasswordAuthenticator(identityStore,
+		authenticate.WithPasswordLogger(logger))
 	require.NoError(t, err)
 
 	e.loginEvents = &eventLog{}
 
 	loginChain, err := httpsec.New(
+		httpsec.WithLogger(logger),
 		httpsec.WithPolicyEngine(engine),
 		httpsec.WithRateLimiterFactory(pgFactory),
 		httpsec.EnableSecurityEvents(e.loginEvents.sink),
@@ -567,7 +697,7 @@ func newEnv(ctx context.Context, t *testing.T, name string, db *sql.DB, withHTTP
 	e.login = loginChain.Middleware()(http.NotFoundHandler())
 
 	if withHTTP {
-		e.newResetHTTP(t, pgFactory)
+		e.newResetHTTP(t, pgFactory, logger)
 	}
 
 	return e
@@ -577,12 +707,13 @@ func newEnv(ctx context.Context, t *testing.T, name string, db *sql.DB, withHTTP
 // trusted-proxy configuration that believes X-Forwarded-For from 127.0.0.1, so
 // each request can name its own client and the source guard (PostgreSQL, at
 // its default allowance) never sees one source twice.
-func (e *env) newResetHTTP(t *testing.T, pgFactory ratelimit.LimiterFactory) {
+func (e *env) newResetHTTP(t *testing.T, pgFactory ratelimit.LimiterFactory, logger *slog.Logger) {
 	t.Helper()
 
 	e.resetEvents = &eventLog{}
 
 	chain, err := httpsec.New(
+		httpsec.WithLogger(logger),
 		httpsec.WithRateLimiterFactory(pgFactory),
 		httpsec.EnableSecurityEvents(e.resetEvents.sink),
 		httpsec.EnableTrustedProxies(httpsec.TrustedProxies{
@@ -606,7 +737,36 @@ func (e *env) newResetHTTP(t *testing.T, pgFactory ratelimit.LimiterFactory) {
 type subject struct {
 	known bool
 	name  string // username, also the email
+	// side is which side of an A/A pair the call is: aaNone on the A/B
+	// pass. The library flows ignore it; the ungated tests' stub flows use
+	// it to make one side slower.
+	side aaSide
 }
+
+// class names s's class in errors: "known" or "unknown", and for the A/A
+// pass the side as well.
+func (s subject) class() string {
+	switch {
+	case s.side == aaSideA:
+		return "known (A/A side A)"
+	case s.side == aaSideB:
+		return "known (A/A side B)"
+	case s.known:
+		return "known"
+	default:
+		return "unknown"
+	}
+}
+
+// aaSide names a call's side in the A/A pass. Side A stands in the Known
+// column of the A/A pair, side B in the Unknown column.
+type aaSide int
+
+const (
+	aaNone aaSide = iota
+	aaSideA
+	aaSideB
+)
 
 // flow is one measured flow: call is timed, check is the per-call path
 // check, run after the timer stops.
@@ -619,6 +779,9 @@ type flow struct {
 	// finish runs after the last call, for checks that need the queue
 	// drained.
 	finish func() error
+	// errs is the log every component the flow calls writes to; nil means
+	// none is checked. measure fails the flow on any Error-level record.
+	errs *errorLog
 }
 
 // messageFlow is a flow whose known call sends one message and whose unknown
@@ -659,7 +822,7 @@ func (e *env) magicLink() flow {
 // lookup. Each known user is prepared with a saved-code set and an issued
 // code, so those lookups run against real rows.
 func (e *env) recoveryRecover(ctx context.Context) (flow, error) {
-	other, err := recovery.NewCodes()
+	other, err := recovery.NewCodes(recovery.WithCodesLogger(slog.New(e.errs)))
 	if err != nil {
 		return flow{}, err
 	}
@@ -707,6 +870,10 @@ func (e *env) recoveryRecover(ctx context.Context) (flow, error) {
 			return err
 		},
 		check: func(s subject, callErr error) error {
+			if callErr == nil {
+				return errors.New("Recover accepted a wrong code")
+			}
+
 			if !errors.Is(callErr, recovery.ErrRefused) || errors.Is(callErr, recovery.ErrMalformed) {
 				return fmt.Errorf("want a refusal (ErrRefused), got %w", callErr)
 			}

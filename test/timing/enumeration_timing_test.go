@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -47,7 +48,35 @@ const (
 type plan struct {
 	warm, measured int
 	settle         time.Duration
+	// now reads the clock that times each call; nil means time.Now. The
+	// ungated tests supply a clock their stub flows advance, so the timings
+	// they classify are exact.
+	now func() time.Time
 }
+
+// clock returns p.now, or time.Now when it is nil.
+func (p plan) clock() func() time.Time {
+	if p.now != nil {
+		return p.now
+	}
+
+	return time.Now
+}
+
+// measurement is what measure returns for one flow.
+type measurement struct {
+	// ab are the A/B pass's pairs: a known call against an unknown one.
+	ab []Pair
+	// aa are the A/A pass's pairs: side A in Known, side B in Unknown, both
+	// known calls on fresh users.
+	aa []Pair
+	// aaRes is the A/A pass classified as the A/B pass is.
+	aaRes Result
+}
+
+// errAAObservable voids a run: the A/A pass, two classes that cannot differ,
+// came out with a CI that excludes zero.
+var errAAObservable = errors.New("A/A pass observable: the run is invalid")
 
 var productionPlan = plan{warm: warmPairs, measured: measuredPairs, settle: settleGap}
 
@@ -55,9 +84,6 @@ var productionPlan = plan{warm: warmPairs, measured: measuredPairs, settle: sett
 // run takes 7-10 minutes of measurement plus container and seeding time, and
 // the default go test timeout is ten.
 const minDuration = 50 * time.Minute
-
-// selfCheckSeeds are the five shuffles of the random-halves self-comparison.
-var selfCheckSeeds = []uint64{11, 23, 37, 41, 53}
 
 // budget is what the library's default limits let one attacker take per
 // candidate and per source. The numbers are read from the library's
@@ -103,7 +129,8 @@ type row struct {
 	n         int
 	res       Result
 	drift     []Pair
-	selfObs   int
+	// aa is the flow's A/A pass, classified.
+	aa Result
 }
 
 // TestEnumerationTiming measures, per flow, whether a known account's
@@ -111,7 +138,8 @@ type row struct {
 // two environments: (a) the store as the helper serves it, and (b) the same
 // with 1 ms ± 0.2 ms added to every store round trip. It is opt-in
 // (SCRTY_TIMING=1) and prints its results; its failures are a broken path,
-// too few samples or an invalid self-comparison, never a gap.
+// too few samples, a library error answered uniformly, or an A/A pass that
+// comes out observable, never a gap.
 func TestEnumerationTiming(t *testing.T) {
 	if os.Getenv(timingEnv) != "1" {
 		t.Skip("set SCRTY_TIMING=1 to run the enumeration timing measurement")
@@ -147,13 +175,15 @@ func TestEnumerationTiming(t *testing.T) {
 	t.Logf("host %s/%s, %s, GOMAXPROCS %d (was %d), race off", runtime.GOOS, runtime.GOARCH, runtime.Version(),
 		runtime.GOMAXPROCS(0), prev)
 	t.Logf("server: %s", version)
-	t.Logf("plan: %d warm-up calls, %d pairs per flow, random order within a pair, settle gap %v (minimum), "+
-		"runtime.GC() before each flow; %d users in the table, each known user used once",
+	t.Logf("plan: per flow an A/B pass (known against unknown) then an A/A pass (known against known), each "+
+		"%d warm-up calls and %d pairs, random order within a pair, settle gap %v (minimum), runtime.GC() before "+
+		"each pass; %d users in the table, each known user used once",
 		2*warmPairs, measuredPairs, settleGap, totalUsers)
 	t.Logf("every gap is a LOWER BOUND: the test database runs with fsync=off, synchronous_commit=off and " +
 		"full_page_writes=off, so a commit's real cost is absent and a known class that commits is measured faster " +
 		"than in production")
-	t.Logf("each verdict is read at the 95%% level, alone; nothing is aggregated across flows or environments. " +
+	t.Logf("each verdict is a one-sided test at the 97.5%% level (the 95%% CI's lower bound above zero), " +
+		"read alone; nothing is aggregated across flows or environments. " +
 		"Reference (Crosby et al. 2009): 15-100 µs resolvable over the Internet and ~100 ns on a LAN, " +
 		"with tens of thousands of samples")
 	if runtime.GOOS == "darwin" {
@@ -246,7 +276,12 @@ func runEnv(
 	rows := make([]row, 0, len(flows))
 
 	for _, f := range flows {
-		users, err := pop.take(productionPlan.warm + productionPlan.measured)
+		// Every flow's components log to e.errs; measure fails the flow on an
+		// Error-level record, including one left by prepare.
+		f.errs = e.errs
+
+		// One known user per A/B known call and per A/A side.
+		users, err := pop.take(3 * (productionPlan.warm + productionPlan.measured))
 		if err != nil {
 			t.Fatalf("%s / %s: %v", e.name, f.name, err)
 		}
@@ -263,22 +298,24 @@ func runEnv(
 
 		start := time.Now()
 
-		pairs, err := measure(ctx, f, users, names, rng, productionPlan)
-		if err != nil {
+		m, err := measure(ctx, f, users, names, rng, productionPlan)
+		voided := errors.Is(err, errAAObservable)
+		if err != nil && !voided {
 			t.Fatalf("environment %s: %v", e.name, err)
 		}
 
-		r, err := summarise(f.name, e.name, pairs)
+		// A void is reported and its row still printed, so the table shows
+		// what the A/A pass found; the run fails at the end.
+		if voided {
+			t.Errorf("environment %s: INVALID RUN, rerun it: %v", e.name, err)
+		}
+
+		r, err := summarise(f.name, e.name, m)
 		if err != nil {
 			t.Fatalf("environment %s, flow %q: %v", e.name, f.name, err)
 		}
 
-		if r.selfObs*2 > len(selfCheckSeeds) {
-			t.Errorf("environment %s, flow %q: INVALID RUN: the known class's random-halves self-comparison came "+
-				"out observable in %d of %d shuffles", e.name, f.name, r.selfObs, len(selfCheckSeeds))
-		}
-
-		t.Logf("%s / %s: %d pairs in %v", e.name, f.name, len(pairs), time.Since(start).Round(time.Millisecond))
+		t.Logf("%s / %s: %d A/B and %d A/A pairs in %v", e.name, f.name, len(m.ab), len(m.aa), time.Since(start).Round(time.Millisecond))
 
 		rows = append(rows, r)
 	}
@@ -286,43 +323,77 @@ func runEnv(
 	return rows
 }
 
-// measure runs f: runtime.GC(), p.warm uncounted pairs, then p.measured
-// counted ones, each pair in random order, every call path-checked and
-// followed by the settle gap. Only the library call is timed. A call that
-// fails its check ends the run with an error naming the flow, the class and
-// the subject; no failed call is recorded. Every pair that reaches the end
-// is counted, so a class cannot finish short of p.measured samples: the run
-// either returns exactly that many pairs or an error.
+// measure runs f in two passes and returns both.
+//
+// The A/B pass is runtime.GC(), p.warm uncounted pairs, then p.measured
+// counted ones, each pair a known and an unknown call in random order. The
+// A/A pass then runs the same way, timed the same way, but both calls of a
+// pair are known calls, each on a fresh known user: side A stands in the
+// Known column, side B in the Unknown one. The A/A pass is classified as the
+// A/B pass is; its two sides cannot differ, so a CI that excludes zero, in
+// either direction, shows that drift, ordering or noise makes a gap where
+// none exists. That voids the run: measure returns both passes and an error
+// wrapping errAAObservable.
+//
+// Every call is checked, outside the timed window, for Error-level records
+// in f.errs (a library error the flow answered uniformly), then path-checked,
+// then followed by the settle gap; only the library call is timed. Records
+// already present when measure starts, from preparing the users, fail the
+// flow too. A call that fails its check ends the run with an error naming
+// the flow, the class and the subject; no failed call is recorded. Every pair
+// that reaches the end is counted, so a pass cannot finish short of
+// p.measured pairs: it either returns exactly that many or an error. users
+// must hold 3·(p.warm+p.measured) known users, each used once.
 func measure(
 	ctx context.Context, f flow, users []knownUser, names *unknownNames, rng *rand.Rand, p plan,
-) ([]Pair, error) {
-	if len(users) < p.warm+p.measured {
-		return nil, fmt.Errorf("flow %q: %d known users, need %d", f.name, len(users), p.warm+p.measured)
+) (measurement, error) {
+	if need := 3 * (p.warm + p.measured); len(users) < need {
+		return measurement{}, fmt.Errorf("flow %q: %d known users, need %d", f.name, len(users), need)
 	}
 
-	runtime.GC()
+	// logged reports the Error-level records f's components wrote since the
+	// last look, if any. A record from the queued sender's workers may land
+	// one call late; the flow is still named.
+	logged := func() error {
+		if f.errs == nil {
+			return nil
+		}
 
+		if n, msgs := f.errs.take(); n > 0 {
+			return fmt.Errorf("%d Error-level or dependency-failure Warn record(s) from the library, answered uniformly "+
+				"(a record may belong to the previous call, e.g. from a queued worker): %q", n, msgs)
+		}
+
+		return nil
+	}
+
+	if err := logged(); err != nil {
+		return measurement{}, fmt.Errorf("flow %q: before the first call: %w", f.name, err)
+	}
+
+	now := p.clock()
 	next := 0
-	one := func(known bool) (time.Duration, error) {
-		s := subject{known: known}
-		if known {
+
+	one := func(s subject) (time.Duration, error) {
+		if s.known {
 			s.name = users[next].username
 			next++
 		} else {
 			s.name = names.next()
 		}
 
-		start := time.Now()
+		start := now()
 		err := f.call(ctx, s)
-		d := time.Since(start)
+		d := now().Sub(start)
+
+		// The log first: an erroring call's path check may fail too, with a
+		// less telling reason.
+		if lerr := logged(); lerr != nil {
+			return 0, fmt.Errorf("flow %q: %s call for %q: %w", f.name, s.class(), s.name, lerr)
+		}
 
 		if cerr := f.check(s, err); cerr != nil {
-			class := "unknown"
-			if known {
-				class = "known"
-			}
-
-			return 0, fmt.Errorf("flow %q: %s call for %q: %w", f.name, class, s.name, cerr)
+			return 0, fmt.Errorf("flow %q: %s call for %q: %w", f.name, s.class(), s.name, cerr)
 		}
 
 		time.Sleep(p.settle)
@@ -330,64 +401,94 @@ func measure(
 		return d, nil
 	}
 
-	out := make([]Pair, 0, p.measured)
+	// pass runs warm+measured pairs of first and second, in random order
+	// within each pair, and returns the measured ones as {first, second}.
+	pass := func(name string, first, second subject) ([]Pair, error) {
+		runtime.GC()
 
-	for i := range p.warm + p.measured {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("flow %q: stopped after %d pairs: %w", f.name, len(out), err)
-		}
+		out := make([]Pair, 0, p.measured)
 
-		var (
-			pair Pair
-			err  error
-		)
-
-		if rng.IntN(2) == 0 {
-			if pair.Known, err = one(true); err == nil {
-				pair.Unknown, err = one(false)
+		for i := range p.warm + p.measured {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("flow %q: %s pass stopped after %d pairs: %w", f.name, name, len(out), err)
 			}
-		} else {
-			if pair.Unknown, err = one(false); err == nil {
-				pair.Known, err = one(true)
+
+			var (
+				pair Pair
+				err  error
+			)
+
+			if rng.IntN(2) == 0 {
+				if pair.Known, err = one(first); err == nil {
+					pair.Unknown, err = one(second)
+				}
+			} else {
+				if pair.Unknown, err = one(second); err == nil {
+					pair.Known, err = one(first)
+				}
+			}
+
+			if err != nil {
+				return nil, err
+			}
+
+			if i >= p.warm {
+				out = append(out, pair)
 			}
 		}
 
-		if err != nil {
-			return nil, err
+		if err := f.finish(); err != nil {
+			return nil, fmt.Errorf("flow %q: after the last call of the %s pass: %w", f.name, name, err)
 		}
 
-		if i >= p.warm {
-			out = append(out, pair)
+		if err := logged(); err != nil {
+			return nil, fmt.Errorf("flow %q: after the last call of the %s pass: %w", f.name, name, err)
 		}
+
+		return out, nil
 	}
 
-	if err := f.finish(); err != nil {
-		return nil, fmt.Errorf("flow %q: after the last call: %w", f.name, err)
+	var (
+		m   measurement
+		err error
+	)
+
+	if m.ab, err = pass("A/B", subject{known: true}, subject{}); err != nil {
+		return measurement{}, err
 	}
 
-	return out, nil
+	if m.aa, err = pass("A/A", subject{known: true, side: aaSideA}, subject{known: true, side: aaSideB}); err != nil {
+		return measurement{}, err
+	}
+
+	if m.aaRes, err = classify(m.aa); err != nil {
+		return measurement{}, fmt.Errorf("flow %q: classify the A/A pass: %w", f.name, err)
+	}
+
+	// Checked two-sided: a side that comes out slower in either direction is
+	// a gap the measurement made, not the library.
+	if r := m.aaRes; r.CILow > 0 || r.CIHigh < 0 {
+		return m, fmt.Errorf("flow %q: %w: p10 diff %v, 95%% CI [%v, %v] excludes zero",
+			f.name, errAAObservable, r.P10Diff, r.CILow, r.CIHigh)
+	}
+
+	return m, nil
 }
 
-// summarise classifies pairs and runs the self-comparison and the drift.
-func summarise(flowName, envName string, pairs []Pair) (row, error) {
-	res, err := classify(pairs)
+// summarise classifies the A/B pass and computes its drift; the A/A pass was
+// classified by measure.
+func summarise(flowName, envName string, m measurement) (row, error) {
+	res, err := classify(m.ab)
 	if err != nil {
 		return row{}, fmt.Errorf("classify: %w", err)
 	}
 
-	known, _ := split(pairs)
-
-	_, self, err := selfCheck(known, selfCheckSeeds)
-	if err != nil {
-		return row{}, fmt.Errorf("self-check: %w", err)
-	}
-
-	drift, err := driftByBlock(pairs, driftBlocks)
+	drift, err := driftByBlock(m.ab, driftBlocks)
 	if err != nil {
 		return row{}, fmt.Errorf("drift: %w", err)
 	}
 
-	return row{flow: flowName, env: envName, n: len(pairs), res: res, drift: drift, selfObs: countObservable(self)}, nil
+	return row{flow: flowName, env: envName, n: len(m.ab), res: res, drift: drift, aa: m.aaRes}, nil
 }
 
 func us(d time.Duration) string { return fmt.Sprintf("%.1f", float64(d)/float64(time.Microsecond)) }
@@ -400,7 +501,7 @@ func logRows(t *testing.T, rows []row) {
 
 	w := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "flow\tenv\tn\tknown p10 µs\tunknown p10 µs\tp10 diff µs\tp5 diff µs\t95% CI µs\t"+
-		"spread µs\tnoise sd µs\tsamples needed\tobservable\tself-check obs")
+		"spread µs\tnoise sd µs\tsamples needed\tobservable\tA/A p10 diff µs\tA/A 95% CI µs")
 
 	for _, r := range rows {
 		need := "∞"
@@ -408,10 +509,10 @@ func logRows(t *testing.T, rows []row) {
 			need = fmt.Sprint(r.res.SamplesNeeded)
 		}
 
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t[%s, %s]\t%s\t%s\t%s\t%v\t%d/%d\n",
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t[%s, %s]\t%s\t%s\t%s\t%v\t%s\t[%s, %s]\n",
 			r.flow, r.env, r.n, us(r.res.KnownP10), us(r.res.UnknownP10), us(r.res.P10Diff), us(r.res.P5Diff),
 			us(r.res.CILow), us(r.res.CIHigh), us(r.res.Spread), us(r.res.NoiseSD), need, r.res.Observable,
-			r.selfObs, len(selfCheckSeeds))
+			us(r.aa.P10Diff), us(r.aa.CILow), us(r.aa.CIHigh))
 	}
 
 	_ = w.Flush()

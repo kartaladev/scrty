@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Errors returned by classify and selfCompare.
+// Errors returned by classify and driftByBlock.
 var (
 	// ErrNoPairs reports empty input.
 	ErrNoPairs = errors.New("timing: no pairs")
@@ -17,8 +17,6 @@ var (
 	ErrTooFewPairs = errors.New("timing: too few pairs")
 	// ErrNegativeDuration reports a negative duration in the input.
 	ErrNegativeDuration = errors.New("timing: negative duration")
-	// ErrNoSeeds reports an empty seed list given to selfCheck.
-	ErrNoSeeds = errors.New("timing: no seeds")
 	// ErrBadBlocks reports a block count that is not in 1..len(pairs).
 	ErrBadBlocks = errors.New("timing: bad block count")
 )
@@ -55,14 +53,42 @@ type Result struct {
 	// Spread is p25-p5 of the known class, for context only.
 	Spread time.Duration
 	// NoiseSD is the sample standard deviation of the per-pair differences
-	// (known-unknown), the noise an attacker averaging pairs has to beat.
+	// (known-unknown), reported as context: it is the noise of a per-pair
+	// mean, not of the p10 estimator, and SamplesNeeded does not use it.
 	NoiseSD time.Duration
-	// SamplesNeeded is max(1, ceil((NoiseSD/P10Diff)^2)), the pairs an
-	// averaging attacker needs at about one standard error. It is math.MaxInt
-	// when P10Diff is not positive.
+	// SamplesNeeded is max(1, ceil(n·(h/P10Diff)²)), where n is the number of
+	// pairs and h = (CIHigh-CILow)/2 the half-width of their CI: the pairs
+	// needed to resolve P10Diff at the same one-sided 97.5% level as
+	// Observable, from the p10 estimator's own spread. It is math.MaxInt when
+	// P10Diff is not positive, or when the count does not fit an int.
 	SamplesNeeded int
-	// Observable is true when CILow > 0.
+	// Observable is true when CILow > 0: the known class is slower at the
+	// 10th percentile by a one-sided test at the 97.5% level.
 	Observable bool
+}
+
+// samplesNeeded returns the pairs needed to resolve gap at the one-sided
+// 97.5% level: max(1, ceil(n·(h/gap)²)), where h = (ciHigh-ciLow)/2 is the
+// half-width of the 95% CI that n pairs gave. The CI's width shrinks as
+// 1/sqrt(n), so at n·(h/gap)² pairs the half-width equals the gap and the
+// lower bound reaches zero. It is samplesUnbounded when gap is not positive,
+// since no number of samples reveals it, and when the result would not fit an
+// int.
+func samplesNeeded(n int, ciLow, ciHigh, gap time.Duration) int {
+	if gap <= 0 {
+		return samplesUnbounded
+	}
+
+	// In float64, so neither the width nor the square can overflow.
+	h := (float64(ciHigh) - float64(ciLow)) / 2
+	r := math.Ceil(float64(n) * math.Pow(h/float64(gap), 2))
+
+	if r >= float64(samplesUnbounded) || math.IsNaN(r) {
+		return samplesUnbounded
+	}
+
+	// At least one sample, even when the CI has no width at all.
+	return max(1, int(r))
 }
 
 // percentile returns the p-th percentile (0..1) of an ascending-sorted slice
@@ -112,7 +138,8 @@ func split(pairs []Pair) (known, unknown []time.Duration) {
 }
 
 // classify decides whether the known class is observably slower than the
-// unknown class at the 10th percentile. The interval comes from a
+// unknown class at the 10th percentile: observable means the 95% interval's
+// lower bound is above zero, a one-sided test at the 97.5% level. The interval comes from a
 // 1,000-resample paired block bootstrap: contiguous blocks of ceil(sqrt(n))
 // pairs are drawn with replacement, each pair kept intact, which preserves the
 // pairing and slow drift. It uses a fixed seed, so equal input gives equal
@@ -149,15 +176,6 @@ func classify(pairs []Pair) (Result, error) {
 	}
 	res.NoiseSD = time.Duration(math.Sqrt(ss / float64(n-1)))
 
-	res.SamplesNeeded = samplesUnbounded
-	if res.P10Diff > 0 {
-		r := math.Ceil(math.Pow(float64(res.NoiseSD)/float64(res.P10Diff), 2))
-		if r < float64(samplesUnbounded) {
-			// At least one sample, even when the data show no noise at all.
-			res.SamplesNeeded = max(1, int(r))
-		}
-	}
-
 	// Paired block bootstrap of the p10 difference.
 	block := int(math.Ceil(math.Sqrt(float64(n))))
 	rng := rand.New(rand.NewPCG(bootstrapSeed, bootstrapSeed^0x9e3779b97f4a7c15)) //nolint:gosec // deterministic statistics, not security
@@ -180,70 +198,8 @@ func classify(pairs []Pair) (Result, error) {
 	res.CILow = percentile(diffs, 0.025)
 	res.CIHigh = percentile(diffs, 0.975)
 	res.Observable = res.CILow > 0
+	res.SamplesNeeded = samplesNeeded(n, res.CILow, res.CIHigh, res.P10Diff)
 	return res, nil
-}
-
-// selfCompare is the harness's null check: it shuffles one class with the
-// given seed, splits it into two halves, pairs them and classifies. A class
-// compared with itself must not be observable. The input is not modified.
-func selfCompare(known []time.Duration, seed uint64) (Result, error) {
-	if len(known) == 0 {
-		return Result{}, ErrNoPairs
-	}
-	c := slices.Clone(known)
-	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)) //nolint:gosec // deterministic statistics, not security
-	rng.Shuffle(len(c), func(i, j int) { c[i], c[j] = c[j], c[i] })
-	half := len(c) / 2
-	pairs := make([]Pair, half)
-	for i := range pairs {
-		pairs[i] = Pair{Known: c[i], Unknown: c[half+i]}
-	}
-	return classify(pairs)
-}
-
-// majorityObservable reports whether a strict majority of the results are
-// Observable. An empty list is not a majority.
-func majorityObservable(rs []Result) bool {
-	return countObservable(rs)*2 > len(rs)
-}
-
-// countObservable returns how many of the results are Observable.
-func countObservable(rs []Result) int {
-	n := 0
-	for _, r := range rs {
-		if r.Observable {
-			n++
-		}
-	}
-	return n
-}
-
-// selfCheck runs selfCompare once per seed and voids the run only when a
-// strict majority of the seeds come out Observable. One one-sided 95% check
-// flags pure noise by chance about 1 run in 40, so a single selfCompare would
-// void good runs; a majority over several shuffles does not, yet a class whose
-// halves really differ (a defect in the harness) is flagged by most shuffles.
-// It returns the per-seed results. An empty seed list is refused with
-// ErrNoSeeds, and the first selfCompare error is returned wrapped.
-func selfCheck(known []time.Duration, seeds []uint64) (voided bool, results []Result, err error) {
-	return selfCheckWith(func(seed uint64) (Result, error) { return selfCompare(known, seed) }, seeds)
-}
-
-// selfCheckWith is selfCheck over an injectable per-seed comparison, so the
-// vote can be driven with scripted results.
-func selfCheckWith(compare func(seed uint64) (Result, error), seeds []uint64) (voided bool, results []Result, err error) {
-	if len(seeds) == 0 {
-		return false, nil, ErrNoSeeds
-	}
-	results = make([]Result, 0, len(seeds))
-	for _, seed := range seeds {
-		r, err := compare(seed)
-		if err != nil {
-			return false, nil, fmt.Errorf("timing: self-compare with seed %d: %w", seed, err)
-		}
-		results = append(results, r)
-	}
-	return majorityObservable(results), results, nil
 }
 
 // driftByBlock splits the pairs, in sample order, into blocks consecutive
