@@ -339,6 +339,66 @@ func TestConformanceFiber(t *testing.T) {
 	httpsecconformance.RunScenarios(t, fiberAdapter{}, httpsecconformance.OIDCProviderScenarios())
 }
 
+// TestFiber_DefaultRoutingFoldsVariants pins the fiber behaviour the routed
+// variants conformance rows depend on: a default app routes case and
+// trailing-slash variants to the registered handler. Those rows accept a 404 as
+// a pass, so without this test a fiber release that stopped folding by default
+// would leave them green while no longer exercising the guarantee.
+func TestFiber_DefaultRoutingFoldsVariants(t *testing.T) {
+	t.Parallel()
+
+	const reached = "reached"
+
+	type testCase struct {
+		name   string
+		cfg    fiber.Config
+		path   string
+		assert func(t *testing.T, status int, body string)
+	}
+
+	routed := func(t *testing.T, status int, body string) {
+		t.Helper()
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, reached, body)
+	}
+	notRouted := func(t *testing.T, status int, body string) {
+		t.Helper()
+		assert.Equal(t, http.StatusNotFound, status)
+		assert.NotEqual(t, reached, body)
+	}
+
+	cases := []testCase{
+		{name: "default config routes the exact path", path: "/admin/users", assert: routed},
+		{name: "default config folds case", path: "/ADMIN/users", assert: routed},
+		{name: "default config folds a trailing slash", path: "/admin/users/", assert: routed},
+		{
+			name:   "case-sensitive strict config refuses the case variant",
+			cfg:    fiber.Config{CaseSensitive: true, StrictRouting: true},
+			path:   "/ADMIN/users",
+			assert: notRouted,
+		},
+		{
+			name:   "case-sensitive strict config refuses the trailing slash variant",
+			cfg:    fiber.Config{CaseSensitive: true, StrictRouting: true},
+			path:   "/admin/users/",
+			assert: notRouted,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			app := fiber.New(tc.cfg)
+			app.Get("/admin/users", func(c fiber.Ctx) error { return c.SendString(reached) })
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+			status, _, body := fiberServeFrom(t, app, req, "192.0.2.1:1234")
+			tc.assert(t, status, body)
+		})
+	}
+}
+
 // TestChallengeFiber runs the automation-challenge rows on fiber, which
 // TestConformanceFiber leaves out so that each runs once, and so they can be
 // run by name.
