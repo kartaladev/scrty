@@ -1,6 +1,7 @@
 package fibersec_test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -79,20 +80,20 @@ func appWith(cfg fiber.Config, mw fiber.Handler) *fiber.App {
 func call(t *testing.T, app *fiber.App, id string) {
 	t.Helper()
 
-	res := serve(t, app, httptest.NewRequest(http.MethodGet, "/x?id="+id, nil))
+	res := serve(t, app, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x?id="+id, nil))
 	require.Equal(t, http.StatusNoContent, res.status)
 }
 
 // callStatus sends one request and returns its status. It takes no testing.T,
 // so goroutines can use it: they report through the return value and the test
 // goroutine asserts.
-func callStatus(app *fiber.App, id string) (int, error) {
-	res, err := app.Test(httptest.NewRequest(http.MethodGet, "/x?id="+id, nil))
+func callStatus(ctx context.Context, app *fiber.App, id string) (int, error) {
+	res, err := app.Test(httptest.NewRequestWithContext(ctx, http.MethodGet, "/x?id="+id, nil))
 	if err != nil {
 		return 0, err
 	}
 
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 
 	if _, err := io.Copy(io.Discard, res.Body); err != nil {
 		return 0, err
@@ -164,7 +165,7 @@ func TestRequest_FoldsRoutesFollowsServingApp(t *testing.T) {
 		parent := fiber.New()
 		parent.Use("/sub", sub)
 
-		res := serve(t, parent, httptest.NewRequest(http.MethodGet, "/sub/x?id=m", nil))
+		res := serve(t, parent, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/sub/x?id=m", nil))
 		require.Equal(t, http.StatusNoContent, res.status)
 
 		assert.Equal(t, foldsBoth, p.report("m"))
@@ -194,13 +195,13 @@ func TestRequest_FoldsRoutesFollowsServingApp(t *testing.T) {
 			go func() {
 				defer wg.Done()
 
-				laxResults[i].status, laxResults[i].err = callStatus(lax, laxID(i))
+				laxResults[i].status, laxResults[i].err = callStatus(t.Context(), lax, laxID(i))
 			}()
 
 			go func() {
 				defer wg.Done()
 
-				strictResult[i].status, strictResult[i].err = callStatus(strict, strictID(i))
+				strictResult[i].status, strictResult[i].err = callStatus(t.Context(), strict, strictID(i))
 			}()
 		}
 
