@@ -233,14 +233,14 @@ func TestVerifyIDToken(t *testing.T) {
 		},
 		{
 			name:   "HS256 signed with the client secret for a provider that never listed it",
-			token:  signed(nil, withHS256Secret("secret-corp")),
+			token:  signed(nil, withHS256Secret(testSecret("corp"))),
 			assert: invalid,
 		},
 		{
 			name:     "HS256 listed for the provider verifies with the client secret",
 			provider: "shared",
 			token: func(t *testing.T, p *testProvider) string {
-				return p.Sign(t, valid(p, "shared"), withHS256Secret("secret-shared"), withKid(""))
+				return p.Sign(t, valid(p, "shared"), withHS256Secret(testSecret("shared")), withKid(""))
 			},
 			assert: func(t *testing.T, p *testProvider, got oidc.IDClaimsView, err error) {
 				require.NoError(t, err)
@@ -252,7 +252,7 @@ func TestVerifyIDToken(t *testing.T) {
 			name:     "HS256 under another secret is refused",
 			provider: "shared",
 			token: func(t *testing.T, p *testProvider) string {
-				return p.Sign(t, valid(p, "shared"), withHS256Secret("secret-other"), withKid(""))
+				return p.Sign(t, valid(p, "shared"), withHS256Secret(testSecret("other")), withKid(""))
 			},
 			assert: invalid,
 		},

@@ -3,6 +3,7 @@ package gormstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/ctxlog"
 	"github.com/kartaladev/scrty/internal/idgen"
 	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/internal/storekit"
@@ -156,21 +158,35 @@ type IdentityStore struct {
 	// savepoints numbers the savepoints this store opens inside a caller's
 	// transaction.
 	savepoints atomic.Uint64
+
+	// protection is the last-holder protection WithProtectedPrivileges
+	// configures; nil protects nothing.
+	protection *protection
 }
 
 // NewIdentityStore returns a PostgreSQL identity store on db.
 //
-// It honours WithTxResolver, WithIDGenerator and WithClock, and refuses any
+// It honours WithTxResolver, WithIDGenerator, WithClock,
+// WithProtectedPrivileges and WithLogger, and refuses any
 // other option, a nil db, a db that already carries an error, a nil option
 // and a nil option value with an error wrapping ErrConfig. It never touches
 // the database.
 func NewIdentityStore(db *gorm.DB, opts ...Option) (*IdentityStore, error) {
-	c, err := newConfig(db, opts, optIDGenerator, optClock)
+	c, err := newConfig(db, opts, optIDGenerator, optClock, optProtectedPrivileges, optLogger)
 	if err != nil {
 		return nil, err
 	}
 
-	return &IdentityStore{c: c}, nil
+	logger := c.logger
+	if logger == nil {
+		logger = ctxlog.Routing()
+	}
+	p, err := newProtection(c.protected, logger)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrConfig, protectedProblem(err))
+	}
+
+	return &IdentityStore{c: c, protection: p}, nil
 }
 
 var (
@@ -469,7 +485,8 @@ func (s *IdentityStore) Update(
 	}
 
 	var out *identity.Details
-	err = s.atomically(ctx, op, func(q *gorm.DB) error {
+	// A role rebuild can replace the user's active grant: judged.
+	err = s.atomicallyJudged(ctx, op, len(roles) > 0, func(q *gorm.DB) error {
 		var locked userRow
 		err := q.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
 			Select("id").Where("username = ? AND deleted_at IS NULL", username).Take(&locked).Error

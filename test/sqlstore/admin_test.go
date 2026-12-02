@@ -1,11 +1,13 @@
 package sqlstore_test
 
 import (
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/store/sqlstore"
 	admintest "github.com/kartaladev/scrty/test/admin"
@@ -132,4 +134,23 @@ func TestAdminConformance(t *testing.T) {
 	}
 
 	admintest.RunConformanceSuite(t, factory)
+}
+
+// TestAdminLastHolderConformance runs the administration conformance suite's
+// last-holder part against the database/sql identity store, over a database
+// of its own: a super-role holder the other parts leave behind would hold
+// every privilege its cases protect.
+func TestAdminLastHolderConformance(t *testing.T) {
+	t.Parallel()
+
+	conn := migratedIdentityDB(t)
+	store := newIdentityStore(t, conn.DB)
+	protect := func(logger *slog.Logger, ps ...admin.ProtectedPrivilege) (adminfix.Store, error) {
+		return sqlstore.NewIdentityStore(conn.DB, sqlstore.WithProtectedPrivileges(ps...), sqlstore.WithLogger(logger))
+	}
+	factory := func(t *testing.T) admintest.Fixture {
+		return adminfix.Fixture{Store: store, DB: conn.DB, T: t, Protect: protect}
+	}
+
+	admintest.RunLastHolderSuite(t, factory)
 }

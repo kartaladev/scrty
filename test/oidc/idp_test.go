@@ -494,3 +494,18 @@ func TestHTTPClientReleasesItsConnectionsWhenItsTestEnds(t *testing.T) {
 
 	assert.False(t, reused, "the client kept a connection after the test that built it ended")
 }
+
+// TestIdentityProviderSecretSatisfiesHMACMinimums proves the secret the kit
+// hands out is long enough for every HMAC algorithm a registry accepts.
+func TestIdentityProviderSecretSatisfiesHMACMinimums(t *testing.T) {
+	for _, alg := range []string{"HS256", "HS384", "HS512"} {
+		t.Run(alg, func(t *testing.T) {
+			p := oidctest.NewIdentityProvider(t)
+			prov := p.Provider("corp", oidc.ClientSecretPost)
+			prov.SigningAlgs = []string{alg}
+
+			_, err := oidc.NewRegistry(prov)
+			require.NoError(t, err)
+		})
+	}
+}

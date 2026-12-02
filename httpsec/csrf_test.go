@@ -387,3 +387,184 @@ func TestCSRF_TrustedOrigins(t *testing.T) {
 		})
 	}
 }
+
+func TestCSRF_RefusesCleartextTrustedOrigin(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		opts   []httpsec.Option
+		assert func(t *testing.T, chain *httpsec.Chain, err error)
+	}
+
+	cors := func(o ...string) httpsec.Option {
+		return httpsec.EnableCORS(httpsec.CORSPolicy{AllowedOrigins: o})
+	}
+
+	// inherited is the refusal of a cleartext origin CSRF protection took from
+	// CORS: it names the origin and both ways out.
+	inherited := func(origin string) func(t *testing.T, _ *httpsec.Chain, err error) {
+		return func(t *testing.T, _ *httpsec.Chain, err error) {
+			require.ErrorIs(t, err, httpsec.ErrConfig)
+			assert.ErrorContains(t, err, `"`+origin+`"`)
+			assert.ErrorContains(t, err, "cleartext")
+			assert.ErrorContains(t, err, "WithCleartextOrigins")
+			assert.ErrorContains(t, err, "WithoutCORSOriginsTrustedForCSRF")
+		}
+	}
+
+	// listed is the refusal of a cleartext origin the consumer listed, for
+	// which turning inheritance off would not help, so it is not named.
+	listed := func(origin string) func(t *testing.T, _ *httpsec.Chain, err error) {
+		return func(t *testing.T, _ *httpsec.Chain, err error) {
+			require.ErrorIs(t, err, httpsec.ErrConfig)
+			assert.ErrorContains(t, err, `"`+origin+`"`)
+			assert.ErrorContains(t, err, "cleartext")
+			assert.ErrorContains(t, err, "WithCleartextOrigins")
+			assert.NotContains(t, err.Error(), "WithoutCORSOriginsTrustedForCSRF")
+		}
+	}
+
+	post := func(t *testing.T, chain *httpsec.Chain, fetchSite, origin string) served {
+		t.Helper()
+
+		return serve(t, chain, csrfRequest(t.Context(), http.MethodPost, csrfTarget,
+			map[string]string{"Sec-Fetch-Site": fetchSite, "Origin": origin}, ""))
+	}
+
+	// trusted builds, and a same-site POST from origin passes.
+	trusted := func(origin string) func(t *testing.T, chain *httpsec.Chain, err error) {
+		return func(t *testing.T, chain *httpsec.Chain, err error) {
+			require.NoError(t, err)
+			passedCSRF(t, post(t, chain, "same-site", origin))
+		}
+	}
+
+	// untrusted builds, and a cross-site POST from origin is refused.
+	untrusted := func(origin string) func(t *testing.T, chain *httpsec.Chain, err error) {
+		return func(t *testing.T, chain *httpsec.Chain, err error) {
+			require.NoError(t, err)
+			refusedCrossSite(t, post(t, chain, "cross-site", origin))
+		}
+	}
+
+	cases := []testCase{
+		{
+			name:   "a cleartext origin inherited from CORS",
+			opts:   []httpsec.Option{cors("http://app.example.com"), httpsec.EnableCSRFProtection()},
+			assert: inherited("http://app.example.com"),
+		},
+		{
+			name:   "a cleartext origin inherited from CORS enabled after CSRF protection",
+			opts:   []httpsec.Option{httpsec.EnableCSRFProtection(), cors("HTTP://App.Example.com:8080")},
+			assert: inherited("http://app.example.com:8080"),
+		},
+		{
+			name: "a cleartext pattern inherited from CORS",
+			opts: []httpsec.Option{
+				httpsec.EnableCORS(httpsec.CORSPolicy{}, httpsec.WithOriginPattern("http://*.example.com")),
+				httpsec.EnableCSRFProtection(),
+			},
+			assert: inherited("http://*.example.com"),
+		},
+		{
+			name:   "a cleartext origin listed",
+			opts:   []httpsec.Option{httpsec.EnableCSRFProtection(httpsec.WithCSRFTrustedOrigins("http://intranet.example"))},
+			assert: listed("http://intranet.example"),
+		},
+		{
+			name:   "a cleartext origin listed in upper case with a port",
+			opts:   []httpsec.Option{httpsec.EnableCSRFProtection(httpsec.WithCSRFTrustedOrigins("HTTP://Intranet.Example:8080"))},
+			assert: listed("http://intranet.example:8080"),
+		},
+		{
+			name:   "a look-alike loopback origin listed",
+			opts:   []httpsec.Option{httpsec.EnableCSRFProtection(httpsec.WithCSRFTrustedOrigins("http://localhost.example.com"))},
+			assert: listed("http://localhost.example.com"),
+		},
+		{
+			name: "a cleartext origin both listed and inherited is reported as listed",
+			opts: []httpsec.Option{
+				cors("http://app.example.com"),
+				httpsec.EnableCSRFProtection(httpsec.WithCSRFTrustedOrigins("http://app.example.com")),
+			},
+			assert: listed("http://app.example.com"),
+		},
+		{
+			name: "CORS opted in to a credentialed cleartext origin",
+			opts: []httpsec.Option{
+				httpsec.EnableCORS(httpsec.CORSPolicy{AllowedOrigins: []string{"http://app.example.com"}, AllowCredentials: true}),
+				httpsec.WithCleartextOrigins(),
+				httpsec.EnableCSRFProtection(),
+			},
+			assert: trusted("http://app.example.com"),
+		},
+		{
+			name: "inheritance turned off",
+			opts: []httpsec.Option{
+				cors("http://app.example.com"),
+				httpsec.EnableCSRFProtection(httpsec.WithoutCORSOriginsTrustedForCSRF()),
+			},
+			assert: untrusted("http://app.example.com"),
+		},
+		{
+			name:   "localhost listed",
+			opts:   []httpsec.Option{httpsec.EnableCSRFProtection(httpsec.WithCSRFTrustedOrigins("http://localhost:3000"))},
+			assert: trusted("http://localhost:3000"),
+		},
+		{
+			name:   "an IPv6 loopback origin listed",
+			opts:   []httpsec.Option{httpsec.EnableCSRFProtection(httpsec.WithCSRFTrustedOrigins("http://[::1]:8080"))},
+			assert: trusted("http://[::1]:8080"),
+		},
+		{
+			name:   "a loopback address inherited from CORS",
+			opts:   []httpsec.Option{cors("http://127.0.0.1:5173"), httpsec.EnableCSRFProtection()},
+			assert: trusted("http://127.0.0.1:5173"),
+		},
+		{
+			name:   "a secure origin inherited from CORS",
+			opts:   []httpsec.Option{cors(allowedOrigin), httpsec.EnableCSRFProtection()},
+			assert: trusted(allowedOrigin),
+		},
+		{
+			name:   "the CORS wildcard trusts nothing and is not refused",
+			opts:   []httpsec.Option{cors("*"), httpsec.EnableCSRFProtection()},
+			assert: untrusted("http://evil.example"),
+		},
+		{
+			name: "a cleartext origin listed and opted in",
+			opts: []httpsec.Option{
+				httpsec.EnableCSRFProtection(httpsec.WithCSRFTrustedOrigins("http://intranet.example")),
+				httpsec.WithCleartextOrigins(),
+			},
+			assert: trusted("http://intranet.example"),
+		},
+		{
+			name: "opted in before CSRF protection",
+			opts: []httpsec.Option{
+				httpsec.WithCleartextOrigins(),
+				httpsec.EnableCSRFProtection(httpsec.WithCSRFTrustedOrigins("http://intranet.example")),
+			},
+			assert: trusted("http://intranet.example"),
+		},
+		{
+			name: "a cleartext pattern inherited and opted in",
+			opts: []httpsec.Option{
+				httpsec.EnableCORS(httpsec.CORSPolicy{}, httpsec.WithOriginPattern("http://*.example.com")),
+				httpsec.EnableCSRFProtection(),
+				httpsec.WithCleartextOrigins(),
+			},
+			assert: trusted("http://a.example.com"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			chain, err := httpsec.New(tc.opts...)
+			tc.assert(t, chain, err)
+		})
+	}
+}

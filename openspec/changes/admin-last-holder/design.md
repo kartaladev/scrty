@@ -186,6 +186,9 @@ The comment also corrects "advisory locks last", which import already contradict
 
 | Failure | State | What the caller sees |
 |---|---|---|
+| A judged write waits on the protection lock past a grant's end date | Handled, tested (review fix): the store's clock is read after the locks are held, so both checks judge holders at the time the write commits | The write that would leave no holder is refused |
+| The identity database's encoding is not UTF8 | Accepted, documented (review): the holder check trims Unicode whitespace as the authorizer does, which needs UTF8; scrty's schema already assumes it (as the rate limiter documents) | Every judged write fails with a storage error naming the encoding |
+| A protected privilege regains a holder and later loses every holder again | Handled, tested (review fix): the no-holder line is re-armed whenever a check finds a holder | The second loss is logged too |
 | Change removes the last holder | Handled, tested | `ErrLastHolder`; nothing changed |
 | Two concurrent changes remove the last two holders | Handled, tested (race suite, barrier) | One succeeds; one gets `ErrLastHolder` |
 | Non-primary, out-of-window, own-scope, blank-role or second-primary grants | Handled, tested | Not counted, as the default authorizer would not |
@@ -227,3 +230,16 @@ The comment also corrects "advisory locks last", which import already contradict
 ### Primary documentation
 
 - **D2: who counts as a holder.** Reasoned from scrty's own settled specs, `authorization` (active role, primary grant, validity window, super role, scope, name comparison), and from the existing ASCII-fold SQL in `internal/pgschema`. The established design had no last-holder protection.
+
+## Implementation decisions (2026-12-02)
+
+Made while implementing tasks 1.1–2.2, within the decisions above:
+
+- **`WithLogger` (sqlstore, pgxstore, gormstore; identity stores only; default `ctxlog.Routing()`; nil refused).** The no-holder log needs an override point (`library-design.md`, rule 2), and the conformance suite must capture it without the process-global `slog.SetDefault`, which parallel cases cannot share.
+- **A blank role is judged after `DISTINCT ON`, with Unicode trimming.** The authorizer takes a user's first in-force primary assignment and denies a blank one; it never skips to a later primary. Filtering blank roles before `DISTINCT ON` would count a holder the authorizer would deny.
+- **Lock order, as the code takes it:** the protected-privilege advisory locks first (sorted by folded key), then the import lock, then row locks in the order the existing comment states, where an organization a user write names comes after the user row. D3's "group, then organization, then role rows" is read as that order.
+- **Further construction refusals:** `WithProtectedPrivileges()` with no privileges, and a field PostgreSQL text cannot hold (NUL, invalid UTF-8), are configuration errors.
+- **The no-holder line** is sampled once per privilege per store instance, at Warn, naming the folded privilege; `LastHolderError` names the folded form (`settings/roles/update`).
+- **The last-holder suite runs on a database of its own** (`TestAdminLastHolderConformance` per harness), outside `RunConformanceSuite`. An active super-role holder anywhere holds every privilege, and the shared suite's role cases leave such holders behind, so on a shared database nothing would ever be refused. The super-role case runs alone before the parallel cases and removes its holder.
+- **Conformance hooks:** `ProtectionFixture.WithProtection` returns a `ProtectedFixture`, which adds `HoldProtection` (takes the protection lock and reports when writes wait on it, the race barrier) and `ProtectionLog` (what the protected store logged, captured through `WithLogger`).
+

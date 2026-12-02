@@ -568,7 +568,8 @@ func (s *IdentityStore) SetActive(
 		out     admin.User
 		changed bool
 	)
-	err := s.atomically(ctx, op, func(q *gorm.DB) error {
+	// Deactivating can remove a holder: judged; activating cannot.
+	err := s.atomicallyJudged(ctx, op, !active, func(q *gorm.DB) error {
 		cur, err := lockAdminUser(q, op, uid, version)
 		if err != nil {
 			return err
@@ -605,7 +606,8 @@ func (s *IdentityStore) DeleteUser(ctx context.Context, ref identity.UserID, ver
 		return notFound(op)
 	}
 
-	return s.atomically(ctx, op, func(q *gorm.DB) error {
+	// Deleting can remove a holder: judged.
+	return s.atomicallyJudged(ctx, op, true, func(q *gorm.DB) error {
 		if _, err := lockAdminUser(q, op, uid, version); err != nil {
 			return err
 		}
@@ -749,7 +751,8 @@ func (s *IdentityStore) ImportUser(
 	}
 
 	var outcome admin.ImportOutcome
-	err := s.atomically(ctx, op, func(q *gorm.DB) error {
+	// An import can deactivate a user or rebuild their grants: judged.
+	err := s.atomicallyJudged(ctx, op, true, func(q *gorm.DB) error {
 		// Queue behind any other import of this identifier before taking
 		// any other lock (see pgschema.LockImportIdentifier).
 		if err := q.Exec(pgschema.LockImportIdentifier, uid.String()).Error; err != nil {

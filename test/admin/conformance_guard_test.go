@@ -54,6 +54,8 @@ func TestBrokenAdminStore(t *testing.T) {
 		admintest.RunGroupSuite(t, factory)
 	case "organizations":
 		admintest.RunOrganizationSuite(t, factory)
+	case "lastholder":
+		admintest.RunLastHolderSuite(t, factory)
 	default:
 		admintest.RunConformanceSuite(t, factory)
 	}
@@ -63,8 +65,8 @@ func TestBrokenAdminStore(t *testing.T) {
 // carries, the part and the case it runs, and the case that must fail.
 type guard struct {
 	defect defect
-	// part is "users", "import", "roles", "groups" or "organizations" to run
-	// one part, empty for the whole suite.
+	// part is "users", "import", "roles", "groups", "organizations" or
+	// "lastholder" to run one part, empty for the whole suite.
 	part string
 	// run is the -test.run pattern below TestBrokenAdminStore, empty for
 	// every case of the part.
@@ -167,6 +169,8 @@ var guards = []guard{
 	{defect: defectAcceptsUnknownGroup, run: "Organizations/UnknownGroup", failing: "Organizations/UnknownGroup/moved_to_an_unknown_group"},
 	{defect: defectUnlockedOrganizationDelete, run: "Organizations/DeleteRace", failing: "Organizations/DeleteRace"},
 	{defect: defectUnlockedGroupDelete, run: "Groups/DeleteRace", failing: "Groups/DeleteRace"},
+	{defect: defectLastHolderAfterOnly, part: "lastholder", run: "FreshInstallation", failing: "FreshInstallation"},
+	{defect: defectLastHolderUnlocked, part: "lastholder", run: "Race", failing: "Race"},
 }
 
 // TestAdminSuiteIsLoadBearing checks the suite itself: the conforming toy
@@ -227,6 +231,22 @@ func TestAdminSuiteIsLoadBearing(t *testing.T) {
 				require.NoError(t, err, "RunConformanceSuite required the optional group ports:\n%s", output)
 				assert.Contains(t, output, "the group and organization parts did not run", output)
 				assert.NotContains(t, output, "=== RUN   TestBrokenAdminStore/Groups", "the group part ran without its ports")
+			},
+		},
+		{
+			name:   "a conforming store passes the last-holder part",
+			guard:  guard{defect: defectNone, part: "lastholder"},
+			assert: passes("the last-holder part rejected a conforming store, so its defects below may fail for the wrong reason"),
+		},
+		{
+			name:  "the last-holder part refuses a fixture without protection at the preflight",
+			guard: guard{defect: variantNoGroupFixture, part: "lastholder"},
+			assert: func(t *testing.T, err error, output string) {
+				t.Helper()
+				require.Error(t, err, "RunLastHolderSuite ran without protection:\n%s", output)
+				assert.Contains(t, output,
+					"admintest: required hook ProtectionFixture is missing: "+admintest.ErrHookUnsupported.Error(), output)
+				assert.NotContains(t, output, "=== RUN   TestBrokenAdminStore/", "cases ran without protection")
 			},
 		},
 	}

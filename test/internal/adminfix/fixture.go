@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -40,6 +41,14 @@ type Fixture struct {
 	// reads now and stands still (the adapter's WithClock option), for the
 	// suite's PortsAt hook. Nil makes PortsAt unsupported.
 	StoreAt func(now time.Time) (Store, error)
+	// Protect builds another store of the same adapter over DB enforcing
+	// last-holder protection of ps and logging to logger (the adapter's
+	// WithProtectedPrivileges and WithLogger options), for the suite's
+	// WithProtection hook. Nil makes WithProtection unsupported.
+	Protect func(logger *slog.Logger, ps ...admin.ProtectedPrivilege) (Store, error)
+
+	// log is what the store WithProtection built logs; nil for any other.
+	log *RecordLog
 }
 
 var (

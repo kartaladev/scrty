@@ -274,6 +274,12 @@ type UserProvisioner interface {
 	//
 	//	// a local change records itself; a mirror names only the hash
 	//	store.Update(ctx, username, identity.WithUserPasswordChange(hash, now))
+	//
+	// A store with last-holder protection on judges an update that names
+	// roles: one that would leave a protected privilege with no holder is an
+	// error matching admin.ErrLastHolder and writes nothing. Inside a caller's
+	// transaction stricter than READ COMMITTED, such an update is refused with
+	// an error matching store.ErrIsolationTooStrong, and writes nothing.
 	Update(ctx context.Context, username string, opts ...UserOption) (*Details, error)
 }
 

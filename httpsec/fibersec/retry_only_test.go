@@ -99,7 +99,7 @@ func newRetryOnlyRig(t *testing.T) retryOnlyRig {
 	chain := must.Must(httpsec.New(
 		httpsec.EnableSessionBearer(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}),
 		httpsec.EnableSessionSignals(httpsec.SessionSignals{MaxPerSignIn: 1, Heartbeat: 5 * time.Second}),
-		httpsec.EnableCORS(httpsec.CORSPolicy{AllowedOrigins: []string{"http://example.com"}, AllowCredentials: true}),
+		httpsec.EnableCORS(httpsec.CORSPolicy{AllowedOrigins: []string{"https://example.com"}, AllowCredentials: true}),
 		began, deferredCancel, refusedOutside,
 	))
 
@@ -117,7 +117,7 @@ func (r retryOnlyRig) ask(ctx context.Context, t *testing.T, headers ...string) 
 
 	req := must.Must(http.NewRequestWithContext(ctx, http.MethodGet, r.url+httpsec.DefaultSessionSignalsPath, http.NoBody))
 	req.Header.Set("Authorization", "Bearer "+r.sid)
-	req.Header.Set("Origin", "http://example.com")
+	req.Header.Set("Origin", "https://example.com")
 
 	for _, name := range headers {
 		req.Header.Set(name, "1")
@@ -145,7 +145,7 @@ func requireRetryOnly(t *testing.T, resp *http.Response) {
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
-	assert.Equal(t, "http://example.com", resp.Header.Get("Access-Control-Allow-Origin"), "a cross-origin EventSource could not read it")
+	assert.Equal(t, "https://example.com", resp.Header.Get("Access-Control-Allow-Origin"), "a cross-origin EventSource could not read it")
 	assert.Equal(t, "true", resp.Header.Get("Access-Control-Allow-Credentials"))
 	assert.True(t, strings.HasPrefix(string(body), "retry: "), "body: %q", body)
 	assert.Equal(t, 1, strings.Count(string(body), "\n\n"), "body: %q", body)

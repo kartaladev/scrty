@@ -122,6 +122,10 @@ func newTestProvider(t *testing.T) *testProvider {
 	return p
 }
 
+// testSecret returns the client secret of the named test provider. It is 32
+// bytes or longer, the minimum an HS256 key may have.
+func testSecret(name string) string { return "secret-" + name + "-" + strings.Repeat("k", 32) }
+
 // Issuer is the provider's issuer identifier, the server's base URL.
 func (p *testProvider) Issuer() string { return p.srv.URL }
 
@@ -131,7 +135,7 @@ func (p *testProvider) Provider(name string) oidc.Provider {
 		Name:         name,
 		Issuer:       p.Issuer(),
 		ClientID:     "client-" + name,
-		ClientSecret: "secret-" + name,
+		ClientSecret: testSecret(name),
 		RedirectURL:  "https://app.example/sso/callback/" + name,
 	}
 }
@@ -522,9 +526,9 @@ func TestTestProviderSign(t *testing.T) {
 				require.Error(t, err)
 			}},
 		{name: "withHS256Secret signs with the shared secret",
-			opts: []signOption{withHS256Secret("secret-corp")},
+			opts: []signOption{withHS256Secret(testSecret("corp"))},
 			assert: func(t *testing.T, raw string) {
-				_, err := jws.Verify([]byte(raw), jws.WithKey(jwa.HS256(), []byte("secret-corp")))
+				_, err := jws.Verify([]byte(raw), jws.WithKey(jwa.HS256(), []byte(testSecret("corp"))))
 				require.NoError(t, err)
 			}},
 		{name: "withNoneAlg is unsigned",
