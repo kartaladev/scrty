@@ -2,6 +2,7 @@ package outbound
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"net"
@@ -78,13 +79,24 @@ type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) e
 //     Proxy fails construction. A consumer who needs a proxy goes without the
 //     policy for that client and relies on the proxy's own egress rules.
 //   - HTTP/2 stays as the transport had it. A consumer's Transport speaks HTTP/2
-//     under a policy exactly when net/http would have negotiated it on its own:
-//     it set ForceAttemptHTTP2, or set neither TLSClientConfig nor TLSNextProto.
-//     One with its own TLSClientConfig and no ForceAttemptHTTP2, or with a
-//     non-nil TLSNextProto, keeps speaking HTTP/1. The transport the library
-//     builds keeps HTTP/2.
+//     under a policy exactly when net/http enabled it for that Transport: it set
+//     ForceAttemptHTTP2, or set neither TLSClientConfig nor TLSNextProto, or set
+//     a TLSNextProto with an "h2" entry. This is judged from what the consumer
+//     configured, so a Transport the application has already used, whose
+//     TLSNextProto and TLSClientConfig net/http filled in, is judged as it was
+//     configured. One with its own TLSClientConfig and no ForceAttemptHTTP2, or
+//     with a TLSNextProto that has no "h2" entry, keeps speaking HTTP/1. The
+//     transport the library builds keeps HTTP/2, even from an application's
+//     replacement default that had turned it off.
 //     A Transport.Protocols the consumer set takes precedence over all of this,
 //     as in net/http, and the clone keeps it (Clone copies it).
+//   - A TLSNextProto entry of the consumer's is never used: each would be handed
+//     the connection the policy judged and return a RoundTripper the policy
+//     cannot see into, and an "h2" entry such as golang.org/x/net/http2 installs
+//     sends requests over the original Transport's connections, which the
+//     policy never judged. HTTP/2 is net/http's own, set up for the policy
+//     client's transport alone, so settings made through such an entry do not
+//     apply to it.
 //   - http.Transport.Clone does not copy a consumer Transport's RegisterProtocol
 //     registrations, such as HTTP/3 or another alternative round tripper, so a
 //     policy client does not use them.
@@ -213,17 +225,19 @@ func guardClient(hc *http.Client, policy DialPolicy, resolver *net.Resolver) (*h
 		if err := guardable(rt); err != nil {
 			return nil, err
 		}
-		// Decided before Clone: Clone runs net/http's one-time HTTP/2 setup on
-		// rt, which fills in TLSNextProto and would hide that the consumer set
-		// neither field.
-		keepsHTTP2 := rt.ForceAttemptHTTP2 || (rt.TLSClientConfig == nil && rt.TLSNextProto == nil)
+		// Clone runs net/http's one-time HTTP/2 setup on rt under rt's own
+		// sync.Once, so what rt's setup wrote is read only after it, never
+		// while an application request may be writing it.
 		tr = rt.Clone()
-		// Installing a DialContext turns off net/http's automatic HTTP/2, so
-		// force it back on exactly where net/http would have negotiated it on
-		// its own: when the consumer forced it, or set neither TLSClientConfig
-		// nor TLSNextProto. A transport with its own TLSClientConfig, or a
-		// non-nil TLSNextProto, spoke HTTP/1 before and still does.
-		tr.ForceAttemptHTTP2 = keepsHTTP2
+		if hadHTTP2(rt, tr) {
+			ownHTTP2(tr)
+		} else if tr.TLSNextProto != nil {
+			// The consumer turned HTTP/2 off with a TLSNextProto of its own.
+			// An empty map keeps it off, and drops the consumer's other
+			// entries, each of which would be handed a judged connection and
+			// return a RoundTripper the policy cannot see into.
+			tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		}
 	default:
 		return nil, fmt.Errorf(
 			"%w: WithDialPolicy cannot guard the WithHTTPClient client: its Transport is a %T, "+
@@ -293,12 +307,54 @@ func guardable(tr *http.Transport) error {
 // not an *http.Transport, or sets a dial hook, the stdtransport transport is
 // used. That is not a weaker guard: the consumer did not hand this client that
 // transport, and the policy is what the client was asked for.
+//
+// Either way the transport keeps HTTP/2, built for it alone by net/http, even
+// where the replacement default had turned HTTP/2 off or brought an HTTP/2
+// implementation of its own.
 func libraryTransport() *http.Transport {
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil && ownDialHook(dt) == "" {
-		return dt.Clone()
+		tr := dt.Clone()
+		ownHTTP2(tr)
+
+		return tr
 	}
 
 	return stdtransport.New()
+}
+
+// hadHTTP2 reports whether net/http enabled HTTP/2 for the consumer's
+// transport orig, judged from what the consumer configured. clone is
+// orig.Clone(), which has already run orig's one-time HTTP/2 setup, so orig's
+// TLSNextProto is read only after net/http's sync.Once has written it.
+//
+// Clone copies TLSNextProto only when the consumer set it, so a non-nil
+// clone.TLSNextProto is the consumer's own map: HTTP/2 was on exactly when it
+// holds an "h2" entry, as net/http decides. A nil one means the consumer left
+// TLSNextProto nil, and net/http's setup then puts its own "h2" entry into
+// orig.TLSNextProto exactly when it enables HTTP/2 for orig: when the consumer
+// forced it, set Protocols to include it, or set neither TLSClientConfig nor a
+// dial hook. The TLSClientConfig net/http fills in on the same occasion is
+// never consulted.
+func hadHTTP2(orig, clone *http.Transport) bool {
+	if clone.TLSNextProto != nil {
+		return clone.TLSNextProto["h2"] != nil
+	}
+
+	return orig.TLSNextProto["h2"] != nil
+}
+
+// ownHTTP2 makes tr negotiate HTTP/2 with net/http's own implementation, set up
+// on tr alone when tr is first used. Installing a DialContext turns off
+// net/http's automatic HTTP/2, so it is forced back on.
+//
+// Any TLSNextProto is dropped: an "h2" entry the consumer installed, such as one
+// golang.org/x/net/http2 binds to the original transport, would be handed the
+// connection the policy judged and return a RoundTripper that may send the
+// request over a connection from the original transport's pool, which the
+// policy never judged.
+func ownHTTP2(tr *http.Transport) {
+	tr.TLSNextProto = nil
+	tr.ForceAttemptHTTP2 = true
 }
 
 // controlBy is the dialer's ControlContext: it runs after the socket is made

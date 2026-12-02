@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"math"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -293,6 +295,88 @@ func TestClient_DialPolicy(t *testing.T) {
 			},
 		},
 		{
+			name: "a consumer transport the application already used over HTTP/2 keeps HTTP/2",
+			setup: func(t *testing.T, f *dialFixture) (*Client, string) {
+				// Default fields, so net/http enables HTTP/2 for it on first use and
+				// fills in TLSNextProto and TLSClientConfig as it does.
+				tr := &http.Transport{}
+				_, err := appGet(t, tr, "https://127.0.0.1:"+f.port+"/")
+				require.Error(t, err, "the test certificate is not trusted yet")
+				require.NotNil(t, tr.TLSClientConfig, "net/http's HTTP/2 setup filled it in")
+				// Trusting the test certificate stands in for the system roots a
+				// real application relies on; it is not a setting the consumer chose.
+				pool := x509.NewCertPool()
+				pool.AddCert(f.srv.Certificate())
+				tr.TLSClientConfig.RootCAs = pool
+				major, err := appGet(t, tr, "https://127.0.0.1:"+f.port+"/")
+				require.NoError(t, err)
+				require.Equal(t, "2", major, "the application's own requests speak HTTP/2")
+
+				c, err := New(WithDialPolicy(allowLoopback(f.judged)), WithHTTPClient(&http.Client{Transport: tr}))
+				require.NoError(t, err)
+
+				return c, "https://127.0.0.1:" + f.port + "/"
+			},
+			assert: func(t *testing.T, f *dialFixture, results []result) {
+				require.Len(t, results, 1)
+				require.NoError(t, results[0].err)
+				assert.Equal(t, "2", string(results[0].res.Body), "the HTTP major version the server was spoken to in")
+				assert.Equal(t, 1, f.judged.count("127.0.0.1"), "the policy client's own connection was judged")
+				assert.Equal(t, int64(3), f.conns.Load(),
+					"two connections for the application, the untrusted one and the HTTP/2 one, and one for the policy client")
+			},
+		},
+		{
+			name: "a consumer transport that turned HTTP/2 off keeps it off after the application used it",
+			setup: func(t *testing.T, f *dialFixture) (*Client, string) {
+				tr := policyTransport(f.srv)
+				tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+				major, err := appGet(t, tr, "https://localhost:"+f.port+"/")
+				require.NoError(t, err)
+				require.Equal(t, "1", major)
+
+				c, err := New(WithDialPolicy(allowLoopback(f.judged)), WithHTTPClient(&http.Client{Transport: tr}))
+				require.NoError(t, err)
+
+				return c, "https://localhost:" + f.port + "/"
+			},
+			assert: func(t *testing.T, f *dialFixture, results []result) {
+				require.Len(t, results, 1)
+				require.NoError(t, results[0].err)
+				assert.Equal(t, "1", string(results[0].res.Body), "the HTTP major version the server was spoken to in")
+				assert.Equal(t, 1, f.judged.count("127.0.0.1"))
+			},
+		},
+		{
+			name: "a consumer's own h2 entry never carries a request, so no connection goes unjudged, and HTTP/2 is kept",
+			setup: func(t *testing.T, f *dialFixture) (*Client, string) {
+				// The entry hands requests to a transport the policy is not on,
+				// as an HTTP/2 transport bound to the consumer's original
+				// transport and its connection pool would.
+				elsewhere := policyTransport(f.srv)
+				elsewhere.ForceAttemptHTTP2 = true
+				t.Cleanup(elsewhere.CloseIdleConnections)
+
+				tr := policyTransport(f.srv)
+				tr.TLSClientConfig.NextProtos = []string{"h2", "http/1.1"}
+				tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{
+					"h2": func(string, *tls.Conn) http.RoundTripper { return elsewhere },
+				}
+
+				c, err := New(WithDialPolicy(allowLoopback(f.judged)), WithHTTPClient(&http.Client{Transport: tr}))
+				require.NoError(t, err)
+
+				return c, "https://localhost:" + f.port + "/"
+			},
+			assert: func(t *testing.T, f *dialFixture, results []result) {
+				require.Len(t, results, 1)
+				require.NoError(t, results[0].err)
+				assert.Equal(t, "2", string(results[0].res.Body), "the consumer's transport had HTTP/2")
+				assert.Equal(t, int(f.conns.Load()), f.judged.count("127.0.0.1"),
+					"every connection the server saw was judged before it was made")
+			},
+		},
+		{
 			name: "a policy that panics refuses, and one ERROR record says so without the address",
 			setup: func(t *testing.T, f *dialFixture) (*Client, string) {
 				panicking := func(context.Context, string, netip.AddrPort) error {
@@ -461,6 +545,76 @@ func TestClient_DialPolicy(t *testing.T) {
 			tc.assert(t, f, results)
 		})
 	}
+}
+
+// TestNew_DialPolicyWhileTheApplicationUsesTheTransport builds a policy client
+// from a transport the application is sending with at the same moment. net/http
+// fills in the transport's HTTP/2 fields on its first use, so whichever of the
+// two gets there first, the client must read them only under net/http's own
+// synchronisation (the race detector checks that), and judge HTTP/2 the same.
+func TestNew_DialPolicyWhileTheApplicationUsesTheTransport(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.EnableHTTP2 = true
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	for i := range 20 {
+		// Default fields, so net/http enables HTTP/2 for it.
+		tr := &http.Transport{}
+		t.Cleanup(tr.CloseIdleConnections)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				<-start
+				// The test certificate is not trusted, so this fails; it still
+				// runs net/http's first-use setup on tr.
+				_, _ = appGet(t, tr, srv.URL)
+			})
+		}
+
+		close(start)
+		// Yielding a varying number of times, which orders nothing, lets the
+		// application's requests reach net/http's setup first in some rounds and
+		// the policy client in others.
+		for range i * 50 {
+			runtime.Gosched()
+		}
+		c, err := New(WithDialPolicy(PublicDestinationsOnly()), WithHTTPClient(&http.Client{Transport: tr}))
+		wg.Wait()
+
+		require.NoError(t, err)
+		built := assertGuarded(t, c)
+		assert.True(t, built.ForceAttemptHTTP2, "net/http enabled HTTP/2 for the application's transport")
+		assert.Nil(t, built.TLSNextProto, "HTTP/2 is set up for the policy client's transport alone")
+	}
+}
+
+// appGet is a request the application makes with its own transport, outside
+// any policy. It returns the HTTP major version the dialFixture server reports.
+func appGet(t *testing.T, tr *http.Transport, target string) (string, error) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
+	require.NoError(t, err)
+
+	res, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = res.Body.Close() }()
+
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return "", err
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+
+	return string(body), nil
 }
 
 // loopbackPair is two loopback addresses listening on one port: one a test
@@ -956,10 +1110,10 @@ func TestNew_DialPolicyRefusesUnguardableTransport(t *testing.T) {
 	}
 }
 
-// TestNew_DialPolicyWhenDefaultTransportCannotBeGuarded replaces
+// TestNew_DialPolicyWhenDefaultTransportIsReplaced replaces
 // http.DefaultTransport, a process-wide variable, so it is not parallel and
 // restores it before any parallel test resumes.
-func TestNew_DialPolicyWhenDefaultTransportCannotBeGuarded(t *testing.T) {
+func TestNew_DialPolicyWhenDefaultTransportIsReplaced(t *testing.T) {
 	type testCase struct {
 		name     string
 		replaced http.RoundTripper
@@ -968,7 +1122,44 @@ func TestNew_DialPolicyWhenDefaultTransportCannotBeGuarded(t *testing.T) {
 
 	unused := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("unused") }
 
+	// keepsHTTP2 asserts the library-built transport negotiates HTTP/2 with
+	// net/http's own support, built on that transport alone.
+	keepsHTTP2 := func(t *testing.T, c *Client, err error) {
+		t.Helper()
+		require.NoError(t, err)
+		tr := assertGuarded(t, c)
+		assert.True(t, tr.ForceAttemptHTTP2, "the library-built transport keeps HTTP/2")
+		assert.Nil(t, tr.TLSNextProto, "HTTP/2 is net/http's own, set up for this transport")
+	}
+
 	cases := []testCase{
+		{
+			name: "an application replaced the default with a transport with its own TLSClientConfig",
+			replaced: &http.Transport{
+				TLSClientConfig: &tls.Config{ServerName: testServerName, MinVersion: tls.VersionTLS12},
+			},
+			assert: keepsHTTP2,
+		},
+		{
+			name: "an application replaced the default with a transport that turned HTTP/2 off",
+			replaced: &http.Transport{
+				TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
+			},
+			assert: keepsHTTP2,
+		},
+		{
+			name: "an application replaced the default with a transport with its own h2 entry",
+			replaced: &http.Transport{
+				TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{
+					"h2": func(string, *tls.Conn) http.RoundTripper {
+						return roundTripperFunc(func(*http.Request) (*http.Response, error) {
+							return nil, errors.New("unused")
+						})
+					},
+				},
+			},
+			assert: keepsHTTP2,
+		},
 		{
 			name: "an application wrapped the default transport in its own round tripper",
 			replaced: roundTripperFunc(func(*http.Request) (*http.Response, error) {
