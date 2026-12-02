@@ -186,6 +186,24 @@ func NewHeaderProfile(opts ...HeaderOption) HeaderProfile {
 // response it writes carries no security headers. Register a consumer
 // interceptor at or after the layer's slot to have its responses marked.
 //
+// Required on a cookie chain: New fails with ErrConfig when a
+// CookieAuthenticator is registered (EnableSessionCookie, or a consumer's own),
+// unless this layer is enabled with a document profile that forbids framing, or
+// WithoutSecurityHeaders is given. Forbidding framing means an enforced (not
+// report-only) Content-Security-Policy whose frame-ancestors holds only 'none',
+// 'self' or https origins, which the default profile satisfies. Only the
+// document profile is judged: a route-matched profile cannot satisfy it. A
+// consumer whose pages cannot take the nonce policy yet enables the layer with
+// a policy that restricts nothing but framing, and keeps nosniff,
+// Referrer-Policy, Cross-Origin-Opener-Policy and HSTS:
+//
+//	httpsec.EnableSecurityHeaders(
+//		httpsec.WithHeader("Content-Security-Policy", "frame-ancestors 'none'"),
+//	)
+//
+// A page that must be framed by its own origin uses 'self' instead of 'none'.
+// Giving this layer together with WithoutSecurityHeaders fails construction.
+//
 // Enabling the layer twice fails construction.
 func EnableSecurityHeaders(opts ...HeaderOption) Option {
 	const option = "EnableSecurityHeaders"

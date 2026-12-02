@@ -48,7 +48,7 @@ Table tests follow `table-test`.
 
 ## 2. Documentation (D2)
 
-- [ ] 2.1 Update the godoc for `EnableSessionCookie`, `CookieAuthenticator`, `EnableSecurityHeaders` (with the framing-only form) and `WithoutSecurityHeaders` (with the OIDC waiver), the browser-session section of `httpsec/doc.go`, the README cookie example and a "Security headers" paragraph beside the CSRF one, and the CHANGELOG (`### Security`, `### BREAKING`). Verified by review against D2, and by `go test ./httpsec/ -run Example`.
+- [x] 2.1 Update the godoc for `EnableSessionCookie`, `CookieAuthenticator`, `EnableSecurityHeaders` (with the framing-only form) and `WithoutSecurityHeaders` (with the OIDC waiver), the browser-session section of `httpsec/doc.go`, the README cookie example and a "Security headers" paragraph beside the CSRF one, and the CHANGELOG (`### Security`, `### BREAKING`). Verified by review against D2, and by `go test ./httpsec/ -run Example`.
 
 ## 3. Gate
 

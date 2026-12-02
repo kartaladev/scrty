@@ -633,6 +633,17 @@ func presentedCookie(r Request, name string) (value string, claimed, duplicate b
 // options say. A consumer who wants sender-bound sessions uses a token chain
 // (EnableSessionBearer or EnableBearerToken) under its own base path.
 //
+// The chain's pages must be protected against framing, since the cookie is
+// sent with whatever page another site frames. Beside CSRF protection (New
+// fails with ErrConfig unless EnableCSRFProtection or WithoutCSRFProtection is
+// given), New fails with ErrConfig unless EnableSecurityHeaders is enabled with
+// a document profile that forbids framing, which its default profile does, or
+// WithoutSecurityHeaders is given for a deployment that sets frame-ancestors
+// elsewhere. Pages not ready for the nonce policy use
+// EnableSecurityHeaders(WithHeader("Content-Security-Policy", "frame-ancestors
+// 'none'")). The CSRF check comes first. A consumer's own CookieAuthenticator
+// is bound by both rules.
+//
 // Refusals are logged and sampled under the flow "session-cookie", apart
 // from the session bearer's "session-reference".
 func EnableSessionCookie(deps SessionBearerDeps, opts ...SessionCookieOption) Option {
