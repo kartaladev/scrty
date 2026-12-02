@@ -58,7 +58,7 @@ It SHALL NOT send `X-XSS-Protection`, `X-Frame-Options`, `Cross-Origin-Embedder-
 - **THEN** the chain is built and that profile's responses carry no `Content-Security-Policy`
 
 ### Requirement: API responses get a minimal profile chosen by route
-The consumer SHALL be able to assign a header profile to the routes a matcher selects, by path prefix or by a function of the request. The library SHALL provide an API profile that sets `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`, and sets no nonce. The first profile whose matcher selects a request SHALL apply; a request no profile selects SHALL get the document set. The layer SHALL NOT choose a profile by inspecting the response. A path-prefix matcher SHALL match whole path segments, so `/api/` does not select `/apix`.
+The consumer SHALL be able to assign a header profile to the requests a request matcher (`http-request-matching`) selects: a built-in matcher, a composition of matchers, or a function of the request. The library SHALL provide an API profile that sets `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`, and sets no nonce. The first profile whose matcher selects a request SHALL apply; a request no profile selects SHALL get the document set. The layer SHALL NOT choose a profile by inspecting the response. Assigning a profile with no matcher SHALL fail construction.
 
 #### Scenario: API route
 - **WHEN** the API profile is assigned to the path prefix `/api/` and a request for `/api/orders` is answered
@@ -67,6 +67,14 @@ The consumer SHALL be able to assign a header profile to the routes a matcher se
 #### Scenario: First match wins
 - **WHEN** a consumer profile is assigned to `/api/admin/` and then the API profile to `/api/`, and `/api/admin/users` is requested
 - **THEN** the consumer profile applies
+
+#### Scenario: Composed matcher
+- **WHEN** the API profile is assigned to the path prefix `/api/` combined with `And` with the method matcher for `GET`, and `GET /api/orders` and `POST /api/orders` are answered
+- **THEN** only the `GET` response carries the API profile's headers, and the `POST` response carries the document set
+
+#### Scenario: No matcher
+- **WHEN** a profile is assigned with a nil matcher
+- **THEN** building the chain fails with a configuration error
 
 ### Requirement: Each document response has its own unpredictable nonce
 For every request the document profile serves, the layer SHALL generate a nonce of at least 128 bits from a cryptographically secure source, encoded in base64, place it in the policy, and make it readable by the handler from the request context. Two responses SHALL NOT share a nonce. A failure to read randomness SHALL fail the request with a server error rather than serve a predictable nonce or no policy. A request the layer does not serve with a nonce SHALL find no nonce in its context.

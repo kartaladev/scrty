@@ -30,7 +30,7 @@ A request carrying the session cookie SHALL be judged exactly as a session refer
 
 #### Scenario: Two session cookies
 - **WHEN** a request carries two cookies with the session cookie's name
-- **THEN** it is refused with the authentication-required error before any store lookup
+- **THEN** it is refused with the authentication-required error before any store lookup, the cookie is left in place, and nothing is counted against the source
 
 #### Scenario: Name padded with Unicode whitespace
 - **WHEN** a request carries a cookie named `__Host-scrty-session` preceded by U+2000, and no other session cookie
@@ -290,7 +290,7 @@ A successful logout on a cookie chain, of a request that carried the session coo
 - **THEN** the logout fails as a dependency failure, the session stays, and the cookie is not expired
 
 ### Requirement: A refused cookie is expired, an unreadable store keeps it
-When the session cookie is refused because its session is missing, expired, unreadable or reused, the response SHALL expire the cookie. When the session cannot be loaded because a store failed, or the request is refused before its session is judged (its source is over its allowance, the source limiter cannot answer, or an unsafe request fails CSRF protection), the response SHALL leave the cookie in place.
+When the session cookie is refused because its value is malformed or its session is missing, expired, unreadable or reused, the response SHALL expire the cookie. When the session cannot be loaded because a store failed, or the request is refused before its session is judged (its source is over its allowance, the source limiter cannot answer, an unsafe request fails CSRF protection, or the cookie is present more than once), the response SHALL leave the cookie in place.
 
 #### Scenario: Expired session
 - **WHEN** a request carries the cookie of an expired session
@@ -307,6 +307,10 @@ When the session cookie is refused because its session is missing, expired, unre
 #### Scenario: Cross-site request
 - **WHEN** an unsafe request carries a valid session cookie and no valid CSRF token
 - **THEN** it is refused as a cross-site request, the response does not touch the cookie, and nothing is counted against the source
+
+#### Scenario: Cookie present twice
+- **WHEN** a request carries the session cookie twice, each with a live session identifier
+- **THEN** it is refused with the authentication-required error, and the response carries no `Set-Cookie` for the session cookie
 
 ### Requirement: A cookie that needs renewal is kept for the renewal
 A superseded cookie refused only because its sign-in must be renewed, under unused-successor recovery, SHALL be left in place so the browser can renew with it, on a chain that serves the renewal endpoint; without it the cookie SHALL be expired. A cookie the renewal endpoint itself refuses SHALL be expired.
@@ -404,3 +408,26 @@ A role switch that rotates a cookie session SHALL be refused, storing nothing, o
 #### Scenario: Queued switch whose context ends
 - **WHEN** a second role switch on the same request waits behind one in progress, and its context is cancelled
 - **THEN** it fails with the context's error and stores nothing
+
+### Requirement: A duplicated session cookie is refused unjudged and reported
+A request that reaches the session cookie's judgement carrying the cookie more than once SHALL be refused, before any lookup, with an error matching both the authentication-required error and a duplicated session cookie. Earlier cross-site CSRF and cookie-beside-`Authorization` refusals take precedence. The refusal SHALL NOT expire any cookie or count against the source, SHALL be logged through the sampled refusal log without cookie values, and SHALL be reported once as a session-cookie conflict.
+
+#### Scenario: Planted narrower-path cookie
+- **WHEN** a chain with a shared cookie domain receives a request carrying the victim's session cookie and an attacker's session cookie of the same name
+- **THEN** the request is refused, no cookie is expired, and the victim's next request carrying only her own cookie is authenticated as her
+
+#### Scenario: Not charged
+- **WHEN** one source sends 500 requests each carrying the session cookie twice
+- **THEN** every request is refused as a duplicated cookie and none is refused as throttled
+
+#### Scenario: Event without values
+- **WHEN** a duplicated cookie is refused
+- **THEN** one session-cookie-conflict event is reported naming the client address and carrying no cookie value
+
+#### Scenario: Single malformed value still expired
+- **WHEN** a request carries the session cookie once with a malformed value
+- **THEN** it is refused, the cookie is expired and the source is charged, as before
+
+#### Scenario: Same behaviour across adapters
+- **WHEN** a request carrying the session cookie twice reaches the chain through net/http, gin or fiber
+- **THEN** each answers with the same refusal and no `Set-Cookie` for the session cookie

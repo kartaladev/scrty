@@ -38,7 +38,7 @@ Each administrative write SHALL take its actor from the request context: the aut
 - **THEN** the write succeeds and its event names `sync` as the actor
 
 ### Requirement: Users can be listed with search, filters and bounded pages
-Listing users SHALL accept a search text, an active filter, a role filter, an attribute filter by exact match, and a page size. Search SHALL match username, display name and email, ignoring case, with the search text's wildcard characters taken literally. By default, pages SHALL be continued by an opaque cursor; a caller MAY instead page by offset. Deleted users SHALL NOT be listed.
+Listing users SHALL accept a search text, an active filter, a role filter, an attribute filter by exact match, an organization filter, a group filter, and a page size. Search SHALL match username, display name and email, ignoring case, with the search text's wildcard characters taken literally. The organization filter SHALL keep users whose organization is the one named; the group filter SHALL keep users whose organization belongs to the group named. By default, pages SHALL be continued by an opaque cursor; a caller MAY instead page by offset. Deleted users SHALL NOT be listed.
 
 #### Scenario: Search is literal
 - **WHEN** users `a_b` and `axb` exist and the list is searched for `a_b`
@@ -51,6 +51,26 @@ Listing users SHALL accept a search text, an active filter, a role filter, an at
 #### Scenario: Paging
 - **WHEN** 120 users match and the page size is 50
 - **THEN** three pages are returned in a stable order, and the third holds 20 users and no cursor
+
+#### Scenario: Filter by organization
+- **WHEN** `ada` belongs to organization `acme`, `bob` to `globex` and `cy` to none, and the list is filtered to `acme`
+- **THEN** only `ada` is listed
+
+#### Scenario: Filter by group
+- **WHEN** organizations `acme` and `initech` belong to group `suppliers`, and the list is filtered to group `suppliers`
+- **THEN** exactly the live users of `acme` and `initech` are listed
+
+#### Scenario: Organization and group that do not meet
+- **WHEN** the list is filtered to organization `acme` and to group `surveyors`, which `acme` is not in
+- **THEN** the list is empty and the call succeeds
+
+#### Scenario: Unknown organization filter
+- **WHEN** the list is filtered to an organization identifier that names no organization
+- **THEN** the list is empty and the call succeeds
+
+#### Scenario: Identifier the store cannot represent
+- **WHEN** the list is filtered to an organization identifier the store cannot represent
+- **THEN** the call fails with the invalid-input error
 
 ### Requirement: Page sizes are bounded
 A page size of zero SHALL use the default of 50. A page size above the maximum of 500, or below zero, SHALL be refused with an invalid-input error. A consumer SHALL be able to change the default and the maximum at construction, and a default above the maximum SHALL fail construction.
@@ -278,7 +298,7 @@ Concurrent writes to the same role's grants, or to the same user's role grants, 
 - **THEN** exactly one succeeds and the other fails with the stale-update error
 
 ### Requirement: Administration errors carry one reason each
-Every administration failure the application can act on SHALL be identifiable by exactly one reason: not found, already exists (naming the field), still assigned, stale update, unknown privilege, invalid input, no actor, or sessions not revoked (for a committed rename whose opted-in session revocation failed). A storage failure SHALL match none of them. Error text SHALL NOT contain a username, email, attribute value or password hash.
+Every administration failure the application can act on SHALL be identifiable by exactly one reason: not found, already exists (naming the field), still assigned, stale update, unknown privilege, invalid input, no actor, sessions not revoked (for a committed rename, deactivation, deletion or administrator's password set whose opted-in session or grant revocation failed), or last holder (for a change refused by last-holder protection). A storage failure SHALL match none of them. Error text SHALL NOT contain a username, email, attribute value or password hash.
 
 #### Scenario: Storage outage
 - **WHEN** the store's connection fails during an update
@@ -291,6 +311,14 @@ Every administration failure the application can act on SHALL be identifiable by
 #### Scenario: Sessions not revoked
 - **WHEN** a rename commits and the configured session revoker then fails
 - **THEN** the error matches the sessions-not-revoked reason and the revoker's error, and the text contains neither username
+
+#### Scenario: Sessions not revoked after a deletion
+- **WHEN** the deletion of `ada` commits and the configured session revoker then fails
+- **THEN** the error matches the sessions-not-revoked reason and the revoker's error, `ada` loads as not found, and one user-deleted event was emitted
+
+#### Scenario: Last holder
+- **WHEN** deactivating `root` is refused by the protection of group `settings`, resource `roles`, privilege `update`
+- **THEN** the error matches the last-holder reason and no other, names `settings/roles/update`, and does not contain `root`
 
 ### Requirement: Every administrative change emits an event
 Each change a service makes SHALL emit one event naming the actor, the target and the names of the fields that changed, after the change commits. A refused or failed call, and a call that wrote nothing, SHALL emit none. A call that wrote only a new version SHALL emit its event with no changed field. A call whose change committed SHALL emit its event even when a step after the commit fails. An event SHALL never carry a password, a hash or an attribute value.
@@ -429,7 +457,7 @@ By default a rename SHALL end no session. With a session revoker configured, a c
 - **THEN** construction fails with an error matching the configuration error
 
 ### Requirement: A rename's session revocation outlives its caller
-With a session revoker configured, the revocation after a committed rename SHALL run detached from the caller's cancellation and under its own bound. A revocation ended by the bound SHALL be reported as a failed revocation.
+With a session revoker or a grant revoker configured, every revocation that follows a committed change, whether a rename, a deactivation, a deletion or an administrator's password set, SHALL run detached from the caller's cancellation and under its own bound. A revocation ended by the bound SHALL be reported as a failed revocation.
 
 #### Scenario: Caller hangs up after the commit
 - **WHEN** the service is configured with a session revoker and the caller's context is cancelled after the store commits the rename of `ada`, before the revoker runs
@@ -438,6 +466,18 @@ With a session revoker configured, the revocation after a committed rename SHALL
 #### Scenario: Revoker never returns
 - **WHEN** the configured session revoker blocks until its context ends, after `ada` is renamed
 - **THEN** the call returns within the revocation bound with `ada` as `ada.lovelace` and an error matching the sessions-not-revoked error and the deadline-exceeded error
+
+#### Scenario: Caller hangs up after a deactivation commits
+- **WHEN** the service is configured with a session revoker and the caller's context is cancelled after the store commits the deactivation of `ada`, before the revoker runs
+- **THEN** the revoker runs on a context that is not cancelled and carries a deadline, and none of `ada`'s sessions loads after the call returns
+
+#### Scenario: Caller hangs up after a deletion commits
+- **WHEN** the service is configured with a session revoker and the caller's context is cancelled after the store commits the deletion of `ada`, before the revoker runs
+- **THEN** the revoker runs on a context that is not cancelled and carries a deadline
+
+#### Scenario: Grant revoker never returns after a password set
+- **WHEN** the configured grant revoker blocks until its context ends, after administrator `root` sets `ada`'s password
+- **THEN** the call returns within the revocation bound with an error matching the sessions-not-revoked error and the deadline-exceeded error, and the new password is stored
 
 ### Requirement: Every user store applies renames
 Every user store SHALL apply a username named in an update, and SHALL report whether the stored username changed, decided under the update's row lock. The store conformance suite SHALL run its rename cases against every store.
@@ -501,7 +541,7 @@ An offset above the maximum of 10 000 SHALL be refused with the invalid-input er
 - **THEN** construction fails with an error matching the configuration error
 
 ### Requirement: Matching users can be counted
-The service SHALL count the live users that match a filter's search, active, role and attribute criteria, by the same rules as listing. A filter's page size, offset and cursor SHALL NOT affect the count. Deleted users SHALL NOT be counted.
+The service SHALL count the live users that match a filter's search, active, role, attribute, organization and group criteria, by the same rules as listing. A filter's page size, offset and cursor SHALL NOT affect the count. Deleted users SHALL NOT be counted.
 
 #### Scenario: Count beside a page
 - **WHEN** 999 live users match a search and the list is asked for offset 0 with a page size of 10
@@ -510,6 +550,10 @@ The service SHALL count the live users that match a filter's search, active, rol
 #### Scenario: Deleted users are not counted
 - **WHEN** 3 users match a search and one of them is soft-deleted
 - **THEN** the count is 2
+
+#### Scenario: Count by group
+- **WHEN** group `suppliers` has two organizations with 4 and 3 live users
+- **THEN** the count filtered to group `suppliers` is 7
 
 ### Requirement: Every user store lists from an offset and counts
 Every user store SHALL list users from an offset, in the order of the cursor listing, and SHALL count the live users a filter matches, by the same filters as the listing. A store SHALL refuse a negative offset, or a non-zero offset together with a cursor, with the invalid-input error. The store conformance suite SHALL run its offset and count cases against every store.
@@ -613,3 +657,300 @@ Every user store SHALL record a reservation it is given with a rename, honour li
 #### Scenario: Conformance suite on a store that never lets the releaser back
 - **WHEN** the store conformance suite runs against a store that refuses a reserved username to the user who released it
 - **THEN** the take-back case fails
+
+### Requirement: Deactivation and deletion end the user's sessions when the consumer opts in
+With a session revoker configured, a committed deactivation and a committed deletion SHALL then revoke every session of the user. A deactivation that wrote nothing, a reactivation, and a refused or failed call SHALL revoke nothing. A failed revocation SHALL leave the change committed and its event emitted, and SHALL return the sessions-not-revoked error. By default nothing SHALL be revoked.
+
+#### Scenario: Deactivation ends sessions
+- **WHEN** the service is configured with a session revoker and `ada`, signed in on two devices, is deactivated
+- **THEN** neither session loads after the call returns, even after `ada` is reactivated
+
+#### Scenario: Default keeps sessions stored
+- **WHEN** `ada` is deactivated by a service configured with defaults and then reactivated
+- **THEN** her session loads again, as before this change
+
+#### Scenario: Repeat deactivation revokes nothing
+- **WHEN** the service is configured with a session revoker and an already inactive user is deactivated again
+- **THEN** the call succeeds, the revoker is not called and no event is emitted
+
+#### Scenario: Reactivation revokes nothing
+- **WHEN** the service is configured with a session revoker and `ada` is reactivated
+- **THEN** the revoker is not called
+
+#### Scenario: Deletion ends sessions
+- **WHEN** the service is configured with a session revoker and `ada` is deleted
+- **THEN** none of her sessions loads after the call returns
+
+#### Scenario: Stale deactivation revokes nothing
+- **WHEN** the service is configured with a session revoker and a deactivation of `ada` fails with the stale-update error
+- **THEN** the revoker is not called and her sessions still load
+
+#### Scenario: Deactivation revocation fails
+- **WHEN** the revoker returns an error after `ada`'s deactivation commits
+- **THEN** the call returns `ada` as inactive with an error matching the sessions-not-revoked error and the revoker's error, and one user-archived event was emitted
+
+### Requirement: An administrator's password set ends the user's sessions when the consumer opts in
+With a session revoker configured, a committed password set SHALL then revoke every session of the target user unless the caller's principal is that user. A password set by the user themselves SHALL revoke nothing, so the caller's own sign-in survives; a system actor never counts as the user. A refused password, a stale version or a failed write SHALL revoke nothing. By default nothing SHALL be revoked.
+
+#### Scenario: Administrator reset signs the user out
+- **WHEN** the service is configured with a session revoker and administrator `root` sets `ada`'s password
+- **THEN** none of `ada`'s sessions loads after the call returns
+
+#### Scenario: Self-service change keeps the caller signed in
+- **WHEN** the service is configured with a session revoker and `ada`, as the signed-in principal, sets her own password
+- **THEN** the revoker is not called and her sessions still load
+
+#### Scenario: System actor counts as an administrator
+- **WHEN** the service is configured with a session revoker and a system actor sets `ada`'s password
+- **THEN** none of `ada`'s sessions loads after the call returns
+
+#### Scenario: Refused password revokes nothing
+- **WHEN** the service is configured with a session revoker and administrator `root` sets `ada`'s password to one the policy refuses
+- **THEN** the call fails with the policy's error and the revoker is not called
+
+#### Scenario: Stale password set revokes nothing
+- **WHEN** the service is configured with a session revoker and administrator `root` sets `ada`'s password with a stale version
+- **THEN** the call fails with the stale-update error and the revoker is not called
+
+#### Scenario: Password revocation fails
+- **WHEN** the revoker returns an error after administrator `root` sets `ada`'s password
+- **THEN** the call returns `ada` with an error matching the sessions-not-revoked error and the revoker's error, her new password authenticates, and one password-change event was emitted
+
+### Requirement: The consumer can also revoke the user's provider grants
+A consumer SHALL be able to give the user services a grant revoker, independent of the session revoker. With one, a committed deactivation, deletion or administrator's password set SHALL then revoke every provider grant of the user, offline grants included, with a cause naming the change; no other call SHALL. A nil revoker SHALL fail construction. By default no grant SHALL be revoked.
+
+#### Scenario: Offline grant ended on deactivation
+- **WHEN** the service is configured with the OpenID Provider as grant revoker and `ada`, holding an offline refresh token, is deactivated
+- **THEN** her refresh token is refused after the call returns
+
+#### Scenario: Grant revoker without session revoker
+- **WHEN** the service is configured with a grant revoker and no session revoker, and `ada` is deleted
+- **THEN** her provider grants are revoked and the session revoker is not required
+
+#### Scenario: Rename revokes no grant
+- **WHEN** the service is configured with a grant revoker and `ada` is renamed
+- **THEN** the grant revoker is not called
+
+#### Scenario: Grant revocation fails
+- **WHEN** the grant revoker returns an error after `ada`'s deletion commits
+- **THEN** the call returns an error matching the sessions-not-revoked error and the revoker's error, and `ada` loads as not found
+
+#### Scenario: Nil grant revoker
+- **WHEN** the service is constructed with a nil grant revoker
+- **THEN** construction fails with an error matching the configuration error
+
+### Requirement: Groups and organizations are administered as services
+The library SHALL offer a group service and an organization service that create, read, list, update and delete records. A group SHALL carry an identifier, a name and whether it is internal; an organization SHALL carry an identifier, a name and an optional group. Each record SHALL carry a version. Every write SHALL name its actor. Identifiers SHALL be opaque to the services; the store decides which it can represent.
+
+#### Scenario: Create a group
+- **WHEN** an administrator creates a group named `Suppliers` that is not internal, giving no identifier
+- **THEN** the group is stored with a generated identifier and version 1, and is returned
+
+#### Scenario: Create with a given identifier
+- **WHEN** an administrator creates an organization with identifier `6f1c2a52-6a3e-4c55-9d1e-0c1f3b5a7e21`
+- **THEN** the organization is stored under that identifier
+
+#### Scenario: Identifier taken
+- **WHEN** an administrator creates a group with an identifier another group already has
+- **THEN** the call fails with the already-exists error naming the identifier field and nothing is written
+
+#### Scenario: Identifier the store cannot represent
+- **WHEN** an organization is created with the identifier `acme-1` on a store whose identifiers are UUIDs
+- **THEN** the call fails with the invalid-input error and nothing is written
+
+#### Scenario: Read an unknown record
+- **WHEN** a group is read by an identifier no group has
+- **THEN** the call fails with the not-found error
+
+#### Scenario: Write without an actor
+- **WHEN** an organization is created with no actor in the context
+- **THEN** the call fails with the no-actor error and nothing is written
+
+#### Scenario: Invalid name
+- **WHEN** a group is created with a blank name, a name longer than the library's text bound, or a name containing a NUL character
+- **THEN** the call fails with the invalid-input error and nothing is written
+
+#### Scenario: Names are not unique
+- **WHEN** two organizations are created with the name `Acme`
+- **THEN** both are stored with distinct identifiers
+
+#### Scenario: Consumer identifier generator and page bounds
+- **WHEN** the consumer gives the services its own identifier generator and page bounds
+- **THEN** created records use the generator's identifiers and lists use those bounds
+
+### Requirement: Group and organization updates are conditional on the version the caller read
+Every update or delete of a group or an organization SHALL name the version the caller read. When the stored version differs, the call SHALL change nothing and fail with the stale-update error. An update that names no field SHALL fail with the invalid-input error. A committed update SHALL raise the version by one, and when it changed no stored value SHALL emit its event with no changed field.
+
+#### Scenario: Stale rename
+- **WHEN** two administrators read group `Suppliers` at version 3 and both rename it
+- **THEN** the first rename succeeds at version 4 and the second fails with the stale-update error
+
+#### Scenario: Empty change
+- **WHEN** an organization is updated with a change that names no field
+- **THEN** the call fails with the invalid-input error and nothing is written
+
+#### Scenario: Same values re-sent
+- **WHEN** an organization at version 2 is updated with its current name and group
+- **THEN** the call succeeds at version 3 and one organization-updated event names no field
+
+### Requirement: An organization names only an existing group
+Creating or updating an organization with a group SHALL succeed only when that group exists at the time of the write; an empty group SHALL mean none. A group that does not exist SHALL fail the call with the invalid-input error and change nothing.
+
+#### Scenario: Unknown group
+- **WHEN** an organization is created naming a group identifier no group has
+- **THEN** the call fails with the invalid-input error and nothing is written
+
+#### Scenario: Clearing the group
+- **WHEN** organization `acme` in group `suppliers` is updated with no group
+- **THEN** `acme` is stored with no group, and a user of `acme` loads with an organization that has no group
+
+### Requirement: A group or organization still referenced cannot be deleted
+Deleting a group that a stored organization names, or an organization that a live user names, SHALL fail with the still-assigned error and change nothing. A soft-deleted user SHALL NOT count as a reference. Deletion SHALL remove the record; there is no forced deletion.
+
+#### Scenario: Organization with users
+- **WHEN** an administrator deletes organization `acme` while live user `ada` belongs to it
+- **THEN** the call fails with the still-assigned error and `acme` still exists
+
+#### Scenario: Organization with live and deleted users
+- **WHEN** organization `acme` has one soft-deleted user and one live user, and it is deleted
+- **THEN** the call fails with the still-assigned error
+
+#### Scenario: Group with organizations
+- **WHEN** an administrator deletes group `suppliers` while organization `acme` names it
+- **THEN** the call fails with the still-assigned error
+
+#### Scenario: Only deleted users remain
+- **WHEN** the only users of organization `acme` are soft-deleted and `acme` is deleted
+- **THEN** the deletion succeeds
+
+#### Scenario: Delete then read
+- **WHEN** an unreferenced organization is deleted
+- **THEN** reading it fails with the not-found error and one organization-deleted event was emitted
+
+### Requirement: Groups and organizations can be listed with search and bounded pages
+Listing groups and listing organizations SHALL accept a search text matching the name, ignoring case, with wildcard characters taken literally and bounded as user searches are, and a page size bounded as user pages are, continued by an opaque cursor that only the same kind of list accepts. Listing organizations SHALL also accept a group filter. Lists SHALL be returned in a stable order.
+
+#### Scenario: Organizations of a group
+- **WHEN** organizations `acme` and `initech` belong to `suppliers` and `globex` to `surveyors`, and organizations are listed filtered to `suppliers`
+- **THEN** exactly `acme` and `initech` are listed
+
+#### Scenario: Literal search
+- **WHEN** groups `a_b` and `axb` exist and groups are searched for `a_b`
+- **THEN** only `a_b` is listed
+
+#### Scenario: Page size above the bound
+- **WHEN** groups are listed with a page size above the service's maximum
+- **THEN** the call fails with the invalid-input error
+
+#### Scenario: Cursor of another list
+- **WHEN** a cursor returned by a group list is given to the organization list
+- **THEN** the call fails with the invalid-input error
+
+### Requirement: Group and organization changes reach signed-in users on their next request
+A committed change to a group or an organization SHALL be visible in the principal of every user of that organization from the next time the user's identity is loaded. No session SHALL be ended by such a change.
+
+#### Scenario: Group becomes internal
+- **WHEN** group `suppliers` is updated to internal while `ada` of `acme` in `suppliers` is signed in
+- **THEN** `ada`'s next request carries an organization whose group is internal, and her session is unchanged
+
+### Requirement: The last holder of a protected privilege cannot be removed
+A consumer SHALL be able to name protected privileges, each a group, a resource and a privilege. When at least one user holds a protected privilege, any administrative change that would leave none holding it SHALL fail with the last-holder error and change nothing. By default no privilege SHALL be protected.
+
+#### Scenario: Default protects nothing
+- **WHEN** no privilege is protected and the only user holding group `settings`, resource `roles`, privilege `update` is deactivated
+- **THEN** the deactivation succeeds
+
+#### Scenario: Last holder deactivated
+- **WHEN** that privilege is protected, `root` is its only holder, and an administrator deactivates `root`
+- **THEN** the call fails with the last-holder error and `root` is still active
+
+#### Scenario: Another holder remains
+- **WHEN** that privilege is protected, `root` and `ops` both hold it, and `root` is deactivated
+- **THEN** the deactivation succeeds
+
+#### Scenario: Protected and unprotected privileges
+- **WHEN** one privilege is protected and a change removes the last holder of another, unprotected privilege
+- **THEN** the change succeeds
+
+#### Scenario: Second of two protected privileges
+- **WHEN** two privileges are protected and a change removes the last holder of the second only
+- **THEN** the call fails with the last-holder error naming the second
+
+### Requirement: A holder is judged as the default privilege authorizer judges a request
+A user SHALL count as a holder when active and not deleted, and the first primary assignment in force at the time of the change, by assignment order, has a non-blank role that is a super role or grants the privilege with scope all. Names SHALL be compared as the default authorizer does, trimming and folding ASCII only; scope and role names exactly. Non-primary or out-of-force assignments and own scope SHALL NOT count.
+
+#### Scenario: Super role counts
+- **WHEN** `admin` holds a super role and `root` holds a granting role, and `root` is deactivated
+- **THEN** the deactivation succeeds
+
+#### Scenario: Own scope does not count
+- **WHEN** the only other user with the privilege holds it with scope own, and the last scope-all holder is deactivated
+- **THEN** the call fails with the last-holder error
+
+#### Scenario: Non-primary grant does not count
+- **WHEN** `ops` holds the granting role only as a non-primary assignment, and the only primary holder is deleted
+- **THEN** the call fails with the last-holder error
+
+#### Scenario: Assignment window boundaries
+- **WHEN** at the time of the change one assignment's end equals that time and another's start equals that time
+- **THEN** the first does not count and the second counts
+
+#### Scenario: Names folded as ASCII only
+- **WHEN** the protected privilege is `update` and the only granting row stores `Update\t`, and another stores `update` spelled with a non-ASCII letter that folds to `u`
+- **THEN** the first row's holders count and the second row's do not
+
+### Requirement: Every administrative change that can remove a holder is judged
+The protection SHALL judge every change that can remove a holder: replacing a role's grants, clearing a role's super flag, deleting a role with force, removing an assignment, adding a primary assignment, marking another assignment primary, deactivating a user, deleting a user, importing a user, and an identity-port update that names roles. A change that cannot remove a holder SHALL NOT be judged and SHALL NOT wait on the protection.
+
+#### Scenario: Grant replacement removes the privilege
+- **WHEN** role `admin` is the only granting role, its only user is `root`, and its grants are replaced without the privilege
+- **THEN** the call fails with the last-holder error and the role's grants and version are unchanged
+
+#### Scenario: Scope downgraded to own
+- **WHEN** role `admin`'s grant of the protected privilege is replaced with scope own, and no other holder exists
+- **THEN** the call fails with the last-holder error
+
+#### Scenario: Same grants re-sent
+- **WHEN** role `admin`'s grants are replaced with exactly the grants it has, and `root` is its only holder
+- **THEN** the call succeeds
+
+#### Scenario: Primary moved away
+- **WHEN** `root`'s primary assignment is the only holding one, and another of `root`'s assignments is marked primary
+- **THEN** the call fails with the last-holder error
+
+#### Scenario: Super flag cleared
+- **WHEN** the only holder holds a super role that grants nothing else, and the role's super flag is cleared
+- **THEN** the call fails with the last-holder error
+
+#### Scenario: Import deactivates the last holder
+- **WHEN** an import writes `root` as inactive and `root` is the only holder
+- **THEN** the import fails with the last-holder error and `root` is unchanged
+
+#### Scenario: Unrelated change does not wait
+- **WHEN** a judged change of the protected privilege holds its serialisation point, and an administrator changes `root`'s display name
+- **THEN** the display-name change completes without waiting for the judged change
+
+### Requirement: An installation with no holder is not blocked
+When no user holds a protected privilege before a change, the protection SHALL NOT refuse the change, and the store SHALL log, without user identifiers, that the protected privilege has no holder.
+
+#### Scenario: Fresh installation
+- **WHEN** a privilege is protected and no user holds it yet, and an administrator removes an unrelated assignment
+- **THEN** the change succeeds and a log line names the privilege as having no holder
+
+#### Scenario: Already-inactive last holder deleted
+- **WHEN** the only user with the granting role is already inactive, and that user is deleted
+- **THEN** the deletion succeeds
+
+### Requirement: Last-holder protection holds under concurrency
+Changes that can remove a holder of the same protected privilege SHALL be judged one after another, so that concurrent changes can never together leave no holder when each alone would have left one.
+
+#### Scenario: Two administrators remove the two last holders at once
+- **WHEN** `root` and `ops` are the only holders, and `root` is deactivated and `ops`'s holding assignment is removed at the same time, repeated over many rounds
+- **THEN** in every round exactly one change succeeds, the other fails with the last-holder error, and at least one holder remains
+
+### Requirement: The protection judges holders at the time of each change
+Holders SHALL be counted at the store's clock time of the change. An assignment that stops being in force later, because its end date passes, SHALL NOT be prevented by the protection.
+
+#### Scenario: Holder's assignment expires
+- **WHEN** `root` is the only holder through an assignment ending at a time T, and the store's clock is later than T when an unrelated assignment is removed
+- **THEN** the removal succeeds, since no holder was in force before it

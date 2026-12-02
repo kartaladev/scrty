@@ -32,6 +32,7 @@ Interceptors and guards SHALL report every refusal by returning an error. The li
 ### Requirement: Refusal errors are a stable public contract
 The library SHALL expose distinguishable public refusal errors for at least these cases:
 - authentication required;
+- a password verification refused because every verification slot stayed busy;
 - malformed login;
 - request too large;
 - an unknown MFA method named in a second-factor path;
@@ -158,6 +159,7 @@ The library SHALL provide a public status-only mapping from an error to an HTTP 
 | held recovery presented before its hold ends | 409 |
 | session renewal that lost a concurrent renewal | 409 |
 | API key rotation refused (the key is revoked or expired, or a concurrent rotation won) | 409 |
+| password verification busy (the authentication capability's busy error) | 503 |
 | any other error | 500 |
 
 A failure to read or record password history is a dependency failure, not a refusal of the caller's input, and SHALL map to 500 like any other unrecognised error. So SHALL a failure of the DPoP replay store, of the breach lookup when the consumer chose that failures refuse, of the automation-challenge verifier, and of the session store while listing or ending sign-ins: each carries fixed library text with the dependency's error reachable, and none is charged to any throttle. A request whose own context ended while one of them ran SHALL fail with an error matching the context's error, as the http-security-chain capability defines for verification and resolution.
@@ -405,6 +407,10 @@ Federated login refusals that are authentication failures (an invalid flow, an i
 #### Scenario: Challenge verifier outage
 - **WHEN** the automation-challenge verifier fails with a connection error
 - **THEN** the mapping returns 500, not 403
+
+#### Scenario: Verification busy
+- **WHEN** an error wraps the authentication capability's busy error
+- **THEN** the mapping returns 503
 
 ### Requirement: A challenge takes precedence over a sentinel
 When an error is, or wraps, a challenge error, the mapping SHALL use the challenge's status even if the error also wraps a refusal sentinel.
