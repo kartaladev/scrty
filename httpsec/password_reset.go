@@ -318,9 +318,10 @@ func (i *passwordResetInterceptor) redeem(ex *Exchange) error {
 	err = porterr.SanitizeTo(ctx, i.log, err, porterr.ErrUnwalkable)
 	if err != nil {
 		// No slot freed in time: nothing was consumed, so the source is not
-		// charged and nothing is reported. The token stays redeemable.
+		// charged and nothing is reported. The token stays redeemable. The
+		// refusal is logged as the login and recovery flows log theirs.
 		if verificationBusy(err) {
-			return answerBusy(ex, err)
+			return answerBusy(ex, refuseBusy(ctx, i.busyDeps(), err))
 		}
 
 		if i.chargesSource(err) {
@@ -337,6 +338,11 @@ func (i *passwordResetInterceptor) redeem(ex *Exchange) error {
 	ex.Writer.WriteHeader(http.StatusNoContent)
 
 	return nil
+}
+
+// busyDeps is where the redemption records a busy refusal.
+func (i *passwordResetInterceptor) busyDeps() busyDeps {
+	return busyDeps{log: i.log, sampler: i.sampler, flow: passwordResetRedeemFlow, now: i.now()}
 }
 
 // spentFailed reports a redemption that failed after its token was consumed

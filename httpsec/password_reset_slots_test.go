@@ -4,10 +4,12 @@ package httpsec_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,6 +45,33 @@ func (a slottedAuthn) AcquireVerification(ctx context.Context) (context.Context,
 type slotLog struct {
 	acquired, released atomic.Int32
 	busy               atomic.Bool
+
+	// hangup makes the double wait for the caller to give up and refuse as
+	// busy then; entered is closed once a request is waiting.
+	hangup  atomic.Bool
+	entered chan struct{}
+	once    sync.Once
+
+	// logs holds what the chain logged.
+	logs *capturingHandler
+}
+
+// newSlotLog is a slotLog with its log capture and wait signal ready.
+func newSlotLog() *slotLog {
+	return &slotLog{entered: make(chan struct{}), logs: &capturingHandler{}}
+}
+
+// reasonRecords is every record the chain logged under reason.
+func (l *slotLog) reasonRecords(reason string) []slog.Record {
+	var out []slog.Record
+
+	for _, rec := range l.logs.records() {
+		if v, ok := attrValue(rec, "reason"); ok && v.String() == reason {
+			out = append(out, rec)
+		}
+	}
+
+	return out
 }
 
 // script makes the double answer from l: busy while l.busy is set, a counted
@@ -50,6 +79,13 @@ type slotLog struct {
 func (l *slotLog) script(m *MockVerificationSlots) {
 	m.EXPECT().AcquireVerification(gomock.Any()).AnyTimes().
 		DoAndReturn(func(ctx context.Context) (context.Context, func(), error) {
+			if l.hangup.Load() {
+				l.once.Do(func() { close(l.entered) })
+				<-ctx.Done()
+
+				return ctx, func() {}, errors.Join(authenticate.ErrVerificationBusy, ctx.Err())
+			}
+
 			if l.busy.Load() {
 				return ctx, func() {}, authenticate.ErrVerificationBusy
 			}
@@ -62,7 +98,7 @@ func (l *slotLog) script(m *MockVerificationSlots) {
 
 // buildSlotted builds the rig's chain with authn as the form-login
 // authenticator, or with Basic authentication only when authn is nil.
-func (r *resetRig) buildSlotted(t *testing.T, authn authenticate.Authenticator) *httpsec.Chain {
+func (r *resetRig) buildSlotted(t *testing.T, authn authenticate.Authenticator, log *slog.Logger) *httpsec.Chain {
 	t.Helper()
 
 	r.users.EXPECT().LoadByUserID(gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
@@ -83,7 +119,7 @@ func (r *resetRig) buildSlotted(t *testing.T, authn authenticate.Authenticator) 
 
 	opts := []httpsec.Option{
 		httpsec.WithClock(r.clk),
-		httpsec.WithLogger(slog.New(slog.DiscardHandler)),
+		httpsec.WithLogger(log),
 		httpsec.EnableSecurityEvents(r.events.sink),
 		httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{Authenticator: NewMockAuthenticator(ctrl), Attempts: r.basicAttempts}),
 		httpsec.EnablePasswordReset(r.manager(t), r.resetOpts...),
@@ -128,6 +164,7 @@ func TestPasswordReset_RedeemHoldsFormLoginSlot(t *testing.T) {
 		name     string
 		formless bool
 		busy     bool
+		hangup   bool
 		setup    func(r *resetRig)
 		send     func(t *testing.T, r *resetRig, c *httpsec.Chain, l *slotLog) result
 		assert   func(t *testing.T, r *resetRig, res result)
@@ -176,6 +213,9 @@ func TestPasswordReset_RedeemHoldsFormLoginSlot(t *testing.T) {
 				assert.NotErrorIs(t, res.first.err, passwordreset.ErrInvalidReset)
 				assert.Equal(t, http.StatusServiceUnavailable, httpsec.StatusForError(res.first.err))
 				assert.Equal(t, "1", res.first.rec.Header().Get("Retry-After"))
+				busy := res.log.reasonRecords(busyReason)
+				require.Len(t, busy, 1, "the busy refusal was not logged exactly once")
+				assert.Equal(t, slog.LevelWarn, busy[0].Level)
 				assert.Equal(t, "no-referrer", res.first.rec.Header().Get("Referrer-Policy"))
 				assert.Equal(t, "no-store", res.first.rec.Header().Get("Cache-Control"))
 				assert.Zero(t, res.eventsFirst, "a busy refusal emitted an event")
@@ -184,6 +224,35 @@ func TestPasswordReset_RedeemHoldsFormLoginSlot(t *testing.T) {
 				require.NoError(t, res.after.err, "the source was charged, or the token spent")
 				assert.Equal(t, http.StatusNoContent, res.after.rec.Code)
 				assert.True(t, r.spent(t, res.token))
+			},
+		},
+		{
+			name:   "a caller that hangs up while every slot is held answers 503, keeps the token and logs a hang-up at debug",
+			hangup: true,
+			send: func(t *testing.T, r *resetRig, c *httpsec.Chain, l *slotLog) result {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				go func() {
+					<-l.entered
+					cancel()
+				}()
+
+				tok := r.mint(t, passwordreset.PurposeReset)
+
+				return result{first: serveContext(ctx, t, c, redeemForm(ctx, tok, resetGoodPassword)), token: tok}
+			},
+			assert: func(t *testing.T, r *resetRig, res result) {
+				require.ErrorIs(t, res.first.err, authenticate.ErrVerificationBusy)
+				assert.ErrorIs(t, res.first.err, context.Canceled)
+				assert.Equal(t, http.StatusServiceUnavailable, httpsec.StatusForError(res.first.err))
+				assert.Equal(t, "1", res.first.rec.Header().Get("Retry-After"))
+				assert.False(t, r.spent(t, res.token), "the token was spent")
+				assert.Empty(t, res.log.reasonRecords(busyReason), "a hang-up was logged as busy")
+
+				hangups := res.log.reasonRecords(busyHangupReason)
+				require.Len(t, hangups, 1, "the hang-up was not logged")
+				assert.Equal(t, slog.LevelDebug, hangups[0].Level)
 			},
 		},
 		{
@@ -272,7 +341,8 @@ func TestPasswordReset_RedeemHoldsFormLoginSlot(t *testing.T) {
 				tc.setup(r)
 			}
 
-			l := &slotLog{}
+			l := newSlotLog()
+			l.hangup.Store(tc.hangup)
 			l.busy.Store(tc.busy)
 
 			var authn authenticate.Authenticator
@@ -284,7 +354,7 @@ func TestPasswordReset_RedeemHoldsFormLoginSlot(t *testing.T) {
 				authn = slottedAuthn{MockAuthenticator: NewMockAuthenticator(ctrl), slots: slots}
 			}
 
-			c := r.buildSlotted(t, authn)
+			c := r.buildSlotted(t, authn, slog.New(l.logs))
 
 			res := tc.send(t, r, c, l)
 			res.log = l
