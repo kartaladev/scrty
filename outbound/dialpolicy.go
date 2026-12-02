@@ -221,20 +221,27 @@ func guardClient(hc *http.Client, policy DialPolicy, resolver *net.Resolver) (*h
 	return &copied, nil
 }
 
-// guardable refuses a consumer transport that would bypass a policy.
-func guardable(tr *http.Transport) error {
-	var own string
+// ownDialHook names the first dial hook tr sets, or returns "" when it sets
+// none. Each hook, deprecated ones included, bypasses the dialer a policy is
+// installed on.
+func ownDialHook(tr *http.Transport) string {
 	switch {
 	case tr.DialTLSContext != nil:
-		own = "DialTLSContext"
-	case tr.DialTLS != nil: //nolint:staticcheck // A deprecated hook still bypasses the dialer, so it is refused.
-		own = "DialTLS"
+		return "DialTLSContext"
+	case tr.DialTLS != nil: //nolint:staticcheck // A deprecated hook still bypasses the dialer.
+		return "DialTLS"
 	case tr.DialContext != nil:
-		own = "DialContext"
-	case tr.Dial != nil: //nolint:staticcheck // A deprecated hook still bypasses the dialer, so it is refused.
-		own = "Dial"
+		return "DialContext"
+	case tr.Dial != nil: //nolint:staticcheck // A deprecated hook still bypasses the dialer.
+		return "Dial"
 	}
-	if own != "" {
+
+	return ""
+}
+
+// guardable refuses a consumer transport that would bypass a policy.
+func guardable(tr *http.Transport) error {
+	if own := ownDialHook(tr); own != "" {
 		return fmt.Errorf(
 			"%w: WithDialPolicy cannot guard the WithHTTPClient client: its Transport sets its own %s, "+
 				"which the policy can neither wrap nor replace without changing where the client connects",
@@ -261,9 +268,7 @@ func guardable(tr *http.Transport) error {
 // instead. That is not a weaker guard: the consumer did not hand this client
 // that transport, and the policy is what the client was asked for.
 func libraryTransport() *http.Transport {
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil &&
-		dt.Dial == nil && dt.DialContext == nil && //nolint:staticcheck // Deprecated hooks still bypass the dialer.
-		dt.DialTLS == nil && dt.DialTLSContext == nil { //nolint:staticcheck // Deprecated hooks still bypass the dialer.
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil && ownDialHook(dt) == "" {
 		return dt.Clone()
 	}
 
