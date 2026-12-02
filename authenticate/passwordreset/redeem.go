@@ -224,8 +224,12 @@ func (r *Resets) busy(ctx context.Context, err error) error {
 		return authenticate.ErrVerificationBusy
 	}
 
-	if cause := context.Cause(ctx); cause != nil && !errors.Is(ctxErr, cause) {
-		return errors.Join(authenticate.ErrVerificationBusy, ctxErr, cause)
+	// The walk is the abort check as well: a cause whose chain cannot be
+	// walked is left out, so the refusal stays walkable.
+	if matched, abort := detach.CauseWalk(ctx, ctxErr); !matched && abort == nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return errors.Join(authenticate.ErrVerificationBusy, ctxErr, cause)
+		}
 	}
 
 	return errors.Join(authenticate.ErrVerificationBusy, ctxErr)

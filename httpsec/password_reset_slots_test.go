@@ -151,9 +151,9 @@ func TestPasswordReset_RedeemHoldsFormLoginSlot(t *testing.T) {
 	}
 
 	type result struct {
-		first, after served
-		token        string
-		log          *slotLog
+		first, again, after served
+		token               string
+		log                 *slotLog
 
 		// eventsFirst and writesFirst are the events and password writes
 		// after the first answer, before any retry.
@@ -203,6 +203,10 @@ func TestPasswordReset_RedeemHoldsFormLoginSlot(t *testing.T) {
 			send: func(t *testing.T, r *resetRig, c *httpsec.Chain, l *slotLog) result {
 				res := redeem(t, r, c, resetGoodPassword)
 				res.eventsFirst, res.writesFirst = len(r.events.all()), r.row.writeCount()
+				// A second busy refusal from the same source: were busy
+				// refusals charged, the limiter (one charged refusal) would
+				// now be spent and the redemption below throttled.
+				res.again = serve(t, c, redeemForm(t.Context(), res.token, resetGoodPassword))
 				l.busy.Store(false)
 				res.after = serve(t, c, redeemForm(t.Context(), res.token, resetGoodPassword))
 
@@ -220,6 +224,9 @@ func TestPasswordReset_RedeemHoldsFormLoginSlot(t *testing.T) {
 				assert.Equal(t, "no-store", res.first.rec.Header().Get("Cache-Control"))
 				assert.Zero(t, res.eventsFirst, "a busy refusal emitted an event")
 				assert.Zero(t, res.writesFirst, "the busy redemption wrote")
+
+				require.ErrorIs(t, res.again.err, authenticate.ErrVerificationBusy, "the repeat was throttled, not busy")
+				assert.Equal(t, http.StatusServiceUnavailable, httpsec.StatusForError(res.again.err))
 
 				require.NoError(t, res.after.err, "the source was charged, or the token spent")
 				assert.Equal(t, http.StatusNoContent, res.after.rec.Code)

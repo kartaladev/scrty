@@ -15,6 +15,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/errwalk"
 	"github.com/kartaladev/scrty/notify"
 )
 
@@ -205,6 +206,13 @@ func managerOpts(opts ...passwordreset.Option) func(*slotEnv) []passwordreset.Op
 	return func(*slotEnv) []passwordreset.Option { return opts }
 }
 
+// cyclicCause is an error whose chain loops back to itself, as a hostile
+// caller can hand to context.WithCancelCause.
+type cyclicCause struct{}
+
+func (c *cyclicCause) Error() string { return "cyclic cause" }
+func (c *cyclicCause) Unwrap() error { return c }
+
 func TestRedeem_TakesSlotForALiveToken(t *testing.T) {
 	t.Parallel()
 
@@ -383,6 +391,33 @@ func TestRedeem_TakesSlotForALiveToken(t *testing.T) {
 				require.ErrorIs(t, err, context.Canceled)
 				assert.Zero(t, e.row.writes)
 				redeemsLater(t, e)
+			},
+		},
+		{
+			name: "caller hanging up with a cyclic cause is busy and the walk stays bounded",
+			ctx: func(ctx context.Context, e *slotEnv) context.Context {
+				cctx, cancel := context.WithCancelCause(ctx)
+				e.cancel = func() { cancel(&cyclicCause{}) }
+
+				return cctx
+			},
+			slots: func(_ *testing.T, e *slotEnv) []passwordreset.RedeemOption {
+				e.slots.EXPECT().AcquireVerification(gomock.Any()).
+					DoAndReturn(func(ctx context.Context) (context.Context, func(), error) {
+						e.cancel()
+						<-ctx.Done()
+
+						return ctx, func() {}, authenticate.ErrVerificationBusy
+					})
+
+				return e.withSlots()
+			},
+			assert: func(t *testing.T, e *slotEnv, _ passwordreset.Result, err error) {
+				_, abort := errwalk.Flatten(err)
+				require.NoError(t, abort, "the refusal's chain is walkable: the cyclic cause is not joined")
+				require.ErrorIs(t, err, authenticate.ErrVerificationBusy)
+				require.ErrorIs(t, err, context.Canceled)
+				assert.Zero(t, e.row.writes)
 			},
 		},
 		{
