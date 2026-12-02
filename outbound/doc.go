@@ -32,10 +32,30 @@
 // redirects — which is every Transport net/http builds — keeps the full
 // protection.
 //
-// Confinement here is by URL, never by resolved address. A declared origin is
-// compared as text, so a host that resolves to a link-local or private address
-// is not refused for that, and a name that resolves differently between the
-// check and the connection is not detected. That check belongs where the
-// address is known, and a consumer who needs it supplies a Transport whose
-// dialer enforces it — the checks in this package still apply on top.
+// Confinement is by URL: the scheme, the declared origins, the redirects and
+// the bounds above. A declared origin is compared as text, so a host that
+// resolves to a link-local or private address is not refused for that, and a
+// name that resolves differently between the check and the connection is not
+// detected.
+//
+// # Destination policy
+//
+// Where the URL is chosen by someone other than the operator, a destination
+// policy judges the address itself. WithDialPolicy installs a DialPolicy that
+// is called at connect time for every address the host resolved to, so a
+// rebinding name is judged by what it resolved to then, and PublicDestinationsOnly
+// is the built-in policy that allows only globally reachable addresses. A
+// refused connection fails the request with ErrDestinationRefused, which never
+// names the address. Default: no policy, and the checks above still apply on
+// top of one.
+//
+// A policy is only worth what it can see, so the client installs it on a
+// transport it owns, and refuses a transport it cannot guard: a proxy (the
+// policy would judge the proxy's address, not the destination's), a dial
+// function of the consumer's own, or a RoundTripper that is no *http.Transport,
+// each fails construction with ErrConfig. The transport the library builds
+// under a policy uses no proxy, whatever the environment says. A consumer who
+// needs a proxy does without a policy for that client and relies on the
+// proxy's own egress rules. Without a policy the client keeps net/http's
+// default transport, which follows proxy environment variables.
 package outbound

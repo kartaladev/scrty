@@ -143,7 +143,8 @@ func TestLogRoute_Outbound(t *testing.T) { //nolint:paralleltest // it replaces 
 		t.Helper()
 
 		f := newKeysFixture(t, keysOptions{
-			outbound: func(*keysFixture) []outbound.Option { return []outbound.Option{outbound.WithHTTPClient(hostile)} },
+			ownTransport: true,
+			outbound:     func(*keysFixture) []outbound.Option { return []outbound.Option{outbound.WithHTTPClient(hostile)} },
 		})
 
 		rc, err := f.authenticate(ctx, keyClientID, esKid)
@@ -162,7 +163,10 @@ func TestLogRoute_Outbound(t *testing.T) { //nolint:paralleltest // it replaces 
 		deps.Keys = newExchangeKeys(t)
 		deps.Clients = []oidcprovider.Client{listeningClient("billing-web", billingBackChannel)}
 
-		p, err := oidcprovider.New(deps, oidcprovider.WithGrantStore(grants), oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(hostile)))
+		// The hostile transport is a RoundTripper of the test's own, which no destination policy can guard,
+		// so the provider is opted out of one: what is pinned is where the abort record goes.
+		p, err := oidcprovider.New(deps, oidcprovider.WithGrantStore(grants), oidcprovider.WithPrivateClientDestinations(),
+			oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(hostile)))
 		require.NoError(t, err)
 
 		family, err := id.NewV7Generator().NewID()

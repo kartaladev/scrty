@@ -55,6 +55,7 @@ func TestClientKeySets_HostileTransportRecordsOnTheProviderLogger(t *testing.T) 
 
 	own := &ckLockedBuffer{}
 	f := newKeysFixture(t, keysOptions{
+		ownTransport: true,
 		outbound: func(*keysFixture) []outbound.Option {
 			return []outbound.Option{outbound.WithHTTPClient(&http.Client{Transport: ckHostileTransport{}})}
 		},

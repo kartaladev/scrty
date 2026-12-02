@@ -120,9 +120,12 @@ type config struct {
 	logoutDeliverySet bool
 	logoutOutbound    []outbound.Option
 	logoutOutboundSet bool
-	logoutWorkers     int
-	logoutQueue       int
-	logoutTimeout     time.Duration
+	// privateDestinations turns off the destination policy on the provider's own outbound clients, and
+	// the check that a consumer's carries one.
+	privateDestinations bool
+	logoutWorkers       int
+	logoutQueue         int
+	logoutTimeout       time.Duration
 	// logoutFailed is told each failed delivery, once its log line has been written, and nothing but a test
 	// sets it.
 	logoutFailed func(context.Context, logoutFailure)
@@ -251,6 +254,9 @@ func (c *config) validate() error {
 	if c.outboundSet && c.outbound == nil {
 		return fmt.Errorf("%w: WithOutbound: must not be nil", ErrConfig)
 	}
+	if c.outboundSet && !c.privateDestinations && !c.outbound.HasDialPolicy() {
+		return fmt.Errorf("%w: WithOutbound: the client must judge the addresses it connects to (outbound.WithDialPolicy), or WithPrivateClientDestinations must allow any", ErrConfig)
+	}
 	if err := c.validateLogoutDelivery(); err != nil {
 		return err
 	}
@@ -294,6 +300,16 @@ func (c *config) validateCeiling() error {
 	}
 
 	return nil
+}
+
+// destinationPolicy is the option that keeps the provider's own outbound clients to public addresses, and
+// nothing under WithPrivateClientDestinations.
+func (c *config) destinationPolicy() []outbound.Option {
+	if c.privateDestinations {
+		return nil
+	}
+
+	return []outbound.Option{outbound.WithDialPolicy(outbound.PublicDestinationsOnly())}
 }
 
 func (c *config) validateLogoutDelivery() error {
@@ -457,8 +473,11 @@ func WithClientKeysRefetchCooldown(cooldown time.Duration) Option {
 }
 
 // WithOutbound replaces the client that fetches clients' key sets, and so what confines
-// those fetches. The default is outbound.New with no options: https only, redirects
-// staying on the origin, and the time and size bounds it names. It must not be nil.
+// those fetches. The default is outbound.New with the built-in destination policy
+// (outbound.PublicDestinationsOnly) and outbound's other defaults: https only, redirects staying on
+// the origin, and the time and size bounds it names. It must not be nil, and must carry a dial policy
+// (outbound.WithDialPolicy), so that a client's registration cannot point the provider at its own
+// network: a client without one fails construction, unless WithPrivateClientDestinations is given.
 //
 // It also posts logout tokens, so that they stay inside what it confines, unless WithLogoutOutbound
 // gives delivery a client of its own. A logout token follows no redirect whatever this client's cap is, as
@@ -484,19 +503,45 @@ func WithClaimSource(source ClaimSource) Option {
 // The default posts it to the client's BackChannelLogoutURI as a form, once, through a client that
 // follows no redirect, and counts 200 and 204 as success. A consumer's delivery still runs on the
 // provider's pool and within its bound. It must not be nil, and given with WithLogoutOutbound, which it
-// would not use, it fails construction.
+// would not use, it fails construction. It is the consumer's code, so the provider's destination policy
+// does not apply to it: a delivery that must not reach private addresses guards its own connections.
 func WithLogoutDelivery(delivery LogoutDelivery) Option {
 	return func(c *config) { c.logoutDelivery, c.logoutDeliverySet = delivery, true }
 }
 
 // WithLogoutOutbound confines the default delivery, with the options of the outbound client it builds
 // for itself: a transport (outbound.WithHTTPClient), the origins it may reach, a response bound. The
-// default is outbound.New with a transport keeping no connection and a time bound past the delivery's, and
-// with WithOutbound given, that client instead. A follow-no-redirect cap is applied last, so
+// default is outbound.New with a transport keeping no connection and following no proxy, a time bound past
+// the delivery's, and the built-in destination policy (outbound.PublicDestinationsOnly), and with
+// WithOutbound given, that client instead. The policy is applied before these options, so a transport given
+// here is guarded too, and one that cannot be (a proxy, a dial function of its own, as httptest's
+// Server.Client sets, or a RoundTripper that is no *http.Transport) fails construction; an
+// outbound.WithDialPolicy given here replaces the built-in policy. WithPrivateClientDestinations leaves the
+// policy out, and these options apply as given. A follow-no-redirect cap is applied last, so
 // outbound.WithMaxRedirects given here cannot bring redirects back. Options the outbound client refuses fail
 // construction.
 func WithLogoutOutbound(opts ...outbound.Option) Option {
 	return func(c *config) { c.logoutOutbound, c.logoutOutboundSet = opts, true }
+}
+
+// WithPrivateClientDestinations lets the provider connect to any address a client's registration names,
+// for deployments whose relying parties live on an internal network. The default it replaces: the key-set
+// fetches and the default logout delivery connect only to globally reachable addresses
+// (outbound.PublicDestinationsOnly), so a Client.JWKSURI or Client.BackChannelLogoutURI that resolves to a
+// loopback, private, link-local or cloud-metadata address is refused at connect time, and a client given
+// by WithOutbound must carry a dial policy, and a transport given by WithLogoutOutbound must be one the policy
+// can guard.
+//
+// With it, neither client is given the policy, and neither consumer client is checked for one. What it
+// gives up: whoever can register a client, or change one, can make the provider send requests into the
+// network it runs in. Where the relying parties can be listed, prefer keeping the policy and confining the
+// clients with outbound.WithAllowedOrigins, or a consumer outbound.WithDialPolicy that allows only the
+// internal addresses they live at.
+//
+// The provider's own clients never follow proxy environment variables, with or without it. A consumer who
+// needs a proxy passes its own client to WithOutbound, which this option accepts without a dial policy.
+func WithPrivateClientDestinations() Option {
+	return func(c *config) { c.privateDestinations = true }
 }
 
 // WithLogoutDeliveryPool replaces how many deliveries run at once and how many may wait. The defaults

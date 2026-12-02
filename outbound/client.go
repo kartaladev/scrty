@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -63,6 +64,7 @@ type Client struct {
 	maxRedirects int
 	timeout      time.Duration
 	maxBytes     int64
+	policy       DialPolicy
 }
 
 // New returns a client confined by the options, or an error naming the option
@@ -70,7 +72,7 @@ type Client struct {
 //
 // With no options: https only, at most DefaultMaxRedirects redirects, each call
 // bounded by DefaultTimeout and each response body by DefaultMaxResponseBytes,
-// sent with a zero-value http.Client.
+// sent with a zero-value http.Client, and no dial policy.
 func New(opts ...Option) (*Client, error) {
 	var cfg config
 	if err := cfg.resolve(opts...); err != nil {
@@ -83,8 +85,18 @@ func New(opts ...Option) (*Client, error) {
 		maxRedirects: cfg.redirects,
 		timeout:      cfg.timeout,
 		maxBytes:     cfg.maxBytes,
+		policy:       cfg.policy,
 	}
-	c.hc = c.install(cfg.hc)
+
+	hc := cfg.hc
+	if cfg.policy != nil {
+		guarded, err := guardClient(cfg.hc, cfg.policy, cfg.resolver)
+		if err != nil {
+			return nil, err
+		}
+		hc = guarded
+	}
+	c.hc = c.install(hc)
 
 	return c, nil
 }
@@ -124,6 +136,9 @@ type config struct {
 	redirects int
 	timeout   time.Duration
 	maxBytes  int64
+	policy    DialPolicy
+	policySet bool
+	resolver  *net.Resolver
 }
 
 // Option configures a Client. Every default New applies has an option here that
@@ -222,6 +237,10 @@ func (c *config) resolve(opts ...Option) error {
 		if opt != nil {
 			opt(c)
 		}
+	}
+
+	if c.policySet && c.policy == nil {
+		return fmt.Errorf("%w: WithDialPolicy was given no policy", ErrConfig)
 	}
 
 	if c.hcSet && c.hc == nil {
@@ -547,6 +566,13 @@ func (c *Client) exchange(
 	// cannot be walked is replaced here, before it is wrapped or inspected.
 	err = porterr.SanitizeTo(ctx, ctxlog.From(ctx), err, porterr.ErrUnwalkable)
 	if err != nil {
+		// A refusal by the dial policy is reported fresh. The transport's error
+		// names the address the host resolved to, and telling whoever chose the
+		// URL what lies behind it is what the policy is there to prevent.
+		if errors.Is(err, ErrDestinationRefused) {
+			return fmt.Errorf("outbound: %s %s: %w", method, rawURL, ErrDestinationRefused)
+		}
+
 		return fmt.Errorf("outbound: %s %s: %w", method, rawURL, err)
 	}
 	defer func() { _ = res.Body.Close() }()

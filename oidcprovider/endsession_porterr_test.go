@@ -106,6 +106,10 @@ func pe7kDeliverRun(ctx context.Context, t *testing.T, portErr error, viaTranspo
 
 	var hits atomic.Int32
 
+	// The opt-out is a no-op beside a consumer's delivery, and lets the transport, a RoundTripper of the
+	// test's own that no destination policy can guard, carry the default delivery: what is pinned is how
+	// its error is handled, wherever the post was going.
+	optOut := oidcprovider.WithPrivateClientDestinations()
 	var deliveryOpt oidcprovider.Option
 	if viaTransport {
 		deliveryOpt = oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(&http.Client{
@@ -124,7 +128,7 @@ func pe7kDeliverRun(ctx context.Context, t *testing.T, portErr error, viaTranspo
 	}
 
 	x := newEnding(t, []oidcprovider.Client{listeningClient("billing-web", billingBackChannel)}, nil,
-		deliveryOpt, oidcprovider.WithLogger(logger))
+		optOut, deliveryOpt, oidcprovider.WithLogger(logger))
 
 	family, err := id.NewV7Generator().NewID()
 	require.NoError(t, err)

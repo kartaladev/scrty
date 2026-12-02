@@ -39,7 +39,11 @@ type keysFixture struct {
 
 type keysOptions struct {
 	outbound func(f *keysFixture) []outbound.Option
-	provider []oidcprovider.Option
+	// ownTransport says outbound gives a RoundTripper of the row's own, which no dial policy can guard, so
+	// the client carries none and the provider is opted out of the check. Without it the client reaches the
+	// fixture's server on loopback through a policy that allows loopback alone.
+	ownTransport bool
+	provider     []oidcprovider.Option
 }
 
 func newKeysFixture(t *testing.T, o keysOptions) *keysFixture {
@@ -64,7 +68,12 @@ func newKeysFixture(t *testing.T, o keysOptions) *keysFixture {
 		f.srv.Close()
 	})
 
-	outOpts := []outbound.Option{outbound.WithHTTPClient(f.srv.Client())}
+	outOpts := reachingLoopback(f.srv)
+	var optOut []oidcprovider.Option
+	if o.ownTransport {
+		outOpts = []outbound.Option{outbound.WithHTTPClient(trustingClient(f.srv))}
+		optOut = []oidcprovider.Option{oidcprovider.WithPrivateClientDestinations()}
+	}
 	if o.outbound != nil {
 		outOpts = append(outOpts, o.outbound(f)...)
 	}
@@ -83,10 +92,10 @@ func newKeysFixture(t *testing.T, o keysOptions) *keysFixture {
 	d := validDeps(t)
 	d.Clients = nil
 	d.Registry = f.registry
-	f.provider, err = oidcprovider.New(d, append([]oidcprovider.Option{
+	f.provider, err = oidcprovider.New(d, append(append([]oidcprovider.Option{
 		oidcprovider.WithOutbound(out),
 		oidcprovider.WithClock(f.clk),
-	}, o.provider...)...)
+	}, optOut...), o.provider...)...)
 	require.NoError(t, err)
 
 	return f
@@ -521,7 +530,7 @@ func TestAuthenticateClient_PrivateKeyJWT_KeySet(t *testing.T) {
 		},
 		{
 			name: "a panicking transport is a dependency failure, and no crash",
-			opts: keysOptions{outbound: func(*keysFixture) []outbound.Option {
+			opts: keysOptions{ownTransport: true, outbound: func(*keysFixture) []outbound.Option {
 				return []outbound.Option{outbound.WithHTTPClient(&http.Client{Transport: panickingTransport{}})}
 			}},
 			assert: func(t *testing.T, f *keysFixture) {

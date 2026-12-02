@@ -56,7 +56,8 @@ const (
 const (
 	failureClient    = "client"     // the registry could not say who the client is
 	failureSign      = "sign"       // the keys could not sign the token
-	failurePost      = "post"       // the default delivery got no answer it could judge, or was refused where it was sent
+	failurePost      = "post"       // the default delivery got no answer it could judge, or the outbound client refused the request on its URL (scheme, origin, redirect)
+	failureRefused   = "refused"    // the destination policy refused the logout URI's address
 	failureStatus    = "status"     // the default delivery got an answer that is no success
 	failureDelivery  = "delivery"   // a consumer's delivery answered an error
 	failureTimeout   = "timeout"    // the bound on one delivery ended it
@@ -147,18 +148,29 @@ func (p *Provider) deliverLogout(ctx context.Context, c ClientToNotify, posting 
 	posting.Store(true)
 	err = p.logoutDelivery.Deliver(ctx, rc.BackChannelLogoutURI, raw)
 	if err = porterr.SanitizeTo(ctx, p.cfg.logger, err, porterr.ErrUnwalkable); err != nil {
-		return failureOf(c, deliveryReason(err), err)
+		// Only the provider's own delivery has the destination policy and its opt-out, so only its
+		// refusal is the policy's; a consumer's delivery reports delivery, whatever its error wraps.
+		_, own := p.logoutDelivery.(outboundLogoutDelivery)
+
+		return failureOf(c, deliveryReason(err, own), err)
 	}
 
 	return nil
 }
 
-// deliveryReason tells the default delivery's two failures from a consumer's.
-func deliveryReason(err error) string {
+// deliveryReason tells the default delivery's failures (status, refused, post) from a consumer's. own says
+// the error came from the provider's default delivery; a consumer's is always a delivery failure, even if it
+// wraps a refusal of the consumer's own policy.
+func deliveryReason(err error, own bool) string {
+	if !own {
+		return failureDelivery
+	}
 	var status *logoutStatusError
 	switch {
 	case errors.As(err, &status):
 		return failureStatus
+	case errors.Is(err, outbound.ErrDestinationRefused):
+		return failureRefused
 	case errors.Is(err, errLogoutPost):
 		return failurePost
 	default:
@@ -257,7 +269,10 @@ func (d outboundLogoutDelivery) Deliver(ctx context.Context, uri, logoutToken st
 // logoutPostText is what a logout token that was not answered says, as a transport's error names its target.
 const logoutPostText = "oidcprovider: post the logout token"
 
-// errLogoutPost says a logout token got no answer that could be judged, or was refused where it was sent.
+// errLogoutPost says a logout token got no answer that could be judged: the transport failed, the answer
+// could not be read within the bounds, or the outbound client refused the request on its URL (scheme,
+// origin or redirect). A destination-policy refusal is not this: it is outbound.ErrDestinationRefused,
+// and reports as failureRefused.
 var errLogoutPost = errors.New(logoutPostText)
 
 // logoutStatusError is an answer that is no success.
@@ -282,10 +297,13 @@ func (c *config) buildLogoutDelivery() (LogoutDelivery, error) {
 	// Later options win, so the cap goes last, and what a consumer gives cannot bring redirects back. The
 	// time bound goes first, so that a consumer can shorten it, and its default does not cut a longer
 	// delivery short.
+	// The destination policy goes before the consumer's options too, so that a transport given there is
+	// guarded, or refused if it cannot be, and no option given there can take the policy away.
 	opts := append([]outbound.Option{
 		outbound.WithHTTPClient(&http.Client{Transport: newLogoutTransport()}),
 		outbound.WithTimeout(min(c.logoutTimeout, math.MaxInt64-logoutOutboundMargin) + logoutOutboundMargin),
-	}, c.logoutOutbound...)
+	}, c.destinationPolicy()...)
+	opts = append(opts, c.logoutOutbound...)
 	out, err := outbound.New(append(opts, outbound.WithMaxRedirects(0))...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: WithLogoutOutbound: %w", ErrConfig, err)
@@ -295,9 +313,10 @@ func (c *config) buildLogoutDelivery() (LogoutDelivery, error) {
 }
 
 // newLogoutTransport keeps no connection: a logout token is rare, and a kept connection is goroutines
-// outliving Shutdown.
+// outliving Shutdown. It follows no proxy environment variable: through a proxy the destination policy
+// would judge only the proxy's address, so a transport with one cannot be guarded.
 func newLogoutTransport() *http.Transport {
-	return &http.Transport{Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true}
+	return &http.Transport{DisableKeepAlives: true}
 }
 
 // logoutJob is one client to tell, and the detached context it travels with.
@@ -704,7 +723,7 @@ func awaitCall(ctx context.Context, done <-chan *logoutFailure) (answer *logoutF
 }
 
 // judgeAttempt comes to one verdict on a delivery, however it ended. A delivery answering of itself, with a
-// status, a panic or its goroutine ending, keeps what it said, whatever its context did. Any other failure
+// status, a policy refusal, a panic or its goroutine ending, keeps what it said, whatever its context did. Any other failure
 // with its context ended, or no answer, is the context's: the bound's, or Shutdown's. What Shutdown cut off
 // before the token left is no failure, and is only noted, and cutOff says so. Past that it is a client not
 // told, and is reported as one.
@@ -729,7 +748,7 @@ func judgeAttempt(ctx context.Context, c ClientToNotify, posting bool, answer *l
 
 // answersOfItself says a failure is what the delivery came to, and no effect of its context ending.
 func answersOfItself(f *logoutFailure) bool {
-	return f.Reason == failureStatus || f.Reason == failurePanic || f.Reason == failureGoexit
+	return f.Reason == failureStatus || f.Reason == failureRefused || f.Reason == failurePanic || f.Reason == failureGoexit
 }
 
 // call is one delivery's own goroutine. Its place is given back before it answers, so that a worker

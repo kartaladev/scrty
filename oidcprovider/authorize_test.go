@@ -313,6 +313,8 @@ func TestValidateAuthorizationRequest(t *testing.T) {
 
 		return nil, errors.New("request_uri must never be fetched")
 	})}
+	// watching is a RoundTripper of the test's own, which no destination policy can guard, so the row giving
+	// it is opted out of one: what it pins is that nothing is fetched at all.
 	watchedOutbound, err := outbound.New(outbound.WithHTTPClient(watching))
 	require.NoError(t, err)
 
@@ -759,7 +761,7 @@ func TestValidateAuthorizationRequest(t *testing.T) {
 			v.Set("request_uri", "https://rp.example.com/req/1")
 		}, assert: refused(oidcprovider.CodeRequestURINotSupported)},
 		{name: "request= counts as omitted", params: set("request", ""), assert: proceeds(nil)},
-		{name: "request_uri given, and never fetched", opts: []oidcprovider.Option{oidcprovider.WithOutbound(watchedOutbound)}, params: set("request_uri", "https://rp.example.com/req/1"), assert: func(t *testing.T, f *authzFixture, res oidcprovider.AuthorizeResult, err error) {
+		{name: "request_uri given, and never fetched", opts: []oidcprovider.Option{oidcprovider.WithPrivateClientDestinations(), oidcprovider.WithOutbound(watchedOutbound)}, params: set("request_uri", "https://rp.example.com/req/1"), assert: func(t *testing.T, f *authzFixture, res oidcprovider.AuthorizeResult, err error) {
 			t.Helper()
 			refused(oidcprovider.CodeRequestURINotSupported)(t, f, res, err)
 			assert.Zero(t, requestURIHits.Load())
