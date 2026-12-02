@@ -67,11 +67,15 @@ type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) e
 //     http.DefaultTransport sets a dial function of its own, which cannot be
 //     guarded, so it is never cloned. Only an *http.Transport an application
 //     put in its place, with no dial hook, is cloned, without its proxy.
-//   - A WithHTTPClient client's Transport is cloned, never mutated, and must be an
+//   - A WithHTTPClient client's Transport is cloned, and must be an
 //     *http.Transport that sets no Dial, DialContext, DialTLS or DialTLSContext of
 //     its own, which the policy could neither wrap nor silently replace; an
-//     httptest server's Client() is such a client. Anything else fails
-//     construction.
+//     httptest server's Client() sets DialContext, so it is refused. Anything
+//     else fails construction. The http.Client is not mutated, but the clone
+//     runs net/http's one-time HTTP/2 setup on the consumer's own Transport
+//     during New, so afterwards it behaves as a used transport: a later change
+//     to its TLSNextProto is ignored. A Transport must be fully configured
+//     before it is given to New.
 //   - A proxy is refused. Through a proxy the client connects only to the proxy,
 //     so the policy would judge the proxy's address and never the destination's.
 //     The transport a policy is installed on therefore sends nothing through a
@@ -87,7 +91,8 @@ type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) e
 //     configured. One with its own TLSClientConfig and no ForceAttemptHTTP2, or
 //     with a TLSNextProto that has no "h2" entry, keeps speaking HTTP/1. The
 //     transport the library builds keeps HTTP/2, even from an application's
-//     replacement default that had turned it off.
+//     replacement default that had turned it off, unless its Protocols says
+//     otherwise (Clone copies Protocols).
 //     A Transport.Protocols the consumer set takes precedence over all of this,
 //     as in net/http, and the clone keeps it (Clone copies it).
 //   - A TLSNextProto entry of the consumer's is never used: each would be handed
@@ -310,7 +315,8 @@ func guardable(tr *http.Transport) error {
 //
 // Either way the transport keeps HTTP/2, built for it alone by net/http, even
 // where the replacement default had turned HTTP/2 off or brought an HTTP/2
-// implementation of its own.
+// implementation of its own, unless its Protocols says otherwise (Clone copies
+// Protocols).
 func libraryTransport() *http.Transport {
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil && ownDialHook(dt) == "" {
 		tr := dt.Clone()

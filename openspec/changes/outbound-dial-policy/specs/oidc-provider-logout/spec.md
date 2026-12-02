@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Logout delivery refuses non-public destinations by default
-By default the provider SHALL deliver logout tokens through a client with the built-in destination policy and no proxy, so a logout URI resolving to a non-global address is never contacted. An outbound client the consumer supplies for the provider SHALL carry a destination policy, or construction SHALL fail. Delivery options the consumer supplies SHALL be guarded by the provider's own policy, and construction SHALL fail when their transport cannot be guarded. A consumer SHALL be able to opt out; the opt-out's documentation SHALL state that a client's registration can then make the provider reach its internal network.
+By default the provider SHALL deliver logout tokens through a client with the built-in destination policy and no proxy, so a logout URI resolving to a non-global address is never contacted. An outbound client the consumer supplies for the provider SHALL carry a destination policy, or construction SHALL fail. Delivery options the consumer supplies SHALL be guarded by a destination policy, the provider's unless the options give their own, and construction SHALL fail when their transport cannot be guarded. A consumer SHALL be able to opt out; the opt-out's documentation SHALL state that a client's registration can then make the provider reach its internal network.
 
 #### Scenario: Private logout URI
 - **WHEN** a client's back-channel logout URI resolves to `127.0.0.1`, and one of its sign-ins ends

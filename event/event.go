@@ -412,7 +412,9 @@ const (
 	//     outbound client refused the request on its URL (scheme, origin,
 	//     redirect);
 	//   - refused: the destination policy refused the address the URI resolved
-	//     to; opt out with oidcprovider.WithPrivateClientDestinations;
+	//     to: the provider's own policy, which
+	//     oidcprovider.WithPrivateClientDestinations lifts, or the policy of a
+	//     client given to WithOutbound, which that opt-out does not lift;
 	//   - status: the default delivery got an answer that is no success;
 	//   - delivery: a consumer's delivery returned an error, even one
 	//     wrapping a refusal by that delivery's own destination policy;
