@@ -17,12 +17,13 @@ scrty's own provider already sends `iss` and advertises `authorization_response_
 
 ## What Changes
 
-- **`Callback` takes the authorization response's parameters as one value.** A new `oidc.CallbackParams` carries the provider, code, state, flow handle and issuer, plus whether `iss` was present at all, so an absent `iss` and an empty one stay distinct.
+- **`Callback`, `AbortFlowNext` and `AbortFlow` take the authorization response's parameters as one value.** A new `oidc.CallbackParams` carries the provider, code, state, flow handle and issuer. A non-empty `Issuer` counts as present, and `IssuerPresent` marks an empty `iss=`, so a caller who forgets the flag is still checked.
 - **The issuer is checked before the flow is spent**, following RFC 9207 §2.4:
-  - **mismatch:** when `iss` is present, it must equal the provider's issuer exactly, or the callback is refused;
-  - **required by discovery:** when the provider's discovery document advertises `authorization_response_iss_parameter_supported: true`, a response without `iss` is refused;
+  - **mismatch:** when `iss` is present, it must equal the provider's issuer exactly, or the callback is refused with the new `ErrIssuerMismatch`;
+  - **required by discovery:** when the provider's discovery document advertises `authorization_response_iss_parameter_supported: true`, a response without `iss` is refused with the new `ErrIssuerMissing`;
   - **unspent on refusal:** the refusal leaves the flow in place (`ErrFlowUnspent`), so a forged response cannot end a victim's sign-in.
-- **Error responses are checked the same way**, before the flow is ended, since RFC 9207 says an error must not be assumed to come from the intended server.
+- **Error responses are checked the same way**, through the abort functions, before the flow is ended, since RFC 9207 says an error must not be assumed to come from the intended server.
+- **Two providers cannot share an issuer** (RFC 9207 §4): `NewRegistry` refuses it.
 - **Repeated `iss` is refused**, as repeated `code`, `state` and `error` already are.
 - **Per-provider setting `Provider.IssuerResponse`:**
   - `IssuerResponseAuto` (the default): check if present, and require when advertised;
@@ -30,12 +31,13 @@ scrty's own provider already sends `iss` and advertises `authorization_response_
   - `IssuerResponseIgnored`, a documented escape for a provider whose response `iss` differs from its issuer.
 - **`httpsec`** reads `iss` from the callback query and passes it through.
 - **Documentation:**
-  - `Callback`, `CallbackParams` and `Provider.IssuerResponse` godoc;
+  - `Callback`, `AbortFlowNext`, `AbortFlow`, `CallbackParams`, the two errors and `Provider.IssuerResponse` godoc;
   - the SSO callback section of `httpsec/doc.go`;
-  - `CHANGELOG.md`, under **Security** and **Breaking** (the signature).
+  - `CHANGELOG.md`, under `### Security` and `### BREAKING`.
 - **BREAKING (0.x):**
-  - `RelyingParty.Callback`'s signature changes;
-  - a provider that advertises the parameter but does not send it is now refused.
+  - `RelyingParty.Callback`'s, `AbortFlowNext`'s and `AbortFlow`'s signatures change;
+  - a provider that advertises the parameter but does not send it is now refused;
+  - two providers sharing an issuer fail construction.
 
 ## Capabilities
 
@@ -45,16 +47,20 @@ None.
 
 ### Modified Capabilities
 
-- `oidc-login`: new requirements, the callback checks the authorization server's `iss` response parameter, and a provider can require or ignore it.
+- `oidc-login`:
+  - new requirements: the callback checks the authorization server's `iss` response parameter; a provider can require or ignore it; two providers cannot share an issuer;
+  - "A provider error redirect cannot cancel someone else's login" ends a flow only for a response that passes the issuer check;
+  - "Endpoints fail in a way that separates bad input from outages" names the two new authentication failures.
 
 ## Impact
 
 - **Code:**
-  - `authenticate/oidc/login.go` (`Callback`, the error path);
-  - `authenticate/oidc/registry.go` (the `Provider` field and its validation);
+  - `authenticate/oidc/login.go` (`Callback`, `AbortFlowNext`, `AbortFlow`);
+  - `authenticate/oidc/errors.go` (`ErrIssuerMismatch`, `ErrIssuerMissing`);
+  - `authenticate/oidc/registry.go` (the `Provider` field, its validation, unique issuers);
   - `authenticate/oidc/remote.go` (parse and cache the metadata flag);
-  - `httpsec/oidc_login.go` (read `iss`, refuse a repeat).
-- **Callers:** found with gopls: `httpsec/oidc_login.go:162`, `test/httpsecconformance/oidc_scenarios.go:161,346`, `test/httpsecconformance/oidc_assurance_scenarios.go:79`, and 30 test call sites in `authenticate/oidc`. They move with the signature, in the same dispatch.
-- **Tests:** `authenticate/oidc` tables, `httpsec` callback tests, conformance against the test identity provider.
-- **API:** `Callback`'s signature; the new `CallbackParams`, `Provider.IssuerResponse` and its three constants.
+  - `httpsec/oidc_login.go` (read `iss`, refuse a repeat, map the errors).
+- **Callers:** found with gopls: `httpsec/oidc_login.go:162, :356`, `httpsec/chain_test.go:1689, :1737, :1870`, `test/httpsecconformance/oidc_scenarios.go:161, :346`, `test/httpsecconformance/oidc_assurance_scenarios.go:79`, `test/oidc/brokered_signin_test.go:290`, and 26 test call sites in `authenticate/oidc`. They move with the signatures, in the same dispatch.
+- **Tests:** `authenticate/oidc` tables, `httpsec` callback tests, the test identity provider kit (`test/oidc/idp.go`), and a conformance case against it.
+- **API:** three signatures; the new `CallbackParams`, two errors, `Provider.IssuerResponse` and its three constants.
 - **Dependencies:** none.
