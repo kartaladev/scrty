@@ -420,13 +420,16 @@ func TestSessionSignals_CredentialChanged_OnlyWhenTheSetHoldsIt(t *testing.T) {
 
 	const changePath = "/account/password"
 
+	// The user's other sessions are kept, so the only signal the change can
+	// publish is the one this test is about: under the default, ending them
+	// publishes session_ended too.
 	changeOpts := func(r *streamRig) []httpsec.Option {
 		return []httpsec.Option{httpsec.EnablePasswordChangeGate(r.sessions,
 			httpsec.WithPasswordChangeEndpoint(changePath, func(ex *httpsec.Exchange) error {
 				ex.Writer.WriteHeader(http.StatusNoContent)
 
 				return nil
-			}))}
+			}), httpsec.WithoutPasswordChangeSessionRevocation())}
 	}
 
 	report := func(t *testing.T, r *streamRig) {

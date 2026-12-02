@@ -137,6 +137,9 @@ func TestSessionSignals_CredentialChanged(t *testing.T) {
 			build: func(*testing.T) credentialRig {
 				return credentialRig{
 					opts: func(r *streamRig) []httpsec.Option {
+						// The second stream's session is kept, as the passkey removal
+						// row keeps it, so both streams can hear the signal: under the
+						// default the change ends it, and it hears session_ended.
 						return []httpsec.Option{httpsec.EnablePasswordChangeGate(r.sessions,
 							httpsec.WithPasswordChangeEndpoint(changePath, func(ex *httpsec.Exchange) error {
 								body, err := ex.Request.Body(64)
@@ -147,7 +150,7 @@ func TestSessionSignals_CredentialChanged(t *testing.T) {
 								ex.Writer.WriteHeader(http.StatusNoContent)
 
 								return nil
-							}))}
+							}), httpsec.WithoutPasswordChangeSessionRevocation())}
 					},
 					refuse: func(t *testing.T, r *streamRig, sid string) {
 						assert.NotEqual(t, http.StatusNoContent, r.callAs(t, sid, changePath, "refuse"))

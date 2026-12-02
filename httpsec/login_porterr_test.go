@@ -304,6 +304,7 @@ func passwordChangeThrough(ctx context.Context, t *testing.T, resetErr error, lo
 	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
 	h.expectSaved(&savedSessions{}, nil)
 	h.acceptsActivityWriteBack()
+	h.expectOtherSessionsEnded()
 	// The gate clears the account's key and the username's, in every store.
 	// The hostile error is the username's clearing, so one record names it.
 	reset := func(err error) func(context.Context, string) error {

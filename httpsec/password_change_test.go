@@ -191,6 +191,7 @@ func TestChangePasswordEndpoint(t *testing.T) {
 			Return(storedUser(), nil).AnyTimes()
 		h.expectSaved(saved, nil)
 		h.acceptsActivityWriteBack()
+		h.expectOtherSessionsEnded()
 	}
 
 	cases := []testCase{
@@ -227,6 +228,7 @@ func TestChangePasswordEndpoint(t *testing.T) {
 					Return(storedUser(), nil).AnyTimes()
 				h.expectSaved(saved, nil)
 				h.acceptsActivityWriteBack()
+				h.expectOtherSessionsEnded()
 			},
 			request: func(ctx context.Context) *http.Request {
 				return changePasswordRequest(ctx, http.MethodPost, true)
@@ -954,6 +956,7 @@ func TestChangePasswordEndpointClearsLockoutFailures(t *testing.T) {
 			h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(user, nil).AnyTimes()
 			h.expectSaved(&savedSessions{}, tc.saveErr)
 			h.acceptsActivityWriteBack()
+			h.expectOtherSessionsEnded()
 
 			other := NewMockAttemptStore(gomock.NewController(t))
 			tc.expect(h, other)
@@ -1047,6 +1050,7 @@ func TestChangePasswordEndpointLetsTheNewPasswordIn(t *testing.T) {
 	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
 	h.expectSaved(&savedSessions{}, nil)
 	h.acceptsActivityWriteBack()
+	h.expectOtherSessionsEnded()
 	h.expectAuthenticated(testPrincipal())
 	h.expectSessionOpened("a-new-token")
 
@@ -1113,6 +1117,7 @@ func TestChangePasswordEndpointReportsOneClearing(t *testing.T) {
 	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
 	h.expectSaved(&savedSessions{}, nil)
 	h.acceptsActivityWriteBack()
+	h.expectOtherSessionsEnded()
 
 	// Form login's authenticator exposes an identifier resolver, so the
 	// lockout judges ada under her account. No login runs, so neither is
@@ -1201,6 +1206,7 @@ func TestChangePasswordEndpointReportsReleaseWithoutResolver(t *testing.T) {
 	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
 	h.expectSaved(&savedSessions{}, nil)
 	h.acceptsActivityWriteBack()
+	h.expectOtherSessionsEnded()
 
 	// h.authn is a bare authenticator: it exposes no identifier resolver.
 	login := h.formLoginDeps()
@@ -1271,6 +1277,7 @@ func TestChangePasswordEndpointReportsEachJudgedKeyOfASharedStore(t *testing.T) 
 	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
 	h.expectSaved(&savedSessions{}, nil)
 	h.acceptsActivityWriteBack()
+	h.expectOtherSessionsEnded()
 
 	ctrl := gomock.NewController(t)
 	login := h.formLoginDeps()
@@ -1345,6 +1352,7 @@ func TestChangePasswordEndpointLetsTheNewPasswordInAfterARename(t *testing.T) {
 	h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(user, nil).AnyTimes()
 	h.expectSaved(&savedSessions{}, nil)
 	h.acceptsActivityWriteBack()
+	h.expectOtherSessionsEnded()
 	h.expectSessionOpened("a-new-token")
 
 	ctrl := gomock.NewController(t)
@@ -1563,4 +1571,12 @@ func changePasswordFormRequest(ctx context.Context, candidate string) *http.Requ
 	req.Header.Set("Authorization", "Bearer a-token")
 
 	return req
+}
+
+// expectOtherSessionsEnded accepts the end a successful change makes of the
+// user's other sessions, keeping the one the request arrived on, and finds
+// none to end: these tests pin other parts of the change, and the end has its
+// own (password_change_sessions_test.go).
+func (h *authHarness) expectOtherSessionsEnded() {
+	h.store.EXPECT().DeleteByUserExcept(gomock.Any(), testUserID, testJTI).Return(0, nil).AnyTimes()
 }
