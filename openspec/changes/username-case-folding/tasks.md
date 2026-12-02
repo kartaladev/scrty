@@ -91,5 +91,5 @@ Table tests follow `table-test`. PostgreSQL comes from the existing `use-testcon
 
 ## 5. Gate
 
-- [ ] 5.1 Run the scoped verification above on both PostgreSQL images after the last code change, and read its output in the main session.
-- [ ] 5.2 Run the whole-branch review against every requirement in this change's specs, then the full gate: `make check` and `make spec-check`. Read the output in the main session.
+- [x] 5.1 Run the scoped verification above on both PostgreSQL images after the last code change, and read its output in the main session.
+- [x] 5.2 Run the whole-branch review against every requirement in this change's specs, then the full gate: `make check` and `make spec-check`. Read the output in the main session.
