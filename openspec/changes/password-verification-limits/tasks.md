@@ -108,7 +108,7 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
 
 ## 5. Integration
 
-- [ ] 5.1 Run the scoped verification and read its output.
+- [x] 5.1 Run the scoped verification and read its output.
 - [ ] 5.2 Final gate: run `make check` and `make spec-check`, and read their output after the last code edit.
 
 ## Workflow follow-up
