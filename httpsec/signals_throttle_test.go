@@ -486,7 +486,8 @@ func TestSessionSignals_Caps_ThrottledCookie(t *testing.T) {
 			withoutBearer: !tc.bearer,
 			signals:       tc.signals,
 			opts: func(f *signalsFixture) []httpsec.Option {
-				opts := []httpsec.Option{httpsec.WithSessions(f.sessions), httpsec.WithoutCSRFProtection()}
+				// A response header comparison below cannot hold a per-response nonce.
+				opts := []httpsec.Option{httpsec.WithSessions(f.sessions), httpsec.WithoutCSRFProtection(), httpsec.WithoutSecurityHeaders()}
 
 				if tc.csrf {
 					opts[1] = httpsec.EnableCSRFProtection()
@@ -986,7 +987,7 @@ func TestSessionSignals_Caps_BasicBesideAThrottledCookie(t *testing.T) {
 
 			f := newSignalsFixture(t, signalsSetup{withoutBearer: true, opts: func(f *signalsFixture) []httpsec.Option {
 				opts := []httpsec.Option{
-					httpsec.WithoutCSRFProtection(), httpsec.WithSessions(f.sessions), rightPasswordBasic(t),
+					httpsec.WithoutCSRFProtection(), httpsec.EnableSecurityHeaders(), httpsec.WithSessions(f.sessions), rightPasswordBasic(t),
 					httpsec.RegisterInterceptor(cookieJudgedPerRequest{consumerSessionCookie{sessions: f.sessions}}, httpsec.OrderBearerToken),
 				}
 				if tc.throttled {
@@ -1043,7 +1044,7 @@ func TestSessionSignals_Caps_ThrottleOfAProvenCredential(t *testing.T) {
 
 			f := newSignalsFixture(t, signalsSetup{withoutBearer: true, signals: tc.signals, opts: func(f *signalsFixture) []httpsec.Option {
 				return []httpsec.Option{
-					httpsec.WithoutCSRFProtection(), httpsec.WithSessions(f.sessions),
+					httpsec.WithoutCSRFProtection(), httpsec.EnableSecurityHeaders(), httpsec.WithSessions(f.sessions),
 					httpsec.WithPolicyEngine(engineOf(t, phasePolicy(t,
 						policy.Decision{Outcome: policy.Deny, Reason: ratelimit.ErrThrottled}, policy.PerRequest))),
 					httpsec.RegisterInterceptor(httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
@@ -1121,7 +1122,7 @@ func TestSessionSignals_Caps_BasicStays(t *testing.T) {
 			}, w.chain...)
 
 			if w.cookie {
-				opts = append(opts, httpsec.WithoutCSRFProtection(), httpsec.RegisterInterceptor(
+				opts = append(opts, httpsec.WithoutCSRFProtection(), httpsec.EnableSecurityHeaders(), httpsec.RegisterInterceptor(
 					consumerSessionCookie{sessions: f.sessions}, httpsec.Before(httpsec.OrderBasicAuth)))
 			}
 
@@ -1390,6 +1391,7 @@ func TestSessionSignals_Caps_ThrottleBesideASignIn(t *testing.T) {
 	cookieAt := func(f *signalsFixture, at httpsec.Order) []httpsec.Option {
 		return []httpsec.Option{
 			httpsec.WithoutCSRFProtection(),
+			httpsec.EnableSecurityHeaders(),
 			httpsec.WithSessions(f.sessions),
 			httpsec.RegisterInterceptor(consumerSessionCookie{sessions: f.sessions}, at),
 		}
@@ -1478,6 +1480,7 @@ func TestSessionSignals_Caps_ThrottleBesideASignIn(t *testing.T) {
 
 				return []httpsec.Option{
 					httpsec.WithoutCSRFProtection(),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.WithSessions(f.sessions),
 					httpsec.RegisterInterceptor(cookieThrottlePassedOver{consumerSessionCookie{sessions: f.sessions}},
 						httpsec.Before(httpsec.OrderBasicAuth)),

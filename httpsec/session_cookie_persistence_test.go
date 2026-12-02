@@ -480,7 +480,7 @@ func TestSessionCookie_PersistenceAtEverySignIn(t *testing.T) {
 				h := newMagicLinkHarness(t)
 				h.tokens = nil
 				h.chainOpts = append(h.chainOpts, httpsec.WithoutCSRFProtection(),
-					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}, opt))
+					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}, opt), httpsec.EnableSecurityHeaders())
 
 				chain, err := h.build()
 				require.NoError(t, err)
@@ -501,6 +501,7 @@ func TestSessionCookie_PersistenceAtEverySignIn(t *testing.T) {
 				chain, err := httpsec.New(
 					httpsec.WithoutCSRFProtection(),
 					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: d.sessions, Users: d.users}, opt),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.EnablePasskeys(
 						httpsec.PasskeyDeps{Passkeys: d.manager, Sessions: d.sessions, Users: d.users},
 						httpsec.WithPasskeyPasswordlessLogin()),

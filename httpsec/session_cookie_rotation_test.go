@@ -1145,6 +1145,7 @@ func newSwitchCookieWorldWith(t *testing.T, sessionOpts []session.Option, create
 		httpsec.WithLogger(discardLogger()),
 		httpsec.EnableCSRFProtection(),
 		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}, cookieOpts...),
+		httpsec.EnableSecurityHeaders(),
 		httpsec.WithSwitchableRoles(),
 	}, extra(sessions)...)...)
 	require.NoError(t, err)

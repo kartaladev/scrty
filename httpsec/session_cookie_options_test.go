@@ -263,6 +263,7 @@ func TestSessionCookie_Attributes(t *testing.T) {
 			opts := []httpsec.Option{
 				httpsec.EnableCSRFProtection(),
 				httpsec.EnableSessionCookie(deps, tc.opts...),
+				httpsec.EnableSecurityHeaders(),
 			}
 			if tc.twice {
 				opts = append(opts, httpsec.EnableSessionCookie(deps))
@@ -346,7 +347,7 @@ func TestSessionCookie_ExclusiveWithBearers(t *testing.T) {
 		{
 			name: "the cookie session with the explicit opt-out builds",
 			options: func(f *cookieFixture) []httpsec.Option {
-				return []httpsec.Option{httpsec.WithoutCSRFProtection(), cookie(f)}
+				return []httpsec.Option{httpsec.WithoutCSRFProtection(), httpsec.EnableSecurityHeaders(), cookie(f)}
 			},
 			assert: func(t *testing.T, chain *httpsec.Chain, err error) {
 				t.Helper()

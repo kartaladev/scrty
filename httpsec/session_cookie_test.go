@@ -155,6 +155,7 @@ func (f *cookieFixture) chainOptions(extra ...httpsec.Option) []httpsec.Option {
 		httpsec.WithClock(f.clk),
 		httpsec.EnableCSRFProtection(),
 		httpsec.EnableSessionCookie(f.deps(), httpsec.WithSessionCookieLimiter(f.limiter)),
+		httpsec.EnableSecurityHeaders(),
 	}, extra...)
 }
 
@@ -295,6 +296,7 @@ func TestSessionCookie_Authenticates(t *testing.T) {
 					httpsec.WithClock(f.clk),
 					httpsec.EnableCSRFProtection(httpsec.WithCSRFTokens(refusingTokens(t, err))),
 					httpsec.EnableSessionCookie(f.deps(), httpsec.WithSessionCookieLimiter(f.limiter)),
+					httpsec.EnableSecurityHeaders(),
 				}
 			},
 			request: func(t *testing.T, f *cookieFixture) *http.Request {
@@ -540,6 +542,7 @@ func TestSessionCookie_Authenticates(t *testing.T) {
 					httpsec.WithClock(f.clk),
 					httpsec.EnableCSRFProtection(),
 					httpsec.EnableSessionCookie(f.deps(), httpsec.WithSessionCookieLimiter(limiter)),
+					httpsec.EnableSecurityHeaders(),
 				}
 			},
 			request: get(signedIn),
@@ -618,6 +621,7 @@ func TestSessionCookie_Authenticates(t *testing.T) {
 					httpsec.WithClock(f.clk),
 					httpsec.EnableCSRFProtection(httpsec.WithCSRFTokens(authRequiredTokens(t))),
 					httpsec.EnableSessionCookie(f.deps(), httpsec.WithSessionCookieLimiter(f.limiter)),
+					httpsec.EnableSecurityHeaders(),
 				}
 			},
 			request: func(t *testing.T, f *cookieFixture) *http.Request {
@@ -639,6 +643,7 @@ func TestSessionCookie_Authenticates(t *testing.T) {
 					httpsec.WithClock(f.clk),
 					httpsec.EnableCSRFProtection(httpsec.WithCSRFTokens(outageTokens(t, errStoreDown))),
 					httpsec.EnableSessionCookie(f.deps(), httpsec.WithSessionCookieLimiter(f.limiter)),
+					httpsec.EnableSecurityHeaders(),
 				}
 			},
 			request: func(t *testing.T, f *cookieFixture) *http.Request {
@@ -981,6 +986,7 @@ func TestSessionCookie_RefusalExpires(t *testing.T) {
 				httpsec.WithClock(f.clk),
 				httpsec.EnableCSRFProtection(),
 				httpsec.EnableSessionCookie(f.deps(), httpsec.WithSessionCookieLimiter(limiter)),
+				httpsec.EnableSecurityHeaders(),
 			}
 		}
 	}
@@ -1120,6 +1126,7 @@ func TestSessionCookie_RefusalExpires(t *testing.T) {
 					httpsec.WithLogger(slog.New(f.logs)),
 					httpsec.WithClock(f.clk),
 					httpsec.EnableCSRFProtection(),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.EnableSessionCookie(f.deps(),
 						httpsec.WithSessionCookieLimiter(f.limiter),
 						httpsec.WithSessionCookieName("__Secure-app"),
@@ -1350,6 +1357,7 @@ func TestSessionCookie_RefusalExpires(t *testing.T) {
 					httpsec.WithLogger(slog.New(f.logs)),
 					httpsec.WithClock(f.clk),
 					httpsec.WithoutCSRFProtection(),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.EnableSessionCookie(f.deps(), httpsec.WithSessionCookieName(innerCookieName),
 						httpsec.WithSessionCookieLimiter(f.limiter)),
 				)

@@ -654,3 +654,54 @@ func WithHSTS(maxAge time.Duration, opts ...HSTSOption) HeaderOption {
 		return nil
 	}
 }
+
+// WithoutSecurityHeaders builds a chain that sends no security headers, which
+// is the explicit opt-out the construction check asks of a chain that
+// authenticates by a cookie. The chain then sends none of what
+// EnableSecurityHeaders sends, and the library cannot check that anything else
+// does: the deployment must set frame-ancestors (or X-Frame-Options: DENY),
+// X-Content-Type-Options: nosniff, Strict-Transport-Security and a
+// Referrer-Policy itself, for example at a proxy or CDN. Without
+// frame-ancestors another site can frame the chain's pages and act through the
+// user's cookie.
+//
+// Default: a chain registering a CookieAuthenticator fails construction with
+// ErrConfig unless EnableSecurityHeaders is given with a document policy that
+// forbids framing, so the default is the layer, not the opt-out. A chain
+// authenticating by no cookie needs neither, and may give this harmlessly.
+// Giving this together with EnableSecurityHeaders is a configuration error.
+//
+// An OIDC provider chain that gives this must also give
+// WithOIDCPagesCarryFrameAncestors: the two waivers are independent, and the
+// provider's check comes first.
+func WithoutSecurityHeaders() Option {
+	return func(c *config) error {
+		c.headersOptOut = true
+
+		return nil
+	}
+}
+
+// refuseCookiesWithoutFramingProtection refuses a chain given both the
+// security-headers layer and its opt-out, and a chain that authenticates by a
+// cookie without the opt-out whose layer is missing or does not forbid
+// framing. It runs after every option, so their order does not matter.
+func (c *config) refuseCookiesWithoutFramingProtection() error {
+	layer, enabled := findInterceptor[*securityHeaders](c)
+
+	switch {
+	case enabled && c.headersOptOut:
+		return newConfigError("EnableSecurityHeaders and WithoutSecurityHeaders were both given; give one or the other")
+	case c.headersOptOut || !hasCookieAuthenticator(c):
+		return nil
+	case enabled && layer.forbidsFraming():
+		return nil
+	}
+
+	return newConfigError("an interceptor authenticates requests by a cookie, and the chain's pages are not " +
+		"protected against framing: another site could frame them and act through the user's cookie; " +
+		"enable EnableSecurityHeaders with a document Content-Security-Policy that is enforced (not report-only) " +
+		"and whose frame-ancestors holds only 'none', 'self' or https origins, or the framing-only form " +
+		`EnableSecurityHeaders(WithHeader("Content-Security-Policy", "frame-ancestors 'none'")), ` +
+		"or, if the deployment sets frame-ancestors elsewhere, opt out with WithoutSecurityHeaders")
+}

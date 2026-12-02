@@ -67,6 +67,7 @@ func nestIn(t *testing.T, w *opFlow, order httpsec.Order, opts ...httpsec.Option
 func outerCookieChain(w *opFlow) []httpsec.Option {
 	return []httpsec.Option{
 		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: w.sessions, Users: w.users}),
+		httpsec.EnableSecurityHeaders(),
 		httpsec.EnableCSRFProtection(),
 	}
 }
@@ -248,7 +249,7 @@ func TestSessionCookie_ComposedChainResume(t *testing.T) {
 
 				cookieOpts := outerCookieChain(w)
 				if csrfOff {
-					cookieOpts = []httpsec.Option{cookieOpts[0], httpsec.WithoutCSRFProtection()}
+					cookieOpts = []httpsec.Option{cookieOpts[0], cookieOpts[1], httpsec.WithoutCSRFProtection()}
 				}
 
 				cookie, err := httpsec.New(cookieOpts...)
@@ -404,6 +405,7 @@ func TestSessionCookie_ComposedChainResume(t *testing.T) {
 								httpsec.WithSessionCookieName(otherCookie),
 							),
 							httpsec.WithoutCSRFProtection(),
+							httpsec.EnableSecurityHeaders(),
 						)
 						require.NoError(t, err)
 

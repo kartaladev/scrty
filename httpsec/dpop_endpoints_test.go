@@ -291,6 +291,7 @@ func TestDPoP_SignInWritesEveryCreateOption(t *testing.T) {
 			Attempts: must.Must(lockout.NewMemoryAttemptStore()),
 		}),
 		httpsec.EnableCSRFProtection(),
+		httpsec.EnableSecurityHeaders(),
 		httpsec.RegisterInterceptor(httpsec.NewTestCookieAuthenticator(b.sessions, "sid"), httpsec.OrderBearerToken),
 	)
 

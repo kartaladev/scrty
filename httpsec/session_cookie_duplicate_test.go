@@ -106,6 +106,7 @@ func newDuplicateWorldWith(t *testing.T, name string, sink event.Sink, chainOpts
 		httpsec.EnableCSRFProtection(),
 		httpsec.EnableSecurityEvents(sink),
 		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: w.users}, cookieOpts...),
+		httpsec.EnableSecurityHeaders(),
 	}, chainOpts...)...)
 	require.NoError(t, err)
 

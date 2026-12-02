@@ -184,6 +184,7 @@ func (w *browserWorld) tryBuild(t *testing.T) error {
 		httpsec.WithPolicyEngine(engineOf(t, append([]policy.Policy{challenge}, w.policies...)...)),
 		httpsec.WithoutCSRFProtection(),
 		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: w.sessions, Users: w.users}, w.cookieOpts...),
+		httpsec.EnableSecurityHeaders(),
 		httpsec.EnableFormLogin(httpsec.FormLoginDeps{
 			Authenticator: authn, Sessions: w.sessions, Attempts: must.Must(lockout.NewMemoryAttemptStore()),
 		}, w.loginOpts...),
@@ -443,7 +444,7 @@ func TestSessionCookie_NoCredentialInBody(t *testing.T) {
 				h := newMagicLinkHarness(t)
 				h.tokens = nil
 				h.chainOpts = append(h.chainOpts, httpsec.WithoutCSRFProtection(),
-					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}))
+					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}), httpsec.EnableSecurityHeaders())
 
 				chain, err := h.build()
 				require.NoError(t, err)
@@ -463,6 +464,7 @@ func TestSessionCookie_NoCredentialInBody(t *testing.T) {
 				chain, err := httpsec.New(
 					httpsec.WithoutCSRFProtection(),
 					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: d.sessions, Users: d.users}),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.EnablePasskeys(
 						httpsec.PasskeyDeps{Passkeys: d.manager, Sessions: d.sessions, Users: d.users},
 						httpsec.WithPasskeyPasswordlessLogin()),
@@ -561,7 +563,7 @@ func TestSessionCookie_IssuingPathsPassGetAndHead(t *testing.T) {
 		h := newMagicLinkHarness(t)
 		h.tokens = nil
 		h.chainOpts = append(h.chainOpts, httpsec.WithoutCSRFProtection(),
-			httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}))
+			httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}), httpsec.EnableSecurityHeaders())
 
 		chain, err := h.build()
 		require.NoError(t, err)
@@ -819,6 +821,7 @@ func TestSessionCookie_RenewalUsesTheCookieManager(t *testing.T) {
 			_, err := httpsec.New(
 				httpsec.WithoutCSRFProtection(),
 				httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: w.sessions, Users: w.users}),
+				httpsec.EnableSecurityHeaders(),
 				httpsec.EnableSessionRenewal(tc.deps(w)),
 			)
 
@@ -885,6 +888,7 @@ func TestSessionCookie_IssuingEndpointsTakeNoGenerator(t *testing.T) {
 			_, err := httpsec.New(
 				httpsec.WithoutCSRFProtection(),
 				httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: w.sessions, Users: w.users}),
+				httpsec.EnableSecurityHeaders(),
 				tc.endpoint(t, w, newMockGenerator(gomock.NewController(t))),
 			)
 

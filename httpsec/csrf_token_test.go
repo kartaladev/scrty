@@ -436,6 +436,7 @@ func TestCSRF_Token(t *testing.T) {
 
 			opts := []httpsec.Option{
 				httpsec.EnableCSRFProtection(tc.csrf...),
+				httpsec.EnableSecurityHeaders(),
 				httpsec.RegisterInterceptor(httpsec.NewTestCookieAuthenticator(f.sessions, csrfCookie), httpsec.OrderBearerToken),
 			}
 			if tc.extra != nil {
@@ -499,7 +500,7 @@ func TestCSRF_TokenAtSignIn(t *testing.T) {
 		{
 			name: "with CSRF protection and a cookie authenticator, a sign-in holds a token",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{httpsec.EnableCSRFProtection(), cookies(f)}
+				return []httpsec.Option{httpsec.EnableCSRFProtection(), cookies(f), httpsec.EnableSecurityHeaders()}
 			},
 			assert: func(t *testing.T, signedIn *session.Session) {
 				assert.NotEmpty(t, signedIn.CSRFToken)
@@ -510,7 +511,7 @@ func TestCSRF_TokenAtSignIn(t *testing.T) {
 			opts: func(f *csrfFixture) []httpsec.Option {
 				return []httpsec.Option{
 					httpsec.EnableCSRFProtection(httpsec.WithCSRFTokens(hmacTokens{key: []byte("the consumer's own key, 32 bytes")})),
-					cookies(f),
+					cookies(f), httpsec.EnableSecurityHeaders(),
 				}
 			},
 			assert: func(t *testing.T, signedIn *session.Session) {
@@ -529,7 +530,7 @@ func TestCSRF_TokenAtSignIn(t *testing.T) {
 		{
 			name: "with CSRF protection opted out, a sign-in holds none",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{httpsec.WithoutCSRFProtection(), cookies(f)}
+				return []httpsec.Option{httpsec.WithoutCSRFProtection(), cookies(f), httpsec.EnableSecurityHeaders()}
 			},
 			assert: func(t *testing.T, signedIn *session.Session) {
 				assert.Empty(t, signedIn.CSRFToken)
@@ -734,6 +735,7 @@ func TestCSRF_TokenAtFirstFactorLogins(t *testing.T) {
 
 				return []httpsec.Option{
 					httpsec.EnableCSRFProtection(),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.RegisterInterceptor(httpsec.NewTestCookieAuthenticator(sessions, csrfCookie), httpsec.OrderBearerToken),
 				}
 			}
@@ -796,7 +798,9 @@ func TestCSRF_RequiredWithCookies(t *testing.T) {
 	cases := []testCase{
 		{
 			name: "a cookie authenticator without CSRF protection fails construction",
-			opts: func(f *csrfFixture) []httpsec.Option { return []httpsec.Option{cookies(f)} },
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{cookies(f), httpsec.EnableSecurityHeaders()}
+			},
 			assert: func(t *testing.T, _ *csrfFixture, _ *httpsec.Chain, err error) {
 				require.ErrorIs(t, err, httpsec.ErrConfig)
 				assert.ErrorContains(t, err, "CSRF protection")
@@ -806,7 +810,9 @@ func TestCSRF_RequiredWithCookies(t *testing.T) {
 		},
 		{
 			name: "a consumer's own cookie authenticator without CSRF protection fails construction",
-			opts: func(f *csrfFixture) []httpsec.Option { return []httpsec.Option{consumers(f)} },
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{consumers(f), httpsec.EnableSecurityHeaders()}
+			},
 			assert: func(t *testing.T, _ *csrfFixture, _ *httpsec.Chain, err error) {
 				require.ErrorIs(t, err, httpsec.ErrConfig)
 				assert.ErrorContains(t, err, "CSRF protection")
@@ -815,7 +821,7 @@ func TestCSRF_RequiredWithCookies(t *testing.T) {
 		{
 			name: "a consumer's own cookie authenticator refuses a request without its sign-in's token",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{consumers(f), httpsec.EnableCSRFProtection()}
+				return []httpsec.Option{consumers(f), httpsec.EnableSecurityHeaders(), httpsec.EnableCSRFProtection()}
 			},
 			assert: func(t *testing.T, f *csrfFixture, chain *httpsec.Chain, err error) {
 				require.NoError(t, err)
@@ -825,7 +831,7 @@ func TestCSRF_RequiredWithCookies(t *testing.T) {
 		{
 			name: "a consumer's own cookie authenticator passes a request with its sign-in's token",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{consumers(f), httpsec.EnableCSRFProtection()}
+				return []httpsec.Option{consumers(f), httpsec.EnableSecurityHeaders(), httpsec.EnableCSRFProtection()}
 			},
 			assert: func(t *testing.T, f *csrfFixture, chain *httpsec.Chain, err error) {
 				require.NoError(t, err)
@@ -836,7 +842,7 @@ func TestCSRF_RequiredWithCookies(t *testing.T) {
 		{
 			name: "the explicit opt-out builds, and judges nothing",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{cookies(f), httpsec.WithoutCSRFProtection()}
+				return []httpsec.Option{cookies(f), httpsec.EnableSecurityHeaders(), httpsec.WithoutCSRFProtection()}
 			},
 			assert: func(t *testing.T, f *csrfFixture, chain *httpsec.Chain, err error) {
 				require.NoError(t, err)
@@ -878,6 +884,7 @@ func TestCSRF_RequiredWithCookies(t *testing.T) {
 			opts: func(f *csrfFixture) []httpsec.Option {
 				return []httpsec.Option{
 					httpsec.EnableCSRFProtection(),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.RegisterInterceptor(consumerCookieAuthenticator{sessions: f.sessions}, httpsec.OrderCSRF+1),
 				}
 			},
@@ -888,6 +895,7 @@ func TestCSRF_RequiredWithCookies(t *testing.T) {
 			opts: func(f *csrfFixture) []httpsec.Option {
 				return []httpsec.Option{
 					httpsec.WithoutCSRFProtection(),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.RegisterInterceptor(consumerCookieAuthenticator{sessions: f.sessions}, httpsec.OrderCORS),
 				}
 			},
@@ -896,7 +904,7 @@ func TestCSRF_RequiredWithCookies(t *testing.T) {
 		{
 			name: "a cookie authenticator with CSRF protection builds",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{cookies(f), httpsec.EnableCSRFProtection()}
+				return []httpsec.Option{cookies(f), httpsec.EnableSecurityHeaders(), httpsec.EnableCSRFProtection()}
 			},
 			assert: builds,
 		},

@@ -56,6 +56,7 @@ func ExampleEnableSessionCookie_twoChains() {
 	browsers, err := httpsec.New(
 		httpsec.EnableCSRFProtection(),
 		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}),
+		httpsec.EnableSecurityHeaders(),
 	)
 	if err != nil {
 		panic(err)

@@ -287,7 +287,7 @@ func TestSessionCookie_SignInNeverBinds(t *testing.T) {
 				h := newMagicLinkHarness(t)
 				h.tokens = nil
 				h.chainOpts = append(h.chainOpts, httpsec.WithoutCSRFProtection(),
-					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}))
+					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}), httpsec.EnableSecurityHeaders())
 				h.chainOpts = append(h.chainOpts, certificateFeatures()...)
 
 				chain, err := h.build()
@@ -316,6 +316,7 @@ func TestSessionCookie_SignInNeverBinds(t *testing.T) {
 				chain, err := httpsec.New(append([]httpsec.Option{
 					httpsec.WithoutCSRFProtection(),
 					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: d.sessions, Users: d.users}),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.EnablePasskeys(
 						httpsec.PasskeyDeps{Passkeys: d.manager, Sessions: d.sessions, Users: d.users},
 						httpsec.WithPasskeyPasswordlessLogin()),

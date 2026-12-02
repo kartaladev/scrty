@@ -83,6 +83,7 @@ func TestSessionCookie_EncryptCookie(t *testing.T) {
 			chain, err := httpsec.New(
 				httpsec.EnableCSRFProtection(),
 				httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}),
+				httpsec.EnableSecurityHeaders(),
 			)
 			require.NoError(t, err)
 

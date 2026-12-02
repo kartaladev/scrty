@@ -68,7 +68,7 @@ func TestCheckCSRFToken(t *testing.T) {
 		{
 			name: "a check where the CSRF layer never ran fails closed",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{httpsec.EnableCSRFProtection(), ahead(f)}
+				return []httpsec.Option{httpsec.EnableCSRFProtection(), ahead(f), httpsec.EnableSecurityHeaders()}
 			},
 			request: posting,
 			assert:  misconfigured,
@@ -76,7 +76,7 @@ func TestCheckCSRFToken(t *testing.T) {
 		{
 			name: "a safe request where the CSRF layer never ran fails closed too",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{httpsec.EnableCSRFProtection(), ahead(f)}
+				return []httpsec.Option{httpsec.EnableCSRFProtection(), ahead(f), httpsec.EnableSecurityHeaders()}
 			},
 			request: func(t *testing.T, f *csrfFixture) *http.Request {
 				return cookieRequest(t.Context(), http.MethodGet, f.signIn.ID, nil, "")
@@ -84,15 +84,17 @@ func TestCheckCSRFToken(t *testing.T) {
 			assert: misconfigured,
 		},
 		{
-			name:    "a check on a chain with no CSRF layer and no opt-out fails closed",
-			opts:    func(f *csrfFixture) []httpsec.Option { return []httpsec.Option{ahead(f)} },
+			name: "a check on a chain with no CSRF layer and no opt-out fails closed",
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{ahead(f), httpsec.EnableSecurityHeaders()}
+			},
 			request: posting,
 			assert:  misconfigured,
 		},
 		{
 			name: "a check on a chain that opted out passes",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{httpsec.WithoutCSRFProtection(), ahead(f)}
+				return []httpsec.Option{httpsec.WithoutCSRFProtection(), ahead(f), httpsec.EnableSecurityHeaders()}
 			},
 			request: posting,
 			assert:  published,
@@ -102,7 +104,7 @@ func TestCheckCSRFToken(t *testing.T) {
 			opts: func(f *csrfFixture) []httpsec.Option {
 				return []httpsec.Option{
 					httpsec.EnableCSRFProtection(httpsec.WithCSRFExemption(http.MethodPost, "/orders")),
-					behind(f),
+					behind(f), httpsec.EnableSecurityHeaders(),
 				}
 			},
 			request: posting,
@@ -111,7 +113,7 @@ func TestCheckCSRFToken(t *testing.T) {
 		{
 			name: "a consumer's authenticator: the accessor returns the checked sign-in's token",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{httpsec.EnableCSRFProtection(), behind(f)}
+				return []httpsec.Option{httpsec.EnableCSRFProtection(), behind(f), httpsec.EnableSecurityHeaders()}
 			},
 			request: func(t *testing.T, f *csrfFixture) *http.Request {
 				return cookieRequest(t.Context(), http.MethodGet, f.signIn.ID, nil, "")
@@ -127,7 +129,7 @@ func TestCheckCSRFToken(t *testing.T) {
 		{
 			name: "a consumer's authenticator: a refused check publishes no token",
 			opts: func(f *csrfFixture) []httpsec.Option {
-				return []httpsec.Option{httpsec.EnableCSRFProtection(), behind(f)}
+				return []httpsec.Option{httpsec.EnableCSRFProtection(), behind(f), httpsec.EnableSecurityHeaders()}
 			},
 			request: posting,
 			assert: func(t *testing.T, _ *csrfFixture, s served) {
@@ -218,6 +220,7 @@ func TestCSRF_TokenAtRedemption(t *testing.T) {
 
 			h.chainOpts = []httpsec.Option{
 				httpsec.EnableCSRFProtection(),
+				httpsec.EnableSecurityHeaders(),
 				httpsec.RegisterInterceptor(httpsec.NewTestCookieAuthenticator(h.sessions, csrfCookie), httpsec.OrderBearerToken),
 			}
 

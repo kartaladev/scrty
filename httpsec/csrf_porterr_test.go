@@ -60,6 +60,8 @@ func csrfVerifyThrough(t *testing.T, portErr error, run stepUpRun) stepUpOutcome
 		stepUpObserver(returned, run.swallow),
 		httpsec.WithLogger(slog.New(logs)),
 		httpsec.EnableCSRFProtection(httpsec.WithCSRFTokens(csrfSourceFailing{err: portErr, onCall: onCall})),
+		// A nonce differs per response, so the header comparison needs none.
+		httpsec.WithoutSecurityHeaders(),
 		httpsec.RegisterInterceptor(consumerCookieAuthenticator{sessions: f.sessions}, httpsec.OrderBearerToken),
 	)
 	require.NoError(t, err)

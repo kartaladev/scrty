@@ -80,6 +80,7 @@ func (c crossSiteChain) setup() signalsSetup {
 		if c.cookie {
 			opts = append(opts,
 				httpsec.WithSessions(f.sessions),
+				httpsec.EnableSecurityHeaders(),
 				httpsec.RegisterInterceptor(
 					consumerSessionCookie{sessions: f.sessions, record: c.record}, httpsec.OrderBearerToken,
 				),
