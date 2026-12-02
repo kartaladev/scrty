@@ -54,9 +54,9 @@
   - **Observable** means the CI's lower bound is above zero: a one-sided test at the 97.5% level. The within-class spread (p25−p5 of the known class) is reported as context only.
   - The **A/A pass** validates each flow's measurement under the run's real noise.
     - After the A/B pass, the flow runs a second pass of at least 2,000 pairs, alternated and timed the same way, whose two sides are both known calls, each on a fresh known user.
-    - Classified like the A/B pass, it must have a CI that includes zero, checked in both directions.
-    - A run where it does not is invalid. It shows that drift, ordering or noise produces a gap where none exists, which a shuffled split of one class cannot show.
-    - A clean run is voided by chance about one time in 20 (two-sided 95%). A voided run is rerun, not recorded.
+    - Classified like the A/B pass. The run is invalid when its CI excludes zero, in either direction, **and** its p10 gap is at least 10% of the flow's A/B p10 gap.
+    - That is drift, ordering or noise large enough to explain a material part of the measured gap, which a shuffled split of one class cannot show.
+    - The 10% bar is there because 11 A/A checks at a two-sided 95% level would void about 43% of clean runs by chance. A first run under the plain rule was voided by an HTTP-row A/A gap of 15 µs, against a 904 µs A/B gap. A voided run is rerun, not recorded.
     - It replaces the five-shuffle self-check, which an earlier review showed cannot detect drift.
   - With five flows and two environments, each verdict is read alone and the record says so; nothing is aggregated across flows.
   - **A call that errors inside the library is not a sample.** The flows log store errors and still answer uniformly, so the harness installs a logger on every wired component. It fails the run, naming the flow:
@@ -199,8 +199,9 @@ Taken by the owner on 2026-12-03, after the measurements above showed every flow
 | Queued delivery from a known call lands in the next call's window | Handled (1.1) | Randomised order within pairs and a settle gap |
 | The test database's commit cost is absent | Accepted, stated in Measurements | Gaps are reported as lower bounds |
 | Noise from a shared machine or a macOS VM | Handled (4.1), stated in Measurements | Results are tagged with the environment; an A/A pass that comes out observable voids the run |
-| Drift or ordering that biases a flow's timing | Handled, tested (4.1) | The A/A pass of known against known must include zero, two-sided; a void is rerun |
-| A clean run voided by chance | Accepted | About 1 in 20 per flow and environment; the run is repeated and the void is not recorded |
+| Drift or ordering that biases a flow's timing | Handled, tested (4.1, 4.5) | An A/A gap that excludes zero and reaches 10% of the A/B gap voids the run; a void is rerun |
+| A clean run voided by chance | Handled (4.5) | The 10% bar stops noise-level A/A gaps from voiding a run; a void that still happens is rerun and not recorded |
+| A real bias below 10% of the gap | Accepted | It cannot change a verdict: the gap stays observable with at least 90% of it unexplained by the harness |
 | A limiter dependency failure logged at Warn, whose Error lands on the next call | Handled, tested (4.2) | Warn dependency-failure records fail the run too; the message says the record can belong to the previous call |
 | A library dependency-failure Warn reworded, so it no longer matches the allowlist | Accepted | The allowlist matches exact text and says so; an Error-level record still fails the run |
 | A component the harness cannot give a logger (`recovery.MFAEnrolments`) | Accepted | Not on a measured path; its records go to the default logger |

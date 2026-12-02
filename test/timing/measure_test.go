@@ -145,6 +145,56 @@ func TestMeasure(t *testing.T) {
 			},
 		},
 		{
+			name: "an A/A gap under a tenth of the A/B gap passes even though its CI excludes zero",
+			extra: func(s subject) time.Duration {
+				switch {
+				case s.known && s.side == aaNone:
+					return 900 * time.Microsecond
+				case s.side == aaSideA:
+					return 18 * time.Microsecond
+				}
+
+				return 0
+			},
+			assert: func(t *testing.T, got outcome, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, 18*time.Microsecond, got.m.aaRes.CILow, "the A/A CI still excludes zero")
+				assert.Equal(t, 18*time.Microsecond, got.m.aaRes.P10Diff)
+			},
+		},
+		{
+			name: "an A/A gap of a fifth of the A/B gap voids the run, stating both figures and the bar",
+			extra: func(s subject) time.Duration {
+				switch {
+				case s.known && s.side == aaNone:
+					return 900 * time.Microsecond
+				case s.side == aaSideA:
+					return 180 * time.Microsecond
+				}
+
+				return 0
+			},
+			assert: func(t *testing.T, _ outcome, err error) {
+				require.ErrorIs(t, err, errAAObservable)
+				assert.ErrorContains(t, err, "180")
+				assert.ErrorContains(t, err, "900")
+				assert.ErrorContains(t, err, "90", "the bar, a tenth of the A/B gap")
+			},
+		},
+		{
+			name: "an A/A gap that excludes zero voids the run when the A/B gap is zero",
+			extra: func(s subject) time.Duration {
+				if s.side == aaSideA {
+					return 5 * time.Microsecond
+				}
+
+				return 0
+			},
+			assert: func(t *testing.T, _ outcome, err error) {
+				require.ErrorIs(t, err, errAAObservable)
+			},
+		},
+		{
 			name: "an Error record from the library fails the run, naming flow, class and message only",
 			log: func(l *slog.Logger, s subject) {
 				if !s.known {

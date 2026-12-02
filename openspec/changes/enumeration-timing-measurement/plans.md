@@ -119,6 +119,16 @@ T, O1 and O2 own disjoint files and share no new API, so they run in parallel. E
 
   Expected: PASS.
 
+### Task 4.5: Materiality bar for the A/A void
+
+- [ ] **Step 1:** Add `TestMeasure` rows:
+  - an A/B gap of 900 µs with an A/A gap of 18 µs whose CI excludes zero → no error;
+  - an A/A gap of 180 µs → `errAAObservable`;
+  - an A/B gap of 0 with an A/A gap that excludes zero → `errAAObservable`.
+
+  Expected: the first row FAILs against the current rule.
+- [ ] **Step 2:** Void when `aa CI excludes zero && |aa.P10Diff| >= 0.10 · |ab.P10Diff|`. Expected: PASS.
+
 ### Task 4.4: Re-run and re-record (main session)
 
 - [ ] **Step 1:** `SCRTY_TIMING=1 go test -count=1 -run TestEnumerationTiming -timeout 60m -v ./timing/` in `test`, in the background, writing to the scratchpad. Replace **Measurements** from its output.

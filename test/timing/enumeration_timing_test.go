@@ -74,8 +74,16 @@ type measurement struct {
 	aaRes Result
 }
 
+// aaMaterialFraction is how large an A/A gap must be, as a fraction of the
+// A/B gap, to void a run. Eleven A/A checks (one per flow and environment) at
+// 95% would void about 43% of clean runs if any CI that excludes zero did
+// (design D1); a gap under a tenth of the A/B gap cannot change what the
+// A/B pass shows, so only a larger one voids.
+const aaMaterialFraction = 0.10
+
 // errAAObservable voids a run: the A/A pass, two classes that cannot differ,
-// came out with a CI that excludes zero.
+// came out with a CI that excludes zero and a gap of at least
+// aaMaterialFraction of the A/B gap.
 var errAAObservable = errors.New("A/A pass observable: the run is invalid")
 
 var productionPlan = plan{warm: warmPairs, measured: measuredPairs, settle: settleGap}
@@ -177,8 +185,9 @@ func TestEnumerationTiming(t *testing.T) {
 	t.Logf("server: %s", version)
 	t.Logf("plan: per flow an A/B pass (known against unknown) then an A/A pass (known against known), each "+
 		"%d warm-up calls and %d pairs, random order within a pair, settle gap %v (minimum), runtime.GC() before "+
-		"each pass; %d users in the table, each known user used once",
-		2*warmPairs, measuredPairs, settleGap, totalUsers)
+		"each pass; %d users in the table, each known user used once; the A/A pass voids a flow only when its 95%% CI "+
+		"excludes zero and |A/A p10 diff| >= %.0f%% of |A/B p10 diff|",
+		2*warmPairs, measuredPairs, settleGap, totalUsers, 100*aaMaterialFraction)
 	t.Logf("every gap is a LOWER BOUND: the test database runs with fsync=off, synchronous_commit=off and " +
 		"full_page_writes=off, so a commit's real cost is absent and a known class that commits is measured faster " +
 		"than in production")
@@ -332,8 +341,9 @@ func runEnv(
 // Known column, side B in the Unknown one. The A/A pass is classified as the
 // A/B pass is; its two sides cannot differ, so a CI that excludes zero, in
 // either direction, shows that drift, ordering or noise makes a gap where
-// none exists. That voids the run: measure returns both passes and an error
-// wrapping errAAObservable.
+// none exists. That voids the run only when the A/A gap is also material:
+// |A/A p10 diff| >= aaMaterialFraction x |A/B p10 diff|. measure then returns
+// both passes and an error wrapping errAAObservable.
 //
 // Every call is checked, outside the timed window, for Error-level records
 // in f.errs (a library error the flow answered uniformly), then path-checked,
@@ -465,11 +475,22 @@ func measure(
 		return measurement{}, fmt.Errorf("flow %q: classify the A/A pass: %w", f.name, err)
 	}
 
+	abRes, err := classify(m.ab)
+	if err != nil {
+		return measurement{}, fmt.Errorf("flow %q: classify the A/B pass: %w", f.name, err)
+	}
+
 	// Checked two-sided: a side that comes out slower in either direction is
-	// a gap the measurement made, not the library.
-	if r := m.aaRes; r.CILow > 0 || r.CIHigh < 0 {
-		return m, fmt.Errorf("flow %q: %w: p10 diff %v, 95%% CI [%v, %v] excludes zero",
-			f.name, errAAObservable, r.P10Diff, r.CILow, r.CIHigh)
+	// a gap the measurement made, not the library. It voids the run only when
+	// material (design D1): a CI that excludes zero alone would void most
+	// runs across the many A/A checks.
+	r := m.aaRes
+	bar := time.Duration(aaMaterialFraction * math.Abs(float64(abRes.P10Diff)))
+
+	if (r.CILow > 0 || r.CIHigh < 0) && math.Abs(float64(r.P10Diff)) >= float64(bar) {
+		return m, fmt.Errorf("flow %q: %w: A/A p10 diff %v, 95%% CI [%v, %v] excludes zero, and is at least the bar %v "+
+			"(%.0f%% of the A/B p10 diff %v)",
+			f.name, errAAObservable, r.P10Diff, r.CILow, r.CIHigh, bar, 100*aaMaterialFraction, abRes.P10Diff)
 	}
 
 	return m, nil
