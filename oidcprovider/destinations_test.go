@@ -331,6 +331,20 @@ func TestProvider_ConsumerOutboundNeedsDialPolicy(t *testing.T) {
 			},
 		},
 		{
+			name: "WithOutbound given a proxied client with no policy, opted out",
+			opts: func(t *testing.T) []oidcprovider.Option {
+				return []oidcprovider.Option{
+					oidcprovider.WithOutbound(mustOutbound(t, outbound.WithHTTPClient(proxied()))),
+					oidcprovider.WithPrivateClientDestinations(),
+				}
+			},
+			assert: func(t *testing.T, p *oidcprovider.Provider, err error) {
+				t.Helper()
+				built(t, p, err)
+				assert.False(t, p.KeyFetchGuardedForTest())
+			},
+		},
+		{
 			name: "WithLogoutOutbound given a client with a proxy",
 			opts: func(*testing.T) []oidcprovider.Option {
 				return []oidcprovider.Option{oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(proxied()))}

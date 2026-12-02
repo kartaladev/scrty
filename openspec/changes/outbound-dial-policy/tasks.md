@@ -72,7 +72,7 @@ Table tests follow `table-test`.
 
 ## 4. Documentation (D4)
 
-- [ ] 4.1 Update the `outbound` package godoc, the `Client.BackChannelLogoutURI` and `Client.JWKSURI` godoc, the `WithOutbound`, `WithLogoutOutbound` and `WithPrivateClientDestinations` godoc, and the CHANGELOG (`### Security`, `### BREAKING` with D4's three entries). Verified by review against D4.
+- [x] 4.1 Update the `outbound` package godoc, the `Client.BackChannelLogoutURI` and `Client.JWKSURI` godoc, the `WithOutbound`, `WithLogoutOutbound` and `WithPrivateClientDestinations` godoc, and the CHANGELOG (`### Security`, `### BREAKING` with D4's three entries). Verified by review against D4.
 
 ## 5. Gate
 

@@ -529,7 +529,8 @@ func WithLogoutOutbound(opts ...outbound.Option) Option {
 // fetches and the default logout delivery connect only to globally reachable addresses
 // (outbound.PublicDestinationsOnly), so a Client.JWKSURI or Client.BackChannelLogoutURI that resolves to a
 // loopback, private, link-local or cloud-metadata address is refused at connect time, and a client given
-// by WithOutbound or a transport given by WithLogoutOutbound must carry a dial policy.
+// by WithOutbound must carry a dial policy, and a transport given by WithLogoutOutbound must be one the policy
+// can guard.
 //
 // With it, neither client is given the policy, and neither consumer client is checked for one. What it
 // gives up: whoever can register a client, or change one, can make the provider send requests into the

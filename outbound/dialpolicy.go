@@ -61,11 +61,11 @@ type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) e
 // The policy is installed on a transport the client owns, so it cannot be
 // skipped by what the consumer passes, and these are its limits:
 //
-//   - With no WithHTTPClient, or one whose Transport is nil, the transport is a
-//     clone of http.DefaultTransport without its proxy. If http.DefaultTransport
-//     is not an *http.Transport, or sets its own dial function, a transport with
-//     net/http's documented defaults is built instead, because neither can be
-//     guarded.
+//   - With no WithHTTPClient, or one whose Transport is nil, the transport is
+//     built with net/http's documented defaults and no proxy: the stock
+//     http.DefaultTransport sets a dial function of its own, which cannot be
+//     guarded, so it is never cloned. Only an *http.Transport an application
+//     put in its place, with no dial hook, is cloned, without its proxy.
 //   - A WithHTTPClient client's Transport is cloned, never mutated, and must be an
 //     *http.Transport that sets no Dial, DialContext, DialTLS or DialTLSContext of
 //     its own, which the policy could neither wrap nor silently replace; an

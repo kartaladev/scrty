@@ -54,7 +54,7 @@
   ```
 
   - **Building the transport, in `New`:**
-    - no consumer client, or a consumer client with a nil `Transport`: a clone of `http.DefaultTransport` with `Proxy: nil`;
+    - no consumer client, or a consumer client with a nil `Transport`: a transport with net/http's documented defaults and no proxy (`internal/stdtransport`), because the stock `http.DefaultTransport` sets its own dial function and so cannot be cloned under a policy. Only an application's replacement `*http.Transport` with no dial hook is cloned, without its proxy;
     - otherwise a clone of the consumer's `*http.Transport`, checked first (D2).
   - **The dialer** replaces `DialContext`. It is a `net.Dialer` with `Timeout: 30s` and `KeepAlive: 30s`, the values `http.DefaultTransport` uses, and a `ControlContext` that parses the address into a `netip.AddrPort` and calls the policy. A parse failure is a refusal.
   - **HTTP/2** stays as the consumer's transport had it. Installing a `DialContext` turns off net/http's automatic HTTP/2, so the clone sets `ForceAttemptHTTP2` exactly where net/http would have negotiated HTTP/2 on its own: when the consumer forced it, or when it set neither `TLSClientConfig` nor `TLSNextProto`. A consumer transport with its own `TLSClientConfig` and no `ForceAttemptHTTP2` keeps speaking HTTP/1, and a non-nil `TLSNextProto` still turns HTTP/2 off. The library-built transport, a clone of `http.DefaultTransport`, keeps HTTP/2. A `Transport.Protocols` the consumer set takes precedence, as in net/http; `Clone` copies it. (Amended 2026-12-03 after review: the first implementation forced HTTP/2 on every policy transport.)
@@ -113,7 +113,7 @@
 - `WithOutbound`, `WithLogoutOutbound` and `WithPrivateClientDestinations`.
 - The CHANGELOG gets `### Security` (F12) and `### BREAKING`:
   - private destinations are refused;
-  - a consumer `WithOutbound` or `WithLogoutOutbound` client needs a policy, and one with a custom `RoundTripper`, its own dial function (such as `srv.Client()`) or a proxy fails construction;
+  - a consumer `WithOutbound` client needs a policy (`outbound.New` itself refuses one on a transport it cannot guard); a transport given through `WithLogoutOutbound` gets the provider's policy, and one with a custom `RoundTripper`, its own dial function (such as `srv.Client()`) or a proxy fails construction. Neither check applies under `WithPrivateClientDestinations()`;
   - neither logout delivery nor the default key-set fetch follows proxy environment variables.
 
 ## Failure modes
