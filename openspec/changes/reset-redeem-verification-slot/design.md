@@ -74,7 +74,8 @@
 | `admit` refuses (policy, deactivated user, consumer check) | Handled, tested (1.3) | Refused as today, token usable, slot released by the deferred call |
 | `change` fails after the consume | Handled (existing requirement "Failures after the consume spend the token…") | Unchanged; the slot is released |
 | A panic in the check path | Handled, tested (1.3) | The deferred release runs |
-| The slot port returns a foreign error | Handled, tested (1.2) | `Redeem` returns it joined with `ErrVerificationBusy`; the handler answers busy. The port's text is not shown |
+| The slot port returns a foreign error | Handled, tested (1.2) | `Redeem` returns the library's own `ErrVerificationBusy` (joined with the context's error on a hang-up) and logs the port's error; the handler answers busy. The port's error and text are never returned, even when it already matches busy |
+| `WithVerificationSlots` is given a typed-nil pointer inside the interface | Accepted (D1) | Only an untyped nil is ignored; a typed nil is a wiring bug of the consumer's and panics at the first redemption that reaches the acquire, as any nil port would. Detecting it needs reflection on a consumer type |
 | The consumer's release is not idempotent | Handled (`sync.OnceFunc`) | Released once |
 | Client hangs up while waiting for a slot | Handled, tested (1.2) | An error matching the context's error and `ErrVerificationBusy`; the token is unspent |
 | Reset encoder larger than form login's | Accepted, documented (D2) | The count bound holds; the memory bound needs the slots sized for the larger encoder |

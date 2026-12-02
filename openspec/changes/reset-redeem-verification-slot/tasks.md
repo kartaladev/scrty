@@ -23,8 +23,8 @@ Table tests follow `table-test`. Test doubles follow `use-mockgen` (the `authent
 
 ## 1. `Redeem` holds slots (D1)
 
-- [ ] 1.1 Add `RedeemOption`, `WithVerificationSlots` and the variadic parameter to `Redeem` as stubs that change nothing, with their godoc. Verified by `go doc ./authenticate/passwordreset WithVerificationSlots` and by 1.2 compiling.
-- [ ] 1.2 Add `TestRedeem_TakesSlotForALiveToken`, a table with the slots double:
+- [x] 1.1 Add `RedeemOption`, `WithVerificationSlots` and the variadic parameter to `Redeem` as stubs that change nothing, with their godoc. Verified by `go doc ./authenticate/passwordreset WithVerificationSlots` and by 1.2 compiling.
+- [x] 1.2 Add `TestRedeem_TakesSlotForALiveToken`, a table with the slots double:
   - a valid token, slot granted → succeeds; acquire called once, release called once;
   - an unknown token → invalid reset; acquire never called;
   - an empty token → invalid reset; acquire never called;
@@ -34,7 +34,7 @@ Table tests follow `table-test`. Test doubles follow `use-mockgen` (the `authent
   - no option, or a nil slots value → succeeds, no acquisition.
 
   Red: the stubs take no slot, so the acquire assertions and the busy rows fail. Verified by the focused run.
-- [ ] 1.3 Add `TestRedeem_ReleasesSlotBeforeEndingSignIns`, a table:
+- [x] 1.3 Add `TestRedeem_ReleasesSlotBeforeEndingSignIns`, a table:
   - a session store whose end blocks until released → the slot is released before the end starts (the double records the order);
   - a notice sender that blocks → the slot is already released;
   - `admit` refuses (policy, deactivated user, consumer check) → released, and the token is usable;
@@ -43,7 +43,7 @@ Table tests follow `table-test`. Test doubles follow `use-mockgen` (the `authent
   - a release that is not idempotent → called once.
 
   Red: no release happens today. Verified by the focused run.
-- [ ] 1.4 Implement D1 in `redeem.go`: acquire after `route`, run `tokens.Redeem` and `change` under the held context, release after `change` returns and on every earlier exit. Verified by the `passwordreset` scope with `-race`.
+- [x] 1.4 Implement D1 in `redeem.go`: acquire after `route`, run `tokens.Redeem` and `change` under the held context, release after `change` returns and on every earlier exit. Verified by the `passwordreset` scope with `-race`.
 
 ## 2. The chain passes form login's slots (D2)
 
