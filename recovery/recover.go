@@ -255,17 +255,12 @@ func (r *Recoverer) verify(ctx context.Context, req Request) (*verified, error) 
 		err := r.passwordCheck(ctx, req.Username, req.Password)
 		err = porterr.SanitizeTo(ctx, r.logger, err, authenticate.ErrUnavailable)
 		if err != nil {
-			// The user store could not answer, so no proof was refused:
-			// returned as it is, unmarked, and nothing is counted against
-			// the user. The HTTP layer charges it to the source.
-			if errors.Is(err, authenticate.ErrUnavailable) {
-				return nil, err
-			}
-
-			// No verification slot freed in time, so the password was never
-			// looked at: returned as it is, unmarked, and counted nowhere.
-			// The HTTP layer charges it to no source either.
-			if errors.Is(err, authenticate.ErrVerificationBusy) {
+			// The user store could not answer, or no verification slot freed
+			// in time, so no proof was refused and the password was never
+			// looked at: returned as it is, unmarked, and nothing is counted
+			// against the user. The HTTP layer charges an outage to the
+			// source, and a busy answer to none.
+			if errors.Is(err, authenticate.ErrUnavailable) || errors.Is(err, authenticate.ErrVerificationBusy) {
 				return nil, err
 			}
 
