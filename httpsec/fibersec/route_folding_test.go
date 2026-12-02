@@ -2,6 +2,7 @@ package fibersec_test
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -82,6 +83,29 @@ func call(t *testing.T, app *fiber.App, id string) {
 	require.Equal(t, http.StatusNoContent, res.status)
 }
 
+// callStatus sends one request and returns its status. It takes no testing.T,
+// so goroutines can use it: they report through the return value and the test
+// goroutine asserts.
+func callStatus(app *fiber.App, id string) (int, error) {
+	res, err := app.Test(httptest.NewRequest(http.MethodGet, "/x?id="+id, nil))
+	if err != nil {
+		return 0, err
+	}
+
+	defer res.Body.Close()
+
+	if _, err := io.Copy(io.Discard, res.Body); err != nil {
+		return 0, err
+	}
+
+	return res.StatusCode, nil
+}
+
+type callResult struct {
+	status int
+	err    error
+}
+
 func TestRequest_FoldsRoutesFollowsServingApp(t *testing.T) {
 	t.Run("the four settings of the serving app", func(t *testing.T) {
 		type testCase struct {
@@ -158,23 +182,36 @@ func TestRequest_FoldsRoutesFollowsServingApp(t *testing.T) {
 		laxID := func(i int) string { return fmt.Sprintf("lax%d", i) }
 		strictID := func(i int) string { return fmt.Sprintf("strict%d", i) }
 
-		var wg sync.WaitGroup
+		var (
+			wg           sync.WaitGroup
+			laxResults   = make([]callResult, n)
+			strictResult = make([]callResult, n)
+		)
 
 		for i := range n {
 			wg.Add(2)
 
 			go func() {
 				defer wg.Done()
-				call(t, lax, laxID(i))
+
+				laxResults[i].status, laxResults[i].err = callStatus(lax, laxID(i))
 			}()
 
 			go func() {
 				defer wg.Done()
-				call(t, strict, strictID(i))
+
+				strictResult[i].status, strictResult[i].err = callStatus(strict, strictID(i))
 			}()
 		}
 
 		wg.Wait()
+
+		for i := range n {
+			require.NoError(t, laxResults[i].err, "lax request %d", i)
+			require.Equal(t, http.StatusNoContent, laxResults[i].status, "lax request %d", i)
+			require.NoError(t, strictResult[i].err, "strict request %d", i)
+			require.Equal(t, http.StatusNoContent, strictResult[i].status, "strict request %d", i)
+		}
 
 		for i := range n {
 			assert.Equal(t, foldsBoth, p.report(laxID(i)))
