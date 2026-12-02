@@ -333,3 +333,57 @@ func TestFiber_UnescapePathFoldsEncodedTrailingSlash(t *testing.T) {
 		})
 	}
 }
+
+// TestFiber_StarPatternFoldsEncodedTrailingSlash pins that a deny on a pattern
+// ending in "*" selects every request fiber routes to the ":param" route it
+// protects. With fiber's defaults an encoded trailing slash ("%2F") stays
+// inside the last segment, so "/admin/x%2F" is routed to "/admin/:id" with the
+// id "x%2F", and the deny must select it as it selects "/admin/x". Targets are
+// sent as written over a real connection.
+func TestFiber_StarPatternFoldsEncodedTrailingSlash(t *testing.T) {
+	t.Parallel()
+
+	rules := []authorize.Rule[httpsec.Request]{
+		{Match: httpsec.RequestWithPathPattern("/admin/*"), Require: authorize.DenyAll()},
+		{Match: httpsec.AnyRequest(), Require: authorize.PermitAll()},
+	}
+
+	type testCase struct {
+		name   string
+		target string
+		assert func(t *testing.T, r rawTargetResult)
+	}
+
+	denied := func(t *testing.T, r rawTargetResult) {
+		t.Helper()
+		assert.False(t, r.reached, "the /admin/:id handler ran (body %q)", r.body)
+		assert.Equal(t, http.StatusForbidden, r.status, "the /admin/* deny did not select a request fiber routes to /admin/:id")
+	}
+
+	cases := []testCase{
+		{name: "control: one segment", target: "/admin/x", assert: denied},
+		{name: "literal trailing slash", target: "/admin/x/", assert: denied},
+		{name: "encoded trailing slash", target: "/admin/x%2F", assert: denied},
+		{name: "lower-case encoded trailing slash", target: "/admin/x%2f", assert: denied},
+		{name: "encoded trailing slash in capitals", target: "/ADMIN/x%2F", assert: denied},
+		// Decoded, this holds an empty segment, which the chain refuses before
+		// any rule reads it.
+		{name: "a segment made only of an encoded slash", target: "/admin/%2F", assert: badRequest},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			chain := newChain(t, httpsec.EnableAuthorization(NewMockAuthorizer(gomock.NewController(t)), rules...))
+
+			var reached atomic.Bool
+
+			app := fiber.New(fiber.Config{ErrorHandler: fibersec.ErrorHandler})
+			app.Use(fibersec.Middleware(chain))
+			app.Get("/admin/:id", func(c fiber.Ctx) error { reached.Store(true); return c.SendString("admin " + c.Params("id")) })
+
+			tc.assert(t, sendRawTarget(t, app, &reached, http.MethodGet, tc.target, ""))
+		})
+	}
+}

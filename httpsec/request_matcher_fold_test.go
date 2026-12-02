@@ -108,7 +108,22 @@ func TestPathMatchers_FollowDeclaredTrailingSlashFold(t *testing.T) {
 		{name: "pattern folds a literal trailing slash", build: pathPattern("/public"), req: slashFolded("/public/"), assert: matches(true)},
 		{name: "pattern does not fold an encoded trailing slash", build: pathPattern("/public"), req: slashFolded("/public%2F"), assert: matches(false)},
 		{name: "pattern folds only the literal slash after an encoded one", build: pathPattern("/public"), req: slashFolded("/public%2F/"), assert: matches(false)},
-		{name: "pattern star does not fold an encoded trailing slash", build: pathPattern("/files/*"), req: slashFolded("/files/a%2F"), assert: matches(false)},
+		// An encoded trailing slash belongs to the last segment, which a
+		// trailing "*" matches whole: fiber routes "/files/a%2F" to
+		// "/files/:name" with the name "a%2F".
+		{name: "pattern star last folds an encoded trailing slash", build: pathPattern("/files/*"), req: slashFolded("/files/a%2F"), assert: matches(true)},
+		{name: "pattern star last folds an encoded trailing slash under admin", build: pathPattern("/admin/*"), req: slashFolded("/admin/x%2F"), assert: matches(true)},
+		{name: "pattern star last folds a lower-case encoded trailing slash", build: pathPattern("/admin/*"), req: slashFolded("/admin/x%2f"), assert: matches(true)},
+		{name: "pattern star last folds encoded and literal slashes", build: pathPattern("/admin/*"), req: slashFolded("/admin/x%2F/"), assert: matches(true)},
+		{name: "pattern root star folds an encoded trailing slash", build: pathPattern("/*"), req: slashFolded("/x%2F"), assert: matches(true)},
+		{name: "pattern star last with both folds", build: pathPattern("/admin/*"), req: foldingRequest{Request: requestFor(http.MethodGet, "/ADMIN/x%2F"), caseFold: true, trailingSlash: true}, assert: matches(true)},
+		{name: "pattern star last still needs one segment", build: pathPattern("/admin/*"), req: slashFolded("/admin%2F"), assert: matches(false)},
+		{name: "pattern star last still refuses two segments", build: pathPattern("/admin/*"), req: slashFolded("/admin/x/y%2F"), assert: matches(false)},
+		{name: "pattern star last without the slash fold keeps the encoded slash", build: pathPattern("/admin/*"), req: caseFolded("/admin/x%2F"), assert: matches(false)},
+		{name: "pattern literal last does not fold an encoded trailing slash", build: pathPattern("/admin/x"), req: slashFolded("/admin/x%2F"), assert: matches(false)},
+		{name: "pattern star in the middle, literal last, does not fold an encoded trailing slash", build: pathPattern("/a/*/b"), req: slashFolded("/a/x/b%2F"), assert: matches(false)},
+		{name: "pattern double star last matches an encoded trailing slash", build: pathPattern("/files/**"), req: slashFolded("/files/a%2F"), assert: matches(true)},
+		{name: "pattern star last on a decoded-path router folds an encoded trailing slash", build: pathPattern("/admin/*"), req: decodedSlashFolded("/admin/x%2F"), assert: matches(true)},
 		// A router that decodes before it trims (fiber's UnescapePath) folds
 		// an encoded trailing slash too.
 		{name: "exact on a decoded-path router folds an encoded trailing slash", build: exactPath("/admin"), req: decodedSlashFolded("/admin%2F"), assert: matches(true)},
@@ -209,6 +224,8 @@ func TestPathMatchers_FoldedNoAlloc(t *testing.T) {
 		{name: "exact", build: exactPath("/api/v1/orders/42"), assert: noAlloc},
 		{name: "prefix", build: pathPrefix("/api/v1"), assert: noAlloc},
 		{name: "pattern", build: pathPattern("/api/*/orders/**"), assert: noAlloc},
+		{name: "pattern with a star last", build: pathPattern("/api/*/orders/*"), assert: noAlloc},
+		{name: "pattern with a literal last", build: pathPattern("/api/*/orders/42"), assert: noAlloc},
 	}
 
 	var req httpsec.Request = foldingRequest{Request: requestFor(http.MethodGet, "/API/V1/Orders/42/"), caseFold: true, trailingSlash: true}

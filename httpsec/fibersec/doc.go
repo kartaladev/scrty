@@ -61,7 +61,11 @@
 //   - with StrictRouting false, fiber's default, trailing slashes the client
 //     wrote literally are ignored, and "/" stays "/". An encoded slash ("%2F")
 //     is not: fiber trims the raw path and routes "/public%2F" to "/:doc", not
-//     to "/public", so RequestWithPath("/public") does not select it either;
+//     to "/public", so RequestWithPath("/public") does not select it either.
+//     The encoded slash stays part of the last segment, so a pattern ending
+//     in "*", which matches that segment whole, does select it:
+//     RequestWithPathPattern("/admin/*") selects "/admin/x%2F", which fiber
+//     routes to "/admin/:id" with the id "x%2F";
 //   - with UnescapePath true, fiber decodes the path before it trims and
 //     routes, so "/admin%2F" is routed to "/admin", and every trailing slash
 //     of the decoded path is ignored, an encoded one included, so a deny for

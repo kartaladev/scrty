@@ -205,9 +205,11 @@ The cookie is already an opaque random identifier, so encrypting it adds nothing
 matchers (`RequestWithPath`, `RequestWithPathPrefix`, `RequestWithPathPattern`) ignore ASCII letter
 case and trailing slashes too, and a deny rule for `/admin` cannot be passed by changing the case.
 Only literal trailing slashes fold: fiber routes `/public%2F` to `/:doc`, not `/public`, and so does
-the matcher; with `UnescapePath: true` fiber decodes first and routes `/admin%2F` to `/admin`, and
-the matcher folds it too. The setting is read from the serving app on every request, and a mounted sub-app
-follows its parent. Set `CaseSensitive: true` and `StrictRouting: true` for exact matching. One
+the matcher. The encoded slash stays part of the last segment, so a pattern ending in `*` matches it
+with that segment: `RequestWithPathPattern("/admin/*")` selects `/admin/x%2F`, which fiber routes to
+`/admin/:id`. With `UnescapePath: true` fiber decodes first and routes `/admin%2F` to `/admin`, and
+the matcher folds it too. The setting is read from the serving app on every request, and a mounted
+sub-app follows its parent. Set `CaseSensitive: true` and `StrictRouting: true` for exact matching. One
 limit: fiber folds only to choose the route, and the handler sees the path as the client sent it, so
 a permit naming a resource below a `:param` or `*` route (`/files/readme.txt` in front of
 `/files/*`) also permits `/FILES/README.TXT`, and `RequestWithPath("/readme.txt")` in front of

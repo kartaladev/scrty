@@ -142,9 +142,10 @@ func checkPathArg(fn, arg string) {
 // does not match "/admin", as fiber does not route it there. Under fiber's
 // UnescapePath, which decodes before it trims (RouteFold.DecodedPath), every
 // trailing slash is ignored and "/admin%2F" matches. Setting fiber's
-// CaseSensitive and StrictRouting to true makes the comparison exact again. A consumer who needs another comparison, such as a case-insensitive
-// one on a request that declares no folding, or one on Request.EscapedPath,
-// writes its own predicate.
+// CaseSensitive and StrictRouting to true makes the comparison exact again. A
+// consumer who needs another comparison, such as a case-insensitive one on a
+// request that declares no folding, or one on Request.EscapedPath, writes its
+// own predicate.
 //
 // Routers still differ from this in places. An encoded slash ("%2F") decodes
 // to a separator here, and a router that keeps it inside one segment, as
@@ -322,12 +323,18 @@ func RequestWithPathPrefix(prefix string) RequestMatcher {
 // segment at a time, so "*" and "**" keep their meaning. On fiber with its
 // default settings a literal ignores the case of the ASCII letters A to Z, so
 // "/Admin/**" also matches "/ADMIN/users", and trailing slashes the client
-// wrote literally are ignored, so "/api/" matches "/api" too; an encoded one
-// ("%2F") is not, as for RequestWithPath. fiber's CaseSensitive and
-// StrictRouting set to true make the comparison exact. The permit-direction
-// limit of RequestWithPath holds here: a permit pattern above a ":param" or "*"
-// route on fiber also permits case variants and trailing-slash variants, and
-// the handler sees the path as the client sent it.
+// wrote literally are ignored, so "/api/" matches "/api" too. An encoded
+// trailing slash ("%2F") stays part of the last segment, as fiber routes it:
+// when the pattern ends in a literal it is not ignored, as for RequestWithPath,
+// so "/admin/x" does not match "/admin/x%2F"; when the pattern ends in "*",
+// which matches that last segment whole, every trailing slash is ignored, so
+// "/admin/*" matches "/admin/x%2F", which fiber routes to "/admin/:id" with
+// the id "x%2F". A pattern ending in "**" matches either way. fiber's
+// CaseSensitive and StrictRouting set to true make the comparison exact. The
+// permit-direction limit of RequestWithPath holds here: a permit pattern above
+// a ":param" or "*" route on fiber also permits case variants and
+// trailing-slash variants, so a permit for "/files/*" also permits
+// "/files/a%2F", and the handler sees the path as the client sent it.
 //
 // A wildcard is always a whole segment; a consumer who needs a partial-segment
 // or regular-expression match writes its own predicate with path.Match or
@@ -362,12 +369,24 @@ func RequestWithPathPattern(pattern string) RequestMatcher {
 		trimmedSegs = parsePattern(fn, trimmed)
 	}
 
+	// An encoded trailing slash ("%2F") belongs to the last segment, which a
+	// router that trims the raw path keeps and routes there. A trailing "*"
+	// matches that segment whole, so every trailing slash of the decoded path
+	// is folded; a trailing literal is compared as RequestWithPath compares it.
+	starLast := trimmedSegs[len(trimmedSegs)-1].kind == segmentOne
+
 	return func(r Request) bool {
 		p := r.Path()
 		fold := routeFolding(r)
 
 		if fold.TrailingSlash {
-			return matchSegments(trimmedSegs, trimFoldedTrailingSlashes(p, r, fold), fold.Case)
+			if starLast {
+				p = trimTrailingSlashes(p)
+			} else {
+				p = trimFoldedTrailingSlashes(p, r, fold)
+			}
+
+			return matchSegments(trimmedSegs, p, fold.Case)
 		}
 
 		return matchSegments(segs, p, fold.Case)
