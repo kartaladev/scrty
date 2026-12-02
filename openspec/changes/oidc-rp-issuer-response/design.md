@@ -62,7 +62,7 @@
   3. `iss` absent and `IssuerResponseRequired` → refuse with `ErrIssuerMissing`.
   4. `iss` absent and `IssuerResponseAuto` → read the provider's metadata through the existing cache. When it advertises the flag, refuse with `ErrIssuerMissing`. A pinned provider has no metadata and never advertises.
   5. Otherwise continue.
-- **The errors.** `ErrIssuerMismatch` and `ErrIssuerMissing` are new named authentication failures (`authFailure(...)` in `errors.go`), each joined with `ErrFlowUnspent`. `httpsec` treats them as other callback refusals: one refused-login event, and one sampled WARN with the reason `issuer-mismatch` or `issuer-missing`, following the existing hyphenated reasons. The received value is never logged or returned.
+- **The errors.** `ErrIssuerMismatch` and `ErrIssuerMissing` are new named authentication failures (`authFailure(...)` in `errors.go`), each joined with `ErrFlowUnspent`. `httpsec` answers them as other authentication failures, with one sampled WARN carrying the reason `issuer-mismatch` or `issuer-missing`, following the existing hyphenated reasons. It emits no `authn_login_fail`: the check runs before the flow is looked up, so a refusal does not show that a login was in progress, and a forged callback with a made-up state would otherwise raise the failed-login count. That follows the settled treatment of an invalid state, a forged or stale callback rather than a login attempt. The cost is that a mix-up attempt against a live flow is visible in the log only. The received value is never logged or returned.
 - **A metadata outage in step 4.** The fetch failure is returned as the existing discovery outage (`ErrDiscoveryFailed`, not an authentication failure), joined with `ErrFlowUnspent`. Before this change the same callback failed as an outage at the exchange, after the flow was spent; now it is unspent and the user can retry.
 - **Load.** Step 4 is the only fetch, and only for an `Auto` provider receiving no `iss`. A forged callback triggers at most the fetch `Authorize` already exposes, and the fetch is cached, coalesced and backed off (settled "Provider metadata is cached, coalesced and backed off").
 - **Rejected: checking after `completeFlow`.** A forged response carrying the victim's cookie would then end the victim's login. That is the property the requirement "A flow is completed only by a caller who knows its provider and state" protects.
@@ -124,6 +124,8 @@
 | Two registrations at one server (same issuer, discovered or same pinned metadata) | Handled, tested (1.1) | Accepted; `iss` is checked against the shared issuer, and the flow state ties the response to its registration |
 | A pinned provider and a discovered provider share an issuer, and the server's discovered metadata differs from the pinned values | Accepted (D3) | Not detectable at construction without fetching discovery; the pinned provider's own endpoints and keys still verify its tokens |
 | Received `iss` logged | Handled, tested (2.1) | The log names the reason only, never the value |
+| A forged callback (made-up cookie and state) with a foreign `iss` | Handled, tested (2.1) | Refused as `ErrIssuerMismatch`, with a WARN and no `authn_login_fail`, so forged requests cannot raise the failed-login count |
+| A very long or non-UTF-8 `iss` | Accepted | Compared exactly and never logged or echoed, so it is refused as a mismatch; the request's own size limits bound it |
 | Unknown `IssuerResponse` value | Handled, tested (1.1) | `ErrConfig` from `NewRegistry` |
 
 ## Risks / Trade-offs

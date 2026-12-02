@@ -53,11 +53,12 @@ Table tests follow `table-test`.
 
 ## 2. HTTP layer (D4)
 
-- [x] 2.1 Add `TestOIDCCallback_PassesIssuer`, a table over the handler:
+- [ ] 2.1 Add `TestOIDCCallback_PassesIssuer`, a table over the handler:
   - `iss` forwarded with its presence from the key set; `?iss` and `?iss=` both present;
   - `iss=https%3A%2F%2Fa.example` decoded once and matching;
   - a repeated `iss` refused, including for an `Ignored` provider;
-  - an `ErrIssuerMismatch` refusal emits one refused-login event and logs the reason `issuer-mismatch`, never the value;
+  - an `ErrIssuerMismatch` or `ErrIssuerMissing` refusal logs the reason (`issuer-mismatch`, `issuer-missing`), never the value, and emits no refused-login event, including for a forged callback with a made-up cookie and state;
+  - a parked request whose error response carries a foreign `iss` gets the plain refusal, no redirect, the cookie kept;
   - a parked request refused on `iss` gets the plain refusal, no redirect, the cookie kept.
 
   Red: `iss` is not forwarded or refused when repeated. Verified by the focused run.

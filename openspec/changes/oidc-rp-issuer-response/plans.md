@@ -69,6 +69,12 @@
 - [ ] **Step 2:** Add `"iss"` to `repeatedQuery`. Fill `Issuer` and `IssuerPresent` from the query. Map the two errors in the refusal event and log. Expected: PASS.
 - [ ] **Step 3:** Add the kit options and write 2.2. Run the test-module scope. Expected: PASS. Commit.
 
+**Follow-up dispatch on 0679fc73 (owner decision: issuer refusals are logged, not counted as login attempts).** Files: `httpsec/oidc_login.go`, `httpsec/oidc_issuer_response_test.go`, `httpsec/doc.go`, `test/httpsecconformance/oidc_scenarios.go`.
+
+- [ ] **Step 4:** Change 2.1's event rows: every `ErrIssuerMismatch` or `ErrIssuerMissing` row asserts zero `authn_login_fail` events and one WARN with the reason, never the value. Add `a forged callback with a made-up cookie and state and a foreign iss emits no event` (code and error paths), and `a parked request's error response with a foreign iss gets the plain refusal, no Location, the cookie kept, the request still parked`. Run `go test -run 'TestOIDCCallback_' -count=1 ./httpsec/`. Expected: FAIL on the event counts (one event seen, none expected).
+- [ ] **Step 5:** Drop the two issuer errors from `refusal` in `readCallbackFailure`, and the emit from `providerError`; keep the WARN. Update the comments that list the refusals or the repeated parameters to match. Expected: PASS.
+- [ ] **Step 6:** Add a conformance row: a bare `?iss` on a callback to a `Required` provider is refused as `ErrIssuerMismatch`, on every adapter. Run the test-module scope. Expected: PASS (pins the Fiber parsing the design relies on). Commit.
+
 ### Task 3.1
 
 - [ ] **Step 1:** Write the D5 docs, with the CHANGELOG migration snippet. Commit.
