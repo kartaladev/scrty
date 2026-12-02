@@ -93,9 +93,19 @@ func (e SpentError) Unwrap() error { return e.Err }
 // cancellation, bounded, so a client that hangs up once the token is spent
 // does not lose it for nothing.
 //
-// With WithVerificationSlots, Redeem holds one verification slot from just
-// after step 1 until step 8 returns; a busy refusal leaves the token
-// redeemable. With no option it takes no slot.
+// Verification slots: with the WithVerificationSlots option, Redeem takes one
+// slot once step 1 has found the token live, so a token that is malformed,
+// unknown, expired or spent costs none. It holds the slot through steps 2 to
+// 8, the policy's checks (one Argon2id derivation per remembered password), the
+// consume and the change, and releases it as soon as step 8 returns, before
+// the user's sign-ins are ended and the notice is sent, and on every earlier
+// exit. When no slot can be taken, Redeem returns before the consume: the token
+// is unspent and redeems later, and the error matches
+// authenticate.ErrVerificationBusy (joined with the context's error when the
+// caller hung up while waiting). The default, with no option, is that Redeem
+// takes no slot and its derivations are not bounded: a caller that calls it
+// directly passes its own slots, and the HTTP chain passes form login's
+// automatically (httpsec.EnablePasswordReset).
 func (r *Resets) Redeem(ctx context.Context, token, newPassword string, opts ...RedeemOption) (Result, error) {
 	cfg := redeemOptions(opts)
 

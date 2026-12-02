@@ -59,7 +59,7 @@ Table tests follow `table-test`. Test doubles follow `use-mockgen` (the `authent
 
 ## 3. Documentation (D3)
 
-- [ ] 3.1 Update the godoc for `Redeem`, `WithVerificationSlots` and `EnablePasswordReset` (with the encoder-sizing note), the `# Timing` section of `authenticate/passwordreset/doc.go`, and the CHANGELOG `### Security` entry, naming the `Redeem` signature change. Verified by review against D3.
+- [x] 3.1 Update the godoc for `Redeem`, `WithVerificationSlots` and `EnablePasswordReset` (with the encoder-sizing note), the `# Timing` section of `authenticate/passwordreset/doc.go`, and the CHANGELOG `### Security` entry, naming the `Redeem` signature change. Verified by review against D3.
 
 ## 4. Gate
 

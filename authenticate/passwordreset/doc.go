@@ -118,6 +118,19 @@
 // delivery: give Deps.Sender a notify.QueuedSender, or opt out with
 // WithSynchronousDelivery and accept the leak.
 //
+// Redeem derives Argon2id keys (the policy's reuse rule derives one per
+// remembered password), and each takes 64 MiB or more. With
+// WithVerificationSlots it holds one verification slot from the moment the
+// token is found live until the password is written, so an invitation burst
+// cannot exhaust memory; it releases the slot before the user's sign-ins are
+// ended and the notice is sent, so a slow session store or mail relay never
+// holds a login back. A token that is malformed, unknown, expired or spent
+// takes no slot. When no slot is free within the wait, Redeem returns an error
+// matching authenticate.ErrVerificationBusy and the token stays unspent. With no
+// option Redeem is not bounded: the HTTP chain passes form login's slots, a
+// direct caller passes its own. The breach lookup runs under the slot, so a slow
+// one holds it for up to the breach client's own timeout.
+//
 // # The notice
 //
 // After a password is set the user is sent a notice, with no link, saying what

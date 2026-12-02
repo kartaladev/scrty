@@ -6,8 +6,9 @@ import "github.com/kartaladev/scrty/authenticate"
 
 // RedeemOption customises one call to Resets.Redeem. A nil option is ignored.
 //
-// Redeem with no option behaves as it always has: it takes no verification
-// slot.
+// The default, with no option, is that Redeem takes no verification slot and
+// its password derivations are not bounded. The only option is
+// WithVerificationSlots, which a caller passes to bound them.
 type RedeemOption func(*redeemConfig)
 
 // redeemConfig collects what the redeem options set, for one call.
