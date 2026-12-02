@@ -50,10 +50,14 @@ type UsernamePolicy interface {
 // they are imported.
 //
 // Its refusals match ErrInvalidInput and name the rule broken, never the
-// username. It does not catch every invisible character: U+3164 HANGUL
-// FILLER, U+034F COMBINING GRAPHEME JOINER, or a no-break space inside the
-// name are accepted, and neither does it detect lookalikes across scripts. A
-// consumer policy can refuse those. Names in scripts that need U+200C or
+// username. It does not catch every invisible or blank character. For
+// example, it accepts U+3164 HANGUL FILLER, U+034F COMBINING GRAPHEME JOINER,
+// variation selectors, U+2028 and U+2029 or a no-break space inside the name,
+// U+2800 BRAILLE PATTERN BLANK, private-use characters and a leading combining
+// mark. It does not fold compatibility variants either: it checks NFC, not
+// NFKC, so fullwidth letters stay distinct and `ａｌｉｃｅ` can sit beside
+// `alice`. Nor does it detect lookalikes across scripts. A consumer policy
+// can refuse all of those. Names in scripts that need U+200C or
 // U+200D, such as some Indic and Persian names, are refused; a consumer policy
 // can allow them.
 func DefaultUsernamePolicy() UsernamePolicy { return defaultUsernamePolicy{} }

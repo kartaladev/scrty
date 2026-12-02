@@ -288,10 +288,12 @@ func (u *Users) Get(ctx context.Context, userID identity.UserID) (User, error) {
 // and no roles. A username with leading or trailing white space is
 // ErrInvalidInput, and so is one the username policy refuses
 // (WithUsernamePolicy; by default a Unicode format character such as U+200B
-// anywhere, or text not in NFC), before the store is called. A taken username,
-// or an email taken by a live user, is an error matching ErrAlreadyExists that
-// names the field, decided by the store's write so concurrent creations
-// produce one user. An empty email stores none.
+// anywhere, or text not in NFC), before the store is called. A username any
+// user has, deleted or not, ignoring letter case, or an email taken by a live
+// user, is an error matching ErrAlreadyExists that names the field, decided
+// by the store's write so concurrent creations produce one user. The username
+// is stored as typed, and sign-in still matches it exactly. An empty email
+// stores none.
 func (u *Users) Create(ctx context.Context, nu NewUser) (User, error) {
 	actor, err := ActorFrom(ctx)
 	if err != nil {
@@ -367,8 +369,15 @@ func (u *Users) validateNew(nu NewUser) error {
 // ErrStaleUpdate and changes nothing.
 //
 // A change naming a username renames the user (see UserChange.Username); the
-// store writes it under the rules of creation and reports whether the stored
-// username changed. The event lists username, first, only when the store
+// store writes it under the rules of creation, so a username another user has,
+// ignoring letter case, is ErrAlreadyExists (a change of case to the user's own
+// username is allowed), and reports whether the stored username changed. When
+// the change names a username, Update first reads the user, one extra read: a
+// version other than the caller's is ErrStaleUpdate before anything else, and
+// a username that differs from the stored one byte for byte must pass the
+// username policy (WithUsernamePolicy; by default no Unicode format character
+// and NFC text), else ErrInvalidInput. A username equal to the stored one is
+// not checked again. The event lists username, first, only when the store
 // reports that change; re-sending the current username is still a write, and
 // its event lists the other fields named, or none.
 // With WithSessionRevocation, a rename the store reports as a change of the

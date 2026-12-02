@@ -87,7 +87,7 @@ Table tests follow `table-test`. PostgreSQL comes from the existing `use-testcon
 
 ## 4. Documentation (D5)
 
-- [ ] 4.1 Update the godoc listed in D5 (including `admin/ports.go` and removing the U+200B sentence in `admin/users.go`), `admin/doc.go`, the `store/migrate` docs, and the CHANGELOG (`### BREAKING`, `### Security`). Verified by review against D5 and D4a, and by `go doc` on each symbol.
+- [x] 4.1 Update the godoc listed in D5 (including `admin/ports.go` and removing the U+200B sentence in `admin/users.go`), `admin/doc.go`, the `store/migrate` docs, and the CHANGELOG (`### BREAKING`, `### Security`). Verified by review against D5 and D4a, and by `go doc` on each symbol.
 
 ## 5. Gate
 

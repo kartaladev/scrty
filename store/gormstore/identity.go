@@ -210,7 +210,11 @@ var (
 )
 
 // LoadByUsername loads the user with this exact username, or returns
-// identity.ErrUserNotFound.
+// identity.ErrUserNotFound. The lookup is exact: "ALICE" does not load "alice".
+// Usernames are unique ignoring letter case (see Provision), so an exact lookup
+// can refuse a case variant but never resolve the wrong account. A consumer that
+// wants case-insensitive sign-in lower-cases usernames before writing and before
+// loading.
 func (s *IdentityStore) LoadByUsername(ctx context.Context, username string) (*identity.Details, error) {
 	const op = "load user"
 
@@ -347,6 +351,15 @@ func (s *IdentityStore) Required(ctx context.Context, ref identity.UserID) (bool
 
 // Provision creates a user from username and the fields opts name, or returns
 // identity.ErrUserExists when the username is taken.
+//
+// A username is taken when another user has it ignoring letter case, deleted
+// users included, or a live username reservation holds it in any case; the
+// stored username keeps the case it was given. Provision first reads whether
+// the generated user identifier is taken, one extra read before the insert,
+// so that a unique violation it still meets (a case variant that raced in) is
+// identity.ErrUserExists, while an identifier collision stays a database
+// failure. The admin package's username policy is not applied: the username
+// comes from the consumer's provisioning hook, which owns it.
 func (s *IdentityStore) Provision(
 	ctx context.Context, username string, opts ...identity.UserOption,
 ) (*identity.Details, error) {
