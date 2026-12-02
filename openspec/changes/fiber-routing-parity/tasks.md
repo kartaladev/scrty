@@ -58,7 +58,7 @@ Table tests follow `table-test`.
 
 ## 3. Conformance over fiber's real router (spec "The fiber adapter declares fiber's routing fold")
 
-- [ ] 3.1 Let a conformance scenario set fiber's `CaseSensitive` and `StrictRouting` (a `ChainSpec` field, read by `test/httpsec_fiber_test.go`). Add the case `DenyRuleCoversRoutedVariants` to `test/httpsecconformance`, over a real connection, with permit-authenticated plus deny without role `admin`:
+- [x] 3.1 Let a conformance scenario set fiber's `CaseSensitive` and `StrictRouting` (a `ChainSpec` field, read by `test/httpsec_fiber_test.go`). Add the case `DenyRuleCoversRoutedVariants` to `test/httpsecconformance`, over a real connection, with permit-authenticated plus deny without role `admin`:
   - fiber defaults, deny on the prefix `/admin`: `/ADMIN/users` → refused, handler not run;
   - fiber defaults, deny exactly `/admin/users`: `/admin/users/` → refused, handler not run;
   - fiber defaults with `WithHTTPSDeployment`: `/ADMIN/users` → refused, handler not run;

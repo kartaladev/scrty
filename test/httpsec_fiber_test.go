@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +61,9 @@ func (fiberAdapter) Serve(
 		// Above the 32 MiB form cap, so the oversized-upload scenario reaches
 		// the chain instead of fiber's default 4 MiB refusal.
 		BodyLimit: 64 << 20,
+
+		CaseSensitive: spec.FiberCaseSensitive,
+		StrictRouting: spec.FiberStrictRouting,
 	}
 
 	if spec.FrameworkTrustsProxies {
@@ -79,6 +83,14 @@ func (fiberAdapter) Serve(
 
 	app.Use(fibersec.Middleware(spec.NewChain(t)))
 
+	// A sub-application is mounted under the parent after its routes are
+	// registered; its own CaseSensitive is true, and fiber routes it under the
+	// parent's settings.
+	var sub *fiber.App
+	if spec.FiberSubApp != "" {
+		sub = fiber.New(fiber.Config{CaseSensitive: true})
+	}
+
 	for _, route := range spec.Routes {
 		// The guard comes first and the route handler last, which is the order
 		// fiber runs the handlers a route was registered with.
@@ -89,7 +101,16 @@ func (fiberAdapter) Serve(
 			rest = append(rest, h)
 		}
 
-		app.Add([]string{route.Method}, route.Path, handlers[0], rest...)
+		target, path := app, route.Path
+		if sub != nil && strings.HasPrefix(route.Path, spec.FiberSubApp) {
+			target, path = sub, strings.TrimPrefix(route.Path, spec.FiberSubApp)
+		}
+
+		target.Add([]string{route.Method}, path, handlers[0], rest...)
+	}
+
+	if sub != nil {
+		app.Use(spec.FiberSubApp, sub)
 	}
 
 	if spec.NoRoute {
