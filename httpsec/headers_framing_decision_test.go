@@ -82,6 +82,16 @@ func TestNew_CookieChainNeedsFramingProtection(t *testing.T) {
 		assert.ErrorContains(t, err, "punycode")
 	}
 
+	// refusedWithoutPunycodeHint is refusedFraming for a policy refused for a
+	// reason unrelated to a non-ASCII character elsewhere in it: the error
+	// must not point at the punycode form.
+	refusedWithoutPunycodeHint := func(t *testing.T, f *csrfFixture, chain *httpsec.Chain, err error) {
+		t.Helper()
+
+		refusedFraming(t, f, chain, err)
+		assert.NotContains(t, err.Error(), "punycode")
+	}
+
 	// routed enables the layer with its default document profile and one route
 	// profile per entry, each selecting requests under /api.
 	routed := func(profiles ...httpsec.HeaderProfile) httpsec.Option {
@@ -275,6 +285,22 @@ func TestNew_CookieChainNeedsFramingProtection(t *testing.T) {
 					csp("frame-ancestors https://b\u00fccher.example; frame-ancestors *")}
 			},
 			assert: refusedNonASCII,
+		},
+		{
+			name: "a wildcard frame-ancestors beside a non-ASCII report-uri is refused without the punycode hint",
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{session(f), httpsec.EnableCSRFProtection(),
+					csp("frame-ancestors *; report-uri https://b\u00fccher.example/r")}
+			},
+			assert: refusedWithoutPunycodeHint,
+		},
+		{
+			name: "a wildcard frame-ancestors beside a non-ASCII script-src is refused without the punycode hint",
+			opts: func(f *csrfFixture) []httpsec.Option {
+				return []httpsec.Option{session(f), httpsec.EnableCSRFProtection(),
+					csp("script-src https://b\u00fccher.example; frame-ancestors *")}
+			},
+			assert: refusedWithoutPunycodeHint,
 		},
 		{
 			name: "a typed frame-ancestors holding a non-ASCII origin is refused",

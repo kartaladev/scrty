@@ -481,11 +481,27 @@ func (p HeaderProfile) cspText() (string, bool) {
 const framingCheckNonce = "framing-check"
 
 // nonASCIIHint returns a clause for a framing refusal of p when p's policy
-// holds a non-ASCII character, which makes a browser, and the check, drop the
-// directive holding it; otherwise it returns "".
+// holds a frame-ancestors directive with a non-ASCII character, which makes a
+// browser, and the check, drop that directive; otherwise it returns "". A
+// non-ASCII character in any other directive has no bearing on the refusal.
 func (p HeaderProfile) nonASCIIHint() string {
 	policy, _ := p.cspText()
-	if !strings.ContainsFunc(policy, func(r rune) bool { return r > unicode.MaxASCII }) {
+
+	skipped := false
+	for directive := range strings.SplitSeq(policy, ";") {
+		if !strings.ContainsFunc(directive, func(r rune) bool { return r > unicode.MaxASCII }) {
+			continue
+		}
+
+		tokens := strings.FieldsFunc(directive, isCSPWhitespace)
+		if len(tokens) > 0 && asciiLower(tokens[0]) == "frame-ancestors" {
+			skipped = true
+
+			break
+		}
+	}
+
+	if !skipped {
 		return ""
 	}
 
