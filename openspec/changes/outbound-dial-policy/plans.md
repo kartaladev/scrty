@@ -2,15 +2,14 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Task numbers are `tasks.md`'s numbers.
 
-**Goal:** add a connect-time destination policy to `outbound`, refusing unguardable transports, and turn it on by default for the provider's client-registered destinations (back-channel logout, client key sets), with one opt-out.
+**Goal:** a connect-time destination policy in `outbound`, refusing non-public addresses and unguardable transports, used by default for the provider's two client-registered destinations, with an opt-out.
 
 **Architecture:**
 
-- `outbound.WithDialPolicy` installs a `net.Dialer.ControlContext` on a cloned `*http.Transport`.
-- `PublicDestinationsOnly` judges unmapped, NAT64-decoded addresses against a dated IANA prefix table.
-- `oidcprovider` uses it by default and requires it on consumer-supplied clients.
+- `outbound.New` installs a `net.Dialer` whose `ControlContext` calls the policy. A refusal error never carries the resolved address. Proxies, custom round trippers and custom dial functions are refused at construction.
+- `oidcprovider` builds its key-fetch and logout clients with the built-in policy and no proxy, refuses consumer clients without one, and offers `WithPrivateClientDestinations()`.
 
-**Tech Stack:** Go 1.27, `net/netip`, `net/http`, testify, `table-test`.
+**Tech Stack:** Go 1.27, `net/netip`, `net/http/httptest`, testify, `table-test`.
 
 **Spec:** `outbound-dial-policy/specs/{outbound-http-confinement,oidc-provider-logout,oidc-provider-clients}/spec.md` and `design.md` D1–D4.
 
@@ -18,64 +17,60 @@
 
 - **API:**
   - `type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) error`;
-  - `func WithDialPolicy(p DialPolicy) Option`, where nil is `ErrConfig`;
-  - `func PublicDestinationsOnly() DialPolicy`;
-  - `var ErrDestinationRefused`;
-  - `func (c *Client) HasDialPolicy() bool`;
-  - `oidcprovider.WithPrivateClientDestinations() Option`.
-- **The prefix table** is exactly D1's list, in one file, with a comment dating it to the IANA registries (2026-12-02).
-  - Addresses are unmapped first.
-  - NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) is decoded to its embedded IPv4 address.
-  - Multicast and unspecified addresses are refused.
-- **Refusal text** never contains an address.
-- **`ErrConfig` when a policy is set and the consumer's client has:**
-  - a non-`*http.Transport` transport;
-  - its own `DialContext`, `DialTLS` or `DialTLSContext`;
-  - a non-nil `Proxy`.
-- **A library-built transport** for a policy is a clone of `http.DefaultTransport` with `Proxy: nil`.
-- **`newLogoutTransport`** has no `Proxy`.
+  - `func WithDialPolicy(p DialPolicy) Option` (nil is `ErrConfig`); `func PublicDestinationsOnly() DialPolicy`;
+  - `var ErrDestinationRefused`, which wraps `ErrRefused`; `func (c *Client) HasDialPolicy() bool`;
+  - `func oidcprovider.WithPrivateClientDestinations() Option`.
+- **Built-in policy order:** zone → refuse; `Unmap`; decode `64:ff9b::/96`; IPv6 outside `2000::/3` → refuse; table, multicast, unspecified, invalid → refuse.
+- **Dialer:** `Timeout: 30s`, `KeepAlive: 30s`; `ForceAttemptHTTP2: true` unless `TLSNextProto` is non-nil; library-built transport `Proxy: nil`.
+- **Refusal text:** `outbound: <method> <url>: <ErrDestinationRefused>`, built fresh. A panicking policy refuses and logs one ERROR without the address.
+- **Unguardable:** a non-`*http.Transport` round tripper, any of `Dial`, `DialContext`, `DialTLS`, `DialTLSContext`, or a non-nil `Proxy` → `ErrConfig`.
+- **Tests never use `srv.Client()` with a policy.** They build an `*http.Transport` with `srv.Certificate()` in its root pool, and reach the server as `localhost`.
 
 ## Review Focus
 
-1. **An IPv6 zone in the address** (`fe80::1%eth0`). Expected: refused as link-local. Add a row to 1.1.
-2. **A consumer transport with its own `DialContext`.** Expected: `ErrConfig`, because the policy cannot wrap a dialer it does not own, and replacing it would silently drop the consumer's dialer. Add a row to 2.1.
-3. **`HTTP_PROXY` set and `NO_PROXY` irrelevant, with a library-built transport.** Expected: a direct connect. Add a row to 2.1.
-4. **A consumer `LogoutDelivery` given beside the default.** Expected: no policy check, since it is consumer code. Add a row to 3.2: it builds.
-5. **`WithOutbound` given a policy client and `WithLogoutOutbound` given a proxy.** Expected: `ErrConfig` from the logout client only. Add a row to 3.2.
+1. **A URL whose host is an IPv6 literal with a zone (`https://[fe80::1%25eth0]/`).** Expected: refused. Add a row to 1.2.
+2. **A redirect from a public host to a loopback host.** Expected: the redirect target is judged at its own connect and refused. Add a row to 1.2.
+3. **A reused keep-alive connection after the policy changed.** Expected: not applicable, since a client's policy is fixed at `New`; the godoc says so. Covered by review.
+4. **`WithLogoutOutbound` options given together with `WithPrivateClientDestinations()`.** Expected: the consumer's options apply, and no policy is added. Add a row to 3.2.
+5. **The provider's logout pool delivering to many clients when one is refused.** Expected: only that client's delivery fails. Add a row to 3.1.
 
 ## Lanes and dispatches
 
 | Dispatch | Tasks | Files owned | Model | Why |
 |---|---|---|---|---|
-| A | 1.1–1.4, 2.1–2.2 | `outbound/client.go`, the new `outbound/dialpolicy.go`, `outbound/dialpolicy_prefixes.go`, their tests | Opus | security-critical refusal logic written for the first time, used by an interface other lanes compile against |
-| B (after A) | 3.1–3.4 | `oidcprovider/backchannel.go`, `oidcprovider/options.go`, `oidcprovider/clientkeys.go`, `oidcprovider/provider.go`, and the `oidcprovider` tests (including existing loopback-delivery tests); `httpsec` and `test/` tests that build a provider over loopback | Sonnet | wiring a known policy, plus a test sweep |
+| A | 1.1–1.4, 2.1–2.2 | `outbound/client.go`, the new `outbound/dialpolicy.go`, `outbound/dialpolicy_prefixes.go`, their tests | Opus | security-critical refusal logic written for the first time, with panic recovery and concurrency, used by an interface other lanes compile against |
+| B (after A) | 3.1–3.4 | `oidcprovider/backchannel.go`, `options.go`, `clientkeys.go`, `provider.go`, `client.go` (godoc only, if gopls finds a caller), the `oidcprovider` tests listed in 3.4, `test/cmd/conformanceop/op.go`, and `httpsec` or `test/` tests gopls finds building a provider over loopback | Opus | a breaking change across several modules, where a test moved to the opt-out could hide a real regression |
 | C (after B) | 4.1 | godoc in `outbound` and `oidcprovider`, `CHANGELOG.md` | Sonnet | documentation |
+
+**Review after each dispatch:** A and B get fresh Opus reviewers; C a Sonnet reviewer. Before 5.2, one whole-branch review on Opus.
 
 ### Tasks 1.1–1.4, 2.1–2.2: outbound
 
 **Interfaces:**
 
-- Produces: the API from the Global Constraints.
+- Produces: the `outbound` API from the Global Constraints.
 
 **Steps:**
 
-- [ ] **Step 1:** Write 1.1 plus Review Focus row 1, against a `PublicDestinationsOnly` stub that allows everything. Run `go test -run TestPublicDestinationsOnly_Table -count=1 ./outbound/`. Expected: FAIL.
+- [ ] **Step 1:** Write 1.1 against a `PublicDestinationsOnly` stub that allows everything. Run `go test -run TestPublicDestinationsOnly -count=1 ./outbound/`. Expected: FAIL.
 - [ ] **Step 2:** Implement the table and the judge. Expected: PASS.
-- [ ] **Step 3:** Write 1.2 and 1.3, with an `httptest.NewTLSServer` on loopback and a connection counter. Expected: FAIL, because it connects. Implement the install. Expected: PASS.
-- [ ] **Step 4:** Write 2.1 plus Review Focus rows 2–3 (`t.Setenv("HTTPS_PROXY", ...)`). Expected: FAIL. Implement the checks. Expected: PASS. Run the `outbound` scope with `-race`. Commit: `feat(outbound): refuse non-public destinations at connect time`.
+- [ ] **Step 3:** Write 1.2 and 1.3, plus Review Focus rows 1–2. Expected: FAIL, because it connects and no policy is called. Implement the install, the resolver seam, the recovery and the fresh error. Expected: PASS.
+- [ ] **Step 4:** Write 2.1. Expected: FAIL. Implement the checks. Expected: PASS. Run the `outbound` scope with `-race`. Commit: `feat(outbound): refuse non-public destinations at connect time`.
 
-### Tasks 3.1–3.4: Provider
+### Tasks 3.1–3.4: provider
 
 **Interfaces:**
 
-- Consumes: `WithDialPolicy`, `PublicDestinationsOnly` and `HasDialPolicy`.
+- Consumes: `outbound.WithDialPolicy`, `PublicDestinationsOnly`, `HasDialPolicy`, `ErrDestinationRefused`.
+- Produces: `oidcprovider.WithPrivateClientDestinations()`.
 
 **Steps:**
 
-- [ ] **Step 1:** Write 3.1, 3.2 and 3.3, plus Review Focus rows 4–5. Expected: FAIL. Delivery and the fetch reach loopback, and the consumer client is accepted.
-- [ ] **Step 2:** Implement D3. Sweep the existing loopback tests to `WithPrivateClientDestinations()`. Run the full scope. Expected: PASS. Commit.
+- [ ] **Step 1:** Write 3.1–3.3 plus Review Focus rows 4–5. Expected: FAIL; delivered, built, fetched.
+- [ ] **Step 2:** Implement D3. Expected: PASS.
+- [ ] **Step 3:** Move the existing loopback tests and the conformance OP. Run the full scope. Expected: PASS. Commit: `feat(oidcprovider): refuse private client destinations by default`.
 
 ### Task 4.1
 
-- [ ] **Step 1:** Write the D4 docs, replacing the "private or loopback host is accepted" sentences. Commit.
-- [ ] **Step 2 (5.1):** The main session runs the scoped verification.
+- [ ] **Step 1:** Write the D4 docs. Commit.
+- [ ] **Step 2 (5.1, 5.2):** The main session runs the scoped verification, the whole-branch review, and the full gate with `make conformance`.

@@ -21,29 +21,29 @@ OWASP's SSRF guidance:
 
 - **`outbound` gains a connect-time destination policy:**
   - `outbound.WithDialPolicy(p DialPolicy)` installs a `net.Dialer` `ControlContext` that judges every resolved address before connecting, including each happy-eyeballs fallback;
-  - `outbound.PublicDestinationsOnly()` is the built-in policy. It refuses addresses that are not globally reachable, from an explicit prefix table taken from the IANA special-purpose registries (dated), plus multicast, with IPv4-mapped and NAT64 forms unwrapped and judged as IPv4;
-  - a refusal is a dial error with fixed text that never names the resolved address.
+  - `outbound.PublicDestinationsOnly()` is the built-in policy. It refuses addresses that are not globally reachable, from an explicit prefix table taken from the IANA special-purpose registries (dated), plus multicast, zoned addresses and any IPv6 address outside global unicast, with IPv4-mapped and NAT64 forms unwrapped and judged as IPv4;
+  - a refusal is `outbound.ErrDestinationRefused`, which wraps `ErrRefused`. Its text never names the resolved address. A policy that panics refuses.
 - **A policy is refused at construction when it could be bypassed:**
   - the HTTP client's transport is not an `*http.Transport`;
-  - it sets its own `DialContext`, `DialTLSContext` or `DialTLS`;
+  - it sets its own `Dial`, `DialContext`, `DialTLS` or `DialTLSContext` (as `httptest`'s `srv.Client()` does);
   - it has a `Proxy`.
 
   When `outbound` builds its own transport for a policy, it sets no proxy.
 - **The provider uses the policy by default for client-registered destinations:**
   - back-channel logout delivery: its own transport drops `ProxyFromEnvironment`;
-  - client key-set fetches.
+  - client key-set fetches: the default client no longer follows proxy environment variables.
 - **A consumer-supplied provider client** (`WithOutbound`, `WithLogoutOutbound(outbound.WithHTTPClient(...))`) must carry a dial policy, or the provider fails construction.
-- **Opt-out:** `oidcprovider.WithPrivateClientDestinations()`, for an internal deployment whose relying parties live on private addresses. Its godoc states what it gives up.
+- **Opt-out:** `oidcprovider.WithPrivateClientDestinations()`, for an internal deployment whose relying parties live on private addresses. Its godoc states what it gives up. The conformance OP uses it.
 - **Operator-trusted outbound is unchanged and can opt in:** relying-party discovery and tokens, introspection, breach lookup and WebAuthn metadata.
 - **Documentation:**
   - `outbound` package godoc (confinement is by URL, plus an optional destination policy);
   - `Client.BackChannelLogoutURI` and `Client.JWKSURI` godoc;
   - `WithOutbound`, `WithLogoutOutbound` and the opt-out godoc;
-  - `CHANGELOG.md`, under **Security** and **Breaking**.
+  - `CHANGELOG.md`, under `### Security` and `### BREAKING`.
 - **BREAKING (0.x):**
   - a provider whose clients' logout or key-set URLs resolve to private addresses now fails those calls, unless opted out;
-  - a provider given its own outbound client without a policy fails construction;
-  - logout delivery no longer follows proxy environment variables.
+  - a provider given its own outbound client without a policy, or with a custom round tripper, dial function or proxy, fails construction;
+  - neither logout delivery nor the default key-set fetch follows proxy environment variables.
 
 ## Capabilities
 
@@ -63,13 +63,14 @@ None.
   - `outbound/` (policy type, option, built-in policy, prefix table, transport install);
   - `oidcprovider/backchannel.go` (`newLogoutTransport`, `buildLogoutDelivery`);
   - `oidcprovider/options.go` (default client, the check of a consumer client, the opt-out);
-  - `oidcprovider/clientkeys.go` (wiring).
+  - `oidcprovider/clientkeys.go` (wiring);
+  - `test/cmd/conformanceop/op.go` (the opt-out).
 - **Tests:**
   - `outbound` unit tables (the prefix table against the IANA ranges, and mapped and NAT64 forms);
   - a loopback listener used to show refusal;
   - `oidcprovider` delivery and key-fetch tests;
-  - existing tests that deliver to `httptest` servers on loopback need the opt-out, or a test policy.
+  - existing tests that deliver to `httptest` servers on loopback, seven of them through `srv.Client()`, move to the opt-out or a `srv.Certificate()` transport with a test policy.
 - **API:**
-  - new `outbound.DialPolicy`, `outbound.WithDialPolicy` and `outbound.PublicDestinationsOnly`;
+  - new `outbound.DialPolicy`, `WithDialPolicy`, `PublicDestinationsOnly`, `ErrDestinationRefused` and `Client.HasDialPolicy`;
   - new `oidcprovider.WithPrivateClientDestinations`.
 - **Dependencies:** none (`net/netip` from the standard library).
