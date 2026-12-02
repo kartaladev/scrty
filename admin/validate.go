@@ -72,8 +72,9 @@ func emailValid(email string, verifiedAt time.Time) error {
 
 // exactName is nonBlank for a name a store matches exactly: it also refuses
 // leading or trailing white space, which would make two spellings of one name.
-// Invisible format characters at a name's edge, such as U+200B ZERO WIDTH
-// SPACE, are not white space and are not refused (design F41).
+// Invisible format characters, such as U+200B ZERO WIDTH SPACE, are not white
+// space and are not refused here: for a username, the username policy decides
+// (UsernamePolicy).
 func exactName(what, s string, limit int) error {
 	if err := nonBlank(what, s, limit); err != nil {
 		return err

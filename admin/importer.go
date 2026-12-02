@@ -109,6 +109,14 @@ func NewImporter(store ImportStore, recognizer password.Recognizer, opts ...Impo
 // store's AlreadyExistsError passes through unchanged. Import keeps no
 // reference to the caller's slices and map.
 //
+// Import does not apply the username policy (WithUsernamePolicy), so a
+// username with an invisible format character or text not in NFC is imported
+// as it comes, the rules it has always had. Uniqueness ignoring letter case
+// still applies: a username another user has, deleted or not, ignoring case,
+// is an AlreadyExistsError naming the username, and nothing is written. A
+// consumer that wants the policy on imported names runs
+// DefaultUsernamePolicy().CheckUsername on its rows first.
+//
 // Import never revokes sessions, even when it changes a username; sessions are
 // keyed by the user identifier, which an import leaves alone. A consumer who
 // wants them ended revokes after an import that changes a username (see

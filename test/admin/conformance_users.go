@@ -47,6 +47,7 @@ func runUserSuite(t *testing.T, newFixture Factory) {
 	t.Run("Rename", func(t *testing.T) { runRenameCases(t, newFixture) })
 	t.Run("RenameThroughService", func(t *testing.T) { runRenameThroughServiceCase(t, newFixture) })
 	t.Run("Reservation", func(t *testing.T) { runReservationCases(t, newFixture) })
+	t.Run("UsernameCase", func(t *testing.T) { runUsernameCaseCases(t, newFixture) })
 	t.Run("OffsetAndCount", func(t *testing.T) { runOffsetAndCountCases(t, newFixture) })
 }
 
@@ -1676,6 +1677,7 @@ func runRenameCases(t *testing.T, newFixture Factory) {
 			assert: unchanged(admin.FieldUsername, func(_ *testing.T, e renameEnv) string { return e.carol.Username }),
 		},
 		{
+			// Usernames are compared ignoring case: the variant is carol's.
 			name: "Case variant of another user's username",
 			act: func(ctx context.Context, t *testing.T, e renameEnv) (admin.User, bool, error) {
 				upper := strings.ToUpper(e.carol.Username)
@@ -1686,7 +1688,7 @@ func runRenameCases(t *testing.T, newFixture Factory) {
 
 				return e.rename(ctx, e.ada.Version, admin.UserChange{Username: &upper})
 			},
-			assert: applied(carolNameUpper, same, true),
+			assert: unchanged(admin.FieldUsername, carolNameUpper),
 		},
 		{
 			name: "Username equal to another user's email",

@@ -142,6 +142,7 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 			name: "username re-sent unchanged is not listed", event: event.UserUpdated, target: string(eventUser),
 			user: eventUser, changed: []string{"name"},
 			call: usersCall(func(s *MockUserStore) {
+				expectRenameRead(s, eventUser, 4)
 				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any(), admin.UsernameRelease{}).Return(stored, false, nil)
 			}, func(ctx context.Context, u *admin.Users) error {
 				current := "ada"
@@ -153,6 +154,7 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 			name: "username renamed is listed first", event: event.UserUpdated, target: string(eventUser),
 			user: eventUser, changed: []string{"username", "name"},
 			call: usersCall(func(s *MockUserStore) {
+				expectRenameRead(s, eventUser, 4)
 				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any(), admin.UsernameRelease{}).Return(stored, true, nil)
 			}, func(ctx context.Context, u *admin.Users) error {
 				next := "ada2"
@@ -176,6 +178,7 @@ func TestEvents_OneAfterCommit(t *testing.T) {
 			call: usersCall(func(s *MockUserStore) {
 				next := stored
 				next.Version = 5
+				expectRenameRead(s, eventUser, 4)
 				s.EXPECT().UpdateUser(gomock.Any(), eventUser, int64(4), gomock.Any(), admin.UsernameRelease{}).Return(next, false, nil)
 			}, func(ctx context.Context, u *admin.Users) error {
 				current := "ada"

@@ -77,14 +77,31 @@ const IdentityVersionTable = "scrty_identity_migrate"
 // Identity returns the identity migration set: groups, organizations, roles,
 // users, assigned roles, resource privileges, user attributes, password
 // history and username reservations, in a baseline migration followed by the
-// migrations added after it (the group and organization versions, and the
-// indexes the reference checks read). It creates no security-state table and no
+// migrations added after it (the group and organization versions, the
+// indexes the reference checks read, and case-insensitive usernames). It creates no security-state table and no
 // foreign key to or from one (see the schema-migrations spec): the identity set
 // can be applied, or rolled back, without touching security state.
 //
 // Its relations are named with the fixed scrty_ prefix (scrty_users,
 // scrty_roles and so on); a PostgreSQL schema plus a search_path is how a
 // consumer isolates them.
+//
+// The last migration, username_case_insensitive, makes usernames unique
+// ignoring letter case (a unique index on lower(username), deleted users
+// included) and indexes reservations the same way. It refuses to run while
+// two users have usernames that differ only in case. It renames, deletes and
+// rewrites nothing: the error names at most the first 100 users by identifier
+// and the total count, never a username, in ASCII text so that it is readable
+// on any server encoding. Rename those users by hand so their usernames no
+// longer collide, then apply the migration again. It takes a SHARE lock on
+// scrty_users from before the check until it commits, so a writer cannot add a
+// case variant meanwhile, and writes to scrty_users wait for the whole
+// migration (its lock wait is bounded by a lock_timeout of 5 seconds): apply it
+// in a maintenance window. Case is folded by the database's lower(), which
+// follows its ctype: under C or POSIX only ASCII letters fold, and a database
+// restored under another ctype can make a REINDEX of the index fail on a
+// collision, which the operator resolves as for the migration. The down
+// migration drops only the two indexes it added.
 //
 // The catalogue tables (scrty_groups, scrty_organizations, scrty_roles,
 // scrty_resource_privileges)

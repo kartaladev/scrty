@@ -332,6 +332,11 @@ func TestIdentityStore_ConstraintFailure(t *testing.T) {
 			},
 			assert: func(t *testing.T, err error) {
 				assertCutFromDriver(t, err, "23505", "reissued-second@example.test", "hash-reissued", reissued.String())
+				// The unique violation is the identifier's, which the store
+				// reads before the insert: a generator defect, never the
+				// username taken.
+				assert.NotErrorIs(t, err, identity.ErrUserExists,
+					"a colliding identifier is a database failure, not the username decision")
 			},
 		},
 		{

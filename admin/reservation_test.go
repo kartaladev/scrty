@@ -105,6 +105,10 @@ func TestUsers_Update_ReleaseGiven(t *testing.T) {
 			t.Parallel()
 
 			store := NewMockUserStore(gomock.NewController(t))
+			if tc.change.Username != nil {
+				expectRenameRead(store, "u-1", 1)
+			}
+
 			store.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), tc.want).Return(admin.User{}, false, nil)
 
 			u := newUsers(t, store, append([]admin.UsersOption{admin.WithClock(fixedClock())}, tc.opts...)...)

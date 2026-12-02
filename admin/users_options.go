@@ -102,6 +102,9 @@ type usersConfig struct {
 	grants    GrantRevoker
 	// reserve is how long a renamed-away username is reserved; zero is off.
 	reserve time.Duration
+	// usernamePolicy checks a new username after the fixed checks; NewUsers
+	// fills in DefaultUsernamePolicy when no option set one.
+	usernamePolicy UsernamePolicy
 }
 
 // attributeLimits are the bounds on profile attributes Users and Importer

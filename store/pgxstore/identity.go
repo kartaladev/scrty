@@ -213,7 +213,11 @@ var (
 )
 
 // LoadByUsername loads the user with this exact username, or returns
-// identity.ErrUserNotFound.
+// identity.ErrUserNotFound. The lookup is exact: "ALICE" does not load "alice".
+// Usernames are unique ignoring letter case (see Provision), so an exact lookup
+// can refuse a case variant but never resolve the wrong account. A consumer that
+// wants case-insensitive sign-in lower-cases usernames before writing and before
+// loading.
 func (s *IdentityStore) LoadByUsername(ctx context.Context, username string) (*identity.Details, error) {
 	const op = "load user"
 
@@ -352,6 +356,16 @@ func (s *IdentityStore) Required(ctx context.Context, ref identity.UserID) (bool
 // Provision creates a user from username and the fields opts name, or returns
 // identity.ErrUserExists when the username is taken.
 //
+// A username is taken when another user has it ignoring letter case, deleted
+// users included, or a live username reservation holds it in any case; the
+// stored username keeps the case it was given. Provision first reads whether
+// the generated user identifier is taken, one extra read before the insert,
+// so that a unique violation it still meets (a case variant that raced in) is
+// identity.ErrUserExists, while an identifier collision stays a database
+// failure. The admin package's username policy is not applied: the username
+// is whatever the caller passes (the OIDC broker passes the provider's email
+// claim), and case-insensitive uniqueness still applies.
+//
 // Provision's case-insensitive comparisons between a username and an email
 // use PostgreSQL's lower(): ASCII-only under a C or POSIX ctype, and no
 // Unicode normalisation is applied. A consumer that wants stricter matching
@@ -405,12 +419,30 @@ func (s *IdentityStore) Provision(
 		if err := refuseAnotherUsersEmail(ctx, q, op, username); err != nil {
 			return err
 		}
+		if err := refuseTakenUsername(ctx, q, op, username); err != nil {
+			return err
+		}
 		if err := refuseReservedUsername(ctx, q, op, username, now); err != nil {
 			return err
 		}
 
+		// The insert can fail with a unique violation for two reasons: the
+		// identifier the generator minted is already a user's (a generator
+		// defect, kept as the database failure it is), or the folded
+		// username index refused a case variant the check above did not see
+		// (a writer that bypassed the identifier lock), which is the username
+		// taken all the same. The stores cannot read the constraint's name,
+		// so the identifier is read first to tell them apart.
+		var idTaken bool
+		if err := q.QueryRow(ctx, pgschema.UserIDTaken, uuidArg(userID)).Scan(&idTaken); err != nil {
+			return scanFailed(op, err)
+		}
+
 		tag, err := q.Exec(ctx, pgschema.InsertUser, uuidArg(userID), u.Name, username,
 			storekit.OrEmpty(u.Password), true, primary, org, changedAt, false, now, now)
+		if !idTaken && isUniqueViolation(err) {
+			return failed(op, identity.ErrUserExists)
+		}
 		if err != nil {
 			return dbFailed(op, err)
 		}
@@ -557,6 +589,24 @@ func refuseAnotherUsersEmail(ctx context.Context, q DBTX, op, username string) e
 		return scanFailed(op, err)
 	}
 	if held {
+		return failed(op, identity.ErrUserExists)
+	}
+
+	return nil
+}
+
+// refuseTakenUsername refuses username with identity.ErrUserExists when a
+// user, deleted or not, holds a username equal to it ignoring case
+// (pgschema.UsernameTaken, excluding no user). Run it holding username's
+// identifier lock, which refuseAnotherUsersEmail takes and which folds case
+// the same way, so a writer of another case variant waits for this
+// transaction.
+func refuseTakenUsername(ctx context.Context, q DBTX, op, username string) error {
+	var taken bool
+	if err := q.QueryRow(ctx, pgschema.UsernameTaken, username, nil).Scan(&taken); err != nil {
+		return scanFailed(op, err)
+	}
+	if taken {
 		return failed(op, identity.ErrUserExists)
 	}
 

@@ -204,7 +204,11 @@ func ApplyUserOptions(opts ...UserOption) *UserChange {
 // login by email is on or not, rather than authenticate an account it cannot name.
 type UserLoader interface {
 	// LoadByUsername loads the user with this username, passed exactly as
-	// presented and never trimmed or case-folded. A miss returns ErrUserNotFound;
+	// presented and never trimmed or case-folded: "ALICE" does not load the
+	// user "alice". The library's identity stores keep usernames unique
+	// ignoring case, so an exact lookup can refuse a case variant but never
+	// resolve the wrong account; a consumer that wants case-insensitive
+	// sign-in lower-cases usernames before writing and before loading. A miss returns ErrUserNotFound;
 	// any other failure returns an error that is not ErrUserNotFound, so a caller
 	// can tell "no such user" from "the store is down".
 	LoadByUsername(ctx context.Context, username string) (*Details, error)
@@ -244,9 +248,17 @@ type RoleLoader interface {
 // supplies one.
 type UserProvisioner interface {
 	// Provision creates a user from a required username. A taken username returns
-	// ErrUserExists and leaves the existing user untouched, and the collision is
-	// decided by the write itself rather than by a preceding read, so concurrent
-	// calls for one username create exactly one user. The first role name is
+	// ErrUserExists and leaves the existing user untouched. The library's
+	// identity stores also treat as taken a username equal to another user's
+	// ignoring letter case, deleted users included, and one a live reservation
+	// holds in any case; this contract does not bind a consumer's own store.
+	// The collision is decided by the write itself, not by a read alone, so
+	// concurrent calls for one username create exactly one user. The username
+	// policy of the admin package is not applied: the username is whatever the
+	// caller passes (the OIDC broker passes the provider's email claim), and
+	// case-insensitive uniqueness still applies. A consumer who wants the policy
+	// checks the email with admin.DefaultUsernamePolicy, or its own, in its
+	// admission rule or by wrapping the provisioner. The first role name is
 	// primary and each occurrence of a name creates its own grant. The password
 	// hash is stored exactly as given. The password-changed time is stored only
 	// when the caller names it with WithUserPasswordChangedAt (or

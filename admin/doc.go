@@ -40,6 +40,34 @@
 // WithSystemActor for a job that has no principal. A write with neither fails
 // with ErrNoActor before the store is called. ActorFrom reads the actor.
 //
+// # Usernames and reservations
+//
+// A username is unique ignoring letter case, over every user, deleted users
+// included, so "Alice" is refused beside "alice" with an error matching
+// ErrAlreadyExists that names the username. A live reservation (see
+// WithUsernameReservation) likewise holds every case variant of the name, and
+// the user who released it may take back a variant of its own. The stored
+// username keeps the case it was typed with, and sign-in still matches it
+// exactly. This is part of the UserStore contract, so a consumer store must
+// fold too and can prove it with the conformance suite. The default stores
+// fold with PostgreSQL's lower(), which follows the database's ctype: under C
+// or POSIX only ASCII letters fold, and ß/SS and fullwidth letters never do.
+// There is no option to turn the uniqueness off, since a weaker one would be
+// the duplicate accounts it prevents; a consumer who wants case-insensitive
+// sign-in lower-cases usernames before writing and before loading.
+//
+// A new or changed username is also checked against a UsernamePolicy, after
+// the fixed checks (not blank, no edge white space, valid UTF-8, no control
+// characters, length). The default, DefaultUsernamePolicy, refuses a Unicode
+// format character such as U+200B anywhere and text not in NFC; replace it
+// with WithUsernamePolicy, for example to allow U+200D where a script needs
+// it or to refuse lookalikes. The policy runs on Create, and on Update when a
+// username differs from the stored one (which costs one read); it does not run
+// on Import, nor on just-in-time provisioning through the identity port, where
+// the username is what the caller passes (the OIDC broker passes the provider's
+// email claim); check it with DefaultUsernamePolicy in an admission rule or a
+// wrapping provisioner if the policy should apply there.
+//
 // # Events and audit
 //
 // Each committed change is reported to the event sink given with

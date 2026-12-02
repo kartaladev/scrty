@@ -143,8 +143,15 @@ const (
 	defectIgnoresExpiry defect = "ignores-expiry"
 	// An import never checks a reservation.
 	defectHonoursNoReservationOnImport defect = "honours-no-reservation-on-import"
-	// A reservation refuses every spelling of its username, ignoring case.
-	defectFoldsReservations defect = "folds-reservations"
+	// A reservation refuses only its username's exact spelling, not the
+	// spellings that differ from it in case.
+	defectExactReservations defect = "exact-reservations"
+	// The releaser's take-back in another case leaves the reservation of
+	// the spelling she released in place.
+	defectExactTakeBack defect = "exact-take-back"
+	// Usernames are compared exactly, so a case variant of another user's
+	// username is stored beside it.
+	defectExactUsernames defect = "exact-usernames"
 	// A write re-sending the current username records a reservation of it.
 	defectReservesOnResentUsername defect = "reserves-on-resent-username"
 	// A rename refused for a stale version still records the reservation.
@@ -161,6 +168,14 @@ const (
 	// A rename keeps an ended reservation another user released, instead of
 	// replacing it with its own.
 	defectKeepsEndedReservation defect = "keeps-ended-reservation"
+	// A rename takes the new username back before it reserves the old one,
+	// so a rename that changes only the case of the user's own username
+	// reserves the name she still holds.
+	defectSelfReservesOnCaseChange defect = "self-reserves-on-case-change"
+	// A rename's folded taken-check does not exclude the renamed user's own
+	// record, so a rename that changes only the case of her username is
+	// refused as taken.
+	defectFoldsWithoutExcludingSelf defect = "folds-without-excluding-self"
 	// A purge deletes every reservation, live ones too, whatever its cutoff.
 	defectPurgeIgnoresCutoff defect = "purge-ignores-cutoff"
 	// A purge accepts a zero cutoff instead of refusing it.
@@ -407,23 +422,23 @@ func (s *toyStore) clock() time.Time {
 }
 
 // reservedFor reports whether a live reservation keeps name, compared
-// exactly, from self: one that self did not release, ending after the clock.
+// ignoring case, from self: one that self did not release, ending after the
+// clock. Reservations of two spellings of one name may both be held; any one
+// of them that keeps the name from self refuses it.
 func (s *toyStore) reservedFor(name string, self identity.UserID) bool {
-	r, ok := s.held[name]
-	if s.d == defectFoldsReservations {
-		for n, h := range s.held {
-			if fold(n) == fold(name) {
-				r, ok = h, true
-				break
-			}
+	for n, r := range s.held {
+		if n != name && (s.d == defectExactReservations || fold(n) != fold(name)) {
+			continue
+		}
+		if r.by == self && s.d != defectNeverLetsReleaserBack {
+			continue
+		}
+		if s.d == defectIgnoresExpiry || r.until.After(s.clock()) {
+			return true
 		}
 	}
 
-	if !ok || (r.by == self && s.d != defectNeverLetsReleaserBack) {
-		return false
-	}
-
-	return s.d == defectIgnoresExpiry || r.until.After(s.clock())
+	return false
 }
 
 // reserve records name as released by self until rel's end, replacing a
@@ -442,16 +457,37 @@ func (s *toyStore) reserve(name string, self identity.UserID, rel admin.Username
 	s.held[name] = toyReservation{by: self, until: rel.ReservedUntil}
 }
 
-// takeBack removes the reservation of name that self released, live or
-// ended: self holds the name again.
+// takeBack removes every reservation of name, compared ignoring case, that
+// self released, live or ended: self holds the name again.
 func (s *toyStore) takeBack(name string, self identity.UserID) {
 	if s.d == defectKeepsReservationOnTakeBack {
 		return
 	}
 
-	if r, ok := s.held[name]; ok && r.by == self {
-		delete(s.held, name)
+	for n, r := range s.held {
+		if n != name && (s.d == defectExactTakeBack || fold(n) != fold(name)) {
+			continue
+		}
+		if r.by == self {
+			delete(s.held, n)
+		}
 	}
+}
+
+// renameReservations records the reservations of self's rename from was to
+// name under rel: it reserves was, then takes name back. In that order a
+// rename that changes only the case of was takes back the reservation it has
+// just written, as self still holds the name.
+func (s *toyStore) renameReservations(name, was string, self identity.UserID, rel admin.UsernameRelease) {
+	if s.d == defectSelfReservesOnCaseChange {
+		s.takeBack(name, self)
+		s.reserve(was, self, rel)
+
+		return
+	}
+
+	s.reserve(was, self, rel)
+	s.takeBack(name, self)
 }
 
 // isCanonicalUUID reports whether s is a UUID in canonical lower-case text.
@@ -519,12 +555,21 @@ func (s *toyStore) usernameTaken(name string, self identity.UserID) bool {
 			continue
 		}
 
-		if u.username == name || (!u.deleted && u.email != "" && fold(u.email) == fold(name)) {
+		if s.sameUsername(u.username, name) || (!u.deleted && u.email != "" && fold(u.email) == fold(name)) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// sameUsername reports whether two usernames are one, ignoring case.
+func (s *toyStore) sameUsername(a, b string) bool {
+	if s.d == defectExactUsernames {
+		return a == b
+	}
+
+	return fold(a) == fold(b)
 }
 
 // emailTaken reports an email another live user has, or another user's
@@ -925,8 +970,7 @@ func (s *toyStore) UpdateUser(
 
 	switch {
 	case renamed:
-		s.takeBack(u.username, id)
-		s.reserve(was, id, release)
+		s.renameReservations(u.username, was, id, release)
 	case s.d == defectReservesOnResentUsername && c.Username != nil:
 		s.reserve(was, id, release)
 	}
@@ -944,16 +988,15 @@ func (s *toyStore) UpdateUser(
 	return s.record(u), renamed, nil
 }
 
-// renameTaken reports a username another user holds, deleted or not,
-// compared exactly, or another live user's email, ignoring case: the rule of
-// a rename (D4).
+// renameTaken reports a username another user holds, deleted or not, or
+// another live user's email, both ignoring case: the rule of a rename (D4).
 func (s *toyStore) renameTaken(name string, self identity.UserID) bool {
 	for _, u := range s.users {
-		if u.id == self {
+		if u.id == self && s.d != defectFoldsWithoutExcludingSelf {
 			continue
 		}
 
-		if u.username == name || (!u.deleted && u.email != "" && fold(u.email) == fold(name)) {
+		if s.sameUsername(u.username, name) || (!u.deleted && u.email != "" && fold(u.email) == fold(name)) {
 			return true
 		}
 	}
@@ -1244,8 +1287,7 @@ func (s *toyStore) ImportUser(
 	}
 
 	if exists && u.username != in.Username {
-		s.takeBack(in.Username, u.id)
-		s.reserve(u.username, u.id, release)
+		s.renameReservations(in.Username, u.username, u.id, release)
 	}
 
 	u.username, u.name, u.email, u.verifiedAt = in.Username, in.Name, in.Email, in.EmailVerifiedAt

@@ -267,8 +267,8 @@ const identitySeqAlways = "GENERATED ALWAYS AS IDENTITY"
 // identityIndexes pins every index of every identity table, keyed by table,
 // as pg_indexes defines it with the schema qualifier removed: the primary
 // keys, the natural-key unique constraints on users.username and roles.name,
-// and the three lookup indexes, password_history_user_seq with its exact
-// (user_id, seq DESC) order.
+// the unique index on the lower-cased username, and the lookup indexes,
+// password_history_user_seq with its exact (user_id, seq DESC) order.
 var identityIndexes = map[string][]string{
 	"scrty_groups": {
 		"CREATE UNIQUE INDEX scrty_groups_pkey ON scrty_groups USING btree (id)",
@@ -287,6 +287,7 @@ var identityIndexes = map[string][]string{
 		"CREATE UNIQUE INDEX scrty_users_email_live ON scrty_users USING btree (lower(email)) WHERE ((deleted_at IS NULL) AND (email IS NOT NULL))",
 		"CREATE INDEX scrty_users_username_lower ON scrty_users USING btree (lower(username), id)",
 		"CREATE INDEX scrty_users_organization_live ON scrty_users USING btree (organization_id) WHERE (deleted_at IS NULL)",
+		"CREATE UNIQUE INDEX scrty_users_username_folded ON scrty_users USING btree (lower(username))",
 	},
 	"scrty_user_attributes": {
 		"CREATE UNIQUE INDEX scrty_user_attributes_pkey ON scrty_user_attributes USING btree (user_id, name)",
@@ -308,6 +309,7 @@ var identityIndexes = map[string][]string{
 	"scrty_username_reservations": {
 		"CREATE UNIQUE INDEX scrty_username_reservations_pkey ON scrty_username_reservations USING btree (username)",
 		"CREATE INDEX scrty_username_reservations_reserved_until ON scrty_username_reservations USING btree (reserved_until)",
+		"CREATE INDEX scrty_username_reservations_folded ON scrty_username_reservations USING btree (lower(username))",
 	},
 }
 
@@ -578,7 +580,7 @@ const versionIdentityBaseline int64 = 20261201000000
 const versionIdentityGroupOrganizationVersions int64 = 20261202000000
 
 // identityMigrationCount is how many migrations the identity set holds.
-const identityMigrationCount = 2
+const identityMigrationCount = 3
 
 // identityBaselineVersionTable is the version table the baseline records into
 // by default; it is spelled out so a changed default is caught here.

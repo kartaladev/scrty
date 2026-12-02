@@ -25,7 +25,7 @@
 - **Policy API:**
   - `type UsernamePolicy interface { CheckUsername(username string) error }`;
   - `func DefaultUsernamePolicy() UsernamePolicy`;
-  - `func WithUsernamePolicy(p UsernamePolicy) Option`, where nil is `ErrConfig`.
+  - `func WithUsernamePolicy(p UsernamePolicy) UsersOption`, where nil, typed nil or a second use is `ErrConfig`.
 - **Policy refusals** are `ErrInvalidInput` with fixed text; the consumer error is detached and reachable by `errors.As` only; a consumer error matching an `admin` sentinel is still `ErrInvalidInput` only.
 - **Policy scope:** create always; `Update` only when the requested username differs byte for byte from `GetUser`'s; never import.
 
@@ -35,7 +35,7 @@
 2. **An email-shaped username differing from another live user's email only in case.** Expected: the existing clash refusal, unchanged. Add a row to 2.1.
 3. **A rename whose only change is case, while a reservation of the other case is live and held by someone else.** Expected: already-exists. Add a row to 2.4.
 4. **Two concurrent renames to `Bob` and `BOB` of different users.** Expected: one succeeds. Add a row to 2.3.
-5. **`WithUsernamePolicy` given twice.** Expected: the last wins, or `ErrConfig`, following how `admin` options behave today; the test states which. Add a row to 3.3.
+5. **`WithUsernamePolicy` given twice.** Expected: `ErrConfig`, as `WithEventSink` and `WithAudit` do. Add a row to 3.3.
 
 ## Lanes and dispatches
 

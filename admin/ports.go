@@ -91,9 +91,16 @@ type UserStore interface {
 	// CreateUser stores the user under the identifier the service set.
 	//
 	// It refuses, as an AlreadyExistsError naming the field: a username any
-	// user has, deleted or not, compared exactly, byte for byte
+	// user has, deleted or not, compared ignoring letter case
+	// (FieldUsername). Uniqueness ignoring case is part of this contract, so
+	// "Alice" is refused beside "alice", and a store that compares exactly
+	// fails the public conformance suite. The fold is the store's case
+	// mapping, at least ASCII; scrty's PostgreSQL stores use lower(), which
+	// follows the database's ctype (under C or POSIX only ASCII letters fold),
+	// and a consumer store may fold more but not less. The stored username
+	// keeps the typed case, and LoadByUsername still matches exactly
 	// (FieldUsername); a username a live reservation holds (see
-	// UsernameRelease), compared exactly (FieldUsername); an email a live
+	// UsernameRelease), compared ignoring case (FieldUsername); an email a live
 	// user has, ignoring case (FieldEmail); a username equal to a live user's
 	// email, ignoring case (FieldUsername); and an email equal to a live
 	// user's username, ignoring case (FieldEmail). A deleted user's username stays taken, but no longer
@@ -108,13 +115,18 @@ type UserStore interface {
 	//
 	// A change naming a username (change.Username) also writes it, under the
 	// rules of CreateUser: a username another user holds, deleted or not,
-	// compared exactly, a username a live reservation holds for a user other
-	// than this one, or one equal to another live user's email ignoring case,
-	// is an AlreadyExistsError with FieldUsername. The user's own username and
-	// email never clash. A user renamed back onto a username it released takes
-	// it back: no reservation of its own refuses it, and the rename removes
-	// that reservation, live or ended, in the same transaction, so the name is
-	// not held for it again once it renames away with a zero release.
+	// compared ignoring case, a username a live reservation holds, compared
+	// ignoring case, for a user other than this one, or one equal to another
+	// live user's email ignoring case, is an AlreadyExistsError with
+	// FieldUsername. The user's own username and email never clash, so a
+	// change of case only to its own username is allowed. A user renamed back
+	// onto a username it released, or a case variant of it, takes it back: no
+	// reservation of its own refuses it, and the rename removes every such
+	// reservation, live or ended, case variants included, in the same
+	// transaction, so the name is not held for it again once it renames away
+	// with a zero release. Reservation rows written before names were folded,
+	// for two case variants by different releasers, each block the other's
+	// releaser until they end.
 	//
 	// When renamed is true and release is not zero, the store records the
 	// username the user had, reserved for this user until
@@ -272,8 +284,10 @@ type ImportStore interface {
 	// identifier create one user. A role the store does not hold is
 	// ErrNotFound.
 	//
-	// A username a live reservation holds for a user other than user.ID is
-	// refused the same way, compared exactly (see UserStore.CreateUser). An
+	// A username another user has, deleted or not, or a live reservation holds
+	// for a user other than user.ID, is refused the same way, both compared
+	// ignoring letter case (see UserStore.CreateUser). The import does not
+	// apply the username policy. An
 	// import that changes an existing user's username is a rename: with a
 	// release that is not zero it records the username the user had as
 	// UserStore.UpdateUser does, in the same transaction and under the same

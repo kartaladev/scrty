@@ -112,6 +112,10 @@ func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 		cfg.policy = p
 	}
 
+	if cfg.usernamePolicy == nil {
+		cfg.usernamePolicy = DefaultUsernamePolicy()
+	}
+
 	cfg.fillDefaults()
 
 	return &Users{store: store, cfg: cfg}, nil
@@ -282,10 +286,14 @@ func (u *Users) Get(ctx context.Context, userID identity.UserID) (User, error) {
 
 // Create generates the identifier and creates an active user with no password
 // and no roles. A username with leading or trailing white space is
-// ErrInvalidInput; an invisible format character at its edge, such as U+200B,
-// is not refused. A taken username, or an email taken by a live user, is an
-// error matching ErrAlreadyExists that names the field, decided by the store's
-// write so concurrent creations produce one user. An empty email stores none.
+// ErrInvalidInput, and so is one the username policy refuses
+// (WithUsernamePolicy; by default a Unicode format character such as U+200B
+// anywhere, or text not in NFC), before the store is called. A username any
+// user has, deleted or not, ignoring letter case, or an email taken by a live
+// user, is an error matching ErrAlreadyExists that names the field, decided
+// by the store's write so concurrent creations produce one user. The username
+// is stored as typed, and sign-in still matches it exactly. An empty email
+// stores none.
 func (u *Users) Create(ctx context.Context, nu NewUser) (User, error) {
 	actor, err := ActorFrom(ctx)
 	if err != nil {
@@ -295,6 +303,10 @@ func (u *Users) Create(ctx context.Context, nu NewUser) (User, error) {
 	nu.Attributes = maps.Clone(nu.Attributes)
 
 	if err := u.validateNew(nu); err != nil {
+		return User{}, err
+	}
+
+	if err := u.checkUsername(ctx, nu.Username); err != nil {
 		return User{}, err
 	}
 
@@ -357,8 +369,15 @@ func (u *Users) validateNew(nu NewUser) error {
 // ErrStaleUpdate and changes nothing.
 //
 // A change naming a username renames the user (see UserChange.Username); the
-// store writes it under the rules of creation and reports whether the stored
-// username changed. The event lists username, first, only when the store
+// store writes it under the rules of creation, so a username another user has,
+// ignoring letter case, is ErrAlreadyExists (a change of case to the user's own
+// username is allowed), and reports whether the stored username changed. When
+// the change names a username, Update first reads the user, one extra read: a
+// version other than the caller's is ErrStaleUpdate before anything else, and
+// a username that differs from the stored one byte for byte must pass the
+// username policy (WithUsernamePolicy; by default no Unicode format character
+// and NFC text), else ErrInvalidInput. A username equal to the stored one is
+// not checked again. The event lists username, first, only when the store
 // reports that change; re-sending the current username is still a write, and
 // its event lists the other fields named, or none.
 // With WithSessionRevocation, a rename the store reports as a change of the
@@ -388,9 +407,9 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 		return User{}, err
 	}
 
-	before, err := u.auditBefore(ctx, userID, version)
+	before, err := u.updateBefore(ctx, userID, version, change)
 	if err != nil {
-		return User{}, fmt.Errorf("admin: update user: %w", err)
+		return User{}, err
 	}
 
 	updated, renamed, err := u.store.UpdateUser(ctx, userID, version, change, u.releaseFor(change))
@@ -418,6 +437,49 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 	}
 
 	return updated, nil
+}
+
+// updateBefore reads the user before an update when the change names a
+// username or an audit sink will receive the change, and returns the before
+// record only for the audit sink. A read at a version other than the caller's
+// is ErrStaleUpdate, before anything is written.
+//
+// A named username that differs from the stored one byte for byte is checked
+// against the username policy; one equal to it is not checked again. The
+// store's write re-checks the version, so a rename between this read and the
+// write fails with ErrStaleUpdate rather than store a name never checked.
+func (u *Users) updateBefore(ctx context.Context, userID identity.UserID, version int64, change UserChange) (*User, error) {
+	if change.Username == nil {
+		before, err := u.auditBefore(ctx, userID, version)
+		if err != nil {
+			return nil, fmt.Errorf("admin: update user: %w", err)
+		}
+
+		return before, nil
+	}
+
+	current, err := u.store.GetUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("admin: update user: %w", err)
+	}
+
+	if current.Version != version {
+		return nil, fmt.Errorf("admin: update user: %w", ErrStaleUpdate)
+	}
+
+	if *change.Username != current.Username {
+		if err := u.checkUsername(ctx, *change.Username); err != nil {
+			return nil, err
+		}
+	}
+
+	if !u.cfg.auditing() {
+		return nil, nil //nolint:nilnil // no audit sink: no before record and no error
+	}
+
+	before := cloneUser(current)
+
+	return &before, nil
 }
 
 // signOut is what endSignIns ends after a committed change.

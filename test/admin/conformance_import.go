@@ -30,6 +30,7 @@ func runImportSuite(t *testing.T, newFixture Factory) {
 	t.Run("ImportIdentifierAsGiven", func(t *testing.T) { runImportIdentifierAsGivenCases(t, newFixture) })
 	t.Run("ImportAfterRename", func(t *testing.T) { runImportAfterRenameCase(t, newFixture) })
 	t.Run("Reservation", func(t *testing.T) { runImportReservationCases(t, newFixture) })
+	t.Run("ImportUsernameCase", func(t *testing.T) { runImportUsernameCaseCase(t, newFixture) })
 }
 
 // importHashes are two password hashes an import stores as given.
