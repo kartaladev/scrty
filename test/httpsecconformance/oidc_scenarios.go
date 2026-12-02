@@ -72,10 +72,10 @@ type OIDCFixture struct {
 // newOIDCFixture wires a provider, a link from OIDCSubject to UserID, and the
 // relying party and handoff store a chain's EnableOIDCLogin is given, and
 // records them on e.
-func newOIDCFixture(t *testing.T, e *Effects) *OIDCFixture {
+func newOIDCFixture(t *testing.T, e *Effects, idpOpts ...oidctest.IdentityProviderOption) *OIDCFixture {
 	t.Helper()
 
-	idp := oidctest.NewIdentityProvider(t)
+	idp := oidctest.NewIdentityProvider(t, idpOpts...)
 
 	links := oidc.NewMemoryLinkStore()
 	require.NoError(t, links.Insert(t.Context(), oidc.Link{
@@ -117,9 +117,16 @@ func oidcOptions(e *Effects) []httpsec.Option {
 // oidcBuild is the Build of a scenario that needs only the wiring, with
 // prepare run on the fixture before the request is sent.
 func oidcBuild(prepare func(t *testing.T, e *Effects)) func(t *testing.T) ChainSpec {
+	return oidcBuildWith(nil, prepare)
+}
+
+// oidcBuildWith is oidcBuild over a provider built with idpOpts.
+func oidcBuildWith(
+	idpOpts []oidctest.IdentityProviderOption, prepare func(t *testing.T, e *Effects),
+) func(t *testing.T) ChainSpec {
 	return func(t *testing.T) ChainSpec {
 		effects := newEffects(t)
-		newOIDCFixture(t, effects)
+		newOIDCFixture(t, effects, idpOpts...)
 
 		if prepare != nil {
 			prepare(t, effects)
@@ -234,6 +241,7 @@ func oidcScenarios() []Scenario {
 		oidcAuthorizeRedirects(),
 		oidcCallbackConveysAHandoff(),
 		oidcForgedCallbackIsRefused(),
+		oidcForeignIssuerIsRefused(),
 		oidcRedemptionOpensAFederatedSession(),
 		oidcHandoffInTheQueryIsRefused(),
 		oidcBackchannelEndsTheSession(),
@@ -344,6 +352,45 @@ func oidcForgedCallbackIsRefused() Scenario {
 			fx := res.Effects.OIDC
 			q := callbackQuery(t, fx.CallbackPath)
 			_, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle})
+			assert.NoError(t, err, "the refused callback left the browser's flow completable")
+		},
+	}
+}
+
+func oidcForeignIssuerIsRefused() Scenario {
+	return Scenario{
+		Name: "OIDC callback naming another issuer is 401 without clearing the cookie",
+		Build: oidcBuildWith([]oidctest.IdentityProviderOption{
+			oidctest.WithAdvertisedIssuerResponse(), oidctest.WithIssuerInAuthorizationResponse(),
+		}, beginLogin),
+		Request: func(spec ChainSpec) RequestSpec {
+			fx := spec.Effects.OIDC
+
+			// The genuine callback with its iss replaced (RFC 9207): the code and
+			// state are the provider's own, so only the issuer can be refused.
+			u, _ := url.Parse(fx.CallbackPath) // Build's own path, parsed there already
+			q := u.Query()
+			q.Set("iss", "https://other.example")
+			u.RawQuery = q.Encode()
+
+			return withFlowCookie(u.String(), fx.FlowHandle)
+		},
+		Assert: func(t *testing.T, res Result) {
+			assert.Equal(t, http.StatusUnauthorized, res.Status)
+			assert.Empty(t, res.Body)
+			require.ErrorIs(t, res.Refusal, oidc.ErrIssuerMismatch)
+			assert.Empty(t, res.Header.Values("Set-Cookie"), "no cookie-clearing header")
+			assert.Empty(t, res.Header.Get("Location"))
+			assert.False(t, res.NoRouteRan)
+
+			fx := res.Effects.OIDC
+			q := callbackQuery(t, fx.CallbackPath)
+			require.Equal(t, fx.IDP.Issuer(), q.Get("iss"), "the genuine callback carries the provider's own iss")
+
+			_, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{
+				Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle,
+				Issuer: q.Get("iss"), IssuerPresent: true,
+			})
 			assert.NoError(t, err, "the refused callback left the browser's flow completable")
 		},
 	}

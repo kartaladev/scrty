@@ -73,6 +73,11 @@ type IdentityProvider struct {
 	// worked, but that the client did not also carry credentials on the
 	// channel it wasn't configured to use.
 	lastTokenAuth TokenAuthObservation
+
+	// advertiseIssuerResponse and issuerInResponse are the options of the
+	// same names: the discovery flag, and "iss" on the callback Login returns.
+	advertiseIssuerResponse bool
+	issuerInResponse        bool
 }
 
 // TokenAuthObservation records how one token request authenticated the
@@ -93,10 +98,24 @@ type TokenAuthObservation struct {
 	FormClientSecret bool
 }
 
-// IdentityProviderOption configures an IdentityProvider. None are defined yet;
-// the type exists so a future option needs no signature change at every call
-// site that already passes none.
+// IdentityProviderOption configures an IdentityProvider. Without one the
+// provider behaves as a server that knows nothing of RFC 9207: its
+// authorization responses carry no "iss" and its discovery document
+// advertises nothing about it.
 type IdentityProviderOption func(*IdentityProvider)
+
+// WithAdvertisedIssuerResponse makes discovery advertise
+// authorization_response_iss_parameter_supported (RFC 9207), so a relying
+// party that discovered the provider requires "iss" on every response.
+func WithAdvertisedIssuerResponse() IdentityProviderOption {
+	return func(p *IdentityProvider) { p.advertiseIssuerResponse = true }
+}
+
+// WithIssuerInAuthorizationResponse makes Login's callback query carry the
+// provider's issuer as "iss" (RFC 9207), as a server that sends it would.
+func WithIssuerInAuthorizationResponse() IdentityProviderOption {
+	return func(p *IdentityProvider) { p.issuerInResponse = true }
+}
 
 // NewIdentityProvider starts a provider with one RS256 key, kid "k1". The
 // server is closed when the test ends.
@@ -275,7 +294,12 @@ func (p *IdentityProvider) Login(
 	redirect, err := url.Parse(redirectURI)
 	require.NoError(t, err, "the authorization redirect carried an unparsable redirect_uri: %q", redirectURI)
 
-	redirect.RawQuery = url.Values{"code": {code}, "state": {state}}.Encode()
+	response := url.Values{"code": {code}, "state": {state}}
+	if p.issuerInResponse {
+		response.Set("iss", p.Issuer())
+	}
+
+	redirect.RawQuery = response.Encode()
 
 	return redirect.Path + "?" + redirect.RawQuery
 }
@@ -344,7 +368,7 @@ func (p *IdentityProvider) currentKey() (jwk.Key, string) {
 func (p *IdentityProvider) serveDiscovery(w http.ResponseWriter, _ *http.Request) {
 	p.discoveryCalls.Add(1)
 
-	writeJSON(w, map[string]any{
+	doc := map[string]any{
 		"issuer":                                p.Issuer(),
 		"authorization_endpoint":                p.Issuer() + "/authorize",
 		"token_endpoint":                        p.Issuer() + "/token",
@@ -356,7 +380,12 @@ func (p *IdentityProvider) serveDiscovery(w http.ResponseWriter, _ *http.Request
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 		"backchannel_logout_supported":          true,
 		"backchannel_logout_session_supported":  true,
-	})
+	}
+	if p.advertiseIssuerResponse {
+		doc["authorization_response_iss_parameter_supported"] = true
+	}
+
+	writeJSON(w, doc)
 }
 
 func (p *IdentityProvider) serveJWKS(w http.ResponseWriter, _ *http.Request) {

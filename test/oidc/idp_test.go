@@ -509,3 +509,75 @@ func TestIdentityProviderSecretSatisfiesHMACMinimums(t *testing.T) {
 		})
 	}
 }
+
+// TestTestIdentityProvider_IssuerResponse pins the RFC 9207 options: without
+// them the provider advertises nothing and its callback carries no "iss"; each
+// option turns on exactly its own half.
+func TestTestIdentityProvider_IssuerResponse(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name       string
+		opts       []oidctest.IdentityProviderOption
+		advertised bool
+		sent       bool
+	}
+
+	cases := []testCase{
+		{name: "no option advertises and sends nothing"},
+		{
+			name:       "advertised only",
+			opts:       []oidctest.IdentityProviderOption{oidctest.WithAdvertisedIssuerResponse()},
+			advertised: true,
+		},
+		{
+			name: "sent only",
+			opts: []oidctest.IdentityProviderOption{oidctest.WithIssuerInAuthorizationResponse()},
+			sent: true,
+		},
+		{
+			name: "both",
+			opts: []oidctest.IdentityProviderOption{
+				oidctest.WithAdvertisedIssuerResponse(), oidctest.WithIssuerInAuthorizationResponse(),
+			},
+			advertised: true,
+			sent:       true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := oidctest.NewIdentityProvider(t, tc.opts...)
+
+			resp, err := p.Outbound(t).Get(t.Context(), p.Issuer()+"/.well-known/openid-configuration", nil)
+			require.NoError(t, err)
+
+			var doc map[string]any
+			require.NoError(t, json.Unmarshal(resp.Body, &doc))
+
+			flag, present := doc["authorization_response_iss_parameter_supported"]
+			assert.Equal(t, tc.advertised, present, "the flag is advertised only on request")
+
+			if present {
+				assert.Equal(t, true, flag)
+			}
+
+			authorize := p.Issuer() + "/authorize?" + url.Values{
+				"client_id": {"app"}, "redirect_uri": {"https://app.example.com/cb"},
+				"state": {"s"}, "nonce": {"n"},
+			}.Encode()
+
+			callback, err := url.Parse(p.Login(t, authorize, map[string]any{"sub": testSubject}))
+			require.NoError(t, err)
+
+			iss, has := callback.Query()["iss"]
+			assert.Equal(t, tc.sent, has, "iss is sent only on request")
+
+			if has {
+				assert.Equal(t, []string{p.Issuer()}, iss)
+			}
+		})
+	}
+}

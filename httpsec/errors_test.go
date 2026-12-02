@@ -210,6 +210,8 @@ func TestStatusForError(t *testing.T) {
 		{name: "no MFA challenge pending", err: fmt.Errorf("x: %w", httpsec.ErrNoMFAChallengePending), want: 403},
 		{name: "invalid logout token", err: oidc.ErrInvalidLogoutToken, want: 400},
 		{name: "invalid handoff is an authentication failure with no row", err: oidc.ErrInvalidHandoff, want: 401},
+		{name: "issuer mismatch is an authentication failure with no row", err: oidc.ErrIssuerMismatch, want: 401},
+		{name: "issuer missing is an authentication failure with no row", err: oidc.ErrIssuerMissing, want: 401},
 		{name: "wrapped invalid ID token", err: fmt.Errorf("x: %w", oidc.ErrInvalidIDToken), want: 401},
 
 		{
@@ -538,6 +540,8 @@ var sentinelRegistry = map[string]map[string]error{
 		"oidc.ErrInvalidIDToken":      oidc.ErrInvalidIDToken,
 		"oidc.ErrInvalidLogoutToken":  oidc.ErrInvalidLogoutToken,
 		"oidc.ErrInvalidState":        oidc.ErrInvalidState,
+		"oidc.ErrIssuerMismatch":      oidc.ErrIssuerMismatch,
+		"oidc.ErrIssuerMissing":       oidc.ErrIssuerMissing,
 		"oidc.ErrLinkExists":          oidc.ErrLinkExists,
 		"oidc.ErrLinkNotFound":        oidc.ErrLinkNotFound,
 		"oidc.ErrNoLinkedAccount":     oidc.ErrNoLinkedAccount,
