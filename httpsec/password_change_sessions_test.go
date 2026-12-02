@@ -433,6 +433,25 @@ func TestPasswordChange_EndsOtherSessionsByDefault(t *testing.T) {
 			assert: nothingReported,
 		},
 		{
+			name:   "a user alone who switches role twice inside the change reports no end of her own superseded sessions",
+			cookie: true,
+			alone:  true,
+			change: func(w *pwEndWorld) func(ex *httpsec.Exchange) error {
+				return func(ex *httpsec.Exchange) error {
+					if err := w.chain.SwitchActiveRole(ex.Context(), "audit"); err != nil {
+						return err
+					}
+
+					if err := w.chain.SwitchActiveRole(ex.Context(), "sales"); err != nil {
+						return err
+					}
+
+					return w.writeNewPassword(ex)
+				}
+			},
+			assert: nothingReported,
+		},
+		{
 			name:     "with the opt-out, ada's other session keeps working",
 			gateOpts: []httpsec.PasswordChangeOption{httpsec.WithoutPasswordChangeSessionRevocation()},
 			assert: func(t *testing.T, w *pwEndWorld, out served) {

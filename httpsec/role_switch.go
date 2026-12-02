@@ -84,6 +84,11 @@ type roleSource struct {
 	mu      sync.Mutex
 	current *session.Session
 
+	// made is every successor a rotation on this request has created, in
+	// order, current among them: the sessions of the caller's own sign-in a
+	// later end of other sessions may find superseded.
+	made []*session.Session
+
 	// deadline is the absolute deadline current will have once a change
 	// pending on the request is saved, which a switch sets the re-set cookie
 	// for instead of current's own; zero when none is pending. A password
@@ -113,7 +118,17 @@ func (src *roleSource) moveTo(s *session.Session, deadline time.Time) {
 	defer src.mu.Unlock()
 
 	src.current = s
+	src.made = append(src.made, s)
 	src.deadline = deadline
+}
+
+// successors returns every successor a rotation made on this request created,
+// oldest first.
+func (src *roleSource) successors() []*session.Session {
+	src.mu.Lock()
+	defer src.mu.Unlock()
+
+	return append([]*session.Session(nil), src.made...)
 }
 
 // latest returns the session the request's sign-in is on now: the one the
@@ -387,6 +402,7 @@ func (src *roleSource) rotateForSwitch(ctx context.Context, role string) (*sessi
 	}
 
 	src.current = successor
+	src.made = append(src.made, successor)
 
 	// The request is on the successor from here on, as after a password
 	// change's rotation, so what a later step of it reads (ex.Session, the

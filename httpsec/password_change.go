@@ -421,7 +421,12 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 	// one is what session management guards; and a sign-in with the old
 	// password that completed while the function ran is caught here.
 	if !g.keepOtherSessions {
-		g.endOtherSessions(ctx, gated, s, target)
+		var made []*session.Session
+		if src != nil {
+			made = src.successors()
+		}
+
+		g.endOtherSessions(ctx, gated, s, target, made)
 	}
 
 	// The password is changed by now, whether or not the session then saves.
@@ -484,7 +489,7 @@ const msgSessionsNotEnded = "httpsec: the user's other sessions could not be end
 // session management reports it: the superseded sessions of the caller's own
 // sign-in that the end removes, the arriving one or a rotation a role switch
 // replaced, are not counted.
-func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s, saved *session.Session) {
+func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s, saved *session.Session, made []*session.Session) {
 	bounded, cancel := detach.Bounded(reqCtx, detach.RevocationTimeout)
 	defer cancel()
 
@@ -496,7 +501,7 @@ func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s, 
 		saved = s
 	}
 
-	keep, own := g.keptOnEnd(bounded, gated, s, saved)
+	keep, own := g.keptOnEnd(bounded, gated, s, saved, made)
 
 	n, err := g.sessions.EndOtherSignIns(bounded, gated.UserID, keep)
 	if err != nil {
@@ -526,7 +531,9 @@ func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s, 
 // still loads, so saved and in-flight requests on gated both keep working; and
 // saved, the session the response names and saves, is kept when it does not.
 // saved is never loaded: it is the family's head, which loading never treats
-// as reuse.
+// as reuse. made is every successor a role switch or the change's rotation
+// created on the request, so the intermediate ones of several switches are
+// counted as the caller's own too.
 //
 // gated is loaded only while the chain's clock is in the first half of its
 // grace window, counted from the creation of the session that superseded it:
@@ -544,7 +551,7 @@ func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s, 
 // by the consumer's function or another writer, and then an end that also
 // removed as many other sign-ins goes unreported. gated is not counted when
 // its load answered that it is not stored.
-func (g *passwordChangeGate) keptOnEnd(ctx context.Context, gated, s, saved *session.Session) (*session.Session, int) {
+func (g *passwordChangeGate) keptOnEnd(ctx context.Context, gated, s, saved *session.Session, made []*session.Session) (*session.Session, int) {
 	if gated.ID == saved.ID {
 		return gated, 0
 	}
@@ -557,15 +564,15 @@ func (g *passwordChangeGate) keptOnEnd(ctx context.Context, gated, s, saved *ses
 	if g.now != nil && g.now().Before(successor.CreatedAt.Add(g.grace/2)) {
 		_, err := g.sessions.Load(ctx, gated.ID)
 		if err == nil {
-			return gated, ownRemoved(gated, saved, s)
+			return gated, ownRemoved(gated, saved, append([]*session.Session{s}, made...)...)
 		}
 
 		if errors.Is(err, session.ErrNotFound) {
-			return saved, ownRemoved(saved, saved, s)
+			return saved, ownRemoved(saved, saved, append([]*session.Session{s}, made...)...)
 		}
 	}
 
-	return saved, ownRemoved(saved, saved, gated, s)
+	return saved, ownRemoved(saved, saved, append([]*session.Session{gated, s}, made...)...)
 }
 
 // ownRemoved counts the distinct sessions among members that are neither
