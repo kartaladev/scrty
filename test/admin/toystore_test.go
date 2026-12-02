@@ -168,6 +168,14 @@ const (
 	// A rename keeps an ended reservation another user released, instead of
 	// replacing it with its own.
 	defectKeepsEndedReservation defect = "keeps-ended-reservation"
+	// A rename takes the new username back before it reserves the old one,
+	// so a rename that changes only the case of the user's own username
+	// reserves the name she still holds.
+	defectSelfReservesOnCaseChange defect = "self-reserves-on-case-change"
+	// A rename's folded taken-check does not exclude the renamed user's own
+	// record, so a rename that changes only the case of her username is
+	// refused as taken.
+	defectFoldsWithoutExcludingSelf defect = "folds-without-excluding-self"
 	// A purge deletes every reservation, live ones too, whatever its cutoff.
 	defectPurgeIgnoresCutoff defect = "purge-ignores-cutoff"
 	// A purge accepts a zero cutoff instead of refusing it.
@@ -464,6 +472,22 @@ func (s *toyStore) takeBack(name string, self identity.UserID) {
 			delete(s.held, n)
 		}
 	}
+}
+
+// renameReservations records the reservations of self's rename from was to
+// name under rel: it reserves was, then takes name back. In that order a
+// rename that changes only the case of was takes back the reservation it has
+// just written, as self still holds the name.
+func (s *toyStore) renameReservations(name, was string, self identity.UserID, rel admin.UsernameRelease) {
+	if s.d == defectSelfReservesOnCaseChange {
+		s.takeBack(name, self)
+		s.reserve(was, self, rel)
+
+		return
+	}
+
+	s.reserve(was, self, rel)
+	s.takeBack(name, self)
 }
 
 // isCanonicalUUID reports whether s is a UUID in canonical lower-case text.
@@ -946,8 +970,7 @@ func (s *toyStore) UpdateUser(
 
 	switch {
 	case renamed:
-		s.takeBack(u.username, id)
-		s.reserve(was, id, release)
+		s.renameReservations(u.username, was, id, release)
 	case s.d == defectReservesOnResentUsername && c.Username != nil:
 		s.reserve(was, id, release)
 	}
@@ -969,7 +992,7 @@ func (s *toyStore) UpdateUser(
 // another live user's email, both ignoring case: the rule of a rename (D4).
 func (s *toyStore) renameTaken(name string, self identity.UserID) bool {
 	for _, u := range s.users {
-		if u.id == self {
+		if u.id == self && s.d != defectFoldsWithoutExcludingSelf {
 			continue
 		}
 
@@ -1264,8 +1287,7 @@ func (s *toyStore) ImportUser(
 	}
 
 	if exists && u.username != in.Username {
-		s.takeBack(in.Username, u.id)
-		s.reserve(u.username, u.id, release)
+		s.renameReservations(in.Username, u.username, u.id, release)
 	}
 
 	u.username, u.name, u.email, u.verifiedAt = in.Username, in.Name, in.Email, in.EmailVerifiedAt

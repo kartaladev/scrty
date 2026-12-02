@@ -345,10 +345,11 @@ func runReservedCases(t *testing.T, newFixture Factory) {
 	}
 }
 
-// runReservesNothingCases checks that a write that renames nothing records no
-// reservation, whatever release it carries: a re-sent username, and a rename
-// refused for a stale version. Each case then renames ada away with no release
-// and requires her old username to be free.
+// runReservesNothingCases checks that a write that releases no username
+// records no reservation, whatever release it carries: a re-sent username, a
+// rename refused for a stale version, and a rename that changes only the case
+// of ada's own username, which she still holds. Each case then renames ada
+// away with no release and requires her old username to be free.
 func runReservesNothingCases(t *testing.T, newFixture Factory) {
 	t.Helper()
 
@@ -357,6 +358,9 @@ func runReservesNothingCases(t *testing.T, newFixture Factory) {
 		// act makes the write under test on ada, under a release.
 		act    func(ctx context.Context, t *testing.T, p Ports, ada admin.User, rel admin.UsernameRelease) (admin.User, bool, error)
 		assert func(t *testing.T, ada, got admin.User, renamed bool, err error)
+		// kept is the username the write leaves ada, given her old one; nil
+		// means the old one, unchanged.
+		kept func(old string) string
 	}
 
 	cases := []testCase{
@@ -388,6 +392,27 @@ func runReservesNothingCases(t *testing.T, newFixture Factory) {
 				assert.False(t, renamed, "a refused rename reports no rename")
 			},
 		},
+		{
+			// ada still holds her username in its new case, so she releases
+			// nothing: a reservation of the old case would outlive her next
+			// rename made without a release, and keep every case variant from
+			// everyone.
+			name: "CaseOnlyRenameReservesNothing",
+			act: func(ctx context.Context, t *testing.T, p Ports, ada admin.User, rel admin.UsernameRelease) (admin.User, bool, error) {
+				t.Helper()
+				upper := strings.ToUpper(ada.Username)
+				require.NotEqual(t, ada.Username, upper, "the case must differ")
+
+				return p.Users.UpdateUser(ctx, ada.ID, ada.Version, admin.UserChange{Username: &upper}, rel)
+			},
+			assert: func(t *testing.T, ada, got admin.User, renamed bool, err error) {
+				t.Helper()
+				require.NoError(t, err, "a case-only rename is a write (reason matched: %s)", reasonOf(err))
+				assert.True(t, renamed, "a case-only rename renames")
+				assert.Equal(t, strings.ToUpper(ada.Username), got.Username)
+			},
+			kept: strings.ToUpper,
+		},
 	}
 
 	for _, tc := range cases {
@@ -409,14 +434,18 @@ func runReservesNothingCases(t *testing.T, newFixture Factory) {
 			got, renamed, err := tc.act(ctx, t, p, ada, release(reservationEpoch.Add(reservationPeriod)))
 			tc.assert(t, ada, got, renamed, err)
 
+			kept := old
+			if tc.kept != nil {
+				kept = tc.kept(old)
+			}
 			current := mustGetUser(ctx, t, f, ada.ID)
-			require.Equal(t, old, current.Username, "the write must leave the username as it was")
+			require.Equal(t, kept, current.Username, "the write must leave the username it promises")
 
 			// Released with no reservation, the old username is free at once.
 			renameAt(ctx, t, f, reservationEpoch, current, username(t, 5), admin.UsernameRelease{})
 
 			_, err = createAt(ctx, t, f, reservationEpoch.Add(10*time.Minute), old)
-			require.NoError(t, err, "a write that renamed nothing must reserve nothing (reason matched: %s)",
+			require.NoError(t, err, "a write that released nothing must reserve nothing (reason matched: %s)",
 				reasonOf(err))
 		})
 	}
@@ -613,6 +642,42 @@ func runImportReservationCases(t *testing.T, newFixture Factory) {
 			assert: func(ctx context.Context, t *testing.T, f Fixture, r importResult) {
 				t.Helper()
 				require.NoError(t, r.err, "a username taken back is no longer reserved (reason matched: %s)",
+					reasonOf(r.err))
+				assert.Equal(t, r.id, mustGetUser(ctx, t, f, r.id).ID)
+			},
+		},
+		{
+			// An import that changes only the case of the user's own username
+			// releases nothing, whatever release it carries: renamed away
+			// again with no release, the old spelling is free to another user
+			// at once.
+			name: "ImportCaseOnlyRenameReservesNothing",
+			act: func(ctx context.Context, t *testing.T, f Fixture) importResult {
+				in := importedUser(t, 0)
+				importCreated(ctx, t, f, reservationEpoch, in)
+
+				for i, step := range []struct {
+					name string
+					rel  admin.UsernameRelease
+				}{
+					{strings.ToUpper(in.Username), release(reservationEpoch.Add(reservationPeriod))},
+					{username(t, 6), admin.UsernameRelease{}},
+				} {
+					next := cloneImport(in)
+					next.Username = step.name
+					out, err := importAt(t, f, reservationEpoch.Add(time.Duration(i)*time.Minute)).ImportUser(ctx, next,
+						step.rel)
+					require.NoError(t, err, "import rename %d must succeed (reason matched: %s)", i, reasonOf(err))
+					require.Equal(t, admin.ImportUpdated, out)
+				}
+
+				id, err := createAt(ctx, t, f, reservationEpoch.Add(10*time.Minute), in.Username)
+
+				return importResult{old: in.Username, id: id, err: err}
+			},
+			assert: func(ctx context.Context, t *testing.T, f Fixture, r importResult) {
+				t.Helper()
+				require.NoError(t, r.err, "a case-only import rename must reserve nothing (reason matched: %s)",
 					reasonOf(r.err))
 				assert.Equal(t, r.id, mustGetUser(ctx, t, f, r.id).ID)
 			},

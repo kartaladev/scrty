@@ -352,7 +352,9 @@ func (s *IdentityStore) CreateUser(ctx context.Context, in admin.NewUser) (admin
 // same transaction (pgschema.ReserveUsername), so a creation of that username
 // is refused whether it commits before the rename or after it.
 // A rename onto a username this user released takes it back: it removes that
-// reservation in the same transaction (pgschema.TakeBackUsername).
+// reservation in the same transaction (pgschema.TakeBackUsername), after
+// recording the reservation of the released username, so a rename that changes
+// only the case of the user's own username reserves nothing.
 func (s *IdentityStore) UpdateUser(
 	ctx context.Context, ref identity.UserID, version int64, change admin.UserChange, release admin.UsernameRelease,
 ) (admin.User, bool, error) {
@@ -417,10 +419,14 @@ func (s *IdentityStore) UpdateUser(
 			}
 		}
 		if renamed {
-			if err := takeBackUsername(ctx, q, op, username, uid); err != nil {
+			// The old username is reserved before the new one is taken
+			// back: a rename that changes only the case of the user's own
+			// username releases nothing, and the folded take-back removes the
+			// reservation just written (pgschema.TakeBackUsername).
+			if err := reserveUsername(ctx, q, op, cur.username, uid, release, now); err != nil {
 				return err
 			}
-			if err := reserveUsername(ctx, q, op, cur.username, uid, release, now); err != nil {
+			if err := takeBackUsername(ctx, q, op, username, uid); err != nil {
 				return err
 			}
 		}
@@ -884,10 +890,14 @@ func (s *IdentityStore) ImportUser(
 				}
 				return dbFailed(op, err)
 			}
-			if err := takeBackUsername(ctx, q, op, setUsername, uid); err != nil {
+			// The old username is reserved before the new one is taken
+			// back: a rename that changes only the case of the user's own
+			// username releases nothing, and the folded take-back removes the
+			// reservation just written (pgschema.TakeBackUsername).
+			if err := reserveUsername(ctx, q, op, released, uid, release, now); err != nil {
 				return err
 			}
-			if err := reserveUsername(ctx, q, op, released, uid, release, now); err != nil {
+			if err := takeBackUsername(ctx, q, op, setUsername, uid); err != nil {
 				return err
 			}
 		}

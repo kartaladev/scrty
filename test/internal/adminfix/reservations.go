@@ -219,6 +219,58 @@ func runReservationCaseFolding(t *testing.T, h Harness) {
 			},
 		},
 		{
+			// ada still holds her username in its new case, so the release
+			// reserves nothing; renamed away with no release, every spelling
+			// of it is free at once.
+			name: "Only the case changes with a release, then renamed away without one",
+			end:  live,
+			act: func(t *testing.T, ada admin.User, _ string) error {
+				ctx := t.Context()
+				held := ada.Username
+				recased := capitalised(held)
+				got, renamed, err := h.Users.UpdateUser(ctx, ada.ID, ada.Version,
+					admin.UserChange{Username: &recased}, liveRelease())
+				require.NoError(t, err)
+				require.True(t, renamed, "a case-only rename renames")
+				assert.Equal(t, 0, reservationsFolded(t, h.DB, held), "a case-only rename reserves nothing")
+
+				renameReleasing(ctx, t, h, got, admin.UsernameRelease{})
+				_, err = h.Users.CreateUser(ctx, admin.NewUser{ID: newID(t), Username: held})
+				return err
+			},
+			assert: func(t *testing.T, ada admin.User, _ string, err error) {
+				require.NoError(t, err, "no reservation keeps the old spelling")
+				assert.Equal(t, 0, reservationsFolded(t, h.DB, ada.Username), "no reservation of any spelling remains")
+				assert.Equal(t, 1, usersNamed(t, h.DB, ada.Username))
+			},
+		},
+		{
+			// The same through an import that renames.
+			name: "An import changes only the case with a release, then renames away without one",
+			end:  live,
+			act: func(t *testing.T, ada admin.User, _ string) error {
+				ctx := t.Context()
+				held := ada.Username
+				in := admin.ImportedUser{ID: ada.ID, Username: capitalised(held), Name: "Imported", Active: true}
+				out, err := h.Imports.ImportUser(ctx, in, liveRelease())
+				require.NoError(t, err)
+				require.Equal(t, admin.ImportUpdated, out)
+				assert.Equal(t, 0, reservationsFolded(t, h.DB, held), "a case-only import rename reserves nothing")
+
+				in.Username = uniq("away")
+				out, err = h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
+				require.NoError(t, err)
+				require.Equal(t, admin.ImportUpdated, out)
+				_, err = h.Users.CreateUser(ctx, admin.NewUser{ID: newID(t), Username: strings.ToUpper(held)})
+				return err
+			},
+			assert: func(t *testing.T, ada admin.User, _ string, err error) {
+				require.NoError(t, err, "no reservation keeps any spelling of the old username")
+				assert.Equal(t, 0, reservationsFolded(t, h.DB, ada.Username), "no reservation of any spelling remains")
+				assert.Equal(t, 1, usersNamed(t, h.DB, strings.ToUpper(ada.Username)))
+			},
+		},
+		{
 			// A reservation of a case variant of a name a user holds can only
 			// be a row written before reservations folded; it still keeps the
 			// name from everyone but its releaser, the holder included.
