@@ -178,7 +178,56 @@ func TestMeasure(t *testing.T) {
 				require.ErrorIs(t, err, errAAObservable)
 				assert.ErrorContains(t, err, "180")
 				assert.ErrorContains(t, err, "900")
-				assert.ErrorContains(t, err, "90", "the bar, a tenth of the A/B gap")
+				assert.ErrorContains(t, err, "the bar 90µs", "the bar, a tenth of the A/B gap")
+			},
+		},
+		{
+			name: "an A/A gap exactly at the bar voids the run",
+			extra: func(s subject) time.Duration {
+				switch {
+				case s.known && s.side == aaNone:
+					return 900 * time.Microsecond
+				case s.side == aaSideA:
+					return 90 * time.Microsecond
+				}
+
+				return 0
+			},
+			assert: func(t *testing.T, _ outcome, err error) {
+				require.ErrorIs(t, err, errAAObservable)
+			},
+		},
+		{
+			name: "an A/A gap just under the bar passes",
+			extra: func(s subject) time.Duration {
+				switch {
+				case s.known && s.side == aaNone:
+					return 900 * time.Microsecond
+				case s.side == aaSideA:
+					return 89 * time.Microsecond
+				}
+
+				return 0
+			},
+			assert: func(t *testing.T, _ outcome, err error) {
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "an A/A gap in the opposite direction voids a run whose known side is faster",
+			extra: func(s subject) time.Duration {
+				switch {
+				case s.known && s.side == aaNone:
+					return -900 * time.Microsecond
+				case s.side == aaSideA:
+					return -180 * time.Microsecond
+				}
+
+				return 0
+			},
+			assert: func(t *testing.T, _ outcome, err error) {
+				require.ErrorIs(t, err, errAAObservable)
+				assert.ErrorContains(t, err, "the bar 90µs", "the A/B gap of -900µs was honoured, so the bar is not zero")
 			},
 		},
 		{
