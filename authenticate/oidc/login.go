@@ -182,7 +182,10 @@ type CallbackParams struct {
 // the provider's metadata, through the cache; when it cannot be fetched, or
 // gives the flag a value that is not a boolean (missing or null reads as
 // false), the callback fails with ErrDiscoveryFailed, an outage rather than
-// an authentication failure.
+// an authentication failure. A flag that is not a boolean is also logged at
+// WARN on the manager's logger, naming the provider and the reason
+// issuer-flag-mistyped but never the value, once per provider per metadata
+// load.
 //
 // Every failure at or before completing the flow leaves the flow live and is
 // joined with ErrFlowUnspent, so the caller keeps the flow cookie: an
@@ -376,7 +379,10 @@ func (m *RelyingParty) AbortFlow(ctx context.Context, params CallbackParams) (bo
 // "iss" (RFC 9207 section 2.4), before the flow is touched. It returns nil to
 // go on, ErrIssuerMismatch or ErrIssuerMissing to refuse, or an
 // ErrDiscoveryFailed error when the policy needs the discovery document and
-// it cannot be fetched or its flag is not a boolean. Neither the refusal nor any log carries the received value.
+// it cannot be fetched or its flag is not a boolean. A flag that is not a
+// boolean is also logged at WARN, once per provider per metadata load, with
+// reason issuer-flag-mistyped. Neither the refusal nor any log carries the
+// received value or the flag's.
 //
 // A present "iss" is compared with p.Issuer exactly, with no normalisation
 // and no metadata read: discovery already requires the document's issuer to
@@ -397,12 +403,15 @@ func (m *RelyingParty) checkIssuer(ctx context.Context, p Provider, params Callb
 	case IssuerResponseRequired:
 		return ErrIssuerMissing
 	case IssuerResponseAuto:
-		md, err := m.metadataFor(ctx, p.Name)
+		e, err := m.metadataEntry(ctx, p.Name)
 		if err != nil {
 			return err
 		}
-		advertised, err := md.issuerResponseAdvertised(p.Name)
+		advertised, err := e.md.issuerResponseAdvertised(p.Name)
 		if err != nil {
+			// Not a fetch failure, so the cache logs nothing: name the
+			// cause here, once per metadata load.
+			m.warnMistypedFlag(ctx, p.Name, e)
 			return err
 		}
 		if advertised {

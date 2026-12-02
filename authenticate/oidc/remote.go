@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lestrrat-go/jwx/v4/jwk"
@@ -53,6 +54,13 @@ const (
 type cached struct {
 	md   metadata // for the discovery document
 	keys jwk.Set  // for the key set
+
+	// flagWarned marks the discovery document whose issuer-response flag
+	// was found mistyped and logged, so the warning is written at most once
+	// per metadata load. Each fetch makes a new one, so a reload may warn
+	// again; every copy of one load's entry shares it. It is nil for pinned
+	// metadata, which has no flag, and for the key set.
+	flagWarned *atomic.Bool
 }
 
 // keyCache holds every provider's discovery document and key set.
@@ -75,22 +83,44 @@ func (m *RelyingParty) wireCache() {
 // all three are pinned, with no request, and otherwise the cached discovery
 // document, refetched when it is older than the TTL.
 func (m *RelyingParty) metadataFor(ctx context.Context, provider string) (metadata, error) {
-	p, ok := m.registry.Lookup(provider)
-	if !ok {
-		return metadata{}, fmt.Errorf("%w: %q", ErrUnknownProvider, provider)
-	}
-	if md, ok := pinnedMetadata(p); ok {
-		return md, nil
-	}
-
-	e, err := m.cache.Get(ctx, keyset.Key{Resource: metaResource, Subject: p.Name}, func(ctx context.Context) (cached, error) {
-		md, err := m.fetchMetadata(ctx, p)
-		return cached{md: md}, err
-	}, nil)
+	e, err := m.metadataEntry(ctx, provider)
 	if err != nil {
 		return metadata{}, err
 	}
 	return e.md, nil
+}
+
+// metadataEntry is metadataFor returning the whole cache entry, with the
+// marker of its metadata load. Pinned metadata comes with no marker.
+func (m *RelyingParty) metadataEntry(ctx context.Context, provider string) (cached, error) {
+	p, ok := m.registry.Lookup(provider)
+	if !ok {
+		return cached{}, fmt.Errorf("%w: %q", ErrUnknownProvider, provider)
+	}
+	if md, ok := pinnedMetadata(p); ok {
+		return cached{md: md}, nil
+	}
+
+	return m.cache.Get(ctx, keyset.Key{Resource: metaResource, Subject: p.Name}, func(ctx context.Context) (cached, error) {
+		md, err := m.fetchMetadata(ctx, p)
+		return cached{md: md, flagWarned: new(atomic.Bool)}, err
+	}, nil)
+}
+
+// warnMistypedFlag logs that the provider's discovery document gives
+// authorization_response_iss_parameter_supported a value that is not a
+// boolean, so its Auto callbacks without "iss" fail as an outage. The record
+// names the provider and the reason, never the value. It is written once per
+// metadata load: only the caller that first sets e's marker logs. An entry
+// with no marker, which only pinned metadata has and which never carries the
+// flag, logs every time rather than never.
+func (m *RelyingParty) warnMistypedFlag(ctx context.Context, provider string, e cached) {
+	if e.flagWarned != nil && !e.flagWarned.CompareAndSwap(false, true) {
+		return
+	}
+	m.log.LogAttrs(ctx, slog.LevelWarn, "oidc discovery issuer-response flag is not a boolean; callbacks without iss fail",
+		slog.String("provider", provider),
+		slog.String("reason", "issuer-flag-mistyped"))
 }
 
 // keysFor returns the named provider's key set, restricted to keys usable

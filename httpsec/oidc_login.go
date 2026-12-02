@@ -110,6 +110,9 @@ const (
 	callbackReasonServerError   = "server-error"
 	callbackReasonIssuerWrong   = "issuer-mismatch"
 	callbackReasonIssuerMissing = "issuer-missing"
+	// callbackReasonMalformedQuery is a callback whose query holds a pair that
+	// does not decode, a ";" separator or a raw "#" (parseCallbackQuery).
+	callbackReasonMalformedQuery = "malformed-query"
 )
 
 // callback answers a GET on the callback prefix followed by a provider's name:
@@ -121,6 +124,14 @@ const (
 // refused as an invalid state before the manager is asked, so it causes no
 // store operation and sends no cookie-clearing header: a forged callback riding
 // the victim's cookie cannot end the victim's login.
+//
+// Every parameter is read from the query exactly as sent, through
+// parseCallbackQuery, never through the framework's own parsing, so every
+// adapter reads the same values. A query holding an undecodable pair, a ";" or
+// a raw "#" is refused as an invalid state before anything else but the
+// provider is checked: net/http would drop such a pair where Fiber keeps it,
+// fasthttp would cut the query at a "#" where net/http reads past it, and an
+// "iss" one adapter cannot see is an issuer check one adapter skips.
 //
 // The flow cookie is cleared only once the flow is spent, which the manager
 // signals by the absence of oidc.ErrFlowUnspent on its error. On success the
@@ -140,23 +151,32 @@ func (i *oidcInterceptor) callback(ex *Exchange, provider string) error {
 		return oidc.ErrUnknownProvider
 	}
 
+	// The record names the reason only, never the query: it holds the code
+	// and state.
+	query, err := parseCallbackQuery(ex.Request.RawQuery())
+	if err != nil {
+		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonMalformedQuery, provider)
+
+		return oidc.ErrInvalidState
+	}
+
 	handle, _ := ex.Request.Cookie(i.cookieName)
 
 	// RFC 6749 §3.1 forbids sending a parameter twice. A repeated code, state,
 	// error or iss is refused outright rather than judged by whichever value
 	// comes first, so a forged value cannot ride beside a genuine one.
-	if repeatedQuery(ex.Request, "code", "state", "error", "iss") {
+	if repeatedQuery(query, "code", "state", "error", "iss") {
 		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonInvalidState, provider)
 
 		return oidc.ErrInvalidState
 	}
 
-	if ex.Request.Query("error") != "" {
-		return i.providerError(ex, provider, handle)
+	if query.Get("error") != "" {
+		return i.providerError(ex, provider, handle, query)
 	}
 
-	code, state := ex.Request.Query("code"), ex.Request.Query("state")
-	issuer, issuerPresent := issuerParam(ex.Request)
+	code, state := query.Get("code"), query.Get("state")
+	issuer, issuerPresent := issuerParam(query)
 	if handle == "" || code == "" || state == "" {
 		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonInvalidState, provider)
 
@@ -363,9 +383,11 @@ func callbackCode(f callbackFailure) string {
 // refused with the manager's error, whose text is fixed and never the store's.
 // With completion on, an ended flow whose destination is a parked request's
 // login page returns there with access_denied instead (returnParked).
-func (i *oidcInterceptor) providerError(ex *Exchange, provider, handle string) error {
-	state := ex.Request.Query("state")
-	issuer, issuerPresent := issuerParam(ex.Request)
+//
+// query is the callback's query as parseCallbackQuery read it.
+func (i *oidcInterceptor) providerError(ex *Exchange, provider, handle string, query url.Values) error {
+	state := query.Get("state")
+	issuer, issuerPresent := issuerParam(query)
 	if handle == "" || state == "" {
 		i.logCallbackRefusal(ex, slog.LevelWarn, callbackReasonUnboundError, provider)
 
@@ -398,8 +420,8 @@ func (i *oidcInterceptor) providerError(ex *Exchange, provider, handle string) e
 
 	i.clearFlowCookie(ex)
 	i.logCallbackRefusal(ex, slog.LevelInfo, callbackReasonProviderError, provider,
-		slog.String("provider_error", boundedText(ex.Request.Query("error"))),
-		slog.String("provider_error_description", boundedText(ex.Request.Query("error_description"))))
+		slog.String("provider_error", boundedText(query.Get("error"))),
+		slog.String("provider_error_description", boundedText(query.Get("error_description"))))
 
 	// Whatever the provider's error, a parked request's login page is told
 	// access_denied (D4). aborted.Next is the ended flow's, never the request's.
@@ -458,11 +480,11 @@ func (i *oidcInterceptor) conveyHandoff(ex *Exchange, provider string, res oidc.
 	return nil
 }
 
-// repeatedQuery reports whether any of the named query parameters was sent
+// repeatedQuery reports whether any of the named parameters of query was sent
 // more than once.
-func repeatedQuery(r Request, names ...string) bool {
+func repeatedQuery(query url.Values, names ...string) bool {
 	for _, name := range names {
-		if len(r.QueryValues(name)) > 1 {
+		if len(query[name]) > 1 {
 			return true
 		}
 	}
@@ -471,11 +493,11 @@ func repeatedQuery(r Request, names ...string) bool {
 }
 
 // issuerParam reads the response's "iss" (RFC 9207): its value, and whether
-// the key is in the query at all (QueryValues answers for every key the query
-// names), so "?iss" and "?iss=" are present with an empty value. A repeated
-// "iss" never gets here (repeatedQuery).
-func issuerParam(r Request) (value string, present bool) {
-	return r.Query("iss"), len(r.QueryValues("iss")) > 0
+// the key is in the query at all (parseCallbackQuery keeps every key the
+// query names), so "?iss" and "?iss=" are present with an empty value. A
+// repeated "iss" never gets here (repeatedQuery).
+func issuerParam(query url.Values) (value string, present bool) {
+	return query.Get("iss"), len(query["iss"]) > 0
 }
 
 // clearFlowCookie deletes the flow cookie, with the attributes it was set with

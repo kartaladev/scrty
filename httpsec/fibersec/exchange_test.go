@@ -123,6 +123,24 @@ func TestFiberExchange(t *testing.T) {
 			},
 		},
 		{
+			name: "the raw query runs past a raw hash, as net/http keeps it",
+			request: func(ctx context.Context) *http.Request {
+				return httptest.NewRequestWithContext(ctx, http.MethodGet, "/cb?code=c&x=#&iss=https%3A%2F%2Fevil.example", nil)
+			},
+			assert: func(t *testing.T, got observed) {
+				assert.Equal(t, "code=c&x=#&iss=https%3A%2F%2Fevil.example", got.rawQuery)
+			},
+		},
+		{
+			name: "only the first question mark starts the raw query",
+			request: func(ctx context.Context) *http.Request {
+				return httptest.NewRequestWithContext(ctx, http.MethodGet, "/cb?next=/a?b=1", nil)
+			},
+			assert: func(t *testing.T, got observed) {
+				assert.Equal(t, "next=/a?b=1", got.rawQuery)
+			},
+		},
+		{
 			name: "no query is an empty raw query",
 			request: func(ctx context.Context) *http.Request {
 				return httptest.NewRequestWithContext(ctx, http.MethodGet, "/cb", nil)

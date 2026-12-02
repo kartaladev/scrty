@@ -104,7 +104,61 @@ func TestOIDCCallback_PassesIssuer(t *testing.T) {
 		require.NoError(t, genuine.err, "the flow survived the refused callback")
 	}
 
+	// malformed asserts a callback whose query does not parse was refused as an
+	// invalid state before any issuer or flow check, logged by its reason alone,
+	// and left the flow for the genuine callback.
+	malformed := func(t *testing.T, h *oidcHarness, rec *eventRecorder, c *httpsec.Chain, l oidcLogin, out served) {
+		t.Helper()
+
+		require.ErrorIs(t, out.err, oidc.ErrInvalidState)
+		assert.NotErrorIs(t, out.err, oidc.ErrIssuerMismatch)
+		assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(out.err))
+		assert.Empty(t, out.rec.Header().Values("Set-Cookie"), "no cookie-clearing header")
+		assert.Zero(t, h.storedHandoffs(t))
+		assert.Empty(t, rec.all(), "a malformed callback is no login attempt")
+
+		logs := h.logs.String()
+		assert.Contains(t, logs, "level=WARN")
+		assert.Contains(t, logs, "reason=malformed-query")
+		assert.NotContains(t, logs, "evil.example", "the query is never logged")
+		assert.NotContains(t, logs, l.state, "the query is never logged")
+
+		genuine := serve(t, c, callbackRequest(t.Context(), l.genuineCallback()+"&iss="+url.QueryEscape(h.provider.srv.URL), l.handle))
+		require.NoError(t, genuine.err, "the flow survived the refused callback")
+		assert.Equal(t, http.StatusFound, genuine.rec.Code)
+	}
+
 	cases := []testCase{
+		{
+			name:   "an iss behind a semicolon is refused as malformed",
+			query:  withIss(func(*oidcHarness) string { return "iss=https://evil.example;x" }),
+			assert: malformed,
+		},
+		{
+			name:   "an iss behind a semicolon is refused as malformed for an Ignored provider too",
+			policy: oidc.IssuerResponseIgnored,
+			query:  withIss(func(*oidcHarness) string { return "iss=https://evil.example;x" }),
+			assert: malformed,
+		},
+		{
+			name:   "an undecodable iss is refused as malformed",
+			query:  withIss(func(*oidcHarness) string { return "iss=%zz" }),
+			assert: malformed,
+		},
+		{
+			name: "a matching iss beside an undecodable one is refused as malformed",
+			query: withIss(func(h *oidcHarness) string {
+				return "iss=" + url.QueryEscape(h.provider.srv.URL) + "&iss=%zz"
+			}),
+			assert: malformed,
+		},
+		{
+			name: "an error response with an undecodable pair is refused as malformed and the flow stays",
+			query: func(_ *oidcHarness, l oidcLogin) string {
+				return "error=access_denied&state=" + url.QueryEscape(l.state) + "&iss=https://evil.example%zz"
+			},
+			assert: malformed,
+		},
 		{
 			name:   "a matching iss completes",
 			query:  withIss(func(h *oidcHarness) string { return "iss=" + h.provider.srv.URL }),

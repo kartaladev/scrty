@@ -201,9 +201,23 @@ func (r request) Path() string {
 // fasthttp's original path, read from the request line and never decoded.
 func (r request) EscapedPath() string { return string(r.c.Request().URI().PathOriginal()) }
 
-// RawQuery returns the query as sent: fasthttp's query string, never decoded
-// and never split into arguments, so a pair it could not parse is still in it.
-func (r request) RawQuery() string { return string(r.c.Request().URI().QueryString()) }
+// RawQuery returns the query as sent: everything after the first "?" of the
+// request line's target, never decoded and never split into arguments, so a
+// pair fasthttp could not parse is still in it. It is read from the request
+// line rather than fasthttp's parsed URI because fasthttp cuts the query at a
+// raw "#", where net/http keeps it, and every adapter must hand on the same
+// query. A target with no "?" has an empty query.
+//
+// The query is the one sent only while the request line is untouched. A
+// middleware that runs before the chain and calls fasthttp's
+// Request.RequestURI, Request.String or Request.Write makes fasthttp rebuild
+// the line from its parsed URI, already cut at a raw "#", and the rest is
+// lost. Register the chain ahead of such middleware.
+func (r request) RawQuery() string {
+	_, query, _ := strings.Cut(string(r.c.Request().Header.RequestURI()), "?")
+
+	return query
+}
 
 // QueryValues returns every value of the parameter, in the order sent, and nil
 // when it is absent. Each value is copied, because fasthttp's are views into a
