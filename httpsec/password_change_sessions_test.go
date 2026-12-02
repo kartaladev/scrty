@@ -353,6 +353,7 @@ func TestPasswordChange_EndsOtherSessionsByDefault(t *testing.T) {
 				require.Len(t, ended, 1, "one SignInEnded for the change")
 				assert.Equal(t, event.OutcomeSuccess, ended[0].Outcome)
 				assert.Equal(t, e2eUser, ended[0].User)
+				assert.Equal(t, "password_change", ended[0].Cause)
 			},
 		},
 		{
@@ -646,6 +647,29 @@ func TestPasswordChange_EndKeepsTheArrivingSession(t *testing.T) {
 		assert.True(t, w.loads(t, w.ada.ID), "the arriving session still loads")
 	}
 
+	// successorKept is what a row whose arriving session is gone before the
+	// end asserts: the change succeeds, the successor the cookie names is
+	// kept and saved resolved, ada's other session is ended and bob's stays.
+	successorKept := func(t *testing.T, w *pwEndWorld, out served) {
+		t.Helper()
+
+		require.NoError(t, out.err, "the change succeeds although the arriving session is gone")
+		assert.Equal(t, http.StatusNoContent, out.rec.Code)
+
+		successor := reSetAs(t, w.chain, out, w.ada.ID)
+		s, err := w.sessions.Load(t.Context(), successor)
+		require.NoError(t, err, "the successor the cookie names survives the end")
+		assert.False(t, s.PasswordChangePending, "the resolution is saved on the successor")
+
+		assert.False(t, w.loads(t, w.ada.ID), "the arriving session is gone")
+		assert.False(t, w.loads(t, w.ada2.ID), "ada's other session is ended")
+		assert.True(t, w.loads(t, w.bob.ID), "another user's session is untouched")
+
+		visit := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/orders", nil)
+		w.present(visit, successor)
+		assert.NoError(t, serve(t, w.chain, visit).err, "a request on the successor works")
+	}
+
 	cases := []testCase{
 		{
 			name: "cookie delivery with rotation keeps the successor and the arriving session in its window",
@@ -678,6 +702,59 @@ func TestPasswordChange_EndKeepsTheArrivingSession(t *testing.T) {
 			name:   "bearer delivery, where nothing rotates, keeps the arriving session",
 			setup:  pwEndSetup{bearer: true},
 			assert: othersEnded,
+		},
+		{
+			name: "a function that already ended the other sessions with the exchange's session still succeeds",
+			change: func(w *pwEndWorld) func(ex *httpsec.Exchange) error {
+				return func(ex *httpsec.Exchange) error {
+					// Inside the function the exchange's session is the
+					// rotated successor, so this ends the arriving session.
+					if _, err := w.sessions.EndOtherSignIns(ex.Context(), ex.Session.UserID, ex.Session); err != nil {
+						return err
+					}
+
+					return w.writeNewPassword(ex)
+				}
+			},
+			assert: successorKept,
+		},
+		{
+			name: "an arriving session deleted by another writer before the end still succeeds",
+			change: func(w *pwEndWorld) func(ex *httpsec.Exchange) error {
+				return func(ex *httpsec.Exchange) error {
+					if err := w.sessions.Delete(ex.Context(), w.ada.ID); err != nil {
+						return err
+					}
+
+					return w.writeNewPassword(ex)
+				}
+			},
+			assert: successorKept,
+		},
+		{
+			name: "a function that outlasts the arriving session's grace window revokes nothing as reuse",
+			change: func(w *pwEndWorld) func(ex *httpsec.Exchange) error {
+				return func(ex *httpsec.Exchange) error {
+					w.clk.Advance(session.DefaultRenewalGrace + time.Second)
+
+					return w.writeNewPassword(ex)
+				}
+			},
+			assert: func(t *testing.T, w *pwEndWorld, out served) {
+				t.Helper()
+
+				require.NoError(t, out.err, "the change succeeds")
+				assert.Equal(t, http.StatusNoContent, out.rec.Code)
+
+				successor := reSetAs(t, w.chain, out, w.ada.ID)
+				s, err := w.sessions.Load(t.Context(), successor)
+				require.NoError(t, err, "the successor is not revoked as reuse of the arriving session")
+				assert.False(t, s.PasswordChangePending)
+
+				assert.False(t, w.loads(t, w.ada2.ID), "ada's other session is ended")
+				assert.True(t, w.loads(t, w.bob.ID))
+				assert.Empty(t, w.events.named(event.AuthnTokenReuse), "no reuse is reported")
+			},
 		},
 		{
 			name: "a role switch inside the function happens on the successor, which survives the end",
@@ -757,7 +834,17 @@ func TestPasswordChange_EndsSignInsMadeDuringTheChange(t *testing.T) {
 		done <- out
 	}()
 
-	<-entered
+	// A regression that never reaches the function fails the test rather
+	// than hanging it.
+	select {
+	case <-entered:
+	case out := <-done:
+		require.FailNow(t, "the change returned before its function ran", "err: %v", out.err)
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the change function was never entered")
+	case <-ctx.Done():
+		require.FailNow(t, "the test ended before the change function was entered")
+	}
 
 	during := w.login(t, e2ePassword)
 	require.NoError(t, during.err, "the old password still signs in while the change runs")
@@ -768,7 +855,13 @@ func TestPasswordChange_EndsSignInsMadeDuringTheChange(t *testing.T) {
 
 	close(release)
 
-	out := <-done
+	var out served
+	select {
+	case out = <-done:
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the change did not return once released")
+	}
+
 	require.NoError(t, out.err)
 	assert.False(t, w.loads(t, c.Value), "the sign-in made during the change is ended")
 	assert.True(t, w.loads(t, w.ada.ID))

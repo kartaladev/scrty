@@ -60,8 +60,9 @@ import (
 // a change that did not happen: return the refusal as an error instead.
 type ChangePasswordFunc func(ex *Exchange) error
 
-// passwordChangeGrantCause is the cause a password change revokes grants with.
-const passwordChangeGrantCause = "password_change"
+// passwordChangeCause is the cause a password change revokes grants with and
+// reports the sign-ins it ends under.
+const passwordChangeCause = "password_change"
 
 // userGrantRevoker revokes every grant an application holds for a user, those
 // with offline access included. *oidcprovider.Provider satisfies it, and it is
@@ -124,6 +125,11 @@ type passwordChangeGate struct {
 	// the cookie through deliver; on any other chain it rotates nothing.
 	deliver credentialDelivery
 	grace   time.Duration
+
+	// now is the chain's clock, handed over at assembly, which tells whether
+	// the arriving session is still well inside its grace window when the
+	// end runs; see keptOnEnd.
+	now func() time.Time
 }
 
 // wirePasswordChange hands every password-change gate the chain's logout path,
@@ -142,6 +148,7 @@ func (c *config) wirePasswordChange() {
 		g.grants = c.grantRevoker()
 		g.deliver = c.delivery()
 		g.grace = privilegeRotationGrace(c.renewal)
+		g.now = c.now
 
 		return nil
 	})
@@ -385,7 +392,7 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 	// Before the change, as the option promises: a revocation that fails leaves
 	// the password as it was, and the caller can try again.
 	if g.revokeGrants {
-		if err := g.grants.RevokeUserGrants(ctx, s.UserID, passwordChangeGrantCause); err != nil {
+		if err := g.grants.RevokeUserGrants(ctx, s.UserID, passwordChangeCause); err != nil {
 			return err
 		}
 	}
@@ -456,6 +463,13 @@ const msgSessionsNotEnded = "httpsec: the user's other sessions could not be end
 // must not leave the old sessions alive, and a slow store must not hold the
 // answer for ever.
 //
+// gated may be gone by then: the consumer's function may have ended the other
+// sessions itself with the exchange's session, the rotated successor s, or
+// another writer may have deleted it. A keep that names no stored session
+// ends every session of the user, the successor the response is about to save
+// included, so the end keeps s instead whenever gated cannot be shown to be
+// there; see keptOnEnd.
+//
 // A failure cannot undo the change, so it does not change the answer: it is
 // logged by a fixed reason and the error's type, never its text or a session
 // identifier, and reported as a SignInEnded failure naming the user. Sessions
@@ -469,12 +483,12 @@ func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s *
 	// end itself does, so a sink that honours cancellation still hears them.
 	report := context.WithoutCancel(reqCtx)
 
-	n, err := g.sessions.EndOtherSignIns(bounded, gated.UserID, gated)
+	n, err := g.sessions.EndOtherSignIns(bounded, gated.UserID, g.keptOnEnd(bounded, gated, s))
 	if err != nil {
 		g.log.LogAttrs(report, slog.LevelError, msgSessionsNotEnded, diag.Failure("session-store", err)...)
 		emitEvent(report, event.Event{
 			Name: event.SignInEnded, Outcome: event.OutcomeFailure, User: gated.UserID,
-			Cause: passwordChangeGrantCause,
+			Cause: passwordChangeCause,
 		})
 
 		return
@@ -482,9 +496,40 @@ func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s *
 
 	if n > 0 {
 		e := sessionEvent(event.SignInEnded, event.OutcomeSuccess, s)
-		e.Cause = passwordChangeGrantCause
+		e.Cause = passwordChangeCause
 		emitEvent(report, e)
 	}
+}
+
+// keptOnEnd is the session endOtherSessions keeps. Where nothing rotated,
+// gated is s and is kept without a read. Otherwise gated, the session the
+// request arrived with, is kept while it still loads, so its family's head s
+// and in-flight requests on gated both keep working; and s, the live
+// successor, is kept when it does not.
+//
+// gated is loaded only while the chain's clock is in the first half of its
+// grace window, counted from s's creation, the rotation. Loading a superseded
+// session past its window is reuse and revokes its whole family, s included,
+// so a consumer's function that ran long, or a manager clock ahead of the
+// chain's by up to half the window, must never get there. Past that point, or
+// when the load fails for any reason, s is kept: gated, a member of s's
+// family, then ends at once, which costs only in-flight requests on it, while
+// keeping a gated that is gone would end every session of the user, the one
+// they changed the password from included.
+func (g *passwordChangeGate) keptOnEnd(ctx context.Context, gated, s *session.Session) *session.Session {
+	if s == nil || gated.ID == s.ID {
+		return gated
+	}
+
+	if g.now == nil || !g.now().Before(s.CreatedAt.Add(g.grace/2)) {
+		return s
+	}
+
+	if _, err := g.sessions.Load(ctx, gated.ID); err != nil {
+		return s
+	}
+
+	return gated
 }
 
 // errResolutionNotOwn refuses to save a password change's resolution on a
@@ -801,6 +846,17 @@ func WithPasswordChangeGrantRevocation() PasswordChangeOption {
 // off with this option and, in its own ChangePasswordFunc, after reading its
 // own field from the request, calls session.Sessions.EndOtherSignIns with the
 // exchange's session once the new password is written.
+//
+// That call is not quite what the default does. On a cookie chain that
+// rotates at a password change, the exchange's session inside the function is
+// already the rotated successor, so ending the other sign-ins with it also
+// ends the session the request arrived with, at once: a request already in
+// flight on the old cookie fails although it is inside its grace window. The
+// default keeps that session for its window. With bearer or session-reference
+// delivery, or with the rotation off (WithoutSessionRotation), the exchange's
+// session is the arriving one and nothing is lost. A function that ends the
+// other sessions while the default is still on does no harm: the change keeps
+// the successor and succeeds.
 //
 // It applies to the resolve endpoint, so a gate without
 // WithPasswordChangeEndpoint is refused with a configuration error.
