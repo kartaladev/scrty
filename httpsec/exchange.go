@@ -50,9 +50,11 @@ type Request interface {
 	// empty segment ("//", counting a decoded "%2F" as "/"), and one that does
 	// not decode, so an interceptor never sees one. A single trailing slash
 	// and "/" are not refused, and the query is not read. Path is otherwise
-	// as sent, and may differ from the path a router serves in letter case
-	// and a trailing slash: a matcher that reads it must cover the spellings
-	// its framework routes to one handler.
+	// as sent, never folded, and may differ from the path a router serves in
+	// letter case and a trailing slash. The built-in path matchers cover those
+	// spellings when the request declares them (RouteFolding, which fiber's
+	// request does); a predicate of the consumer's own that compares Path
+	// reads RouteFolding to do the same.
 	Path() string
 
 	// EscapedPath is the request path as the client sent it, percent-encoding

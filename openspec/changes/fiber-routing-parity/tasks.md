@@ -71,8 +71,8 @@ Table tests follow `table-test`.
 
 ## 4. Documentation (D3, D4)
 
-- [ ] 4.1 Add the "Routing and path matching" section to `httpsec/fibersec/doc.go`: what is folded and why, how to get exact matching, that predicates see `Path()` unfolded, that a consumer `Request` wrapper must forward `FoldsRoutes`, and the permit-direction limit of D4. Verified by `go doc ./httpsec/fibersec` reading as stated.
-- [ ] 4.2 Update the `RequestWithPath`, `RequestWithPathPrefix` and `RequestWithPathPattern` godoc to name the fiber fold, the D4 limit, and fiber beside ServeMux for `%2F`. Rewrite every text D3 lists as becoming false. Update the README fiber section. Add CHANGELOG `### Security` (F8-residual) and `### BREAKING` entries naming rules, header profiles, bearer confinement and the D4 permit limit. Verified by review against D3 and D4.
+- [x] 4.1 Add the "Routing and path matching" section to `httpsec/fibersec/doc.go`: what is folded and why, how to get exact matching, that predicates see `Path()` unfolded, that a consumer `Request` wrapper must forward `FoldsRoutes`, and the permit-direction limit of D4. Verified by `go doc ./httpsec/fibersec` reading as stated.
+- [x] 4.2 Update the `RequestWithPath`, `RequestWithPathPrefix` and `RequestWithPathPattern` godoc to name the fiber fold, the D4 limit, and fiber beside ServeMux for `%2F`. Rewrite every text D3 lists as becoming false. Update the README fiber section. Add CHANGELOG `### Security` (F8-residual) and `### BREAKING` entries naming rules, header profiles, bearer confinement and the D4 permit limit. Verified by review against D3 and D4.
 
 ## 5. Gate
 

@@ -148,7 +148,9 @@ func (e prefixedEndpoint) matches(path string) bool {
 //
 // matcher adds the consumer's requests: AnyRequest().Not() admits none, so
 // references are confined to the chain's own endpoints, and
-// RequestWithPathPrefix("/api/v1") admits that API too. AnyRequest() admits
+// RequestWithPathPrefix("/api/v1") admits that API too (on fiber with its
+// default settings, also "/API/V1": the built-in path matchers follow the
+// app's routing, see RouteFolding). AnyRequest() admits
 // every request, which is the default in effect. A consumer route that calls
 // SwitchActiveRole with a session reference must be admitted here.
 //

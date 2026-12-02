@@ -128,24 +128,40 @@ func checkPathArg(fn, arg string) {
 }
 
 // RequestWithPath returns a matcher that accepts a request whose decoded path,
-// Request.Path, is exactly path. The comparison is byte for byte and
-// case-sensitive, and a trailing slash is significant: "/orders" matches
+// Request.Path, is exactly path. By default the comparison is byte for byte
+// and case-sensitive, and a trailing slash is significant: "/orders" matches
 // neither "/orders/" nor "/orders/1". Write path decoded ("/café", not
 // "/caf%C3%A9"); a request for "/ad%6Din" is judged as "/admin".
 //
-// Routers differ from this in places. An encoded slash ("%2F") decodes to a
-// separator here, and some frameworks route letter case or a trailing slash
-// to the same handler. A rule that protects routes should therefore select
-// them with RequestWithPathPrefix or a "**" pattern rather than one exact
-// path. A consumer who needs another comparison, such as a case-insensitive
-// one or one on Request.EscapedPath, writes its own predicate.
+// A request that declares RouteFolding is compared the way its router routes.
+// On fiber, with its default settings, the comparison ignores the case of the
+// ASCII letters A to Z and every trailing slash, so "/admin" also matches
+// "/ADMIN" and "/admin/", the paths fiber routes to the same handler. Setting
+// fiber's CaseSensitive and StrictRouting to true makes the comparison exact
+// again. A consumer who needs another comparison, such as a case-insensitive
+// one on a request that declares no folding, or one on Request.EscapedPath,
+// writes its own predicate.
+//
+// Routers still differ from this in places. An encoded slash ("%2F") decodes
+// to a separator here, and a router that keeps it inside one segment, as
+// ServeMux and fiber do, routes it elsewhere. A rule that protects routes
+// should select them with RequestWithPathPrefix or a "**" pattern rather than
+// one exact path.
 //
 // The same divergence works in the permit direction. RequestWithPath
 // ("/public/report") also matches "GET /public%2Freport", which a router that
-// keeps "%2F" inside one segment, such as ServeMux, routes as one segment to
-// another handler (for example "/{doc}"). A permit on exact paths there should
-// be paired with a deny for what must stay protected, or with Not of a
-// predicate on Request.EscapedPath containing "%2F".
+// keeps "%2F" inside one segment, such as ServeMux or fiber, routes as one
+// segment to another handler (for example "/{doc}"). A permit on exact paths
+// there should be paired with a deny for what must stay protected, or with Not
+// of a predicate on Request.EscapedPath containing "%2F".
+//
+// Folding has a permit-direction limit too. fiber folds case only to choose
+// the route; the handler sees the case the client sent. A permit that names a
+// resource below a ":param" or "*" route, such as RequestWithPath
+// ("/files/readme.txt") in front of app.Get("/files/*", serve), therefore
+// also permits "/FILES/README.TXT", and the handler is given "README.TXT",
+// which can be a different object. Select such a resource with a predicate of
+// your own that compares Request.Path exactly, or set CaseSensitive to true.
 //
 // An argument holding "?", "#" or a percent-escape matches only a path that
 // decodes to exactly those bytes, since a decoded path can hold them ("%3F",
@@ -205,15 +221,23 @@ func trimTrailingSlashes(p string) string {
 // path, Request.Path, is prefix or lies under it, comparing whole segments:
 // "/api" matches "/api", "/api/" and "/api/orders", and not "/apix". A
 // trailing slash on prefix changes nothing, so "/api" and "/api/" match the
-// same requests, and "/" matches every request. The comparison is
-// case-sensitive, like RequestWithPath's.
+// same requests, and "/" matches every request. By default the comparison is
+// case-sensitive, like RequestWithPath's. A request that declares RouteFolding
+// is compared as its router routes: on fiber with its default settings the
+// case of the ASCII letters A to Z is ignored, so "/admin" also selects
+// "/ADMIN/users", and fiber's CaseSensitive set to true makes it exact. A
+// trailing slash never changes a prefix match.
 //
 // As for RequestWithPath, an encoded slash ("%2F") decodes to a separator, so a
 // permit under a prefix can reach a path that a router keeps as one segment
-// elsewhere; pair a permit with a deny or with Not of a predicate on
-// Request.EscapedPath containing "%2F". An argument holding "?", "#" or a
-// percent-escape matches only a path that decodes to exactly those bytes:
-// write arguments decoded.
+// elsewhere (ServeMux, fiber); pair a permit with a deny or with Not of a
+// predicate on Request.EscapedPath containing "%2F". The permit-direction
+// limit of RequestWithPath holds here too: on fiber a permit for a prefix
+// above a ":param" or "*" route also permits its case variants, and the
+// handler sees the client's case; use a predicate of your own that compares
+// Request.Path exactly, or set CaseSensitive to true. An argument holding "?",
+// "#" or a percent-escape matches only a path that decodes to exactly those
+// bytes: write arguments decoded.
 //
 // RequestWithPathPrefix panics with an error wrapping ErrConfig when prefix
 // is empty, does not start with "/", or holds a "." or ".." segment or an
@@ -247,13 +271,25 @@ func RequestWithPathPrefix(prefix string) RequestMatcher {
 // path, Request.Path, matches pattern segment by segment. Each segment of
 // pattern is one of:
 //
-//   - a literal, which matches only itself, case-sensitively;
+//   - a literal, which matches only itself, case-sensitively unless the
+//     request declares RouteFolding (see below);
 //   - "*", which matches exactly one non-empty segment;
 //   - "**", which matches zero or more segments of any content.
 //
 // So "/users/*/orders" matches "/users/42/orders" but not
 // "/users/42/7/orders", and "/api/**" matches "/api", "/api/a" and
-// "/api/a/b/". A trailing slash is significant: "/api/" matches only "/api/".
+// "/api/a/b/". By default a trailing slash is significant: "/api/" matches
+// only "/api/".
+//
+// A request that declares RouteFolding is compared as its router routes, a
+// segment at a time, so "*" and "**" keep their meaning. On fiber with its
+// default settings a literal ignores the case of the ASCII letters A to Z, so
+// "/Admin/**" also matches "/ADMIN/users", and trailing slashes are ignored,
+// so "/api/" matches "/api" too. fiber's CaseSensitive and StrictRouting set to
+// true make the comparison exact. The permit-direction limit of RequestWithPath
+// holds here: a permit pattern above a ":param" or "*" route on fiber also
+// permits case variants, and the handler sees the client's case.
+//
 // A wildcard is always a whole segment; a consumer who needs a partial-segment
 // or regular-expression match writes its own predicate with path.Match or
 // regexp.
@@ -264,10 +300,10 @@ func RequestWithPathPrefix(prefix string) RequestMatcher {
 //
 // As for RequestWithPath, an encoded slash ("%2F") decodes to a separator, so a
 // permit under a prefix can reach a path that a router keeps as one segment
-// elsewhere; pair a permit with a deny or with Not of a predicate on
-// Request.EscapedPath containing "%2F". An argument holding "?", "#" or a
-// percent-escape matches only a path that decodes to exactly those bytes:
-// write arguments decoded.
+// elsewhere (ServeMux, fiber); pair a permit with a deny or with Not of a
+// predicate on Request.EscapedPath containing "%2F". An argument holding "?",
+// "#" or a percent-escape matches only a path that decodes to exactly those
+// bytes: write arguments decoded.
 //
 // RequestWithPathPattern panics with an error wrapping ErrConfig when pattern
 // is empty, does not start with "/", holds a "." or ".." segment, holds an

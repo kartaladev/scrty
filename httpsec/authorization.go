@@ -326,10 +326,16 @@ func authenticationRequired(cause error) error {
 // when the rules are written and not when a request arrives.
 //
 // A matcher judges the path as sent, which is not always the path a router
-// serves. The path matchers compare the decoded path, case-sensitively:
-//   - on fiber, letter case and a trailing slash reach one route by default,
-//     so a rule must cover those spellings, and an exact path does not match
-//     a trailing slash;
+// serves. The path matchers compare the decoded path, case-sensitively and
+// with a trailing slash significant, unless the request declares RouteFolding:
+//   - on fiber, which reaches one route by letter case and a trailing slash
+//     by default, the path matchers follow the app's own CaseSensitive and
+//     StrictRouting settings, so a rule for "/admin" also selects "/ADMIN"
+//     and "/admin/". A predicate of the consumer's own sees Request.Path as
+//     sent and reads RouteFolding to do the same. A permit naming a resource
+//     below a ":param" or "*" route also permits that resource's case
+//     variants there, and the handler sees the client's case: use an exact
+//     predicate for it, or set CaseSensitive to true;
 //   - an encoded slash ("%2F") decodes to a separator for the matchers, while
 //     net/http's ServeMux keeps it inside one segment, so a protecting rule is
 //     written as a prefix or a "**" pattern, which cover both readings;
@@ -339,7 +345,8 @@ func authenticationRequired(cause error) error {
 //   - the encoded slash also works in the permit direction:
 //     RequestWithPath("/public/report") matches "GET /public%2Freport", which
 //     ServeMux routes as one segment to another handler. A permit on exact
-//     paths, on a router that keeps "%2F" inside one segment, is paired with a
+//     paths, on a router that keeps "%2F" inside one segment (ServeMux,
+//     fiber), is paired with a
 //     deny for what must stay protected, or with Not of a predicate on
 //     Request.EscapedPath containing "%2F";
 //   - a path argument holding "?", "#" or a percent-escape matches only a path
