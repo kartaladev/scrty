@@ -30,6 +30,37 @@ type slotLog struct {
 	released int
 	holding  int
 	maxHeld  int
+	// ruleHeld holds, per call of the recording rule, whether it ran under a
+	// context that holds a slot.
+	ruleHeld []bool
+}
+
+// recordRule notes whether ctx holds a slot, for a policy rule to call.
+func (l *slotLog) recordRule(ctx context.Context) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.ruleHeld = append(l.ruleHeld, ctx.Value(heldKey{}) != nil)
+}
+
+// ruleCalls returns what recordRule noted, in order.
+func (l *slotLog) ruleCalls() []bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return append([]bool(nil), l.ruleHeld...)
+}
+
+// recordRuleOpts is the policy option that makes the policy run a rule noting
+// the context it runs under, once in the check and once in the change.
+func recordRuleOpts(l *slotLog) []password.PolicyOption {
+	return []password.PolicyOption{
+		password.WithRule("record", func(ctx context.Context, _ string, _ *identity.Details) (bool, error) {
+			l.recordRule(ctx)
+
+			return true, nil
+		}),
+	}
 }
 
 func (l *slotLog) record(event string) {
@@ -77,6 +108,17 @@ func (l *slotLog) order() []string {
 	return append([]string(nil), l.events...)
 }
 
+// onCallersContext is event, marked as held when ctx holds a slot: ending
+// sign-ins and the notice must run on the caller's context, so a marked event
+// shows in the recorded order.
+func onCallersContext(ctx context.Context, event string) string {
+	if ctx.Value(heldKey{}) != nil {
+		return event + " (held)"
+	}
+
+	return event
+}
+
 // slotEnv is one redemption with a slots double.
 type slotEnv struct {
 	*redeemEnv
@@ -120,14 +162,24 @@ func redeemsLater(t *testing.T, e *slotEnv) {
 
 // newSlotEnv builds a Resets over ada, with the manager options opts returns
 // for the env (none when opts is nil).
-func newSlotEnv(t *testing.T, opts func(e *slotEnv) []passwordreset.Option) *slotEnv {
+// policy, when given, returns the policy options for the env's log.
+func newSlotEnv(t *testing.T, opts func(e *slotEnv) []passwordreset.Option,
+	policy ...func(l *slotLog) []password.PolicyOption,
+) *slotEnv {
 	t.Helper()
 
-	f := newFixture(t)
+	log := &slotLog{}
+
+	var policyOpts []password.PolicyOption
+	for _, p := range policy {
+		policyOpts = append(policyOpts, p(log)...)
+	}
+
+	f := newFixture(t, policyOpts...)
 	e := &slotEnv{
 		redeemEnv: &redeemEnv{f: f, sent: &capture{}},
 		slots:     NewMockVerificationSlots(f.ctrl),
-		log:       &slotLog{},
+		log:       log,
 	}
 	e.row = f.storeUser(ada(t))
 
@@ -197,6 +249,7 @@ func TestRedeem_TakesSlotForALiveToken(t *testing.T) {
 	type testCase struct {
 		name   string
 		opts   func(e *slotEnv) []passwordreset.Option
+		policy func(l *slotLog) []password.PolicyOption
 		token  func(t *testing.T, e *slotEnv) string
 		slots  func(t *testing.T, e *slotEnv) []passwordreset.RedeemOption
 		ctx    func(ctx context.Context, e *slotEnv) context.Context
@@ -228,6 +281,17 @@ func TestRedeem_TakesSlotForALiveToken(t *testing.T) {
 			slots: granted(1),
 			assert: func(t *testing.T, e *slotEnv, _ passwordreset.Result, err error) {
 				require.NoError(t, err, "the consumer's check saw the held context")
+				acquiredOnce(t, e)
+			},
+		},
+		{
+			name:   "the password change runs under the held context",
+			policy: recordRuleOpts,
+			slots:  granted(1),
+			assert: func(t *testing.T, e *slotEnv, _ passwordreset.Result, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, []bool{true, true}, e.log.ruleCalls(),
+					"the policy's rules ran in the check and again in the change, both under the held context")
 				acquiredOnce(t, e)
 			},
 		},
@@ -369,6 +433,16 @@ func TestRedeem_TakesSlotForALiveToken(t *testing.T) {
 			},
 		},
 		{
+			name: "a typed-nil slots value takes no slot",
+			slots: func(*testing.T, *slotEnv) []passwordreset.RedeemOption {
+				return []passwordreset.RedeemOption{passwordreset.WithVerificationSlots((*MockVerificationSlots)(nil))}
+			},
+			assert: func(t *testing.T, e *slotEnv, _ passwordreset.Result, err error) {
+				require.NoError(t, err)
+				assert.True(t, e.consumed(t, e.token))
+			},
+		},
+		{
 			name: "nil slots and a nil option take no slot",
 			slots: func(*testing.T, *slotEnv) []passwordreset.RedeemOption {
 				return []passwordreset.RedeemOption{passwordreset.WithVerificationSlots(nil), nil}
@@ -384,7 +458,12 @@ func TestRedeem_TakesSlotForALiveToken(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newSlotEnv(t, tc.opts)
+			var policy []func(l *slotLog) []password.PolicyOption
+			if tc.policy != nil {
+				policy = append(policy, tc.policy)
+			}
+
+			e := newSlotEnv(t, tc.opts, policy...)
 			e.f.sessions.EXPECT().DeleteByUser(gomock.Any(), adaID).Return(nil).AnyTimes()
 			e.f.sender.MockSender.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(e.sent.send).AnyTimes()
 
@@ -490,8 +569,8 @@ func TestRedeem_ReleasesSlotBeforeEndingSignIns(t *testing.T) {
 	// endsSessions records when the user's sessions end.
 	endsSessions := func(e *slotEnv) {
 		e.f.sessions.EXPECT().DeleteByUser(gomock.Any(), adaID).
-			DoAndReturn(func(context.Context, identity.UserID) error {
-				e.log.record("end sessions")
+			DoAndReturn(func(ctx context.Context, _ identity.UserID) error {
+				e.log.record(onCallersContext(ctx, "end sessions"))
 
 				return nil
 			})
@@ -501,7 +580,7 @@ func TestRedeem_ReleasesSlotBeforeEndingSignIns(t *testing.T) {
 		e.f.sender.MockSender.EXPECT().Send(gomock.Any(), gomock.Any()).
 			DoAndReturn(func(ctx context.Context, msg notify.Message) error {
 				if msg.Subject == "Your password was changed" {
-					e.log.record("notice")
+					e.log.record(onCallersContext(ctx, "notice"))
 				}
 
 				return e.sent.send(ctx, msg)

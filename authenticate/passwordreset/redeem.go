@@ -13,6 +13,7 @@ import (
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/diag"
+	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/internal/porterr"
 	"github.com/kartaladev/scrty/token/onetime"
 )
@@ -168,7 +169,7 @@ func (r *Resets) Redeem(ctx context.Context, token, newPassword string, opts ...
 // error and cause when the caller's context ended. The port's own error is
 // logged and never returned, so its text cannot reach a response.
 func (r *Resets) acquire(ctx context.Context, slots authenticate.VerificationSlots) (context.Context, func(), error) {
-	if slots == nil {
+	if nilcheck.IsNil(slots) {
 		return ctx, func() {}, nil
 	}
 

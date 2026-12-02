@@ -17,8 +17,8 @@ type redeemConfig struct {
 
 // WithVerificationSlots bounds the password derivations of one redemption by
 // slots, typically the form-login authenticator's (the HTTP chain passes
-// them). The default, with no option, is no bound. A nil slots is ignored, and
-// leaves the redemption unbounded as well.
+// them). The default, with no option, is no bound. A nil slots, a typed-nil
+// value included, is ignored, and leaves the redemption unbounded as well.
 //
 // Redeem takes one slot once the token is found to be live, and before the
 // token's user is loaded: a malformed, unknown, expired or spent token is
