@@ -495,17 +495,77 @@ func TestCallback_IssuerCheckDiscoveryOutage(t *testing.T) {
 
 // A discovery document whose issuer-response flag is not a boolean is
 // unusable, as any other mistyped member is: the flag is never guessed.
-func TestDiscovery_RefusesNonBooleanIssuerResponseFlag(t *testing.T) {
+func TestDiscovery_RefusesMalformedDocument(t *testing.T) {
 	t.Parallel()
 
-	p := newTestProvider(t)
-	serveDiscoveryFlag(t, p, `"true"`)
-	reg, err := oidc.NewRegistry(p.Provider("corp"))
-	require.NoError(t, err)
-	m, err := oidc.NewRelyingParty(reg, stubBroker{}, oidc.WithOutboundClient(p.Outbound(t)),
-		oidc.WithLogger(testTextLogger(io.Discard)))
-	require.NoError(t, err)
+	const marker = "LEAKMARKER-7f3a"
 
-	_, err = m.Authorize(t.Context(), "corp", "/after")
-	require.ErrorIs(t, err, oidc.ErrDiscoveryFailed)
+	type testCase struct {
+		name   string
+		serve  func(p *testProvider)
+		ctx    func(ctx context.Context) context.Context
+		assert func(t *testing.T, err error)
+	}
+
+	refuses := func(text string) func(t *testing.T, err error) {
+		return func(t *testing.T, err error) {
+			t.Helper()
+			require.ErrorIs(t, err, oidc.ErrDiscoveryFailed)
+			assert.Contains(t, err.Error(), text)
+			assert.NotContains(t, err.Error(), marker, "the document's values are never echoed")
+		}
+	}
+
+	cases := []testCase{
+		{name: "a string flag has the wrong type",
+			serve:  func(p *testProvider) { serveDiscoveryFlag(t, p, `"`+marker+`"`) },
+			assert: refuses("wrong type")},
+		{name: "a top-level array is not an object",
+			serve:  func(p *testProvider) { p.discoveryBody.Store(`["not","an","object","` + marker + `"]`) },
+			assert: refuses("not a JSON object")},
+		{name: "a top-level string is not an object",
+			serve:  func(p *testProvider) { p.discoveryBody.Store(`"` + marker + `"`) },
+			assert: refuses("not a JSON object")},
+		{name: "a canceled context is refused",
+			serve: func(p *testProvider) { serveDiscoveryFlag(t, p, `true`) },
+			ctx: func(ctx context.Context) context.Context {
+				cctx, cancel := context.WithCancel(ctx)
+				cancel()
+				return cctx
+			},
+			assert: func(t *testing.T, err error) { require.Error(t, err) }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newTestProvider(t)
+			tc.serve(p)
+			reg, err := oidc.NewRegistry(p.Provider("corp"))
+			require.NoError(t, err)
+			m, err := oidc.NewRelyingParty(reg, stubBroker{}, oidc.WithOutboundClient(p.Outbound(t)),
+				oidc.WithLogger(testTextLogger(io.Discard)))
+			require.NoError(t, err)
+
+			ctx := t.Context()
+			if tc.ctx != nil {
+				ctx = tc.ctx(ctx)
+			}
+			_, err = m.Authorize(ctx, "corp", "/after")
+			tc.assert(t, err)
+		})
+	}
+}
+
+func TestAbortFlow_ChecksIssuer(t *testing.T) {
+	t.Parallel()
+
+	e := newIssuerEnv(t, silent)
+
+	ended, err := e.m.AbortFlow(t.Context(), errorResponse(e.params(foreignIssuer, true)))
+	require.ErrorIs(t, err, oidc.ErrIssuerMismatch)
+	assert.ErrorIs(t, err, oidc.ErrFlowUnspent)
+	assert.False(t, ended, "a refused response ends nothing")
+	assertStillCompletable(t, e)
 }

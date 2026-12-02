@@ -321,9 +321,10 @@ func (m *RelyingParty) fetchMetadata(ctx context.Context, p Provider) (metadata,
 	var md metadata
 	if err := json.Unmarshal(res.Body, &md); err != nil {
 		var typeErr *json.UnmarshalTypeError
-		if errors.As(err, &typeErr) {
+		if errors.As(err, &typeErr) && typeErr.Field != "" {
 			// Never guessed: a mistyped member, such as a flag given as a
-			// string, makes the document unusable.
+			// string, makes the document unusable. A top-level value of the
+			// wrong kind names no member and falls through.
 			return fail("a member of the document has the wrong type")
 		}
 		return fail("the document is not a JSON object")
