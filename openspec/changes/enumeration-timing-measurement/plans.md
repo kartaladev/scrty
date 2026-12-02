@@ -22,15 +22,16 @@
 - **Statistics:** p10 difference primary, p5 reported; a 1,000-resample paired block bootstrap 95% CI; observable means CI low > 0; spread is context only; the random-halves self-comparison runs five shuffles and voids the run only when a majority come out observable.
 - **Budget:** report noise SD, samples needed `≈ (sd / gap)²`, and the samples the default limits allow per candidate and per source.
 - **Latency (b):** a delaying `DialContext` in the harness's connection setup, 1 ms ± 0.2 ms.
-- **No production code changes. No `-race` for the measurement.**
+- **No production code changes. No `-race` for the measurement; run it with `-timeout 60m`.**
+- **Loop failure handling:** a refused call, an erroring call, a short class and a cancelled context each fail the run naming the flow, tested ungated on stub flows.
 
 ## Review Focus
 
 1. **A flow that errors for one class.** Expected: the run fails and names the flow. Covered by 1.1.
 2. **Garbage collection pauses skewing one class.** Expected: `runtime.GC()` before each flow and paired randomised order. Covered by 1.1.
-3. **A class with fewer than 2,000 valid samples.** Expected: the run fails with that statement. Covered by 1.1.
+3. **A call that fails mid-run, leaving a class short of 2,000 samples.** Expected: the run fails naming the flow and class; the statistics never see a short class. Covered by 1.1's stub-flow tests.
 4. **A 0 µs synthetic gap.** Expected: not observable. Covered by 1.2.
-5. **Latency injection unavailable.** Expected: environment (b) reported as skipped, with the reason. Covered by 1.1.
+5. **Latency injection unavailable or ineffective.** Expected: environment (b) fails with the reason. Covered by 1.1.
 
 ## Lanes and dispatches
 
