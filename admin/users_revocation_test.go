@@ -719,6 +719,7 @@ func TestUsers_GrantRevocation(t *testing.T) {
 		{
 			name: "rename revokes sessions but no grant", ctx: as(root), change: rename,
 			setup: func(_ *testing.T, s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker, _ *eventRecorder) {
+				expectRenameRead(s, ada, 4)
 				s.EXPECT().UpdateUser(gomock.Any(), ada, int64(4), gomock.Any(), admin.UsernameRelease{}).
 					Return(adaRenamedTo, true, nil)
 				sessionsRevoked(r, nil)

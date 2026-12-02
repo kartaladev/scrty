@@ -60,14 +60,14 @@ Table tests follow `table-test`. PostgreSQL comes from the existing `use-testcon
 
 ## 3. Username policy (D4)
 
-- [ ] 3.1 Add `TestDefaultUsernamePolicy`, a table:
+- [x] 3.1 Add `TestDefaultUsernamePolicy`, a table:
   - `alice` → ok; `josé` with U+00E9 → ok; a Devanagari name in NFC with combining marks → ok;
   - `alice` + U+200B, U+FEFF inside, U+200D inside, U+2060 → refused;
   - `jose` + U+0301 → refused (not NFC);
   - U+3164 inside → ok (documented gap).
 
   Red: against a stub that accepts everything. Verified by the focused run.
-- [ ] 3.2 Add `TestUsers_UsernamePolicyApplies`, an `admin` table with the in-memory reference store:
+- [x] 3.2 Add `TestUsers_UsernamePolicyApplies`, an `admin` table with the in-memory reference store:
   - create with U+200B → `ErrInvalidInput`, the store not called, the text without the username;
   - rename to a refused name → the same;
   - re-sent stored name that the policy refuses → succeeds, policy not consulted;
@@ -75,7 +75,7 @@ Table tests follow `table-test`. PostgreSQL comes from the existing `use-testcon
   - import with U+200B → succeeds.
 
   Red: today all are accepted. Verified by the focused run.
-- [ ] 3.3 Add `TestWithUsernamePolicy`, a table:
+- [x] 3.3 Add `TestWithUsernamePolicy`, a table:
   - nil → `ErrConfig` at construction;
   - a consumer policy allowing U+200D → created;
   - an accept-all policy with `ada` stored and `ADA` created → already-exists, from the store;
@@ -83,7 +83,7 @@ Table tests follow `table-test`. PostgreSQL comes from the existing `use-testcon
   - a policy returning `ErrAlreadyExists` → `ErrInvalidInput` only.
 
   Verified by the focused run.
-- [ ] 3.4 Implement D4 with `unicode.Is(unicode.Cf, r)` and `norm.NFC.IsNormalString`, and add `golang.org/x/text` to the root `go.mod`. Verified by the `admin` scope and `go mod tidy` leaving no diff.
+- [x] 3.4 Implement D4 with `unicode.Is(unicode.Cf, r)` and `norm.NFC.IsNormalString`, and add `golang.org/x/text` to the root `go.mod`. Verified by the `admin` scope and `go mod tidy` leaving no diff.
 
 ## 4. Documentation (D5)
 

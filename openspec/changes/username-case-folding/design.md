@@ -101,7 +101,7 @@
   // is not NFC.
   func DefaultUsernamePolicy() UsernamePolicy
 
-  func WithUsernamePolicy(p UsernamePolicy) Option // nil is ErrConfig
+  func WithUsernamePolicy(p UsernamePolicy) UsersOption // nil or typed nil, or given twice, is ErrConfig
   ```
 
 - **When it runs.**
@@ -175,6 +175,11 @@
 | A consumer policy accepts everything | Handled, tested (3.3) | Fixed checks and D1 still apply |
 | A consumer policy panics | Accepted, documented (D4) | The panic propagates, as for other consumer ports |
 | `WithUsernamePolicy(nil)` | Handled, tested (3.3) | `ErrConfig` at construction |
+| `WithUsernamePolicy` given to another constructor (`NewGroups`, `NewImporter`) | Handled | It is a `UsersOption`, so the mistake is a compile error rather than a policy silently ignored |
+| `WithUsernamePolicy` given twice | Handled, tested (3.3) | `ErrConfig`, as for `WithEventSink` and `WithAudit`: a second policy silently replacing a stricter first one would weaken it |
+| A consumer policy refuses with its own error | Handled, tested (3.3) | The caller sees a fixed text ("the username policy refused the username"); `errors.Is` matches `ErrInvalidInput` only; `errors.As` reaches the consumer's error, which is first passed through the project's port-error sanitizer, except as `AlreadyExistsError`, which a policy cannot fake. The default policy's own errors are not redacted: their text is fixed and names the rule |
+| A rename's user is changed concurrently before the policy runs | Handled, tested (3.2) | `Update` reads the user when the change names a username; a version other than the caller's is `ErrStaleUpdate` before the policy runs or anything is written, one extra read per rename |
+| Invalid UTF-8 reaches the default policy directly (for example a consumer pre-checking rows before import) | Handled, tested (3.1) | Refused as invalid input, so the policy is safe on its own |
 | A consumer `admin.UserStore` that compares exactly | Handled (D4a) | Fails the public conformance suite; stated under **BREAKING** |
 | Login as `ALICE` for user `alice` | Accepted (D2, F71) | Refused like an unknown user |
 | Lookalike across scripts (`аlice`) | Accepted (Non-Goals) | Created. A consumer policy can refuse it |

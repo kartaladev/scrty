@@ -74,6 +74,7 @@ func TestUpdate_UsernameValidation(t *testing.T) {
 		{
 			name: "a username alone is a change", username: newUsername,
 			setup: func(s *MockUserStore) {
+				expectRenameRead(s, eventUser, 4)
 				s.EXPECT().
 					UpdateUser(gomock.Any(), eventUser, int64(4), admin.UserChange{Username: ptr(newUsername)}, admin.UsernameRelease{}).
 					Return(adaRenamed, true, nil).Times(1)
@@ -86,6 +87,7 @@ func TestUpdate_UsernameValidation(t *testing.T) {
 		{
 			name: "exactly MaxTextBytes is accepted", username: strings.Repeat("a", admin.MaxTextBytes),
 			setup: func(s *MockUserStore) {
+				expectRenameRead(s, eventUser, 4)
 				s.EXPECT().UpdateUser(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), admin.UsernameRelease{}).
 					Return(adaRenamed, true, nil).Times(1)
 			},
@@ -384,6 +386,10 @@ func TestUpdate_SessionRevocation(t *testing.T) {
 			ctx, cancel := context.WithCancel(actorCtx(t))
 			defer cancel()
 
+			if tc.change.Username != nil {
+				expectRenameRead(store, eventUser, 4)
+			}
+
 			tc.setup(store, revoker, cancel)
 
 			events := &eventRecorder{}
@@ -540,6 +546,7 @@ func TestUpdate_SessionRevocationDetached(t *testing.T) {
 
 				var seen observed
 
+				expectRenameRead(store, eventUser, 4)
 				tc.setup(store, revoker, cancel, &seen)
 
 				runCtx := ctx
