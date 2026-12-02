@@ -348,6 +348,17 @@ func TestAbortFlowNext_ChecksIssuer(t *testing.T) {
 		{name: "an advertising provider's error without iss is missing, and the flow stays completable", setup: advertising,
 			params: func(e *issuerEnv) oidc.CallbackParams { return errorResponse(e.absent()) },
 			assert: refused(oidc.ErrIssuerMissing)},
+		{name: "an auto provider's error without iss under a mistyped flag is the discovery outage, and the flow stays completable",
+			setup:  issuerSetup{flag: `"true"`},
+			params: func(e *issuerEnv) oidc.CallbackParams { return errorResponse(e.absent()) },
+			assert: func(t *testing.T, e *issuerEnv, got oidc.AbortedFlow, err error) {
+				t.Helper()
+				require.ErrorIs(t, err, oidc.ErrDiscoveryFailed, "a mistyped flag must not read as false")
+				assert.ErrorIs(t, err, oidc.ErrFlowUnspent)
+				assert.NotErrorIs(t, err, authenticate.ErrAuthenticationFailed, "a broken document is not a bad login")
+				assert.Equal(t, oidc.AbortedFlow{}, got, "nothing is ended and no Next is reported")
+				assertStillCompletable(t, e)
+			}},
 		{name: "a required pinned provider's error without iss is missing",
 			setup:  pinnedAuto.with(oidc.IssuerResponseRequired),
 			params: func(e *issuerEnv) oidc.CallbackParams { return errorResponse(e.absent()) },
@@ -527,7 +538,7 @@ func TestCallback_MistypedIssuerFlag(t *testing.T) {
 	wrongType := func(raw string) func(t *testing.T, e *issuerEnv, res oidc.CallbackResult, err error) {
 		return func(t *testing.T, e *issuerEnv, res oidc.CallbackResult, err error) {
 			t.Helper()
-			require.ErrorIs(t, err, oidc.ErrDiscoveryFailed, "a mistyped flag is read as false")
+			require.ErrorIs(t, err, oidc.ErrDiscoveryFailed, "a mistyped flag must not read as false")
 			assert.ErrorIs(t, err, oidc.ErrFlowUnspent)
 			assert.NotErrorIs(t, err, authenticate.ErrAuthenticationFailed, "a broken document is not a bad login")
 			assert.Contains(t, err.Error(), "a member of the document has the wrong type")
@@ -561,6 +572,14 @@ func TestCallback_MistypedIssuerFlag(t *testing.T) {
 		)
 	}
 	cases = append(cases,
+		testCase{name: "required provider without iss is missing, not a discovery outage, with a mistyped flag",
+			setup: issuerSetup{flag: `"true"`}.with(oidc.IssuerResponseRequired), params: absent,
+			assert: func(t *testing.T, e *issuerEnv, res oidc.CallbackResult, err error) {
+				t.Helper()
+				assert.NotErrorIs(t, err, oidc.ErrDiscoveryFailed, "the flag is not read under Required")
+				refusedUnspent(oidc.ErrIssuerMissing)(t, e, res, err)
+				assert.EqualValues(t, 1, e.p.discoveryCalls.Load(), "no fetch beyond Authorize's")
+			}},
 		testCase{name: "a null flag reads as false", setup: issuerSetup{flag: `null`}, params: absent, assert: completes},
 		testCase{name: "a missing flag reads as false", setup: silent, params: absent, assert: completes},
 		testCase{name: "a false flag reads as false", setup: issuerSetup{flag: `false`}, params: absent, assert: completes},
