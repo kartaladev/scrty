@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A malformed callback query is refused on every adapter
-The callback SHALL read its query parameters from the query exactly as sent, by one parser shared by every adapter, so net/http, Gin and Fiber answer the same request alike. A query holding a pair that does not decode (an invalid percent-escape) or that uses `;` as a separator SHALL refuse the callback as an invalid state, before any provider, issuer or flow check, leaving the flow and its cookie in place. The refusal SHALL be logged with its reason only, never the query.
+The callback SHALL read its query exactly as sent, through one parser shared by every adapter. A query holding a pair that does not decode, a raw `;` or a raw `#`, SHALL refuse the callback as an invalid state before any issuer or flow check, leaving the flow and its cookie in place. The refusal SHALL be logged with its reason only, never the query.
 
 #### Scenario: Issuer hidden behind a semicolon
 - **WHEN** the callback for provider `a` receives `?code=c&state=s&iss=https://evil.example;x`
@@ -14,6 +14,14 @@ The callback SHALL read its query parameters from the query exactly as sent, by 
 #### Scenario: Repetition hidden by a malformed pair
 - **WHEN** the callback receives `?code=c&state=s&iss=https://a.example&iss=%zz`
 - **THEN** the callback is refused on every adapter
+
+#### Scenario: Issuer after a raw hash
+- **WHEN** the callback receives `?code=c&state=s&x=#&iss=https://evil.example`
+- **THEN** the callback is refused as an invalid state on every adapter
+
+#### Scenario: Unregistered provider with a malformed query
+- **WHEN** the callback path names no registered provider and its query holds `iss=%zz`
+- **THEN** the response is not found, as for any unregistered provider
 
 ## MODIFIED Requirements
 

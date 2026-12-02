@@ -59,7 +59,12 @@
     - A clean run is voided by chance about one time in 20 (two-sided 95%). A voided run is rerun, not recorded.
     - It replaces the five-shuffle self-check, which an earlier review showed cannot detect drift.
   - With five flows and two environments, each verdict is read alone and the record says so; nothing is aggregated across flows.
-  - **A call that errors inside the library is not a sample.** The flows log store errors and still answer uniformly, so the harness installs a logger on every wired component that fails the run on any record at Error level, naming the flow. The login key count counts a recorded failure only when the store accepted it.
+  - **A call that errors inside the library is not a sample.** The flows log store errors and still answer uniformly, so the harness installs a logger on every wired component. It fails the run, naming the flow:
+    - on any record at Error level;
+    - on the library's dependency-failure records logged at Warn (an allowlist).
+
+    The failure message keeps only the library's type-only attributes (`flow`, `reason`, `error_type`), and says that a record can belong to the previous call: a refusal-mode limiter whose last write failed answers the next check from its open breaker. The login key count counts a recorded failure only when the store accepted it.
+  - **Limiter timeout.** The PostgreSQL limiter factory is wired with `WithLimiterOperationTimeout(5 * time.Second)` instead of the 250 ms default. Under environment (b)'s added latency, a tail stall otherwise fails the source guard, as the first full run showed. The guard is common to both classes, and a call under 250 ms runs the same statements either way, so this changes no measured cost; a stall becomes one slow sample, which p10 ignores.
 - **Attacker's budget, not a fixed threshold.**
   - For each flow it reports the noise standard deviation, and the samples needed to resolve the p10 gap at the same one-sided 97.5% level. That is `n · (h / gap)²`, where `h` is the half-width of the bootstrap 95% CI from `n` pairs. It is taken from the p10 estimator's own spread, so the gap and the noise are the same statistic. At least 1; unbounded when the gap is not positive.
   - It states the samples the default limits let an attacker take per candidate and per source, from the per-user issuance limits and the `httpsec` per-source guards (`httpsec/recovery.go:826`).
@@ -86,7 +91,7 @@
 
   The callback reads `iss` through `Query` and `QueryValues`, so on net/http `?iss=https://evil.example;x` reads as absent. Under `Auto` without the advertised flag, or under `Ignored`, the issuer check then passes where Fiber refuses. The same drop lets `iss=a&iss=%zz` pass the repetition check. This breaks the requirement that every adapter answers alike, and the issuer check's purpose (RFC 9207).
 - **Decision** (owner, 2026-12-03): refuse a malformed callback query on every adapter.
-  - The callback parses `Request.RawQuery()` itself, with one strict parser in core `httpsec`, before the provider-independent checks: split on `&` only, decode each key and value, and refuse on any undecodable pair or any `;`.
+  - The callback parses `Request.RawQuery()` itself, with one strict parser in core `httpsec`, right after the unknown-provider check, so an unregistered path is still not found and only registered names are logged: split on `&` only, decode each key and value, and refuse on any undecodable pair, any `;`, or any raw `#`. Fiber's `RawQuery()` returns everything after the first `?` of the request line, because fasthttp cuts the query at a raw `#` while net/http keeps it; without both, `x=#&iss=…` would carry `iss` on net/http and Gin but not on Fiber.
   - The parameters it reads (`code`, `state`, `error`, `iss`) and the repetition check all come from that parse, so every adapter sees the same values.
   - A refusal is `oidc.ErrInvalidState`, like a repeated parameter. It is logged at WARN with the reason `malformed-query` only, never the query, and leaves the flow and its cookie in place.
 - **Rejected:** refusing only a malformed `iss`. That leaves the adapters disagreeing on malformed `code`, `state` and `error` pairs.
@@ -196,10 +201,15 @@ Taken by the owner on 2026-12-03, after the measurements above showed every flow
 | Noise from a shared machine or a macOS VM | Handled (4.1), stated in Measurements | Results are tagged with the environment; an A/A pass that comes out observable voids the run |
 | Drift or ordering that biases a flow's timing | Handled, tested (4.1) | The A/A pass of known against known must include zero, two-sided; a void is rerun |
 | A clean run voided by chance | Accepted | About 1 in 20 per flow and environment; the run is repeated and the void is not recorded |
+| A limiter dependency failure logged at Warn, whose Error lands on the next call | Handled, tested (4.2) | Warn dependency-failure records fail the run too; the message says the record can belong to the previous call |
+| A library dependency-failure Warn reworded, so it no longer matches the allowlist | Accepted | The allowlist matches exact text and says so; an Error-level record still fails the run |
+| A component the harness cannot give a logger (`recovery.MFAEnrolments`) | Accepted | Not on a measured path; its records go to the default logger |
 | A store error inside a flow, answered uniformly | Handled, tested (4.2) | Any Error-level record from a wired component fails the run, naming the flow; a refused failure record is not counted |
 | Latency injection fails, or adds no latency | Handled (1.1) | Environment (b) fails with the reason. A skip would let a run without latency pass as complete |
 | A known login subject fails to resolve and is measured as unknown | Handled, tested (4.2, ungated) | The path check counts the failures recorded: two keys for a known subject, one for an unknown |
 | A callback query with a `;` or an undecodable pair, read differently by each adapter (D3) | Handled, tested (5.1, 5.2) | Refused as an invalid state on every adapter, before any check; the flow and cookie stay; WARN `malformed-query` |
+| Consumer middleware on Fiber that calls fasthttp's `Request.RequestURI()`, `String()` or `Write` before the chain, so fasthttp rebuilds the request line already cut at a raw `#` (D3) | Accepted | The adapter cannot recover the lost bytes; `fibersec`'s `RawQuery` godoc states the limit and asks for the chain to run before such middleware. A net/http middleware that rewrites `RawQuery` has the same effect |
+| A raw `#` in the query, which fasthttp treats as a fragment (D3) | Handled, tested (5.2) | Refused as malformed on every adapter; Fiber's raw query is read from the request line |
 | A repeated `iss` hidden by a malformed pair (D3) | Handled, tested (5.1, 5.2) | The query is malformed, so it is refused before the repetition check |
 | A discovery flag of the wrong type turns `Auto` callbacks without `iss` into outages with no logged cause (D4) | Handled, tested (5.3, 5.4) | The callback still fails as an outage; one WARN per provider per metadata load names the provider and `issuer-flag-mistyped` |
 | The parser refuses a legitimate callback | Accepted | A conforming authorization server form-encodes its response (RFC 6749 §4.1.2), so a malformed query never comes from one; the refusal is logged with its reason |

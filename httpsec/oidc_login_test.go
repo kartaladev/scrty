@@ -355,6 +355,22 @@ func TestOIDCCallback(t *testing.T) {
 			},
 		},
 		{
+			name: "a callback for an unknown provider with a malformed query is not found",
+			request: func(t *testing.T, l oidcLogin) *http.Request {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+					httpsec.DefaultOIDCCallbackPath+"nope?"+l.genuineCallback()+"&iss=%zz", nil)
+				req.AddCookie(&http.Cookie{Name: httpsec.DefaultOIDCFlowCookieName, Value: l.handle}) //nolint:gosec // G124: a request cookie, never set
+
+				return req
+			},
+			assert: func(t *testing.T, h *oidcHarness, _ *httpsec.Chain, _ oidcLogin, out served, _ *conveyanceCall) {
+				require.ErrorIs(t, out.err, oidc.ErrUnknownProvider, "the provider check runs before the query is parsed")
+				assert.Equal(t, http.StatusNotFound, httpsec.StatusForError(out.err))
+				assert.Empty(t, out.rec.Header().Values("Set-Cookie"))
+				assert.NotContains(t, h.logs.String(), "malformed-query", "an unregistered name is never logged")
+			},
+		},
+		{
 			name: "a POST to the callback passes through",
 			request: func(t *testing.T, l oidcLogin) *http.Request {
 				req := callbackRequest(t.Context(), l.genuineCallback(), l.handle)

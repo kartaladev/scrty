@@ -258,6 +258,10 @@ func oidcScenarios() []Scenario {
 		oidcForgedCallbackIsRefused(),
 		oidcForeignIssuerIsRefused(),
 		oidcBareIssuerIsPresentAndRefused(),
+		oidcIssuerBehindASemicolonIsRefused(),
+		oidcUndecodableIssuerIsRefused(),
+		oidcRepetitionHiddenByAMalformedPairIsRefused(),
+		oidcIssuerAfterARawHashIsRefused(),
 		oidcRedemptionOpensAFederatedSession(),
 		oidcHandoffInTheQueryIsRefused(),
 		oidcBackchannelEndsTheSession(),
@@ -440,6 +444,74 @@ func oidcBareIssuerIsPresentAndRefused() Scenario {
 			assert.Empty(t, res.Header.Values("Set-Cookie"), "no cookie-clearing header")
 			assert.Empty(t, res.Header.Get("Location"))
 			assert.False(t, res.NoRouteRan)
+		},
+	}
+}
+
+// oidcIssuerBehindASemicolonIsRefused pins that a ";" in the callback's query
+// refuses the callback on every adapter. net/http's own parsing drops the pair
+// that holds it, so "iss" would read as absent there and present on Fiber.
+func oidcIssuerBehindASemicolonIsRefused() Scenario {
+	return oidcMalformedCallbackIsRefused("oidc callback refuses an issuer behind a semicolon",
+		func(*OIDCFixture) string { return "iss=https://evil.example;x" })
+}
+
+// oidcUndecodableIssuerIsRefused pins that a pair with an invalid
+// percent-escape refuses the callback on every adapter, rather than being
+// dropped by one and read literally by another.
+func oidcUndecodableIssuerIsRefused() Scenario {
+	return oidcMalformedCallbackIsRefused("oidc callback refuses an undecodable issuer",
+		func(*OIDCFixture) string { return "iss=%zz" })
+}
+
+// oidcRepetitionHiddenByAMalformedPairIsRefused pins that a second "iss" an
+// adapter's parsing would drop cannot hide the repetition: the genuine issuer
+// beside an undecodable one is refused, not read as the genuine one alone.
+func oidcRepetitionHiddenByAMalformedPairIsRefused() Scenario {
+	return oidcMalformedCallbackIsRefused("oidc callback refuses a repetition hidden by a malformed pair",
+		func(fx *OIDCFixture) string { return "iss=" + url.QueryEscape(fx.IDP.Issuer()) + "&iss=%zz" })
+}
+
+// oidcIssuerAfterARawHashIsRefused pins that a raw "#" in the callback's
+// query refuses the callback on every adapter. net/http and Gin keep it in the
+// query while fasthttp cuts the query there, so an "iss" after it would be read
+// by two adapters and missed by the third.
+func oidcIssuerAfterARawHashIsRefused() Scenario {
+	return oidcMalformedCallbackIsRefused("oidc callback refuses an issuer after a raw hash",
+		func(*OIDCFixture) string { return "x=#&iss=" + url.QueryEscape("https://evil.example") })
+}
+
+// oidcMalformedCallbackIsRefused is a callback carrying a code, the flow's
+// real state and the malformed tail extra writes, sent as is so no client
+// library normalises it. It must be refused as an invalid state, with no
+// cookie-clearing header, leaving the flow for the genuine callback.
+func oidcMalformedCallbackIsRefused(name string, extra func(*OIDCFixture) string) Scenario {
+	return Scenario{
+		Name:  name,
+		Build: oidcBuild(beginLogin),
+		Request: func(spec ChainSpec) RequestSpec {
+			fx := spec.Effects.OIDC
+
+			u, _ := url.Parse(fx.CallbackPath) // Build's own path, parsed there already
+			state := u.Query().Get("state")
+			target := u.Path + "?code=c&state=" + url.QueryEscape(state) + "&" + extra(fx)
+
+			return withFlowCookie(target, fx.FlowHandle)
+		},
+		Assert: func(t *testing.T, res Result) {
+			assert.Equal(t, http.StatusUnauthorized, res.Status)
+			assert.Empty(t, res.Body)
+			require.ErrorIs(t, res.Refusal, oidc.ErrInvalidState)
+			assert.Empty(t, res.Header.Values("Set-Cookie"), "no cookie-clearing header")
+			assert.Empty(t, res.Header.Get("Location"))
+			assert.False(t, res.NoRouteRan)
+
+			fx := res.Effects.OIDC
+			q := callbackQuery(t, fx.CallbackPath)
+			_, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{
+				Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle,
+			})
+			assert.NoError(t, err, "the refused callback left the browser's flow completable")
 		},
 	}
 }
