@@ -41,6 +41,16 @@ func TestNew_CookieChainNeedsFramingProtection(t *testing.T) {
 		assert.NotNil(t, chain)
 	}
 
+	servePage := func(t *testing.T, chain *httpsec.Chain) served {
+		t.Helper()
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://app.example.com/page", nil)
+		s := serve(t, chain, req)
+		require.NoError(t, s.err)
+
+		return s
+	}
+
 	refusedFraming := func(t *testing.T, _ *csrfFixture, chain *httpsec.Chain, err error) {
 		t.Helper()
 
@@ -81,9 +91,7 @@ func TestNew_CookieChainNeedsFramingProtection(t *testing.T) {
 			assert: func(t *testing.T, f *csrfFixture, chain *httpsec.Chain, err error) {
 				builds(t, f, chain, err)
 
-				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://app.example.com/page", nil)
-				s := serve(t, chain, req)
-				require.NoError(t, s.err)
+				s := servePage(t, chain)
 				assert.Equal(t, framingOnly, s.rec.Header().Get("Content-Security-Policy"))
 			},
 		},
@@ -168,9 +176,7 @@ func TestNew_CookieChainNeedsFramingProtection(t *testing.T) {
 			assert: func(t *testing.T, f *csrfFixture, chain *httpsec.Chain, err error) {
 				builds(t, f, chain, err)
 
-				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://app.example.com/page", nil)
-				s := serve(t, chain, req)
-				require.NoError(t, s.err)
+				s := servePage(t, chain)
 				assert.Empty(t, s.rec.Header().Get("Content-Security-Policy"))
 				assert.Empty(t, s.rec.Header().Get("X-Content-Type-Options"))
 			},
