@@ -50,7 +50,7 @@ Table tests follow `table-test`. Test doubles follow `use-mockgen`.
 
 ## 2. Documentation (D2)
 
-- [ ] 2.1 Update the godoc for `EnablePasswordChangeGate` (the order of steps), `WithPasswordChangeEndpoint`, `ChangePasswordFunc` and `WithoutPasswordChangeSessionRevocation` (the opt-out, plus the consumer-owned "keep" pattern), `httpsec/doc.go`, the README and the CHANGELOG (`### Security`, `### BREAKING`, naming the grants effect). Verified by review against D2.
+- [x] 2.1 Update the godoc for `EnablePasswordChangeGate` (the order of steps), `WithPasswordChangeEndpoint`, `ChangePasswordFunc` and `WithoutPasswordChangeSessionRevocation` (the opt-out, plus the consumer-owned "keep" pattern), `httpsec/doc.go`, the README and the CHANGELOG (`### Security`, `### BREAKING`, naming the grants effect). Verified by review against D2.
 
 ## 3. Gate
 

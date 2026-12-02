@@ -268,6 +268,15 @@
 // One that exposes none keeps the identifier as typed as its key, and a rename
 // then leaves its lockout state behind.
 //
+// A successful password change at the resolve endpoint
+// (EnablePasswordChangeGate with WithPasswordChangeEndpoint) ends the user's
+// other sessions by default, after the consumer's function succeeds and never
+// when it refuses, keeping the session the request arrived with and its rotated
+// successor. Provider grants of the ended sign-ins that do not hold
+// offline_access end with them. WithoutPasswordChangeSessionRevocation keeps
+// the other sessions: they then outlive the change, including one signed in
+// with the old password.
+//
 // A password attempt that finds every verification slot of the authenticator
 // busy (authenticate.WithPasswordVerificationLimit) is refused with
 // authenticate.ErrVerificationBusy, which StatusForError maps to 503, and the

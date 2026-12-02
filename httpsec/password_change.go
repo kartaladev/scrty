@@ -30,7 +30,15 @@ import (
 // this path, so whatever a consumer's clients expect to read is what they
 // read. An error it returns is the request's refusal, unchanged.
 //
-// When it succeeds, the chain clears the caller's lockout failures in the
+// When it succeeds, the chain ends the user's other sessions before anything
+// else it does (see EnablePasswordChangeGate): the session the request arrived
+// with and its rotated successor are kept. Default: on. A function that wants
+// the user to choose is given WithoutPasswordChangeSessionRevocation and ends
+// them itself, with session.Sessions.EndOtherSignIns, once the new password is
+// written. When it fails, nothing is ended, so a refusal never signs anyone
+// out.
+//
+// When it succeeds, the chain also clears the caller's lockout failures in the
 // attempt stores of its form login and Basic authentication: under the
 // principal's account, which is where logins by an authenticator that exposes
 // an authenticate.IdentifierResolver are judged whatever the username has
@@ -286,7 +294,9 @@ func (g *passwordChangeGate) isResolveRequest(r Request) bool {
 // succeeds; see clearFailures.
 //
 // With WithPasswordChangeGrantRevocation the user's grants are revoked just
-// before the consumer's function runs.
+// before the consumer's function runs. After the function succeeds, and before
+// the events, the clearing and the save, the user's other sessions end unless
+// WithoutPasswordChangeSessionRevocation was given; see endOtherSessions.
 func (g *passwordChangeGate) resolve(ex *Exchange) error {
 	// The endpoint changes this caller's own password, so there has to be a
 	// caller: without a session it would be an unauthenticated password change
@@ -676,8 +686,25 @@ type PasswordChangeOption func(*passwordChangeGate) error
 //
 // A successful resolve also clears the caller's lockout failures (see
 // ChangePasswordFunc); there is no option to keep them, since they were
-// guesses at a password that no longer exists. It keeps the user's application
-// grants unless WithPasswordChangeGrantRevocation revokes them.
+// guesses at a password that no longer exists.
+//
+// Default: a successful change at the resolve endpoint ends every other session
+// of the user, keeping the session the request arrived with and its rotated
+// successor. WithoutPasswordChangeSessionRevocation turns that off. The steps
+// run in this order: rotation (cookie chains), grant revocation (only with
+// WithPasswordChangeGrantRevocation), the consumer's ChangePasswordFunc, the
+// end of the other sessions, then the AuthnPasswordChange event, the
+// credential_changed signal, the clearing of lockout failures and the save of
+// the resolved session. A change the function refuses ends nothing: ending
+// sign-ins is not done on an unproven request, and the endpoint asks for no
+// recent authentication. The end runs on a context detached from the caller's
+// cancellation and bounded by a fixed timeout. A failure to end them does not
+// undo the change: it is logged and reported as a SignInEnded failure event
+// with Cause "password_change", and the user can end sessions from session
+// management. Provider grants of the ended sign-ins that do not hold
+// offline_access end with them, as when the user ends their other sessions;
+// offline grants and the caller's own keep working unless
+// WithPasswordChangeGrantRevocation is given.
 //
 // On a chain with EnableSessionCookie, a POST to the resolve endpoint is a
 // privilege change: before the grants are revoked and before the consumer's
@@ -825,9 +852,10 @@ func (g *passwordChangeGate) checkGrantRevocation(c *config) error {
 // cannot answer, while the consumer believed their callers had a way out of
 // the gate.
 //
-// When fn returns nil the password is taken as changed, and a chain with
-// EnableSessionSignals raises credential_changed with kind "password"; see
-// ChangePasswordFunc. A function that refused the request must not return nil.
+// When fn returns nil the password is taken as changed: the user's other
+// sessions end (default; WithoutPasswordChangeSessionRevocation keeps them),
+// and a chain with EnableSessionSignals raises credential_changed with kind
+// "password"; see ChangePasswordFunc and EnablePasswordChangeGate. A function that refused the request must not return nil.
 func WithPasswordChangeEndpoint(path string, fn ChangePasswordFunc) PasswordChangeOption {
 	return func(g *passwordChangeGate) error {
 		if err := checkEndpointPath("WithPasswordChangeEndpoint", path); err != nil {
