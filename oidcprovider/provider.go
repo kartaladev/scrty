@@ -134,9 +134,9 @@ func New(deps Deps, opts ...Option) (*Provider, error) {
 	out := cfg.outbound
 	var keyFetchTransport *http.Transport
 	if !cfg.outboundSet {
-		var opts []outbound.Option
-		opts, keyFetchTransport = cfg.keyFetchOptions()
-		if out, err = outbound.New(opts...); err != nil {
+		var fetchOpts []outbound.Option
+		fetchOpts, keyFetchTransport = cfg.keyFetchOptions()
+		if out, err = outbound.New(fetchOpts...); err != nil {
 			return nil, fmt.Errorf("%w: the default outbound client: %w", ErrConfig, err)
 		}
 	}
