@@ -171,8 +171,13 @@ type Provider struct {
 	SigningAlgs []string
 
 	// IssuerResponse is how the callback treats the authorization response's
-	// "iss" parameter. The zero value is IssuerResponseAuto. A value outside
-	// the three named settings fails NewRegistry with ErrConfig.
+	// "iss" parameter (RFC 9207). The zero value is IssuerResponseAuto, the
+	// default: a present "iss" must equal Issuer, and an absent one is
+	// refused only when discovery advertises that the provider sends it.
+	// IssuerResponseRequired also refuses every absent "iss", which costs
+	// the logins of a provider that does not send it; IssuerResponseIgnored
+	// skips the check, which gives up the mix-up defence. A value outside the
+	// three named settings fails NewRegistry with ErrConfig.
 	IssuerResponse IssuerResponsePolicy
 }
 

@@ -53,7 +53,7 @@ Table tests follow `table-test`.
 
 ## 2. HTTP layer (D4)
 
-- [ ] 2.1 Add `TestOIDCCallback_PassesIssuer`, a table over the handler:
+- [x] 2.1 Add `TestOIDCCallback_PassesIssuer`, a table over the handler:
   - `iss` forwarded with its presence from the key set; `?iss` and `?iss=` both present;
   - `iss=https%3A%2F%2Fa.example` decoded once and matching;
   - a repeated `iss` refused, including for an `Ignored` provider;
@@ -61,7 +61,7 @@ Table tests follow `table-test`.
   - a parked request refused on `iss` gets the plain refusal, no redirect, the cookie kept.
 
   Red: `iss` is not forwarded or refused when repeated. Verified by the focused run.
-- [ ] 2.2 Let the test provider kit (`test/oidc/idp.go`) send `iss` and advertise the flag, by option. Add a conformance case over a real connection: a foreign `iss` is refused and the genuine callback then completes. Verified by the test-module scope.
+- [x] 2.2 Let the test provider kit (`test/oidc/idp.go`) send `iss` and advertise the flag, by option. Add a conformance case over a real connection: a foreign `iss` is refused and the genuine callback then completes. Verified by the test-module scope.
 
 ## 3. Documentation (D5)
 

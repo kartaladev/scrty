@@ -493,8 +493,10 @@ func TestCallback_IssuerCheckDiscoveryOutage(t *testing.T) {
 	}
 }
 
-// A discovery document whose issuer-response flag is not a boolean is
-// unusable, as any other mistyped member is: the flag is never guessed.
+// A discovery document whose issuer-response flag is not a boolean, or that is
+// not a JSON object at all (an array, a string), is unusable, as any other
+// mistyped member is: the flag is never guessed, and the document's values are
+// never echoed.
 func TestDiscovery_RefusesMalformedDocument(t *testing.T) {
 	t.Parallel()
 
@@ -502,7 +504,7 @@ func TestDiscovery_RefusesMalformedDocument(t *testing.T) {
 
 	type testCase struct {
 		name   string
-		serve  func(p *testProvider)
+		serve  func(t *testing.T, p *testProvider)
 		ctx    func(ctx context.Context) context.Context
 		assert func(t *testing.T, err error)
 	}
@@ -518,22 +520,22 @@ func TestDiscovery_RefusesMalformedDocument(t *testing.T) {
 
 	cases := []testCase{
 		{name: "a string flag has the wrong type",
-			serve:  func(p *testProvider) { serveDiscoveryFlag(t, p, `"`+marker+`"`) },
+			serve:  func(t *testing.T, p *testProvider) { serveDiscoveryFlag(t, p, `"`+marker+`"`) },
 			assert: refuses("wrong type")},
 		{name: "a top-level array is not an object",
-			serve:  func(p *testProvider) { p.discoveryBody.Store(`["not","an","object","` + marker + `"]`) },
+			serve:  func(_ *testing.T, p *testProvider) { p.discoveryBody.Store(`["not","an","object","` + marker + `"]`) },
 			assert: refuses("not a JSON object")},
 		{name: "a top-level string is not an object",
-			serve:  func(p *testProvider) { p.discoveryBody.Store(`"` + marker + `"`) },
+			serve:  func(_ *testing.T, p *testProvider) { p.discoveryBody.Store(`"` + marker + `"`) },
 			assert: refuses("not a JSON object")},
 		{name: "a canceled context is refused",
-			serve: func(p *testProvider) { serveDiscoveryFlag(t, p, `true`) },
+			serve: func(t *testing.T, p *testProvider) { serveDiscoveryFlag(t, p, `true`) },
 			ctx: func(ctx context.Context) context.Context {
 				cctx, cancel := context.WithCancel(ctx)
 				cancel()
 				return cctx
 			},
-			assert: func(t *testing.T, err error) { require.Error(t, err) }},
+			assert: func(t *testing.T, err error) { require.ErrorIs(t, err, context.Canceled) }},
 	}
 
 	for _, tc := range cases {
@@ -541,7 +543,7 @@ func TestDiscovery_RefusesMalformedDocument(t *testing.T) {
 			t.Parallel()
 
 			p := newTestProvider(t)
-			tc.serve(p)
+			tc.serve(t, p)
 			reg, err := oidc.NewRegistry(p.Provider("corp"))
 			require.NoError(t, err)
 			m, err := oidc.NewRelyingParty(reg, stubBroker{}, oidc.WithOutboundClient(p.Outbound(t)),

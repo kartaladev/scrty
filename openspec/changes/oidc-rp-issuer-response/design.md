@@ -110,6 +110,7 @@
 | `iss` percent-encoded in the query | Handled, tested (2.1) | Decoded once by query parsing, then compared |
 | Error response with another issuer's `iss` | Handled, tested (1.3) | `ErrIssuerMismatch`. The flow and its cookie stay |
 | Error response from an advertising provider without `iss` | Handled, tested (1.3) | `ErrIssuerMissing`. The flow stays live; a parked request gets the plain refusal, not a return |
+| Error response with no `state`, or without the flow cookie | Handled, tested (2.1) | `ErrInvalidState` at the handler, before the relying party is asked, as before this change. No store operation, so nothing is spent and no issuer check runs |
 | Metadata fetch fails during step 4 | Handled, tested (1.4) | The discovery outage, not an authentication failure. The flow is unspent |
 | A forged callback with no `iss` for an `Auto` provider | Accepted, documented (D2) | At most one cached, coalesced metadata fetch |
 | Stale cached metadata (flag flipped) | Accepted | The cache's TTL governs. A flip to true is enforced at the next refresh, a flip to false relaxes at the next refresh |
