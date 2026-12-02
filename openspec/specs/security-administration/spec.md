@@ -99,10 +99,14 @@ Getting a user by identifier SHALL return the user's details, email, email verif
 - **THEN** the call fails with the not-found error
 
 ### Requirement: Creating a user generates its identifier and refuses a taken name or email
-Creating a user SHALL generate the identifier, and SHALL fail with the already-exists error, naming the field, when the username is taken by any user, deleted or not, compared exactly, or the email is taken by a live user, ignoring case. The collision SHALL be decided by the write, so concurrent creations produce one user.
+Creating a user SHALL generate the identifier, and SHALL fail with the already-exists error, naming the field, when the username is taken by any user, deleted or not, ignoring case, or the email is taken by a live user, ignoring case. The collision SHALL be decided by the write, so concurrent creations produce one user.
 
 #### Scenario: Deleted user's username
 - **WHEN** user `ada` was soft-deleted and a new user `ada` is created
+- **THEN** the call fails with the already-exists error for the username
+
+#### Scenario: Username differing only in case
+- **WHEN** user `ada` exists and a new user `Ada` is created
 - **THEN** the call fails with the already-exists error for the username
 
 #### Scenario: Deleted user's email
@@ -343,7 +347,7 @@ A consumer MAY give the services an audit port. When given, each change SHALL al
 - **THEN** the change stays committed and the failure is logged without the record's values
 
 ### Requirement: An update may change the username under the rules of creation
-An update SHALL change the username when the caller names one, alone or with other fields, under the version check every update makes. A username SHALL be refused with the invalid-input error as creation refuses one, and with the already-exists error for the username when another user holds it, deleted or not, compared exactly, or when it equals another live user's email ignoring case. The user's own username and email SHALL NOT count as a clash.
+An update SHALL change the username when the caller names one, alone or with other fields, under the version check every update makes. A username SHALL be refused with the invalid-input error as creation refuses one, and with the already-exists error for the username when another user holds it, deleted or not, ignoring case, or when it equals another live user's email ignoring case. The user's own username and email SHALL NOT count as a clash.
 
 #### Scenario: Rename
 - **WHEN** an administrator updates `ada` at her current version with the username `ada.lovelace` and no other field
@@ -351,6 +355,10 @@ An update SHALL change the username when the caller names one, alone or with oth
 
 #### Scenario: Username held by a deleted user
 - **WHEN** user `bob` was soft-deleted and `ada` is renamed to `bob`
+- **THEN** the call fails with the already-exists error for the username and nothing is written
+
+#### Scenario: Username held by another user in another case
+- **WHEN** user `bob` exists and `ada` is renamed to `BOB`
 - **THEN** the call fails with the already-exists error for the username and nothing is written
 
 #### Scenario: Username equal to another user's email
@@ -606,7 +614,7 @@ By default a rename SHALL release the old username at once. With a reservation p
 - **THEN** construction fails with an error matching the configuration error
 
 ### Requirement: A reserved username is refused to every other user until it expires
-While a reservation is live, every user store write that would give the username to a user other than the one who released it SHALL fail with the already-exists error for the username and write nothing: a creation, a rename and an import. The user who released it SHALL be able to take it back, which ends the reservation. A reservation SHALL be live only while its end is after the store's current time. Usernames SHALL be compared exactly, as for every other username rule.
+While a reservation is live, every user store write that would give the username to a user other than the one who released it SHALL fail with the already-exists error for the username and write nothing: a creation, a rename and an import. The user who released it SHALL be able to take it back, in any case, which ends the reservation. A reservation SHALL be live only while its end is after the store's current time. Usernames SHALL be compared ignoring case, as for every other username uniqueness rule.
 
 #### Scenario: Another user renamed onto it
 - **WHEN** `ada` was renamed to `ada.lovelace` under a one-hour reservation, and `bob` is renamed to `ada` within the hour
@@ -615,6 +623,10 @@ While a reservation is live, every user store write that would give the username
 #### Scenario: The releaser takes it back
 - **WHEN** `ada` was renamed to `ada.lovelace` under a one-hour reservation, and she is renamed back to `ada` within the hour
 - **THEN** the rename succeeds, and the username `ada` is no longer reserved
+
+#### Scenario: The releaser takes it back in another case
+- **WHEN** `ada` was renamed to `ada.lovelace` under a one-hour reservation, and she is renamed to `Ada` within the hour
+- **THEN** the rename succeeds, and neither `ada` nor `Ada` is reserved any longer
 
 #### Scenario: Import of another identifier
 - **WHEN** `ada` was renamed under a live reservation, and another identifier is imported with the username `ada`
@@ -626,7 +638,7 @@ While a reservation is live, every user store write that would give the username
 
 #### Scenario: Case differs
 - **WHEN** `ada` is reserved, and a user is created with the username `Ada`
-- **THEN** the creation succeeds
+- **THEN** the creation fails with the already-exists error for the username
 
 #### Scenario: Racing creation
 - **WHEN** a rename of `ada` under a reservation period races a creation of a new user named `ada`
@@ -954,3 +966,45 @@ Holders SHALL be counted at the store's clock time of the change. An assignment 
 #### Scenario: Holder's assignment expires
 - **WHEN** `root` is the only holder through an assignment ending at a time T, and the store's clock is later than T when an unrelated assignment is removed
 - **THEN** the removal succeeds, since no holder was in force before it
+
+### Requirement: New usernames pass a replaceable username policy
+Creating a user, or renaming one to a username other than the stored one, SHALL check it against a username policy, and SHALL fail with the invalid-input error, writing nothing, on refusal; import SHALL NOT. By default the policy SHALL refuse a Unicode Cf character anywhere, or text not in NFC. The error text SHALL NOT hold the username. A consumer SHALL be able to replace the policy, which SHALL NOT relax case-insensitive uniqueness.
+
+#### Scenario: Zero-width space
+- **WHEN** a user is created with the username `alice` followed by U+200B
+- **THEN** the call fails with the invalid-input error and no user is created
+
+#### Scenario: Decomposed accent
+- **WHEN** a user is created with `jose` followed by U+0301 COMBINING ACUTE ACCENT, which is not in NFC
+- **THEN** the call fails with the invalid-input error
+
+#### Scenario: Composed accent
+- **WHEN** a user is created with `josé` written with U+00E9
+- **THEN** the user is created
+
+#### Scenario: Re-sent username not checked again
+- **WHEN** a user stored before this policy holds a username the policy refuses, and an update re-sends that same username
+- **THEN** the update succeeds
+
+#### Scenario: Consumer policy
+- **WHEN** the consumer replaces the policy with one that allows U+200D ZERO WIDTH JOINER, and a user is created with a username holding it
+- **THEN** the user is created
+
+#### Scenario: Consumer policy cannot relax uniqueness
+- **WHEN** the consumer's policy accepts everything, `ada` exists, and a user `ADA` is created
+- **THEN** the call fails with the already-exists error for the username
+
+#### Scenario: Import is not checked by the policy
+- **WHEN** a user is imported with a username holding U+200B, and no other user's username equals it ignoring case
+- **THEN** the import succeeds
+
+#### Scenario: Consumer policy error quoting the username
+- **WHEN** the consumer's policy refuses `alice` with an error whose text contains `alice`
+- **THEN** the call fails with the invalid-input error, whose text does not contain `alice`
+
+### Requirement: Every user store compares usernames ignoring case
+Every user store given to the service SHALL refuse a username equal to another user's username ignoring at least ASCII letter case, deleted users included, and SHALL compare reservations the same way. The service's public conformance suite SHALL check it.
+
+#### Scenario: Consumer store that compares exactly
+- **WHEN** a consumer's user store accepts `Ada` beside `ada`, and the conformance suite runs against it
+- **THEN** the suite reports the case-variant creation as a failure
