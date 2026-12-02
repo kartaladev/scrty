@@ -44,7 +44,7 @@
   // be called concurrently, and must be safe for that.
   type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) error
 
-  func WithDialPolicy(p DialPolicy) Option   // nil is ErrConfig
+  func WithDialPolicy(policy DialPolicy) Option // nil is ErrConfig
   func PublicDestinationsOnly() DialPolicy
 
   // ErrDestinationRefused wraps ErrRefused.

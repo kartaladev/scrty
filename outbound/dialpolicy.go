@@ -107,9 +107,9 @@ type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) e
 //     policy client does not use them.
 //   - The policy is fixed when New builds the client. A connection kept alive was
 //     judged when it was made.
-func WithDialPolicy(p DialPolicy) Option {
+func WithDialPolicy(policy DialPolicy) Option {
 	return func(c *config) {
-		c.policy = p
+		c.policy = policy
 		c.policySet = true
 	}
 }

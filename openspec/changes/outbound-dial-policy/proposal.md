@@ -20,7 +20,7 @@ OWASP's SSRF guidance:
 ## What Changes
 
 - **`outbound` gains a connect-time destination policy:**
-  - `outbound.WithDialPolicy(p DialPolicy)` installs a `net.Dialer` `ControlContext` that judges every resolved address before connecting, including each happy-eyeballs fallback;
+  - `outbound.WithDialPolicy(policy DialPolicy)` installs a `net.Dialer` `ControlContext` that judges every resolved address before connecting, including each happy-eyeballs fallback;
   - `outbound.PublicDestinationsOnly()` is the built-in policy. It refuses addresses that are not globally reachable, from an explicit prefix table taken from the IANA special-purpose registries (dated), plus multicast, zoned addresses and any IPv6 address outside global unicast, with IPv4-mapped and NAT64 forms unwrapped and judged as IPv4;
   - a refusal is `outbound.ErrDestinationRefused`, which wraps `ErrRefused`. Its text never names the resolved address. A policy that panics refuses.
 - **A policy is refused at construction when it could be bypassed:**

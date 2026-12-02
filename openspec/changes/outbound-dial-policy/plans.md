@@ -17,7 +17,7 @@
 
 - **API:**
   - `type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) error`;
-  - `func WithDialPolicy(p DialPolicy) Option` (nil is `ErrConfig`); `func PublicDestinationsOnly() DialPolicy`;
+  - `func WithDialPolicy(policy DialPolicy) Option` (nil is `ErrConfig`); `func PublicDestinationsOnly() DialPolicy`;
   - `var ErrDestinationRefused`, which wraps `ErrRefused`; `func (c *Client) HasDialPolicy() bool`;
   - `func oidcprovider.WithPrivateClientDestinations() Option`.
 - **Built-in policy order:** zone → refuse; `Unmap`; decode `64:ff9b::/96`; IPv6 outside `2000::/3` → refuse; table, multicast, unspecified, invalid → refuse.
