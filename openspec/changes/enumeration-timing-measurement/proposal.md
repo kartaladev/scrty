@@ -38,8 +38,8 @@ Delivery, the largest part, is already asynchronous, and each godoc states that 
 
   The fix, if any, is a separate change that applies to every flow the measurement shows.
 - **Two OIDC callback fixes**, found by a review while this change was open. The owner chose to fix them here, so a known problem is not carried over:
-  - **The adapters disagree on a malformed query.** net/http's `URL.Query()` silently drops a pair with an invalid percent-escape or a `;` separator, and Fiber keeps it. So on net/http, `iss=https://evil.example;x` reads as absent and the issuer check can pass where Fiber refuses. The same gap hides a repeated `iss` (**pending reproduction**). The callback will read its query through one strict parser in core `httpsec`, and refuse a malformed query as an invalid state on every adapter.
-  - **A mistyped `authorization_response_iss_parameter_supported` fails silently.** When the flag is not a boolean, every `Auto` callback without `iss` fails as a discovery outage, and no log names the cause (**pending reproduction**). The library will log a warning naming the provider and the reason.
+  - **The adapters disagree on a malformed query.** net/http's `URL.Query()` silently drops a pair with an invalid percent-escape or a `;` separator, and Fiber keeps it. So on net/http, `iss=https://evil.example;x` reads as absent and the issuer check can pass where Fiber refuses. The same gap hides a repeated `iss`, and on Fiber a raw `#` hides what follows it (reproduced by task 5.1; see design D3). The callback will read its query through one strict parser in core `httpsec`, and refuse a malformed query as an invalid state on every adapter.
+  - **A mistyped `authorization_response_iss_parameter_supported` fails silently.** When the flag is not a boolean, every `Auto` callback without `iss` fails as a discovery outage, and no log names the cause (reproduced by task 5.3; see design D4). The library will log a warning naming the provider and the reason.
 
   Three wording gaps in the oidc-login spec are corrected alongside: the error-response outage, the repeated-`iss` refusal, and the mistyped flag.
 

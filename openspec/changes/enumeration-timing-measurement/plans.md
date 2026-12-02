@@ -19,8 +19,8 @@
 - **Samples:** at least 2,000 pairs per flow, after 200 warm-up calls, `runtime.GC()` before each flow, randomised order within a pair, a settle gap between calls.
 - **Subjects:** one known user per known call; a fresh unknown identifier per unknown call; a 100 000-user table.
 - **Limits:** raised only in the harness wiring (`WithIssuanceLimit`, `WithIssuedCodeLimit`, `WithUserLimiter`, the lockout threshold); the recovery limiter is PostgreSQL-backed.
-- **Statistics:** p10 difference primary, p5 reported; a 1,000-resample paired block bootstrap 95% CI; observable means CI low > 0; spread is context only; the random-halves self-comparison runs five shuffles and voids the run only when a majority come out observable.
-- **Budget:** report noise SD, samples needed `≈ (sd / gap)²`, and the samples the default limits allow per candidate and per source.
+- **Statistics:** p10 difference primary, p5 reported; a 1,000-resample paired block bootstrap 95% CI; observable means CI low > 0; spread is context only; the random-halves self-comparison runs five shuffles and voids the run only when a majority come out observable (superseded by Tasks 4.1 and 4.5).
+- **Budget:** report noise SD, samples needed `≈ (sd / gap)²` (superseded by Task 4.3: `n · (h / gap)²`), and the samples the default limits allow per candidate and per source.
 - **Latency (b):** a delaying `DialContext` in the harness's connection setup, 1 ms ± 0.2 ms.
 - **No production code changes. No `-race` for the measurement; run it with `-timeout 60m`.**
 - **Loop failure handling:** a refused call, an erroring call, a short class and a cancelled context each fail the run naming the flow, tested ungated on stub flows.
@@ -138,7 +138,7 @@ T, O1 and O2 own disjoint files and share no new API, so they run in parallel. E
 **Files:** create `httpsec/oidc_callback_query.go` and `httpsec/oidc_callback_query_test.go`; modify `httpsec/oidc_login.go` (`callback`, `repeatedQuery`, `issuerParam`, `providerError`'s parameter reads); modify `test/httpsecconformance/oidc_scenarios.go`.
 
 **Interfaces:**
-- Produces: `func parseCallbackQuery(raw string) (url.Values, error)`, unexported. It splits on `&` only. A pair containing `;`, or failing `url.QueryUnescape` on its key or value, is an error. An empty pair (`a&&b`) is skipped, as `url.ParseQuery` skips it. The key comes from the decoded key; the value from the decoded value; a bare key gives an empty value.
+- Produces: `func parseCallbackQuery(raw string) (url.Values, error)`, unexported. It splits on `&` only. A pair containing `;` or a raw `#` (added after review), or failing `url.QueryUnescape` on its key or value, is an error. An empty pair (`a&&b`) is skipped, as `url.ParseQuery` skips it. The key comes from the decoded key; the value from the decoded value; a bare key gives an empty value.
 - Produces: the constant `callbackReasonMalformedQuery = "malformed-query"`.
 
 - [ ] **Step 1:** Add three conformance scenarios: `oidc callback refuses an issuer behind a semicolon`, `oidc callback refuses an undecodable issuer`, and `oidc callback refuses a repetition hidden by a malformed pair`. Each asserts the invalid-state status, no cookie-clearing header, and a later genuine callback with the same state completing. Run the conformance suite in `test` for net/http, Gin and Fiber. Expected: FAIL on net/http and Gin. Record the output.

@@ -85,7 +85,7 @@
 
 ### D3. The OIDC callback reads its query strictly, alike on every adapter
 
-- **The gap** (pending reproduction, task 5.1). Two of the adapters read the same malformed pair differently:
+- **The gap** (reproduced, task 5.1). Before the fix, the conformance scenarios `oidc callback refuses an issuer behind a semicolon`, `… an undecodable issuer` and `… a repetition hidden by a malformed pair` failed on net/http and Gin with `expected: 401 actual: 500`, `oidc: code exchange failed`: the callback passed the issuer and repetition checks and went on to redeem the code. `… an issuer after a raw hash` failed on Fiber the same way. Command, in `test`: `go test -count=1 -run 'TestConformance(NetHTTP|Gin|Fiber)/oidc_callback_refuses' .`. Two of the adapters read the same malformed pair differently:
   - net/http's `URL.Query()` drops a pair with an invalid percent-escape or a `;` separator, without error;
   - Fiber (fasthttp) keeps it.
 
@@ -100,7 +100,7 @@
 
 ### D4. A mistyped issuer-response flag is logged
 
-- **The gap** (pending reproduction, task 5.3). A discovery document whose `authorization_response_iss_parameter_supported` is not a boolean makes every `Auto` callback without `iss` fail as a discovery outage. `issuerResponseAdvertised` returns the error without logging it. It is not a fetch failure, so the cache's warning never fires, and the `httpsec` interceptor leaves outages to the manager. A provider's logins fail with a server error and nothing names the cause.
+- **The gap** (reproduced, task 5.3). Before the fix, `TestCallback_MistypedIssuerFlagWarns` failed with `"[]" should have 1 item(s), but has 0`; command: `go test -race -count=1 -run TestCallback_MistypedIssuerFlagWarns ./authenticate/oidc/`. A discovery document whose `authorization_response_iss_parameter_supported` is not a boolean makes every `Auto` callback without `iss` fail as a discovery outage. `issuerResponseAdvertised` returns the error without logging it. It is not a fetch failure, so the cache's warning never fires, and the `httpsec` interceptor leaves outages to the manager. A provider's logins fail with a server error and nothing names the cause.
 - **Decision:** the manager logs a WARN where the check meets the wrong type. The record names the provider and the reason `issuer-flag-mistyped`, never the value. It is logged at most once per provider per metadata load, so a run of callbacks against one cached document does not flood the log. The behaviour is unchanged otherwise:
   - the flag is not read as false;
   - discovery and authorization are unaffected;
@@ -142,7 +142,7 @@
 
   | Flow | Extra round trips (a) | Extra round trips (b) |
   |---|---|---|
-  | Issuing flows | 7.0–7.2 | 7.1–7.6 |
+  | Issuing flows | 7.0–7.2 | 7.1–7.7 |
   | `Recover` | 10.8 | 11.5 |
   | Login | 2.1 | 1.5 |
 
@@ -194,7 +194,7 @@ Taken by the owner on 2026-12-03, after the measurements above showed every flow
 
 | Failure | State | What the caller sees |
 |---|---|---|
-| The measurement runs in CI and slows it | Handled, tested (1.1) | Skipped unless `SCRTY_TIMING=1`, before any container starts |
+| The measurement runs in CI and slows it | Handled (1.1) | Skipped unless `SCRTY_TIMING=1`, before any container starts |
 | The statistics helper rots because its tests never run | Handled (1.2) | Its tests run ungated on synthetic data |
 | A known call crosses a per-user limit and takes the limit-reached path | Handled, tested (1.1) | Limits raised in the harness wiring; the per-call path check fails the run |
 | One known user accumulates rows and drifts | Handled (1.1) | Each known user is used once; drift is reported by sample index |
@@ -202,7 +202,7 @@ Taken by the owner on 2026-12-03, after the measurements above showed every flow
 | Fewer than 2,000 valid samples in a class | Handled by construction (1.1) | The loop returns exactly the measured pairs or an error naming the flow and class, so a short class never reaches the statistics. The error paths are tested on stub flows |
 | Queued delivery from a known call lands in the next call's window | Handled (1.1) | Randomised order within pairs and a settle gap |
 | The test database's commit cost is absent | Accepted, stated in Measurements | Gaps are reported as lower bounds |
-| Noise from a shared machine or a macOS VM | Handled (4.1), stated in Measurements | Results are tagged with the environment; an A/A pass that comes out observable voids the run |
+| Noise from a shared machine or a macOS VM | Handled (4.1), stated in Measurements | Results are tagged with the environment; an A/A gap that excludes zero and reaches 10% of the A/B gap voids the run |
 | Drift or ordering that biases a flow's timing | Handled, tested (4.1, 4.5) | An A/A gap that excludes zero and reaches 10% of the A/B gap voids the run; a void is rerun |
 | A clean run voided by chance | Handled (4.5) | The 10% bar stops noise-level A/A gaps from voiding a run; a void that still happens is rerun and not recorded |
 | A real bias below 10% of the gap | Accepted | It cannot change a verdict: the gap stays observable with at least 90% of it unexplained by the harness |
@@ -214,6 +214,9 @@ Taken by the owner on 2026-12-03, after the measurements above showed every flow
 | A known login subject fails to resolve and is measured as unknown | Handled, tested (4.2, ungated) | The path check counts the failures recorded: two keys for a known subject, one for an unknown |
 | A callback query with a `;` or an undecodable pair, read differently by each adapter (D3) | Handled, tested (5.1, 5.2) | Refused as an invalid state on every adapter, before any check; the flow and cookie stay; WARN `malformed-query` |
 | Consumer middleware on Fiber that calls fasthttp's `Request.RequestURI()`, `String()` or `Write` before the chain, so fasthttp rebuilds the request line already cut at a raw `#` (D3) | Accepted | The adapter cannot recover the lost bytes; `fibersec`'s `RawQuery` godoc states the limit and asks for the chain to run before such middleware. A net/http middleware that rewrites `RawQuery` has the same effect |
+| Fiber middleware that rewrites the query through `URI().SetQueryString` without `SetRequestURI` (D3) | Accepted | `RawQuery` reads the request line, so the callback sees the query as sent, not the rewrite; a consumer rewriting a callback query is outside what the callback supports |
+| Fiber endpoints other than the callback (authorize, client authentication, device, userinfo) and a raw `#` (D3) | Accepted, tested at the adapter (5.2) | `TestFiberExchange` pins the raw query past a `#`; no endpoint-level Fiber case sends one. Each endpoint parses the same raw query as on net/http, so it is only stricter |
+| The cookie during a metadata outage on an error response | Handled, tested at the library (5.3) | `TestAbortFlowNext_DenialDuringMetadataOutage` pins the outage and the kept flow; the handler returns any manager error without clearing the cookie (`providerError`) |
 | A raw `#` in the query, which fasthttp treats as a fragment (D3) | Handled, tested (5.2) | Refused as malformed on every adapter; Fiber's raw query is read from the request line |
 | A repeated `iss` hidden by a malformed pair (D3) | Handled, tested (5.1, 5.2) | The query is malformed, so it is refused before the repetition check |
 | A discovery flag of the wrong type turns `Auto` callbacks without `iss` into outages with no logged cause (D4) | Handled, tested (5.3, 5.4) | The callback still fails as an outage; one WARN per provider per metadata load names the provider and `issuer-flag-mistyped` |

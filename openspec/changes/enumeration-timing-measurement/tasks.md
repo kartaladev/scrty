@@ -10,15 +10,15 @@ This change adds a measurement harness and no library behaviour. The red steps a
   - a known call sends no message, an unknown call sends one, or any call is refused;
   - a flow errors for one class;
   - a call fails, so a class would come out short of 2,000 valid samples;
-  - the self-comparison comes out observable.
+  - the self-comparison comes out observable (superseded by 4.1's A/A pass).
 
   It fails environment (b) with the reason when the delaying dialer cannot connect or adds no measurable latency, since measuring without it would record environment (a) twice. The measurement loop's failure handling (a refused call, an erroring call, a short class, a cancelled context) has ungated tests on stub flows. Verified by a default run reporting the PostgreSQL measurement as skipped, and an `SCRTY_TIMING=1` run printing five rows per environment.
 - [x] 1.2 Add `TestClassify`, ungated, a table over synthetic paired duration slices:
   - a 200 µs gap on low-noise data → observable, with the CI excluding zero;
   - a 0 µs gap → not observable;
   - a 2 µs gap with 50 µs noise → not observable at 2,000 pairs;
-  - hand-built pairs with a known gap and spread → a samples-needed estimate equal to `(sd / gap)²`, and at least 1 when the noise is zero;
-  - the self-check voids a run only when a majority of its shuffles come out observable.
+  - hand-built pairs with a known gap and spread → a samples-needed estimate equal to `(sd / gap)²`, and at least 1 when the noise is zero (superseded by 4.3: `n · (h / gap)²`);
+  - the self-check voids a run only when a majority of its shuffles come out observable (superseded by 4.1 and 4.5).
 
   Red: write the table against a `classify` returning a zero `Result`, so the first row fails on its assertion; then make `classify` always return observable, and see the second row fail. Verified by the focused run with no environment variable.
 - [x] 1.3 Add the endpoint cross-check for password reset to 1.1's run: the `httpsec` endpoint over loopback, both classes, reported beside the library row. Verified by the extra row in an `SCRTY_TIMING=1` run.
