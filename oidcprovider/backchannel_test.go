@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -478,6 +479,8 @@ type post struct {
 // relyingParty is a relying party's TLS server, which keeps what it receives.
 type relyingParty struct {
 	srv *httptest.Server
+	// conns counts the connections that arrived, whether or not a request came over them.
+	conns atomic.Int64
 
 	mu    sync.Mutex
 	posts []post
@@ -487,13 +490,19 @@ func newRelyingParty(t *testing.T, answer func(w http.ResponseWriter, r *http.Re
 	t.Helper()
 
 	rp := &relyingParty{}
-	rp.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	rp.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		rp.mu.Lock()
 		rp.posts = append(rp.posts, post{method: r.Method, path: r.URL.Path, contentType: r.Header.Get("Content-Type"), token: r.PostForm.Get("logout_token")})
 		rp.mu.Unlock()
 		answer(w, r)
 	}))
+	rp.srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			rp.conns.Add(1)
+		}
+	}
+	rp.srv.StartTLS()
 	t.Cleanup(rp.srv.Close)
 
 	return rp
@@ -523,11 +532,11 @@ func TestProvider_BackChannelDelivery(t *testing.T) {
 		}
 	}
 	trusting := func(rp *relyingParty) []oidcprovider.Option {
-		return []oidcprovider.Option{oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(rp.srv.Client()))}
+		return []oidcprovider.Option{oidcprovider.WithLogoutOutbound(reachingLoopback(rp.srv)...)}
 	}
 	throughOutbound := func(t *testing.T, rp *relyingParty, opts ...outbound.Option) []oidcprovider.Option {
 		t.Helper()
-		out, err := outbound.New(append([]outbound.Option{outbound.WithHTTPClient(rp.srv.Client())}, opts...)...)
+		out, err := outbound.New(append(reachingLoopback(rp.srv), opts...)...)
 		require.NoError(t, err)
 
 		return []oidcprovider.Option{oidcprovider.WithOutbound(out)}
@@ -577,7 +586,7 @@ func TestProvider_BackChannelDelivery(t *testing.T) {
 			name:   "options given for delivery cannot bring redirects back",
 			answer: redirecting(http.StatusFound),
 			opts: func(_ *testing.T, rp *relyingParty) []oidcprovider.Option {
-				return []oidcprovider.Option{oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(rp.srv.Client()), outbound.WithMaxRedirects(5))}
+				return []oidcprovider.Option{oidcprovider.WithLogoutOutbound(append(reachingLoopback(rp.srv), outbound.WithMaxRedirects(5))...)}
 			},
 			assert: failedAs("post", 1),
 		},
@@ -585,7 +594,7 @@ func TestProvider_BackChannelDelivery(t *testing.T) {
 			name:   "options given for delivery confine it",
 			answer: answering(http.StatusOK),
 			opts: func(_ *testing.T, rp *relyingParty) []oidcprovider.Option {
-				return []oidcprovider.Option{oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(rp.srv.Client()), outbound.WithAllowedOrigins("https://elsewhere.example.com"))}
+				return []oidcprovider.Option{oidcprovider.WithLogoutOutbound(append(reachingLoopback(rp.srv), outbound.WithAllowedOrigins("https://elsewhere.example.com"))...)}
 			},
 			assert: failedAs("post", 0),
 		},
@@ -788,7 +797,7 @@ func TestProvider_BackChannelDelivery_NoSecretInStatusFailure(t *testing.T) {
 		_, _ = w.Write([]byte(answered))
 	})
 	x := newEnding(t, []oidcprovider.Client{listeningClient("billing-web", rp.srv.URL+"/logout?secret=in-the-uri")}, nil,
-		oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(rp.srv.Client())))
+		oidcprovider.WithLogoutOutbound(reachingLoopback(rp.srv)...))
 
 	x.end(t.Context(), t, "billing-web")
 	drained(t, x.p)
@@ -806,8 +815,11 @@ func TestProvider_BackChannelDelivery_NoSecretInStatusFailure(t *testing.T) {
 func TestProvider_BackChannelDelivery_PostErrorHidesItsTarget(t *testing.T) {
 	t.Parallel()
 
+	// The failing transport is a RoundTripper of the test's own, which no destination policy can guard, so
+	// the provider is opted out of one: what is pinned is the transport's error, whatever the policy.
 	refusing := roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errOutage })
 	x := newEnding(t, []oidcprovider.Client{listeningClient("billing-web", billingBackChannel+"?secret=in-the-uri")}, nil,
+		oidcprovider.WithPrivateClientDestinations(),
 		oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(&http.Client{Transport: refusing})))
 
 	x.end(t.Context(), t, "billing-web")

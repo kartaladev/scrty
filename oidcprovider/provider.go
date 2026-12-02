@@ -2,6 +2,7 @@ package oidcprovider
 
 import (
 	"fmt"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -57,10 +58,13 @@ type Deps struct {
 
 // Provider is the embedded OpenID Provider. Build one with New.
 type Provider struct {
-	cfg    config
-	issuer string
-	keys   signingkey.KeySource
-	users  identity.UserLoader
+	cfg config
+	// keyFetchTransport is the proxy-free transport the default key-set fetch client was built on, and
+	// nil when the destination policy is on or the consumer gave the client.
+	keyFetchTransport *http.Transport
+	issuer            string
+	keys              signingkey.KeySource
+	users             identity.UserLoader
 
 	// issuers signs what the provider issues, one per algorithm the keys hold.
 	issuers map[signingkey.Alg]*token.Issuer
@@ -90,7 +94,8 @@ type Provider struct {
 // 60 seconds, client assertions at most 5 minutes with the issuer as their sole audience,
 // assertion identifiers, pending requests, code records and their one-time tokens,
 // consents, grants, refresh-token lineages, opaque access tokens and browser sessions
-// kept in memory, client key sets fetched through a default outbound.Client, kept 15 minutes and
+// kept in memory, client key sets fetched through a default outbound.Client that connects to public
+// addresses only (WithPrivateClientDestinations), kept 15 minutes and
 // refetched for an unknown kid at most every 30 seconds, the system clock, the logger of the chain handling the request (else slog.Default when the record is written)
 // and crypto/rand. UserInfo reads its claims from Deps.Users. A refresh token's successors are derived under a key drawn here from that
 // source, and New fails with an error matching ErrConfig if the source cannot supply it. ID and
@@ -127,8 +132,11 @@ func New(deps Deps, opts ...Option) (*Provider, error) {
 	}
 
 	out := cfg.outbound
+	var keyFetchTransport *http.Transport
 	if !cfg.outboundSet {
-		if out, err = outbound.New(); err != nil {
+		var opts []outbound.Option
+		opts, keyFetchTransport = cfg.keyFetchOptions()
+		if out, err = outbound.New(opts...); err != nil {
 			return nil, fmt.Errorf("%w: the default outbound client: %w", ErrConfig, err)
 		}
 	}
@@ -151,12 +159,13 @@ func New(deps Deps, opts ...Option) (*Provider, error) {
 	}
 
 	p := &Provider{
-		cfg:            cfg,
-		issuers:        issuers,
-		accessVerifier: accessVerifier,
-		stores:         stores,
-		registry:       registry,
-		limits:         limits,
+		cfg:               cfg,
+		keyFetchTransport: keyFetchTransport,
+		issuers:           issuers,
+		accessVerifier:    accessVerifier,
+		stores:            stores,
+		registry:          registry,
+		limits:            limits,
 		keySets: &clientKeySets{
 			out:      out,
 			logger:   cfg.logger,
@@ -346,3 +355,27 @@ func (p *Provider) LoginURL() string { return p.loginURL }
 // resource server judging the provider's own access tokens loads their subjects through it, so
 // both read users from one place.
 func (p *Provider) UserLoader() identity.UserLoader { return p.users }
+
+// keyFetchOptions builds the default key-set fetch client. Under the destination policy outbound itself
+// removes the proxy from the transport it guards. Without the policy it would keep http.DefaultTransport's
+// proxy from the environment, so the client is built on a transport that has none, which is returned too.
+func (c *config) keyFetchOptions() ([]outbound.Option, *http.Transport) {
+	if !c.privateDestinations {
+		return c.destinationPolicy(), nil
+	}
+	tr := proxylessTransport()
+
+	return []outbound.Option{outbound.WithHTTPClient(&http.Client{Transport: tr})}, tr
+}
+
+// proxylessTransport is a copy of http.DefaultTransport that follows no proxy environment variable.
+func proxylessTransport() *http.Transport {
+	tr, ok := http.DefaultTransport.(*http.Transport)
+	if !ok || tr == nil {
+		tr = &http.Transport{}
+	}
+	clone := tr.Clone()
+	clone.Proxy = nil
+
+	return clone
+}

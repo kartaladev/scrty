@@ -103,7 +103,7 @@
   - **A consumer `WithOutbound` client:** construction checks `client.HasDialPolicy()` and refuses a client without one. A nil client is already `ErrConfig`.
   - **A consumer `LogoutDelivery`:** it is the consumer's code and stays theirs (`library-design.md` rule 5). The godoc says the policy does not apply to it.
 - **Default:** on.
-- **Override:** `oidcprovider.WithPrivateClientDestinations()`. It skips both the policy and the consumer-client check, for internal deployments. Its godoc states that a client's registration can then reach the provider's network, and recommends `WithAllowedOrigins` instead where the relying parties can be listed.
+- **Override:** `oidcprovider.WithPrivateClientDestinations()`. It skips both the policy and the consumer-client check, for internal deployments. The provider's own clients still follow no proxy environment variables under it: the logout transport never does, and the default key-fetch client is built on a transport without a proxy in both modes (decided 2026-12-03, so D4's CHANGELOG line holds whatever the mode). A consumer who needs a proxy passes their own `WithOutbound` client, which the opt-out accepts. Its godoc states that a client's registration can then reach the provider's network, and recommends `WithAllowedOrigins` instead where the relying parties can be listed.
 - **The conformance OP** delivers to relying parties on the Docker network's private addresses, so it adds `WithPrivateClientDestinations()`. `make conformance` runs in the gate.
 
 ### D4. Documentation

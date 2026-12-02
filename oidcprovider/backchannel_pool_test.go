@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -97,7 +96,12 @@ func TestProvider_BackChannelDelivery_Hung(t *testing.T) {
 					return nil, r.Context().Err()
 				})
 
-				return oneClient(), nil, []oidcprovider.Option{oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(&http.Client{Transport: hung}))}, func() {}
+				// A RoundTripper of the test's own, which no destination policy can guard: the row is about the
+				// bound, not where the post may go.
+				return oneClient(), nil, []oidcprovider.Option{
+					oidcprovider.WithPrivateClientDestinations(),
+					oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(&http.Client{Transport: hung})),
+				}, func() {}
 			},
 			bound: 5 * time.Second,
 		},
@@ -723,7 +727,12 @@ func TestProvider_BackChannelDelivery_ShutdownCutsOffNoFailure(t *testing.T) {
 			wire: func(*testing.T) ([]oidcprovider.Client, oidcprovider.ClientRegistry, []oidcprovider.Option) {
 				transport := roundTripFunc(func(r *http.Request) (*http.Response, error) { return nil, hung(r.Context()) })
 
-				return oneClient(), nil, []oidcprovider.Option{oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(&http.Client{Transport: transport}))}
+				// A RoundTripper of the test's own, which no destination policy can guard: the row is about
+				// Shutdown, not where the post may go.
+				return oneClient(), nil, []oidcprovider.Option{
+					oidcprovider.WithPrivateClientDestinations(),
+					oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(&http.Client{Transport: transport})),
+				}
 			},
 			reasons: []string{"shutdown"},
 		},
@@ -974,8 +983,7 @@ func TestProvider_BackChannelDelivery_TransportKeepsNoConnection(t *testing.T) {
 
 	transport := oidcprovider.LogoutTransportForTest()
 	assert.True(t, transport.DisableKeepAlives)
-	require.NotNil(t, transport.Proxy, "an operator's proxy settings apply to it, as they do to any other client")
-	assert.Equal(t, reflect.ValueOf(http.ProxyFromEnvironment).Pointer(), reflect.ValueOf(transport.Proxy).Pointer())
+	assert.Nil(t, transport.Proxy, "no proxy, as through one a destination policy would judge only the proxy")
 }
 
 // TestProvider_BackChannelDelivery_NoGoroutineOutlivesShutdown is not parallel, because goleak counts
@@ -1008,7 +1016,7 @@ func TestProvider_BackChannelDelivery_NoGoroutineOutlivesShutdown(t *testing.T) 
 				t.Helper()
 				rp := newRelyingParty(t, func(http.ResponseWriter, *http.Request) {})
 				x := newEnding(t, []oidcprovider.Client{listeningClient("billing-web", rp.srv.URL+"/logout")}, nil,
-					oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(rp.srv.Client())))
+					oidcprovider.WithLogoutOutbound(reachingLoopback(rp.srv)...))
 				for range 20 {
 					x.end(t.Context(), t, "billing-web")
 				}
@@ -1558,7 +1566,9 @@ func TestProvider_BackChannelDelivery_LongerBound(t *testing.T) {
 
 			return nil, r.Context().Err()
 		})
+		// A RoundTripper of the test's own, which no destination policy can guard: what is pinned is the bound.
 		x := newEnding(t, oneClient(), nil, oidcprovider.WithLogoutDeliveryTimeout(30*time.Second),
+			oidcprovider.WithPrivateClientDestinations(),
 			oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(&http.Client{Transport: hung})))
 		x.end(t.Context(), t, "billing-web")
 

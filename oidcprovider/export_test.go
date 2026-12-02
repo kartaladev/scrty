@@ -151,3 +151,19 @@ func (p *Provider) DeviceStoreForTest() DeviceAuthorizationStore {
 func UnspentUnionForTest(codes, devices UnspentCodes) UnspentCodes {
 	return unspentUnion{codes: codes, devices: devices}
 }
+
+// KeyFetchGuardedForTest reports whether the client that fetches clients' key sets judges each
+// address it connects to.
+func (p *Provider) KeyFetchGuardedForTest() bool { return p.keySets.out.HasDialPolicy() }
+
+// LogoutDeliveryGuardedForTest reports whether the default delivery's client judges each address it
+// connects to, and false for a consumer's delivery.
+func (p *Provider) LogoutDeliveryGuardedForTest() bool {
+	d, ok := p.logoutDelivery.(outboundLogoutDelivery)
+
+	return ok && d.out.HasDialPolicy()
+}
+
+// KeyFetchTransportForTest is the transport the provider built its default key-set fetch client on, and
+// nil when the destination policy is on or the consumer gave the client.
+func KeyFetchTransportForTest(p *Provider) *http.Transport { return p.keyFetchTransport }

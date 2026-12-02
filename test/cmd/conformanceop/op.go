@@ -108,6 +108,9 @@ func newServer(ctx context.Context, cfg config) (*server, error) {
 		LoggedOutURL: cfg.Issuer + pathLoggedOut,
 	},
 		oidcprovider.WithClaimSource(fixtureClaims{}),
+		// The suite's relying parties live on the Docker network's private addresses, which the
+		// provider refuses to connect to by default.
+		oidcprovider.WithPrivateClientDestinations(),
 		oidcprovider.WithLogoutOutbound(outbound.WithHTTPClient(trustingClient())),
 	)
 	if err != nil {

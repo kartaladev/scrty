@@ -282,10 +282,13 @@ func (c *config) buildLogoutDelivery() (LogoutDelivery, error) {
 	// Later options win, so the cap goes last, and what a consumer gives cannot bring redirects back. The
 	// time bound goes first, so that a consumer can shorten it, and its default does not cut a longer
 	// delivery short.
+	// The destination policy goes before the consumer's options too, so that a transport given there is
+	// guarded, or refused if it cannot be, and no option given there can take the policy away.
 	opts := append([]outbound.Option{
 		outbound.WithHTTPClient(&http.Client{Transport: newLogoutTransport()}),
 		outbound.WithTimeout(min(c.logoutTimeout, math.MaxInt64-logoutOutboundMargin) + logoutOutboundMargin),
-	}, c.logoutOutbound...)
+	}, c.destinationPolicy()...)
+	opts = append(opts, c.logoutOutbound...)
 	out, err := outbound.New(append(opts, outbound.WithMaxRedirects(0))...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: WithLogoutOutbound: %w", ErrConfig, err)
@@ -295,9 +298,10 @@ func (c *config) buildLogoutDelivery() (LogoutDelivery, error) {
 }
 
 // newLogoutTransport keeps no connection: a logout token is rare, and a kept connection is goroutines
-// outliving Shutdown.
+// outliving Shutdown. It follows no proxy environment variable: through a proxy the destination policy
+// would judge only the proxy's address, so a transport with one cannot be guarded.
 func newLogoutTransport() *http.Transport {
-	return &http.Transport{Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true}
+	return &http.Transport{DisableKeepAlives: true}
 }
 
 // logoutJob is one client to tell, and the detached context it travels with.
