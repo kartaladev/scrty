@@ -1,0 +1,319 @@
+package outbound
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"syscall"
+	"time"
+
+	"github.com/kartaladev/scrty/internal/ctxlog"
+)
+
+// ErrDestinationRefused is wrapped by the error a request fails with when the
+// client's dial policy refused an address it was about to connect to. It wraps
+// ErrRefused, so a caller that only asks whether a request was refused needs
+// nothing new.
+//
+// The error a request returns for it carries the method and the URL the caller
+// gave, and never the address the URL's host resolved to: an answer that names
+// an internal address would tell whoever chose the URL what is behind the
+// provider. A URL whose host is an IP literal shows that literal, which the
+// caller already holds.
+var ErrDestinationRefused = fmt.Errorf("%w: destination not allowed", ErrRefused)
+
+// DialPolicy judges an address the client is about to connect to: nil allows
+// the connection, and any error refuses it.
+//
+// It is called after the URL's host has been resolved and before each
+// connection attempt, once for every candidate address, fallbacks included, so a
+// name that resolves to something else by the time of the connect (DNS
+// rebinding) is judged by what it resolved to then. network is "tcp4" or
+// "tcp6". ctx is the dial's context and carries the request's values.
+//
+// A policy may be called concurrently, for one request and for many, and must
+// be safe for that. It runs on the dial's path, so it should return promptly
+// and honour ctx: the dial waits for it, bounded only by the dialer's 30-second
+// timeout and only if the policy honours ctx. A policy that panics refuses the
+// connection: the panic is recovered and one ERROR record is written to the
+// logger the request context carries, without the address or the panic value.
+//
+// The error a policy returns is not passed on to the caller, who sees
+// ErrDestinationRefused alone; a policy that needs its reasons kept records
+// them itself.
+type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) error
+
+// WithDialPolicy judges every address the client connects to by p. Default: no
+// policy, so the client connects wherever the URL's host resolves, confined
+// only by URL as the other options describe. PublicDestinationsOnly is the
+// built-in policy; a consumer function, such as an allowlist of internal
+// addresses, replaces it. A nil policy fails construction.
+//
+// The policy is installed on a transport the client owns, so it cannot be
+// skipped by what the consumer passes, and these are its limits:
+//
+//   - With no WithHTTPClient, or one whose Transport is nil, the transport is a
+//     clone of http.DefaultTransport without its proxy. If http.DefaultTransport
+//     is not an *http.Transport, or sets its own dial function, a transport with
+//     net/http's documented defaults is built instead, because neither can be
+//     guarded.
+//   - A WithHTTPClient client's Transport is cloned, never mutated, and must be an
+//     *http.Transport that sets no Dial, DialContext, DialTLS or DialTLSContext of
+//     its own, which the policy could neither wrap nor silently replace; an
+//     httptest server's Client() is such a client. Anything else fails
+//     construction.
+//   - A proxy is refused. Through a proxy the client connects only to the proxy,
+//     so the policy would judge the proxy's address and never the destination's.
+//     The transport a policy is installed on therefore sends nothing through a
+//     proxy, whatever the environment says, and a WithHTTPClient Transport with a
+//     Proxy fails construction. A consumer who needs a proxy goes without the
+//     policy for that client and relies on the proxy's own egress rules.
+//   - HTTP/2 stays as the transport had it: the clone attempts HTTP/2 unless the
+//     consumer's Transport set a non-nil TLSNextProto, which is how HTTP/2 is
+//     turned off.
+//   - The policy is fixed when New builds the client. A connection kept alive was
+//     judged when it was made.
+func WithDialPolicy(p DialPolicy) Option {
+	return func(c *config) {
+		c.policy = p
+		c.policySet = true
+	}
+}
+
+// PublicDestinationsOnly returns the built-in dial policy, which allows only
+// globally reachable unicast addresses. It refuses, in this order:
+//
+//   - an invalid address, and any address with a zone, which names a local
+//     interface;
+//   - after an IPv4-mapped IPv6 address is unmapped, and an address in the
+//     well-known NAT64 prefix 64:ff9b::/96 is decoded to the IPv4 address it
+//     carries, any IPv6 address outside the global unicast space 2000::/3, so
+//     that a special-purpose block assigned later is refused rather than allowed;
+//   - multicast and unspecified addresses, and the blocks the IANA IPv4 and IPv6
+//     Special-Purpose Address Registries list as not globally reachable:
+//     loopback, private, shared, link-local (the cloud metadata address
+//     169.254.169.254 among them), documentation, benchmarking and reserved
+//     space. Teredo, 6to4 and local-use NAT64 are refused whole, because they can
+//     carry any IPv4 address, and so are the few globally reachable anycast
+//     exceptions inside 192.0.0.0/24 and 2001::/23.
+//
+// It reads nothing but its argument, so it is safe for concurrent use. It is a
+// block-list behind an allow-list for IPv6, and is defence in depth beside
+// WithAllowedOrigins, which remains the stronger control wherever the
+// destinations can be listed.
+func PublicDestinationsOnly() DialPolicy {
+	return publicDestinationsOnly
+}
+
+// publicDestinationsOnly is the built-in policy. It reads nothing but its
+// argument, so it is safe for any number of concurrent dials.
+func publicDestinationsOnly(_ context.Context, _ string, addrPort netip.AddrPort) error {
+	if !isPublic(addrPort.Addr()) {
+		return ErrDestinationRefused
+	}
+
+	return nil
+}
+
+// isPublic reports whether addr is a globally reachable unicast address.
+func isPublic(addr netip.Addr) bool {
+	// A zone names a local interface, so a zoned address is never a
+	// destination on the internet, whatever its digits say.
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+
+	addr = addr.Unmap()
+	if wellKnownNAT64.Contains(addr) {
+		b := addr.As16()
+		addr = netip.AddrFrom4([4]byte(b[12:16]))
+	}
+
+	// Allow-only for IPv6: anything outside global unicast is refused, so a
+	// block the table does not know fails safe.
+	if addr.Is6() && !globalUnicast.Contains(addr) {
+		return false
+	}
+
+	if addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+
+	for _, p := range refusedPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// withResolver sets the resolver the dialer of a policy-guarded transport
+// looks names up with. It is a test seam: it lets a test make a name resolve to
+// chosen loopback addresses, so that judging each candidate is shown against
+// the dialer the client really uses. Default: the system resolver.
+func withResolver(r *net.Resolver) Option {
+	return func(c *config) { c.resolver = r }
+}
+
+// HasDialPolicy reports whether the client judges every address it connects to
+// by a policy given with WithDialPolicy. A component that hands its requests to
+// a client built elsewhere asks this to refuse, at construction, a client that
+// would not guard its destinations.
+func (c *Client) HasDialPolicy() bool {
+	return c != nil && c.policy != nil
+}
+
+// The dialer values a policy-guarded transport uses. They are
+// http.DefaultTransport's own, so installing a policy changes nothing about how
+// long a connection may take to open or how it is kept alive.
+const (
+	policyDialTimeout   = 30 * time.Second
+	policyDialKeepAlive = 30 * time.Second
+)
+
+// guardClient returns a copy of hc whose transport judges every address it
+// connects to by policy, or ErrConfig when hc's transport cannot be guarded.
+// Neither hc nor its transport is mutated.
+func guardClient(hc *http.Client, policy DialPolicy, resolver *net.Resolver) (*http.Client, error) {
+	var tr *http.Transport
+
+	switch rt := hc.Transport.(type) {
+	case nil:
+		tr = libraryTransport()
+	case *http.Transport:
+		if rt == nil {
+			return nil, fmt.Errorf(
+				"%w: WithDialPolicy cannot guard the WithHTTPClient client: its Transport is a nil *http.Transport",
+				ErrConfig)
+		}
+		if err := guardable(rt); err != nil {
+			return nil, err
+		}
+		tr = rt.Clone()
+		if tr.TLSNextProto == nil {
+			// A custom dial turns HTTP/2 off unless it is forced back on. A
+			// non-nil TLSNextProto is how the consumer turned it off themselves,
+			// and that choice stays theirs.
+			tr.ForceAttemptHTTP2 = true
+		}
+	default:
+		return nil, fmt.Errorf(
+			"%w: WithDialPolicy cannot guard the WithHTTPClient client: its Transport is a %T, "+
+				"and a policy can only be installed on an *http.Transport", ErrConfig, rt)
+	}
+
+	dialer := &net.Dialer{
+		Timeout:        policyDialTimeout,
+		KeepAlive:      policyDialKeepAlive,
+		Resolver:       resolver,
+		ControlContext: controlBy(policy),
+	}
+	tr.Proxy = nil
+	tr.DialContext = dialer.DialContext
+
+	copied := *hc
+	copied.Transport = tr
+
+	return &copied, nil
+}
+
+// guardable refuses a consumer transport that would bypass a policy.
+func guardable(tr *http.Transport) error {
+	var own string
+	switch {
+	case tr.DialTLSContext != nil:
+		own = "DialTLSContext"
+	case tr.DialTLS != nil: //nolint:staticcheck // A deprecated hook still bypasses the dialer, so it is refused.
+		own = "DialTLS"
+	case tr.DialContext != nil:
+		own = "DialContext"
+	case tr.Dial != nil: //nolint:staticcheck // A deprecated hook still bypasses the dialer, so it is refused.
+		own = "Dial"
+	}
+	if own != "" {
+		return fmt.Errorf(
+			"%w: WithDialPolicy cannot guard the WithHTTPClient client: its Transport sets its own %s, "+
+				"which the policy can neither wrap nor replace without changing where the client connects",
+			ErrConfig, own)
+	}
+
+	if tr.Proxy != nil {
+		return fmt.Errorf(
+			"%w: WithDialPolicy cannot guard the WithHTTPClient client: its Transport sets a Proxy, "+
+				"and through a proxy the policy would judge the proxy's address, never the destination's; "+
+				"remove the proxy, or the policy for this client",
+			ErrConfig)
+	}
+
+	return nil
+}
+
+// libraryTransport is the transport a policy is installed on when the consumer
+// gave none: a clone of http.DefaultTransport, whose proxy guardClient removes.
+//
+// http.DefaultTransport is a variable an application may have replaced. When it
+// is not an *http.Transport, or sets a dial function of its own, it cannot be
+// guarded, and a transport with net/http's documented defaults is built
+// instead. That is not a weaker guard: the consumer did not hand this client
+// that transport, and the policy is what the client was asked for.
+func libraryTransport() *http.Transport {
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil &&
+		dt.Dial == nil && dt.DialContext == nil && //nolint:staticcheck // Deprecated hooks still bypass the dialer.
+		dt.DialTLS == nil && dt.DialTLSContext == nil { //nolint:staticcheck // Deprecated hooks still bypass the dialer.
+		return dt.Clone()
+	}
+
+	return &http.Transport{
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+}
+
+// controlBy is the dialer's ControlContext: it runs after the socket is made
+// and before it connects, once for each candidate address, and refuses the
+// connection unless policy allows the address.
+func controlBy(policy DialPolicy) func(ctx context.Context, network, address string, _ syscall.RawConn) error {
+	return func(ctx context.Context, network, address string, _ syscall.RawConn) error {
+		addr, err := netip.ParseAddrPort(address)
+		if err != nil {
+			// An address that cannot be read cannot be judged, and what cannot be
+			// judged is not connected to.
+			return fmt.Errorf("%w: the address to connect to could not be read", ErrDestinationRefused)
+		}
+
+		return judge(ctx, policy, network, addr)
+	}
+}
+
+// judge asks policy about addr, and turns its refusal or its panic into
+// ErrDestinationRefused.
+//
+// The policy's own error is not wrapped. The caller never sees it, because the
+// refusal a request returns is built fresh so that no resolved address leaks,
+// and leaving it unwalked means a consumer error whose chain cannot be walked
+// never reaches errors.Is on the request's path.
+func judge(ctx context.Context, policy DialPolicy, network string, addr netip.AddrPort) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			// The panic value is not logged: it is the consumer's, and may well
+			// name the address the policy was judging.
+			ctxlog.From(ctx).LogAttrs(ctx, slog.LevelError,
+				"outbound: the dial policy panicked, so the connection was refused",
+				slog.String("panic_type", fmt.Sprintf("%T", r)))
+			err = fmt.Errorf("%w: the dial policy panicked", ErrDestinationRefused)
+		}
+	}()
+
+	if policy(ctx, network, addr) != nil {
+		return fmt.Errorf("%w: the dial policy refused it", ErrDestinationRefused)
+	}
+
+	return nil
+}

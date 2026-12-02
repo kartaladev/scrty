@@ -70,11 +70,15 @@
 
   The table comes from the IANA IPv4 and IPv6 special-purpose registries, entries with "Globally Reachable = False" plus not-applicable entries, dated in a comment:
   - IPv4: 0.0.0.0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, 192.0.2/24, 192.88.99/24, 192.168/16, 198.18/15, 198.51.100/24, 203.0.113/24, 240/4 and 255.255.255.255/32;
-  - IPv6 inside `2000::/3`: 2001::/23, 2001:db8::/32, 2002::/16, 3fff::/20 and `64:ff9b:1::/48` (local-use NAT64, which can embed any address, refused whole). The entries outside `2000::/3` (::/128, ::1/128, 100::/64, 100:0:0:1::/64, 5f00::/16, fc00::/7, fe80::/10) are covered by step 4 and still listed in the table test.
+  - IPv6 inside `2000::/3`: 2001::/23, 2001:db8::/32, 2002::/16 and 3fff::/20. `64:ff9b:1::/48` (local-use NAT64, which can embed any address) lies outside `2000::/3`, so step 4 refuses it whole; it stays in the table as well, explicitly. The other entries outside `2000::/3` (::/128, ::1/128, 100::/64, 100:0:0:1::/64, 5f00::/16, fc00::/7, fe80::/10) are covered by step 4 and still listed in the table test.
   - The globally reachable anycast exceptions inside 192.0.0/24 and 2001::/23 are refused too. That is stricter, and harmless for logout and key sets.
   - Teredo (2001::/32) and 6to4 (2002::/16) are refused whole, because they can carry any IPv4 address.
 - **Default:** an `outbound.Client` has no policy unless given one. That is today's behaviour for every existing outbound use.
 - **Override:** `WithDialPolicy` accepts any consumer function, for example an allowlist of internal IPs.
+- **Decided in implementation** (2026-12-03):
+  - **A replaced `http.DefaultTransport`.** An application may replace the global transport with one that is not an `*http.Transport`, or one with its own dial hook (a tracing wrapper, say). A policy client then builds its transport from net/http's documented defaults instead of failing in `New`, because the consumer did not hand that transport to this client, and the policy still guards every connection. What the consumer gives up: the global wrapper does not see this client's traffic. The godoc states it. Rejected: refusing at construction, which would break every provider in such an application for a wrapper unrelated to the client.
+  - **The policy's own error is dropped.** The caller sees only `ErrDestinationRefused`, so a consumer policy's error text cannot leak the address. A policy that needs its reasons records them itself; the godoc says so.
+  - **The panic record carries the panic's type only**, never its value, which may hold the address.
 - **Rejected:**
   - **Taking `code.dny.dev/ssrf`:** 11 stars, a single maintainer, read 2026-12-02 (drifts).
   - **Taking `doyensec/safeurl`:** it had a stale-blocklist advisory, GO-2026-5997, for missing IPv6 ranges.
@@ -138,6 +142,9 @@
 | A provider `WithOutbound` or `WithLogoutOutbound` client without a policy | Handled, tested (3.2) | `ErrConfig`, unless `WithPrivateClientDestinations` is given |
 | A consumer `LogoutDelivery` | Accepted, documented (D3) | Not guarded. It is the consumer's code |
 | Internal relying parties stop receiving logout tokens after upgrading | Handled by override (D3) | Delivery reported failed. `WithPrivateClientDestinations` restores it |
+| The global `http.DefaultTransport` replaced by an unguardable one | Handled, tested (`TestNew_DialPolicyWhenDefaultTransportCannotBeGuarded`) | A policy client builds its own transport from net/http's defaults; the global wrapper does not see its traffic |
+| A refused IPv4 fallback and an ordinary IPv6 connect failure in one dial | Accepted | Go returns the primary family's error, whose text can name that address, as for any dial error today |
+| A consumer policy that ignores `ctx` and blocks | Accepted, documented | Its dial goroutine is held past the request; the godoc requires a prompt policy that honours `ctx` |
 | A deployment that reached key sets through a proxy | Accepted, documented (D4) | Fetches go direct; the consumer supplies a client and opts out, or drops the proxy |
 
 ## Risks / Trade-offs
