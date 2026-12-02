@@ -146,7 +146,8 @@
 // consumer's own CookieAuthenticator, whose pages may be framed: another site
 // could frame them and act through the user's cookie. The layer must be
 // enabled (EnableSecurityHeaders) with a document policy that forbids framing,
-// which the default profile does. Pages not ready for the nonce policy enable it
+// which the default profile does, and every route profile (WithHeaderProfile)
+// must forbid it too, as APIHeaders does. Pages not ready for the nonce policy enable it
 // with the framing-only form
 // EnableSecurityHeaders(WithHeader("Content-Security-Policy", "frame-ancestors
 // 'none'")), which sends nosniff, Referrer-Policy and HSTS too and breaks no

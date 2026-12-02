@@ -156,6 +156,12 @@ func WithOIDCProviderPath(endpoint OIDCEndpoint, path string) OIDCProviderOption
 // EnableSecurityHeaders, because those pages must not be framed (RFC 9700
 // section 4.16). The chain takes the statement on trust: it does not serve those
 // pages, and cannot look.
+//
+// The statement covers only the provider's login and consent pages. When the
+// chain also authenticates by a cookie, its other pages still need framing
+// protection: New fails with ErrConfig unless EnableSecurityHeaders is given
+// with a policy whose frame-ancestors forbids framing, or WithoutSecurityHeaders
+// is given (see EnableSecurityHeaders).
 func WithOIDCPagesCarryFrameAncestors() OIDCProviderOption {
 	return func(op *oidcEndpoints) error {
 		op.pagesCarryFrameAncestors = true

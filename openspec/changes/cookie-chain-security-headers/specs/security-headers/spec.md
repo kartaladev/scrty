@@ -23,6 +23,10 @@ Building a chain that registers any interceptor authenticating requests by a coo
 - **WHEN** the same chain enables the layer with the `Content-Security-Policy` removed, sent report-only, or without `frame-ancestors`
 - **THEN** building the chain fails with a configuration error naming `frame-ancestors`
 
+#### Scenario: Route profile that does not forbid framing
+- **WHEN** a chain registers a cookie authenticator and enables the security-headers layer with its defaults, plus a route-matched header profile whose Content-Security-Policy has no `frame-ancestors`
+- **THEN** construction fails with a configuration error naming that profile
+
 #### Scenario: Explicit opt-out
 - **WHEN** the same chain is given the opt-out instead
 - **THEN** the chain builds, and its responses carry no security headers

@@ -172,7 +172,10 @@ httpsec.EnableSecurityHeaders(
 )
 ```
 
-A policy that is report-only, has no `frame-ancestors`, or allows a wildcard source is refused too.
+A policy that is report-only, has no `frame-ancestors`, or allows a source other than `'none'`,
+`'self'` or a named https origin (a wildcard, a scheme-only source, an `http` origin) is refused too,
+and so is a route profile given to `WithHeaderProfile` that does not forbid framing: `APIHeaders()`
+does, and the error names any profile that does not.
 A deployment whose proxy or CDN sets the headers gives `httpsec.WithoutSecurityHeaders()` instead,
 and sets `frame-ancestors`, `nosniff`, HSTS and `Referrer-Policy` there; the library cannot check
 it. On an OpenID Provider chain that opts out, also give `WithOIDCPagesCarryFrameAncestors`.
