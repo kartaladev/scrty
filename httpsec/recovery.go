@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/ctxlog"
@@ -74,6 +75,12 @@ type recoveryInterceptor struct {
 	// recoverer is built at assembly (resolve), from deps, coreOpts and the
 	// chain's form login.
 	recoverer *recovery.Recoverer
+
+	// slots is the authenticator the chain's password proof judges with, form
+	// login's, settled at assembly (resolve); a completion carrying a password
+	// takes one of its verification slots before the recovery runs. nil when
+	// there is no form login, and so no built-in password check.
+	slots authenticate.Authenticator
 
 	// the five paths are where the options placed the endpoints, and where
 	// they answer under the base path once resolved.
@@ -299,6 +306,7 @@ func (i *recoveryInterceptor) resolve(c *config) error {
 
 	if login != nil {
 		opts = append(opts, recovery.WithPasswordCheck(login.checkPassword))
+		i.slots = login.authn
 	}
 
 	opts = append(opts, recovery.WithCredentialIssuer(i.issueRecovered))
@@ -460,10 +468,33 @@ func (i *recoveryInterceptor) complete(ex *Exchange) error {
 	req.Source = src.Addr()
 	req.SessionOptions = i.signInOptions(ex)
 
-	res, err := i.recoverer.Recover(ctx, req)
+	// A password proof takes a verification slot here, before the recovery
+	// runs: the core loads the user, checks its limit and its codes before the
+	// password, so a slot taken any later would let a busy answer tell a known
+	// user from an unknown one, or a valid code from a wrong one. A busy
+	// refusal spends, charges and counts nothing. A completion without a
+	// password takes no slot.
+	recoverCtx, release := ctx, func() {}
+	if len(req.Password) > 0 && i.slots != nil {
+		recoverCtx, release, err = acquireVerification(ctx, i.slots, i.busyDeps())
+		if err != nil {
+			return answerBusy(ex, err)
+		}
+	}
+	defer release()
+
+	res, err := i.recoverer.Recover(recoverCtx, req)
+	release()
+
 	if err != nil {
 		if countsAgainstRecoverySource(i.countRefusals, err) {
 			recordSourceFailure(ctx, i.guard, src)
+		}
+
+		// A consumer's password check that could not take a slot judged
+		// nothing: recorded as busy, charged nowhere.
+		if errors.Is(err, authenticate.ErrVerificationBusy) {
+			return answerBusy(ex, refuseBusy(ctx, i.busyDeps(), err))
 		}
 
 		// The recovery's error, unchanged: the core already answers every
@@ -473,6 +504,11 @@ func (i *recoveryInterceptor) complete(ex *Exchange) error {
 	}
 
 	return i.answer(ex, res)
+}
+
+// busyDeps is where the complete endpoint records a busy refusal.
+func (i *recoveryInterceptor) busyDeps() busyDeps {
+	return busyDeps{log: i.log, sampler: i.sampler, flow: recoveryFlow, now: i.now()}
 }
 
 // answer writes the response to a recovery that completed or was held, for
@@ -571,6 +607,10 @@ func (i *recoveryInterceptor) issueRecovered(ctx context.Context, s *session.Ses
 // consumer turned that off. Every other failure is counted: a refused code, an
 // unknown or throttled user, and any dependency outage the recovery met.
 //
+// Nor is a password proof refused as busy (authenticate.ErrVerificationBusy):
+// no verification slot freed in time, so nothing was looked at, and it is
+// answered alike for every user and code.
+//
 // That includes an error matching authenticate.ErrUnavailable, which the
 // password proof returns when its user store could not answer. No password
 // was compared, and the recovery counts nothing against the user's recovery
@@ -581,7 +621,7 @@ func (i *recoveryInterceptor) issueRecovered(ctx context.Context, s *session.Ses
 // recorded against the account or the user's recovery limit.
 func countsAgainstRecoverySource(countRefusals bool, err error) bool {
 	if errors.Is(err, recovery.ErrMalformed) || errors.Is(err, errRecoveryNotIssued) ||
-		errors.Is(err, recovery.ErrDependency) {
+		errors.Is(err, recovery.ErrDependency) || errors.Is(err, authenticate.ErrVerificationBusy) {
 		return false
 	}
 

@@ -62,14 +62,14 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
 
 ## 2. Chain password flows (D2)
 
-- [ ] 2.1 Add `ErrVerificationBusy` → 503 in the status table and to `TestStatusForErrorCoversEverySentinel`. In form login (`attemptPassword`), Basic and re-proof, acquire after the source check and the automation challenge, and release when `judgePassword` returns. Tests use the real authenticator (1 slot, wait 0), a gate encoder holding the slot, request contexts with a deadline, and mocks. A busy attempt gives:
+- [x] 2.1 Add `ErrVerificationBusy` → 503 in the status table and to `TestStatusForErrorCoversEverySentinel`. In form login (`attemptPassword`), Basic and re-proof, acquire after the source check and the automation challenge, and release when `judgePassword` returns. Tests use the real authenticator (1 slot, wait 0), a gate encoder holding the slot, request contexts with a deadline, and mocks. A busy attempt gives:
   - 503 with `Retry-After: 1`;
   - the user loader, `RecordFailure`, the attempt store and the event sink called `Times(0)`;
   - one sampled refusal log under `verification_busy`;
   - the slot count back to full after every path: pre-auth deny, resolver failure, wrong password, success.
 
   Red: without acquisition, the attempt waits until its deadline and is never answered 503. Verified by `go test -run 'Busy|TestStatusForErrorCoversEverySentinel' -count=1 ./httpsec/`.
-- [ ] 2.2 Add rows:
+- [x] 2.2 Add rows:
   - with every slot held, a concealed locked account and an unlocked one → byte-identical 503 responses;
   - a resolver-failure path while busy → the same 503, with no resolver call;
   - a throttled source, or a failed automation challenge, while every slot is held → refused by that, without waiting;
@@ -82,7 +82,7 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
 
 ## 3. Recovery (D3)
 
-- [ ] 3.1 In `httpsec/recovery.go`, `complete` acquires after `sessionBinding` and before `Recover`, only when the request carries a password proof. On busy:
+- [x] 3.1 In `httpsec/recovery.go`, `complete` acquires after `sessionBinding` and before `Recover`, only when the request carries a password proof. On busy:
   - 503 with `Retry-After: 1`;
   - `countsAgainstRecoverySource` returns false;
   - no user load and no code check.

@@ -1,0 +1,875 @@
+package httpsec_test
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/kartaladev/scrty/authenticate"
+	"github.com/kartaladev/scrty/authenticate/factor"
+	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/must"
+	"github.com/kartaladev/scrty/policy"
+	"github.com/kartaladev/scrty/policy/lockout"
+	"github.com/kartaladev/scrty/ratelimit"
+	"github.com/kartaladev/scrty/recovery"
+	"github.com/kartaladev/scrty/session"
+)
+
+const (
+	busyUsername = "ada"
+	busyLocked   = "locked-ada"
+	busyPassword = "correct horse battery" //nolint:gosec // G101: a fixture password, not a credential
+
+	// busyReason is the reason key a busy refusal is logged under.
+	busyReason = "verification_busy"
+	// busyHangupReason is the reason key a caller that hung up while waiting
+	// for a slot is logged under.
+	busyHangupReason = "verification_caller_ended"
+)
+
+var errBusyStoreDown = errors.New("busy_test: user store down, dsn=secret")
+
+// busyRig is a password flow over the built-in authenticator with a bounded
+// slot count, behind strict doubles: a step a row did not expect fails it.
+type busyRig struct {
+	authn    *authenticate.UsernamePasswordAuthenticator
+	users    *MockUserLoader
+	attempts *MockAttemptStore
+	limiter  *MockLimiter
+	logs     *capturingHandler
+	events   *eventRecorder
+
+	// lockedPolicy refuses busyLocked as a locked account in the
+	// pre-authentication phase, and lets every other username through.
+	lockedPolicy *MockPolicy
+
+	// rehashFree records, for each rehash write, whether a slot was free
+	// while it ran.
+	rehashFree []bool
+
+	ctrl *gomock.Controller
+}
+
+// upgradingEncoder reports every stored hash as outdated, so a login that
+// verifies prepares an upgrade.
+type upgradingEncoder struct{ password.Encoder }
+
+func (upgradingEncoder) NeedsUpgrade([]byte) bool { return true }
+
+func newBusyRig(t *testing.T, maxWait time.Duration, enc password.Encoder) *busyRig {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+	r := &busyRig{
+		users:        NewMockUserLoader(ctrl),
+		attempts:     NewMockAttemptStore(ctrl),
+		limiter:      newMockLimiter(ctrl),
+		logs:         &capturingHandler{},
+		events:       &eventRecorder{},
+		lockedPolicy: NewMockPolicy(ctrl),
+		ctrl:         ctrl,
+	}
+
+	if enc == nil {
+		enc = e2eEncoder(t)
+	}
+
+	authn, err := authenticate.NewUsernamePasswordAuthenticator(r.users,
+		authenticate.WithPasswordEncoder(enc),
+		authenticate.WithPasswordLogger(discardLogger()),
+		authenticate.WithPasswordVerificationLimit(1, maxWait))
+	require.NoError(t, err)
+
+	r.authn = authn
+
+	r.lockedPolicy.EXPECT().Name().Return("busy_test: locked").AnyTimes()
+	r.lockedPolicy.EXPECT().Phases().Return([]policy.Phase{policy.PreAuthentication}).AnyTimes()
+
+	return r
+}
+
+// knowsUsers lets the user store answer for both fixture users, as often as
+// asked, with hashes enc derived.
+func (r *busyRig) knowsUsers(t *testing.T, enc password.Encoder) {
+	t.Helper()
+
+	hash, err := enc.Encode(busyPassword)
+	require.NoError(t, err)
+
+	r.users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).AnyTimes().
+		DoAndReturn(func(_ context.Context, name string) (*identity.Details, error) {
+			id := identity.UserID("u-" + name)
+
+			return &identity.Details{ID: id, Username: name, Password: hash, Active: true}, nil
+		})
+}
+
+// judgesLocks lets the locked policy evaluate, refusing busyLocked as locked.
+func (r *busyRig) judgesLocks() {
+	r.lockedPolicy.EXPECT().Evaluate(gomock.Any(), gomock.Any()).AnyTimes().
+		DoAndReturn(func(_ context.Context, in *policy.Input) policy.Decision {
+			if in.Username == busyLocked {
+				return policy.Decision{Outcome: policy.Deny, Reason: lockout.ErrAccountLocked}
+			}
+
+			return policy.Decision{Outcome: policy.Allow}
+		})
+}
+
+// recordsAnything lets the attempt store and the limiter record and read, for
+// a row whose request is judged.
+func (r *busyRig) recordsAnything() {
+	r.attempts.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	r.attempts.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).Return(0, nil).AnyTimes()
+	r.attempts.EXPECT().Reset(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	r.limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+}
+
+// spendsNothing pins that nothing account-specific is read, and nothing is
+// recorded or charged: the user store, the pre-authentication phase, the
+// attempt store and the source's failures.
+func (r *busyRig) spendsNothing() {
+	r.users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).Times(0)
+	r.lockedPolicy.EXPECT().Evaluate(gomock.Any(), gomock.Any()).Times(0)
+	r.attempts.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+	r.attempts.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+	r.attempts.EXPECT().Reset(gomock.Any(), gomock.Any()).Times(0)
+	r.limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Times(0)
+}
+
+// holdEverySlot takes the authenticator's only slot until the test ends, as
+// a concurrent derivation would hold it.
+func (r *busyRig) holdEverySlot(t *testing.T) {
+	t.Helper()
+
+	_, release, err := r.authn.AcquireVerification(t.Context())
+	require.NoError(t, err, "precondition: the slot was free")
+	t.Cleanup(release)
+}
+
+// slotFree reports whether the authenticator's slot is free, by taking and
+// releasing it. It needs a rig with a wait of zero, so a held slot answers
+// at once.
+func (r *busyRig) slotFree(ctx context.Context) bool {
+	_, release, err := r.authn.AcquireVerification(ctx)
+	if err != nil {
+		return false
+	}
+
+	release()
+
+	return true
+}
+
+// rehash is a rehash write that records whether the slot was free while it
+// ran.
+func (r *busyRig) rehash(ctx context.Context, _ *identity.Details, _, _ []byte) error {
+	r.rehashFree = append(r.rehashFree, r.slotFree(ctx))
+
+	return nil
+}
+
+// busyFlow is one of the password flows a busy refusal is pinned at.
+type busyFlow struct {
+	name    string
+	enable  func(t *testing.T, r *busyRig, authn authenticate.Authenticator) httpsec.Option
+	request func(ctx context.Context, username, password string) *http.Request
+	basic   bool
+}
+
+func busyFormLogin() busyFlow {
+	return busyFlow{
+		name: "form login",
+		enable: func(t *testing.T, r *busyRig, authn authenticate.Authenticator) httpsec.Option {
+			t.Helper()
+
+			tokens := newMockGenerator(r.ctrl)
+			tokens.EXPECT().Generate(gomock.Any(), gomock.Any(), gomock.Any()).Return("tok", nil).AnyTimes()
+
+			return httpsec.EnableFormLogin(httpsec.FormLoginDeps{
+				Authenticator: authn,
+				Sessions:      must.Must(session.New(session.WithStore(must.Must(session.NewMemoryStore())))),
+				Tokens:        tokens,
+				Attempts:      r.attempts,
+			}, httpsec.WithLoginLimiter(r.limiter), httpsec.WithLoginRehash(r.rehash))
+		},
+		request: func(ctx context.Context, username, password string) *http.Request {
+			return formRequest(ctx, httpsec.DefaultLoginPath,
+				url.Values{"username": {username}, "password": {password}}.Encode())
+		},
+	}
+}
+
+func busyBasic() busyFlow {
+	return busyFlow{
+		name: "basic",
+		enable: func(_ *testing.T, r *busyRig, authn authenticate.Authenticator) httpsec.Option {
+			return httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{Authenticator: authn, Attempts: r.attempts},
+				httpsec.WithBasicAuthLimiter(r.limiter), httpsec.WithBasicAuthRehash(r.rehash))
+		},
+		request: basicRequest,
+		basic:   true,
+	}
+}
+
+// slotlessAuthenticator is a consumer's wrapper around the built-in
+// authenticator that forwards its identifier resolver and its decoy, but not
+// its verification slots.
+type slotlessAuthenticator struct {
+	inner *authenticate.UsernamePasswordAuthenticator
+}
+
+func (a slotlessAuthenticator) Authenticate(
+	ctx context.Context,
+	c identity.Credentials,
+) (*authenticate.Authentication, error) {
+	return a.inner.Authenticate(ctx, c)
+}
+
+func (a slotlessAuthenticator) ResolveIdentifier(
+	ctx context.Context,
+	identifier string,
+) (authenticate.ResolvedIdentifier, error) {
+	return a.inner.ResolveIdentifier(ctx, identifier)
+}
+
+func (a slotlessAuthenticator) VerifyDecoy(ctx context.Context, c identity.Credentials) bool {
+	return a.inner.VerifyDecoy(ctx, c)
+}
+
+// busyOut is what one request through a busy rig produced.
+type busyOut served
+
+// busyRefusal pins the busy answer: 503 with Retry-After: 1, no Basic
+// challenge, the application not reached, and no security event.
+func busyRefusal(t *testing.T, r *busyRig, out busyOut) {
+	t.Helper()
+
+	require.ErrorIs(t, out.err, authenticate.ErrVerificationBusy)
+	assert.NotErrorIs(t, out.err, authenticate.ErrAuthenticationFailed, "busy read as a refused credential")
+	assert.Equal(t, http.StatusServiceUnavailable, httpsec.StatusForError(out.err))
+	assert.Equal(t, "1", out.rec.Header().Get("Retry-After"))
+	assert.Empty(t, out.rec.Header().Get("WWW-Authenticate"), "a busy refusal was challenged as a 401")
+	assert.False(t, out.handlerRan, "the application was reached")
+	assert.Empty(t, r.events.all(), "a busy refusal emitted a security event")
+}
+
+// reasonRecords is every record r's logs hold under reason.
+func reasonRecords(r *busyRig, reason string) []slog.Record {
+	var out []slog.Record
+
+	for _, rec := range r.logs.records() {
+		if v, ok := attrValue(rec, "reason"); ok && v.String() == reason {
+			out = append(out, rec)
+		}
+	}
+
+	return out
+}
+
+// TestPasswordFlows_VerificationBusy pins the busy refusal of the password
+// flows, and that the slot the chain takes is released on every path.
+func TestPasswordFlows_VerificationBusy(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name string
+		flow busyFlow
+
+		// maxWait is the authenticator's acquisition wait; held takes its
+		// only slot before the requests.
+		maxWait time.Duration
+		held    bool
+
+		// upgrading makes the encoder report every hash as outdated.
+		upgrading bool
+
+		// wire sets the row's expectations, and may return a consumer's
+		// authenticator to put in front of the built-in one, and extra chain
+		// options.
+		wire func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option)
+
+		// usernames are the requests served, in order; password is theirs.
+		usernames []string
+		password  string
+
+		// ctx modifies each request's context; nil gives a 5s deadline.
+		ctx func(ctx context.Context) context.Context
+
+		assert func(t *testing.T, r *busyRig, outs []busyOut)
+	}
+
+	// nothing is a row that only sets the expectations spendsNothing sets.
+	nothing := func(_ *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+		r.spendsNothing()
+
+		return nil, nil
+	}
+
+	// judged is a row whose requests are judged against both fixture users.
+	judged := func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+		r.knowsUsers(t, e2eEncoder(t))
+		r.judgesLocks()
+		r.recordsAnything()
+
+		return nil, nil
+	}
+
+	// busyOnce is the busy answer, logged once under the busy reason.
+	busyOnce := func(t *testing.T, r *busyRig, outs []busyOut) {
+		t.Helper()
+
+		require.Len(t, outs, 1)
+		busyRefusal(t, r, outs[0])
+		assert.Len(t, reasonRecords(r, busyReason), 1, "the busy refusal was not logged once")
+	}
+
+	// identical pins that every response matches the first, byte for byte.
+	identical := func(t *testing.T, r *busyRig, outs []busyOut) {
+		t.Helper()
+
+		require.Len(t, outs, 2)
+		for _, out := range outs {
+			busyRefusal(t, r, out)
+		}
+
+		assert.Equal(t, outs[0].err.Error(), outs[1].err.Error())
+		assert.Equal(t, outs[0].rec.Header(), outs[1].rec.Header())
+		assert.Equal(t, outs[0].rec.Body.String(), outs[1].rec.Body.String())
+		assert.Equal(t, httpsec.StatusForError(outs[0].err), httpsec.StatusForError(outs[1].err))
+	}
+
+	// freedAfter pins that the request ended as want says, and left the slot
+	// free.
+	freedAfter := func(want func(t *testing.T, out busyOut)) func(*testing.T, *busyRig, []busyOut) {
+		return func(t *testing.T, r *busyRig, outs []busyOut) {
+			t.Helper()
+
+			require.Len(t, outs, 1)
+			want(t, outs[0])
+			assert.NotErrorIs(t, outs[0].err, authenticate.ErrVerificationBusy)
+			assert.Empty(t, outs[0].rec.Header().Get("Retry-After"))
+			assert.True(t, r.slotFree(t.Context()), "the request left its slot held")
+		}
+	}
+
+	// unwaited pins a refusal that came before the slot was asked for: the
+	// request's deadline had not passed, and it is not busy.
+	unwaited := func(want error) func(*testing.T, *busyRig, []busyOut) {
+		return func(t *testing.T, _ *busyRig, outs []busyOut) {
+			t.Helper()
+
+			require.Len(t, outs, 1)
+			require.ErrorIs(t, outs[0].err, want)
+			assert.NotErrorIs(t, outs[0].err, authenticate.ErrVerificationBusy, "it waited for a slot")
+			assert.NotErrorIs(t, outs[0].err, context.DeadlineExceeded, "it waited for a slot")
+		}
+	}
+
+	throttled := func(_ *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+		r.users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).Times(0)
+		r.limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
+		r.limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+		return nil, nil
+	}
+
+	challengeRefused := func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+		r.users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).Times(0)
+		r.attempts.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).Return(0, nil).AnyTimes()
+		r.limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+		r.limiter.EXPECT().HasRecentFailures(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
+
+		v := NewMockChallengeVerifier(gomock.NewController(t))
+		v.EXPECT().Verify(gomock.Any(), gomock.Any(), gomock.Any()).Return(httpsec.ChallengeRefuse, nil)
+
+		return nil, []httpsec.Option{challengeFor(httpsec.ChallengeFlowFormLogin, v)}
+	}
+
+	// consumerBusy is a consumer's authenticator offering no slots, so the
+	// chain takes none and judges the account before asking it; it answers
+	// busy, which records and charges nothing.
+	consumerBusy := func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+		r.judgesLocks()
+		r.users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).Times(0)
+		r.attempts.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+		r.attempts.EXPECT().Reset(gomock.Any(), gomock.Any()).Times(0)
+		r.limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Times(0)
+
+		authn := NewMockAuthenticator(gomock.NewController(t))
+		authn.EXPECT().Authenticate(gomock.Any(), gomock.Any()).
+			Return(nil, errors.Join(authenticate.ErrVerificationBusy, errors.New("consumer: pool exhausted")))
+
+		return authn, nil
+	}
+
+	// shortDeadline is a client that gives up after a moment, so a request
+	// that waits for a slot ends at its deadline.
+	shortDeadline := func(ctx context.Context) context.Context {
+		cctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		context.AfterFunc(cctx, cancel)
+
+		return cctx
+	}
+
+	cases := []testCase{
+		{
+			name: "form login, every slot held: 503 with Retry-After, nothing loaded, recorded, charged or reported",
+			flow: busyFormLogin(), held: true, wire: nothing,
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: busyOnce,
+		},
+		{
+			name: "basic, every slot held: 503 with Retry-After and no challenge, nothing loaded, recorded, charged or reported",
+			flow: busyBasic(), held: true, wire: nothing,
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: busyOnce,
+		},
+		{
+			name: "form login, every slot held: a concealed locked account and a free one answer alike",
+			flow: busyFormLogin(), held: true, wire: nothing,
+			usernames: []string{busyLocked, busyUsername}, password: busyPassword,
+			assert: identical,
+		},
+		{
+			name: "basic, every slot held: a concealed locked account and a free one answer alike",
+			flow: busyBasic(), held: true, wire: nothing,
+			usernames: []string{busyLocked, busyUsername}, password: busyPassword,
+			assert: identical,
+		},
+		{
+			name: "form login, every slot held: a failing resolver is never called, and the answer is the same 503",
+			flow: busyFormLogin(), held: true,
+			wire: func(_ *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+				r.users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).Return(nil, errBusyStoreDown).Times(0)
+				r.spendsNothing()
+
+				return nil, nil
+			},
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: busyOnce,
+		},
+		{
+			name: "form login, a throttled source while every slot is held: refused as throttled, without waiting",
+			flow: busyFormLogin(), held: true, maxWait: time.Hour, wire: throttled,
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: unwaited(ratelimit.ErrThrottled),
+		},
+		{
+			name: "basic, a throttled source while every slot is held: refused as throttled, without waiting",
+			flow: busyBasic(), held: true, maxWait: time.Hour, wire: throttled,
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: unwaited(ratelimit.ErrThrottled),
+		},
+		{
+			name: "form login, a failed automation challenge while every slot is held: refused by it, without waiting",
+			flow: busyFormLogin(), held: true, maxWait: time.Hour, wire: challengeRefused,
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: unwaited(httpsec.ErrChallengeRequired),
+		},
+		{
+			name: "form login, a wrapper hiding the slots: no 503, and locked and free accounts both wait until the deadline",
+			flow: busyFormLogin(), held: true,
+			wire: func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+				judged(t, r)
+
+				return slotlessAuthenticator{inner: r.authn}, nil
+			},
+			usernames: []string{busyLocked, busyUsername}, password: busyPassword,
+			ctx: shortDeadline,
+			assert: func(t *testing.T, _ *busyRig, outs []busyOut) {
+				require.Len(t, outs, 2)
+				for i, out := range outs {
+					require.Error(t, out.err, "request %d", i+1)
+					assert.NotErrorIs(t, out.err, authenticate.ErrVerificationBusy, "request %d was answered busy", i+1)
+					assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(out.err), "request %d", i+1)
+					assert.Empty(t, out.rec.Header().Get("Retry-After"), "request %d", i+1)
+				}
+				require.ErrorIs(t, outs[0].err, lockout.ErrAccountLocked, "precondition: the first is the locked account")
+				assert.ErrorIs(t, outs[1].err, context.DeadlineExceeded, "the free account did not wait for a slot")
+			},
+		},
+		{
+			name: "form login, a consumer authenticator answering busy: 503, nothing recorded or charged",
+			flow: busyFormLogin(), wire: consumerBusy,
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: func(t *testing.T, r *busyRig, outs []busyOut) {
+				require.Len(t, outs, 1)
+				busyRefusal(t, r, outs[0])
+				assert.NotContains(t, outs[0].err.Error(), "pool exhausted")
+			},
+		},
+		{
+			name: "basic, a consumer authenticator answering busy: 503, nothing recorded or charged",
+			flow: busyBasic(), wire: consumerBusy,
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: func(t *testing.T, r *busyRig, outs []busyOut) {
+				require.Len(t, outs, 1)
+				busyRefusal(t, r, outs[0])
+			},
+		},
+		{
+			name: "form login, a client that hangs up while every slot is held: logged as a hang-up, not as busy",
+			flow: busyFormLogin(), held: true, maxWait: time.Hour, wire: nothing,
+			usernames: []string{busyUsername}, password: busyPassword,
+			ctx: func(ctx context.Context) context.Context {
+				cctx, cancel := context.WithCancel(ctx)
+				cancel()
+
+				return cctx
+			},
+			assert: func(t *testing.T, r *busyRig, outs []busyOut) {
+				require.Len(t, outs, 1)
+				require.ErrorIs(t, outs[0].err, authenticate.ErrVerificationBusy)
+				assert.ErrorIs(t, outs[0].err, context.Canceled)
+				assert.Empty(t, r.events.all())
+				assert.Empty(t, reasonRecords(r, busyReason), "a hang-up was logged as busy")
+				hangups := reasonRecords(r, busyHangupReason)
+				require.Len(t, hangups, 1, "the hang-up was not logged")
+				assert.Equal(t, slog.LevelDebug, hangups[0].Level)
+			},
+		},
+		{
+			name: "form login, a pre-authentication deny: the slot is free again",
+			flow: busyFormLogin(), wire: judged,
+			usernames: []string{busyLocked}, password: busyPassword,
+			assert: freedAfter(func(t *testing.T, out busyOut) {
+				require.ErrorIs(t, out.err, lockout.ErrAccountLocked)
+				assert.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed, "the lock was not concealed")
+			}),
+		},
+		{
+			name: "form login, a resolver failure: the slot is free again",
+			flow: busyFormLogin(),
+			wire: func(_ *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+				r.users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).Return(nil, errBusyStoreDown).AnyTimes()
+				r.limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+				return nil, nil
+			},
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: freedAfter(func(t *testing.T, out busyOut) {
+				require.ErrorIs(t, out.err, authenticate.ErrUnavailable)
+			}),
+		},
+		{
+			name: "form login, a wrong password: the slot is free again",
+			flow: busyFormLogin(), wire: judged,
+			usernames: []string{busyUsername}, password: "wrong",
+			assert: freedAfter(func(t *testing.T, out busyOut) {
+				require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed)
+			}),
+		},
+		{
+			name: "basic, a wrong password: the slot is free again",
+			flow: busyBasic(), wire: judged,
+			usernames: []string{busyUsername}, password: "wrong",
+			assert: freedAfter(func(t *testing.T, out busyOut) {
+				require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed)
+			}),
+		},
+		{
+			name: "form login, a success with an outdated hash: one slot, released before the rehash write",
+			flow: busyFormLogin(), upgrading: true,
+			wire: func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+				r.knowsUsers(t, e2eEncoder(t))
+				r.judgesLocks()
+				r.recordsAnything()
+
+				return nil, nil
+			},
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: func(t *testing.T, r *busyRig, outs []busyOut) {
+				freedAfter(func(t *testing.T, out busyOut) {
+					require.NoError(t, out.err)
+				})(t, r, outs)
+				assert.Equal(t, []bool{true}, r.rehashFree, "the rehash write did not run with the slot free")
+			},
+		},
+		{
+			name: "basic, a success with an outdated hash: one slot, released before the rehash write",
+			flow: busyBasic(), upgrading: true,
+			wire: func(t *testing.T, r *busyRig) (authenticate.Authenticator, []httpsec.Option) {
+				r.knowsUsers(t, e2eEncoder(t))
+				r.judgesLocks()
+				r.recordsAnything()
+
+				return nil, nil
+			},
+			usernames: []string{busyUsername}, password: busyPassword,
+			assert: func(t *testing.T, r *busyRig, outs []busyOut) {
+				freedAfter(func(t *testing.T, out busyOut) {
+					require.NoError(t, out.err)
+					assert.True(t, out.handlerRan)
+				})(t, r, outs)
+				assert.Equal(t, []bool{true}, r.rehashFree, "the rehash write did not run with the slot free")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			enc := e2eEncoder(t)
+			if tc.upgrading {
+				enc = upgradingEncoder{Encoder: enc}
+			}
+
+			r := newBusyRig(t, tc.maxWait, enc)
+
+			authn, extra := tc.wire(t, r)
+			if authn == nil {
+				authn = r.authn
+			}
+
+			// After the row's own: gomock matches expectations in the order
+			// they were set, so a row that throttles has scripted Exceeded
+			// first.
+			r.limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
+
+			opts := append([]httpsec.Option{
+				httpsec.WithLogger(slog.New(r.logs)),
+				httpsec.EnableSecurityEvents(r.events.sink),
+				httpsec.WithPolicyEngine(engineOf(t, r.lockedPolicy)),
+				tc.flow.enable(t, r, authn),
+			}, extra...)
+
+			chain, err := httpsec.New(opts...)
+			require.NoError(t, err)
+
+			if tc.held {
+				r.holdEverySlot(t)
+			}
+
+			outs := make([]busyOut, 0, len(tc.usernames))
+			for _, name := range tc.usernames {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				if tc.ctx != nil {
+					ctx = tc.ctx(ctx)
+				}
+
+				outs = append(outs, busyOut(serveContext(ctx, t, chain, tc.flow.request(ctx, name, tc.password))))
+
+				cancel()
+			}
+
+			tc.assert(t, r, outs)
+		})
+	}
+}
+
+// TestReauthPassword_VerificationBusy pins a password re-proof refused as
+// busy: 503 with Retry-After: 1, nothing loaded, recorded or reported, and
+// the session left as it was. It stands alone because it needs the bearer
+// re-authentication harness, a setup of its own.
+func TestReauthPassword_VerificationBusy(t *testing.T) {
+	t.Parallel()
+
+	f := newPwFixture(t)
+
+	// The authenticator form login judges passwords with, over a user store
+	// that must not be asked.
+	users := NewMockUserLoader(gomock.NewController(t))
+	users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).Times(0)
+
+	authn, err := authenticate.NewUsernamePasswordAuthenticator(users,
+		authenticate.WithPasswordEncoder(e2eEncoder(t)),
+		authenticate.WithPasswordLogger(discardLogger()),
+		authenticate.WithPasswordVerificationLimit(1, 0))
+	require.NoError(t, err)
+
+	f.password = authn
+	f.attempts.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+	f.attempts.EXPECT().Reset(gomock.Any(), gomock.Any()).Times(0)
+
+	events := &eventRecorder{}
+	f.chainOpts = append(f.chainOpts, httpsec.EnableSecurityEvents(events.sink))
+
+	s := f.newSession(t, factor.Password, session.MFANone)
+	f.clock.Advance(10 * time.Minute)
+
+	c, err := f.build(nil)
+	require.NoError(t, err)
+
+	_, release, err := authn.AcquireVerification(t.Context())
+	require.NoError(t, err, "precondition: the slot was free")
+	t.Cleanup(release)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	out := serveContext(ctx, t, c, passwordOf(reauthAdaPassword)(ctx, t, mfaTokenFor(s.ID)))
+
+	require.ErrorIs(t, out.err, authenticate.ErrVerificationBusy)
+	assert.Equal(t, http.StatusServiceUnavailable, httpsec.StatusForError(out.err))
+	assert.Equal(t, "1", out.rec.Header().Get("Retry-After"))
+	assert.False(t, out.handlerRan)
+	assert.Empty(t, events.named("reauthentication.fail"), "a busy re-proof was reported as failed")
+	assert.Empty(t, events.all(), "a busy re-proof emitted an event")
+	unchanged(t, f.reauthHarness, s)
+
+	var busy int
+	for _, rec := range f.logs.records() {
+		if v, ok := attrValue(rec, "reason"); ok && v.String() == busyReason {
+			busy++
+		}
+	}
+	assert.Equal(t, 1, busy, "the busy refusal was not logged once")
+}
+
+// TestRecoveryComplete_VerificationBusy pins the recovery endpoint's slot: a
+// completion with a password proof takes one before the user is loaded, and
+// a busy one is answered alike for every user and code, spending, charging
+// and counting nothing.
+func TestRecoveryComplete_VerificationBusy(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name string
+
+		// strictUsers replaces the harness's user store with one that must
+		// not be asked; held takes the login authenticator's only slot
+		// before the requests.
+		strictUsers bool
+		held        bool
+
+		arrange func(t *testing.T, h *recoveryHarness)
+		act     func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder
+		assert  func(t *testing.T, h *recoveryHarness, recs []*httptest.ResponseRecorder)
+	}
+
+	complete := func(t *testing.T, h *recoveryHarness, values url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+
+		return h.through(postValues(t.Context(), httpsec.DefaultRecoveryCompletePath, e2eSource, values))
+	}
+
+	// chargesNothing counts no failure against the source or the user.
+	chargesNothing := func(_ *testing.T, h *recoveryHarness) {
+		h.recOpts = append(h.recOpts,
+			httpsec.WithRecoveryLimiter(countingLimiter(t, 0)),
+			httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)))
+	}
+
+	busyAnswer := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Equal(t, "1", rec.Header().Get("Retry-After"))
+	}
+
+	cases := []testCase{
+		{
+			name:        "every slot held: an unknown user, a wrong code and a valid code all answer the same busy response",
+			strictUsers: true, held: true, arrange: chargesNothing,
+			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {
+				code := h.saved(t)
+
+				unknown := recoveryForm(httpsec.RecoverySavedCodeParam, code, httpsec.RecoveryPasswordParam, e2ePassword)
+				unknown.Set(httpsec.RecoveryUsernameParam, "nobody@example.com")
+
+				return []*httptest.ResponseRecorder{
+					complete(t, h, unknown),
+					complete(t, h, recoveryForm(
+						httpsec.RecoverySavedCodeParam, code+"X", httpsec.RecoveryPasswordParam, e2ePassword)),
+					complete(t, h, recoveryForm(
+						httpsec.RecoverySavedCodeParam, code, httpsec.RecoveryPasswordParam, e2ePassword)),
+				}
+			},
+			assert: func(t *testing.T, h *recoveryHarness, recs []*httptest.ResponseRecorder) {
+				require.Len(t, recs, 3)
+				for i, rec := range recs {
+					busyAnswer(t, rec)
+					assert.Equal(t, recs[0].Header(), rec.Header(), "response %d", i+1)
+					assert.Equal(t, recs[0].Body.String(), rec.Body.String(), "response %d", i+1)
+				}
+				assert.Zero(t, h.activeSessions(t), "a busy recovery signed someone in")
+			},
+		},
+		{
+			name: "codes and a second factor only, every slot held: no slot is taken and the recovery completes",
+			held: true,
+			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {
+				return []*httptest.ResponseRecorder{complete(t, h, recoveryForm(
+					httpsec.RecoverySavedCodeParam, h.saved(t),
+					httpsec.RecoveryIssuedCodeParam, h.issued(t)))}
+			},
+			assert: func(t *testing.T, _ *recoveryHarness, recs []*httptest.ResponseRecorder) {
+				require.Len(t, recs, 1)
+				assert.Equal(t, http.StatusOK, recs[0].Code, "the recovery did not complete")
+				assert.Empty(t, recs[0].Header().Get("Retry-After"))
+			},
+		},
+		{
+			name: "a consumer's password check answering busy: 503, neither counted nor charged, and the code unspent",
+			arrange: func(t *testing.T, h *recoveryHarness) {
+				chargesNothing(t, h)
+				h.noFormLogin = true
+				h.recOpts = append(h.recOpts, httpsec.WithRecoveryTokens(h.tokens))
+				h.coreOpts = append(h.coreOpts, recovery.WithPasswordCheck(
+					func(context.Context, string, []byte) error { return authenticate.ErrVerificationBusy }))
+			},
+			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {
+				code := h.saved(t)
+				busy := complete(t, h, recoveryForm(
+					httpsec.RecoverySavedCodeParam, code, httpsec.RecoveryPasswordParam, e2ePassword))
+
+				// The code still redeems with a second proof that needs no
+				// password.
+				return []*httptest.ResponseRecorder{busy, complete(t, h, recoveryForm(
+					httpsec.RecoverySavedCodeParam, code, httpsec.RecoveryIssuedCodeParam, h.issued(t)))}
+			},
+			assert: func(t *testing.T, _ *recoveryHarness, recs []*httptest.ResponseRecorder) {
+				require.Len(t, recs, 2)
+				busyAnswer(t, recs[0])
+				assert.Equal(t, http.StatusOK, recs[1].Code, "the busy recovery spent the code")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newRecoveryHarness(t)
+			if tc.strictUsers {
+				h.users = NewMockUserLoader(gomock.NewController(t))
+				h.users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).Times(0)
+			}
+
+			authn, err := authenticate.NewUsernamePasswordAuthenticator(h.users,
+				authenticate.WithPasswordEncoder(e2eEncoder(t)),
+				authenticate.WithPasswordVerificationLimit(1, 0))
+			require.NoError(t, err)
+
+			h.authn = authn
+
+			if tc.arrange != nil {
+				tc.arrange(t, h)
+			}
+
+			h.build(t)
+
+			if tc.held {
+				_, release, err := authn.AcquireVerification(t.Context())
+				require.NoError(t, err, "precondition: the slot was free")
+				t.Cleanup(release)
+			}
+
+			tc.assert(t, h, tc.act(t, h))
+		})
+	}
+}

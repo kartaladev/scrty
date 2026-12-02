@@ -359,6 +359,22 @@ func TestRecoverer_Verify(t *testing.T) {
 			},
 		},
 		{
+			name: "a busy password check is neither counted nor marked",
+			setup: func(e *recoverEnv) {
+				e.passwordErr = fmt.Errorf("consumer check: %w", authenticate.ErrVerificationBusy)
+			},
+			req: savedAndPassword(anaPassword),
+			assert: func(t *testing.T, e *recoverEnv, _ *recovery.Recoverer, _ *recovery.Verified, err error) {
+				require.ErrorIs(t, err, authenticate.ErrVerificationBusy, "the busy error was not returned")
+				assert.NotErrorIs(t, err, recovery.ErrRefused, "busy read as a refused proof")
+				assert.NotErrorIs(t, err, authenticate.ErrAuthenticationFailed, "busy read as a refused proof")
+				assert.False(t, recovery.RefusedAfterValidCode(err),
+					"busy was marked as a refusal after a valid code")
+				assert.Zero(t, e.failures.Load(), "busy was counted against the user's recovery limit")
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code stays redeemable")
+			},
+		},
+		{
 			name: "a password load the caller's context ended is refused, marked, and not counted against the user",
 			setup: func(e *recoverEnv) {
 				e.passwordErr = errors.Join(authenticate.ErrAuthenticationFailed, context.Canceled)

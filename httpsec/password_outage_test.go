@@ -110,6 +110,13 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 		// means the test's own.
 		ctx func(ctx context.Context) context.Context
 
+		// hangsUp is a client that hangs up as the user store is asked: its
+		// request's context is cancelled inside the load, once the request
+		// holds its verification slot. A client that has already gone when
+		// the slot is asked for is refused there, as busy, before any
+		// password work (see TestPasswordFlows_VerificationBusy).
+		hangsUp bool
+
 		// downErr is what the user store fails with while it is down, given
 		// the context the load ran on. nil means errUserStoreRefused.
 		downErr func(ctx context.Context) error
@@ -167,15 +174,6 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 	formReq := func(ctx context.Context, password string) *http.Request {
 		return formRequest(ctx, httpsec.DefaultLoginPath,
 			url.Values{"username": {username}, "password": {password}}.Encode())
-	}
-
-	// cancelled is a client that hung up after sending its request: the
-	// outage is still charged to its source, and still not to the username.
-	cancelled := func(ctx context.Context) context.Context {
-		cctx, cancel := context.WithCancel(ctx)
-		cancel()
-
-		return cctx
 	}
 
 	// chargedAsAGuess is what every outage row asserts: each outage request
@@ -328,7 +326,7 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 			name:    "basic, from a client that hung up",
 			enable:  basic,
 			request: basicReq,
-			ctx:     cancelled,
+			hangsUp: true,
 			assert: func(t *testing.T, run outageRun) {
 				t.Helper()
 
@@ -340,7 +338,7 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 			name:     "basic, from a client that hung up during the load",
 			enable:   basic,
 			request:  basicReq,
-			ctx:      cancelled,
+			hangsUp:  true,
 			downErr:  endedByTheCaller,
 			requests: 1,
 			assert: func(t *testing.T, run outageRun) {
@@ -392,7 +390,7 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 			name:    "form login, from a client that hung up",
 			enable:  formLogin,
 			request: formReq,
-			ctx:     cancelled,
+			hangsUp: true,
 			assert: func(t *testing.T, run outageRun) {
 				t.Helper()
 
@@ -404,7 +402,7 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 			name:     "form login, from a client that hung up during the load",
 			enable:   formLogin,
 			request:  formReq,
-			ctx:      cancelled,
+			hangsUp:  true,
 			downErr:  endedByTheCaller,
 			requests: 1,
 			assert: func(t *testing.T, run outageRun) {
@@ -459,10 +457,18 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 				downErr = tc.downErr
 			}
 
+			// hangUp, while set, is the hang-up of the request being served,
+			// made as the store is asked. Requests are served one at a time.
+			var hangUp context.CancelFunc
+
 			users := NewMockUserLoader(ctrl)
 			users.EXPECT().LoadByUsername(gomock.Any(), username).
 				DoAndReturn(func(ctx context.Context, _ string) (*identity.Details, error) {
 					if down.Load() {
+						if hangUp != nil {
+							hangUp()
+						}
+
 						return nil, downErr(ctx)
 					}
 
@@ -529,7 +535,16 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 					ctx = tc.ctx(ctx)
 				}
 
+				cancel := context.CancelFunc(func() {})
+				if tc.hangsUp {
+					ctx, cancel = context.WithCancel(ctx)
+					hangUp = cancel
+				}
+
 				run.outages = append(run.outages, serveIn(ctx, t, chain, tc.request(ctx, rightPassword)))
+
+				cancel()
+				hangUp = nil
 			}
 
 			run.recordedFailures, err = holds.Attempts().FailureCount(t.Context(), identKey(username),

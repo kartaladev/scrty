@@ -403,6 +403,11 @@ var statusTable = []statusRow{
 	// otherwise would tell a held account from a free one, and a known user
 	// from an unknown one, wherever the store fails for some rows only.
 	{authenticate.ErrUnavailable, http.StatusUnauthorized},
+	// Every password verification slot stayed busy, so the credentials were
+	// never looked at: decided before anything account-specific ran, it is the
+	// same for every account, and the client may retry. It matches neither
+	// refusal above, and an outage joined with it stays the outage's 401.
+	{authenticate.ErrVerificationBusy, http.StatusServiceUnavailable},
 	// An access token a resource server refused. It wraps the authentication
 	// failure, so the row below would answer it alike; it has its own row
 	// because it is a stable contract of its own.

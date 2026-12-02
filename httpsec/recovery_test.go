@@ -154,6 +154,10 @@ func issueFailure(t *testing.T, out served) {
 func TestRecoveryComplete_HTTP(t *testing.T) {
 	t.Parallel()
 
+	// proofHangUp is the hang-up of the one row whose caller leaves during
+	// the password proof, set by its act and made by its authenticator.
+	var proofHangUp context.CancelFunc
+
 	type testCase struct {
 		name string
 
@@ -341,15 +345,21 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 		{
 			name: "a caller that hangs up during the password proof is refused and charged to its source only",
 			arrange: func(t *testing.T, h *recoveryHarness) {
-				h.authn = hangUpAuthenticator(t)
+				h.authn = hangUpAuthenticator(t, func() { proofHangUp() })
 				h.recOpts = []httpsec.RecoveryOption{
 					httpsec.WithRecoveryLimiter(countingLimiter(t, 1)),
 					httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)),
 				}
 			},
 			act: func(t *testing.T, h *recoveryHarness) served {
+				// The caller hangs up during the proof's load, once the
+				// request holds its verification slot: one that has gone
+				// before is refused as busy at the slot, spending nothing
+				// (TestRecoveryComplete_VerificationBusy).
 				hungUp, cancel := context.WithCancel(t.Context())
-				cancel()
+				defer cancel()
+
+				proofHangUp = cancel
 
 				return serveIn(hungUp, t, h.chain, postValues(hungUp, httpsec.DefaultRecoveryCompletePath, e2eSource,
 					recoveryForm(
@@ -1249,15 +1259,18 @@ func unavailableAuthenticator(t *testing.T) authenticate.Authenticator {
 	return provider
 }
 
-// hangUpAuthenticator is form login's password provider over a user store that
-// fails with the caller's own context error, as a driver does once the client
-// has hung up: the load is ended by the caller, not by the store.
-func hangUpAuthenticator(t *testing.T) authenticate.Authenticator {
+// hangUpAuthenticator is form login's password provider over a user store
+// whose client hangs up as it is asked (hangUp, once the request holds its
+// verification slot), and which then fails with the caller's own context
+// error, as a driver does: the load is ended by the caller, not by the store.
+func hangUpAuthenticator(t *testing.T, hangUp func()) authenticate.Authenticator {
 	t.Helper()
 
 	users := NewMockUserLoader(gomock.NewController(t))
 	users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, _ string) (*identity.Details, error) {
+			hangUp()
+
 			return nil, fmt.Errorf("load user: %w", ctx.Err())
 		}).AnyTimes()
 

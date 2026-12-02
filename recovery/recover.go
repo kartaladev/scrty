@@ -131,6 +131,11 @@ type Request struct {
 // which bounds the password work an outage costs. A check that meets an outage
 // should return that error, and never disguise the outage as a wrong password
 // or a lock, which would count it against the user as a guess.
+//
+// An error matching authenticate.ErrVerificationBusy is treated the same way:
+// no verification slot freed in time, so the password was never looked at.
+// The recovery returns it unchanged and unmarked, counts nothing against the
+// user, and spends nothing; httpsec answers it 503 and charges no source.
 type PasswordCheck func(ctx context.Context, username string, password []byte) error
 
 // Check is a consumer's refusal check. It runs after every proof has been
@@ -187,7 +192,7 @@ func (e *refusedAfterCode) Unwrap() error { return e.err }
 // recovery codes it presented had passed their check. It marks exactly these:
 //   - any error from the password check, whether a wrong password, a lockout
 //     or another failure the check reports, except authenticate.ErrUnavailable
-//     (see PasswordCheck);
+//     and authenticate.ErrVerificationBusy (see PasswordCheck);
 //   - an MFA method the user is not enrolled on;
 //   - in the reported mode, a reported loss the user does not hold;
 //   - a reset policy error;
@@ -203,7 +208,8 @@ func (e *refusedAfterCode) Unwrap() error { return e.err }
 // (including the reported mode's empty report and a reported loss the request
 // also proves), and a dependency outage the recovery can tell apart, such as a
 // user lookup, MFA enrolment lookup, authenticator listing or saved-code store
-// failure, or a password check returning authenticate.ErrUnavailable.
+// failure, or a password check returning authenticate.ErrUnavailable or
+// authenticate.ErrVerificationBusy.
 //
 // The error it looks for wraps the refusal without changing it: its text is
 // the refusal's own, and errors.Is and errors.As find the refusal, a consumer
@@ -253,6 +259,13 @@ func (r *Recoverer) verify(ctx context.Context, req Request) (*verified, error) 
 			// returned as it is, unmarked, and nothing is counted against
 			// the user. The HTTP layer charges it to the source.
 			if errors.Is(err, authenticate.ErrUnavailable) {
+				return nil, err
+			}
+
+			// No verification slot freed in time, so the password was never
+			// looked at: returned as it is, unmarked, and counted nowhere.
+			// The HTTP layer charges it to no source either.
+			if errors.Is(err, authenticate.ErrVerificationBusy) {
 				return nil, err
 			}
 
