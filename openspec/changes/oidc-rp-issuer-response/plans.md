@@ -75,6 +75,16 @@
 - [ ] **Step 5:** Drop the two issuer errors from `refusal` in `readCallbackFailure`, and the emit from `providerError`; keep the WARN. Update the comments that list the refusals or the repeated parameters to match. Expected: PASS.
 - [ ] **Step 6:** Add a conformance row: a bare `?iss` on a callback to a `Required` provider is refused as `ErrIssuerMismatch`, on every adapter. Run the test-module scope. Expected: PASS (pins the Fiber parsing the design relies on). Commit.
 
+### Tasks 1.6 and 3.2: follow-up from the whole-branch review (owner decision: a mistyped flag fails only where it is read)
+
+**Files:** `authenticate/oidc/remote.go` (metadata decode), `authenticate/oidc/login.go` (`checkIssuer`, step 4; the `CallbackParams` godoc), `authenticate/oidc/callback_issuer_test.go`, `CHANGELOG.md`.
+
+**Interfaces:** the cached `metadata` keeps the flag as `json.RawMessage` (unexported); one unexported reader returns `(advertised bool, err error)`: missing or `null` is `false, nil`; `true`/`false` as decoded; anything else `false` with the fixed "wrong type" discovery error wrapping `ErrDiscoveryFailed`, never echoing the value. Public signatures do not change.
+
+- [ ] **Step 1 (1.6):** Write `TestCallback_MistypedIssuerFlag` with the 1.6 rows; drop the mistyped-flag row from `TestDiscovery_RefusesMalformedDocument` (its non-object rows stay). Run `go test -run 'TestCallback_MistypedIssuerFlag' -count=1 ./authenticate/oidc/`. Expected: FAIL, the `Ignored` and `Required` rows refused at `Authorize` with the wrong-type discovery error.
+- [ ] **Step 2 (1.6):** Decode the flag apart from the document and read it only in `checkIssuer` step 4. Expected: PASS; then the `authenticate/oidc` scope with `-race`. Commit.
+- [ ] **Step 3 (3.2):** Add the two `### BREAKING` notes and the repeated-`iss` sentence to the `CallbackParams` godoc and the migration snippet. Verified by review against D5. Commit.
+
 ### Task 3.1
 
 - [ ] **Step 1:** Write the D5 docs, with the CHANGELOG migration snippet. Commit.

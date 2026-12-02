@@ -82,7 +82,7 @@
   - `Required` makes a pinned provider, or any provider, demand `iss`.
   - `Ignored` is for a provider that sends a non-matching `iss`. It skips every issuer check; a repeated `iss` is still refused at the handler. Its godoc states what it gives up: mix-up protection then rests on the distinct callback path alone, and that path can be waived. This follows `library-design.md` rule 4.
   - The `Auto` godoc states the combination with `WithoutOIDCRedirectPathCheck`: a pinned or non-advertising provider under `Auto`, with the path check waived, has no mix-up defence when the response omits `iss`. `Required` closes it.
-- **Metadata.** `remote.go` parses the flag into the cached metadata. A document that omits it reads as false.
+- **Metadata.** `remote.go` keeps the flag's raw value in the cached metadata, decoded apart from the rest of the document, and reads it only at step 4 of D2. A document that omits it, or gives `null`, reads as false. A value that is not a boolean never fails discovery itself, so `Authorize`, the key-set fetch and every provider that does not read the flag (`Required`, `Ignored`, or `Auto` receiving `iss`) work as before. When step 4 does read a mistyped value, the check fails as the discovery outage (`ErrDiscoveryFailed`, with the fixed "wrong type" text, joined with `ErrFlowUnspent`): the flag is never read silently as false, and the documented escapes stay real. Decided by the owner on 2026-12-02, after review showed that failing the whole document left no `IssuerResponse` setting that recovers the provider.
 
 ### D4. `httpsec` reads and passes `iss`
 
@@ -94,7 +94,7 @@
 
 - **Godoc:** `Callback`, `AbortFlowNext`, `AbortFlow`, `CallbackParams`, `ErrIssuerMismatch`, `ErrIssuerMissing`, `Provider.IssuerResponse` and its constants; the `Callback` list of unspent failures.
 - **`httpsec/doc.go`:** the SSO callback section.
-- **The CHANGELOG** gets `### Security` (F6) and `### BREAKING` (the three signatures, refusal of advertised-but-absent, and duplicate issuers refused).
+- **The CHANGELOG** gets `### Security` (F6) and `### BREAKING` (the three signatures, and that `AbortFlow` and `AbortFlowNext` can now return the issuer refusals or the discovery outage joined with `ErrFlowUnspent` where they returned no error; refusal of advertised-but-absent; a mistyped flag failing the `Auto` check without `iss`; and duplicate issuers refused). The `CallbackParams` godoc and the migration snippet tell a direct caller to refuse a repeated `iss` before calling, as `httpsec` does.
 
 ## Failure modes
 
@@ -118,7 +118,7 @@
 | Path check waived, pinned or non-advertising provider under `Auto` | Accepted, documented (D3) | No mix-up defence when `iss` is absent; `Required` closes it |
 | Provider sends a non-matching `iss` legitimately | Handled by override (D3) | The consumer sets `Ignored`, with the cost documented |
 | `Ignored` and `iss=` | Handled, tested (1.2) | No check |
-| A discovery document's `authorization_response_iss_parameter_supported` is not a boolean | Handled, tested (1.5) | Discovery fails with the fixed "wrong type" text, so the flag is never read silently as false; missing or `null` reads as false |
+| A discovery document's `authorization_response_iss_parameter_supported` is not a boolean | Handled, tested (1.6) | Discovery and every reader that does not need the flag work as before. An `Auto` callback without `iss` fails as the discovery outage with the fixed "wrong type" text, the flow unspent; the flag is never read silently as false. Missing or `null` reads as false |
 | A matching `iss` while discovery is down | Handled, tested (1.4) | The check itself fetches nothing; the code exchange then needs the token endpoint from metadata, so the callback fails after the spend as any exchange outage does |
 | Two providers with the same issuer and conflicting pinned endpoints or key-set URI | Handled, tested (1.1) | `ErrConfig` from `NewRegistry`, naming both |
 | Two registrations at one server (same issuer, discovered or same pinned metadata) | Handled, tested (1.1) | Accepted; `iss` is checked against the shared issuer, and the flow state ties the response to its registration |

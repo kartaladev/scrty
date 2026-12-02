@@ -51,6 +51,13 @@ Table tests follow `table-test`.
 - [x] 1.4 Add `TestCallback_IssuerCheckDiscoveryOutage`: an `Auto` provider, its metadata expired by a fake clock past the TTL after `Authorize`, discovery unreachable, no `iss` → the discovery outage joined with `ErrFlowUnspent`, not an authentication failure. A present `iss` in the same state → compared with no fetch. Red: today the flow is spent and the failure comes at the exchange. Verified by the focused run.
 - [x] 1.5 Implement D2 and D3, add `ErrIssuerMismatch` and `ErrIssuerMissing`, and parse the flag in `remote.go`. Verified by the `authenticate/oidc` scope with `-race`.
 
+- [ ] 1.6 Decode `authorization_response_iss_parameter_supported` apart from the rest of the discovery document, and read it only at D2 step 4. Replace the discovery-level rows of `TestDiscovery_RefusesMalformedDocument` for a mistyped flag with `TestCallback_MistypedIssuerFlag`, a table:
+  - a mistyped flag (`"true"`, `1`, `[]`) for an `Ignored` provider, a `Required` provider with `iss`, and an `Auto` provider with a matching `iss` → completes, and `Authorize` succeeds;
+  - the same for an `Auto` provider with no `iss` → `ErrDiscoveryFailed` with the "wrong type" text, joined with `ErrFlowUnspent`, the value not echoed, and the flow then completes with a matching `iss`;
+  - `null` and a missing flag → read as false.
+
+  Red: today the `Ignored` and `Required` rows fail at `Authorize` with the wrong-type discovery error. Verified by the `authenticate/oidc` scope with `-race`.
+
 ## 2. HTTP layer (D4)
 
 - [x] 2.1 Add `TestOIDCCallback_PassesIssuer`, a table over the handler:
@@ -67,6 +74,8 @@ Table tests follow `table-test`.
 ## 3. Documentation (D5)
 
 - [x] 3.1 Update the godoc listed in D5, the `httpsec/doc.go` SSO callback section, and the CHANGELOG (`### Security`, `### BREAKING` with the migration snippet). Verified by review against D5.
+
+- [ ] 3.2 Add to the CHANGELOG's `### BREAKING` that `AbortFlow` and `AbortFlowNext` can now return `ErrIssuerMismatch`, `ErrIssuerMissing` or `ErrDiscoveryFailed` joined with `ErrFlowUnspent`, and that a caller keeps the flow cookie and treats none of them as a store fault; and that a mistyped flag fails an `Auto` callback without `iss`. State in the `CallbackParams` godoc and the migration snippet that a direct caller refuses a repeated `iss` before calling. Verified by review against D5.
 
 ## 4. Gate
 
