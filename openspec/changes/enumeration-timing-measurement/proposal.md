@@ -37,7 +37,11 @@ Delivery, the largest part, is already asynchronous, and each godoc states that 
   - (C) keep it accepted.
 
   The fix, if any, is a separate change that applies to every flow the measurement shows.
-- **No library behaviour changes** in this change, so no spec changes (`skip_specs`).
+- **Two OIDC callback fixes**, found by a review while this change was open. The owner chose to fix them here, so a known problem is not carried over:
+  - **The adapters disagree on a malformed query.** net/http's `URL.Query()` silently drops a pair with an invalid percent-escape or a `;` separator, and Fiber keeps it. So on net/http, `iss=https://evil.example;x` reads as absent and the issuer check can pass where Fiber refuses. The same gap hides a repeated `iss` (**pending reproduction**). The callback will read its query through one strict parser in core `httpsec`, and refuse a malformed query as an invalid state on every adapter.
+  - **A mistyped `authorization_response_iss_parameter_supported` fails silently.** When the flag is not a boolean, every `Auto` callback without `iss` fails as a discovery outage, and no log names the cause (**pending reproduction**). The library will log a warning naming the provider and the reason.
+
+  Three wording gaps in the oidc-login spec are corrected alongside: the error-response outage, the repeated-`iss` refusal, and the mistyped flag.
 
 ## Capabilities
 
@@ -47,9 +51,15 @@ None.
 
 ### Modified Capabilities
 
-None. This change adds a measurement harness only.
+- `oidc-login`: a malformed callback query is refused alike on every adapter; a repeated `iss` is an invalid state; a mistyped issuer-response flag is logged; an error response during a metadata outage fails as an outage.
 
 ## Impact
 
-- **Code:** a new test package `test/timing`: a statistics helper with its always-run tests, and the opt-in measurement. No production code.
+- **Code:**
+  - a new test package `test/timing`: a statistics helper with its always-run tests, and the opt-in measurement;
+  - `httpsec`: the OIDC callback's query parsing;
+  - `authenticate/oidc`: the mistyped-flag warning;
+  - the conformance suite in `test`;
+  - CHANGELOG `### Security`.
+- **Behaviour:** a callback with a malformed query, which net/http used to read past, is now refused. No legitimate authorization server sends one.
 - **Dependencies:** none new. Latency for environment (b) is added by a delaying dialer in the harness's own connection setup, so it needs no proxy and no container privileges.

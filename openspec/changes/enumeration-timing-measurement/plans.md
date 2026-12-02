@@ -11,7 +11,7 @@
 
 **Tech Stack:** Go 1.27, the existing `test` PostgreSQL helpers (`use-testcontainers`), `math/rand/v2` for the bootstrap.
 
-**Spec:** `enumeration-timing-measurement/design.md` D1–D2 (`skip_specs`).
+**Spec:** `enumeration-timing-measurement/design.md` D1–D4, and `specs/oidc-login/spec.md` (the delta for D3 and D4).
 
 ## Global Constraints
 
@@ -65,3 +65,103 @@
 ### Tasks 2.1–3.2
 
 - [ ] **Step 1:** The main session runs environments (a) and (b), records the table in `design.md` **Measurements**, and puts the decision to the owner. Then the whole-branch review and the full gate.
+
+## Tasks 4–6 (after the PR review and the owner's decision to fix the OIDC gaps here)
+
+**Added global constraints:**
+- The A/A pass replaces the five-shuffle self-check; its CI must include zero, checked two-sided.
+- `SamplesNeeded = max(1, ceil(n · (h / gap)²))`, where `h = (CIHigh − CILow) / 2`, and `math.MaxInt` when `gap <= 0`.
+- The OIDC callback reads `code`, `state`, `error` and `iss` only from the strict parse of `RawQuery()`. A malformed query is refused as `oidc.ErrInvalidState` with the log reason `malformed-query`, before the provider-independent checks.
+- The mistyped-flag WARN carries the reason `issuer-flag-mistyped` and the provider, never the value; at most one per provider per metadata load.
+
+**Added review focus:**
+6. **A `+` or `%20` in a legitimate `state` or `code`.** Expected: decoded exactly as `url.ParseQuery` decodes it, so no legitimate callback changes. Covered by 5.2's parser table.
+7. **An encoded key such as `i%73s`.** Expected: decoded to `iss` and counted as `iss`, including for repetition. Covered by 5.2's parser table.
+8. **Callbacks racing on one cached document with a mistyped flag.** Expected: exactly one WARN. Covered by 5.4, run under `-race`.
+
+### Lanes and dispatches
+
+| Dispatch | Tasks | Files owned | Model | Why |
+|---|---|---|---|---|
+| T | 4.1–4.3 | `test/timing/*` | Opus | the measurement's validity checks, where a mistake passes and still gives wrong numbers |
+| O1 | 5.1–5.2 | `httpsec/oidc_login.go`, a new `httpsec/oidc_callback_query.go` with its `_test.go`, `test/httpsecconformance/oidc_scenarios.go` | Opus | security refusal logic, written for the first time, across three adapters |
+| O2 | 5.3–5.4 | `authenticate/oidc/remote.go` and the files of its metadata cache, with their tests | Opus | a once-per-load guard read by concurrent callbacks |
+| Main session | 4.4, 5.5, 6.1–6.2 | `design.md` Measurements, `CHANGELOG.md` | none | running and judging the measurement, writing the CHANGELOG, the gate |
+
+T, O1 and O2 own disjoint files and share no new API, so they run in parallel. Each gets a reviewer on the same model.
+
+### Task 4.1: A/A pass
+
+**Interfaces:**
+- Produces: the `flow` gains the A/A pass, run by `measure` after the A/B pass on fresh known users. A void returns an error naming the flow and environment.
+- Removed: `selfCompare`, `selfCheck`, `selfCheckWith`, `majorityObservable` and their tests.
+
+- [ ] **Step 1:** Add a `TestMeasure` row: a stub flow whose two A/A sides differ by a fixed 200 µs must fail with "A/A pass observable". Run `go test -run TestMeasure -count=1 ./timing/` in `test`. Expected: FAIL (no void).
+- [ ] **Step 2:** Implement. Add a row with equal sides that must pass. Expected: PASS.
+
+### Task 4.2: Library errors answered uniformly
+
+- [ ] **Step 1:** Ungated tests:
+  - an Error-level record seen by the harness's recording logger fails the flow;
+  - the login key-count check with a known subject recording one key fails;
+  - a key whose store call returned an error is not counted.
+
+  Expected: FAIL with each check disabled.
+- [ ] **Step 2:** Implement: one recording `slog.Handler` passed to every wired component's logger option, checked after each call, outside the timed window. Expected: PASS.
+
+### Task 4.3: Samples needed, and the nits
+
+- [ ] **Step 1:** A `TestClassify` row built by hand with a known CI half-width asserts `SamplesNeeded == ceil(n · (h / gap)²)`. Expected: FAIL on the old formula.
+- [ ] **Step 2:** Implement it, and fix:
+  - Recover's nil `%w`, so that a wrong code that is accepted reads "Recover accepted a wrong code";
+  - `doc.go`;
+  - the godoc wording, to 97.5% one-sided.
+
+  Expected: PASS.
+
+### Task 4.4: Re-run and re-record (main session)
+
+- [ ] **Step 1:** `SCRTY_TIMING=1 go test -count=1 -run TestEnumerationTiming -timeout 60m -v ./timing/` in `test`, in the background, writing to the scratchpad. Replace **Measurements** from its output.
+
+### Task 5.1–5.2: Strict callback query (D3)
+
+**Files:** create `httpsec/oidc_callback_query.go` and `httpsec/oidc_callback_query_test.go`; modify `httpsec/oidc_login.go` (`callback`, `repeatedQuery`, `issuerParam`, `providerError`'s parameter reads); modify `test/httpsecconformance/oidc_scenarios.go`.
+
+**Interfaces:**
+- Produces: `func parseCallbackQuery(raw string) (url.Values, error)`, unexported. It splits on `&` only. A pair containing `;`, or failing `url.QueryUnescape` on its key or value, is an error. An empty pair (`a&&b`) is skipped, as `url.ParseQuery` skips it. The key comes from the decoded key; the value from the decoded value; a bare key gives an empty value.
+- Produces: the constant `callbackReasonMalformedQuery = "malformed-query"`.
+
+- [ ] **Step 1:** Add three conformance scenarios: `oidc callback refuses an issuer behind a semicolon`, `oidc callback refuses an undecodable issuer`, and `oidc callback refuses a repetition hidden by a malformed pair`. Each asserts the invalid-state status, no cookie-clearing header, and a later genuine callback with the same state completing. Run the conformance suite in `test` for net/http, Gin and Fiber. Expected: FAIL on net/http and Gin. Record the output.
+- [ ] **Step 2:** `TestParseCallbackQuery`, a table:
+  - `code=c&state=s` gives the values;
+  - `a=1;b=2` is an error;
+  - `iss=%zz` is an error;
+  - `%zz=1` is an error;
+  - an empty string gives empty values;
+  - `state=a+b%20c` gives `a b c`;
+  - `i%73s=x` gives the key `iss`;
+  - `iss=a&iss=b` gives two values.
+
+  Expected: FAIL against a stub.
+- [ ] **Step 3:** Implement the parser and route the callback through it. A parse error is logged at WARN with `callbackReasonMalformedQuery` and returns `oidc.ErrInvalidState`. Expected: steps 1 and 2 PASS on all three adapters, and the existing OIDC scenarios are unchanged.
+
+### Task 5.3–5.4: Mistyped-flag warning (D4)
+
+- [ ] **Step 1:** In `authenticate/oidc`, write a test with a discovery server whose flag is the string `"true"` and two `Auto` callbacks without `iss`, run concurrently. Assert:
+  - both get `ErrDiscoveryFailed`;
+  - the flow is kept;
+  - exactly one WARN record has `provider` and `reason=issuer-flag-mistyped`, and no attribute holds the value;
+  - authorization and a callback with a matching `iss` succeed.
+
+  Also add `AbortFlowNext` with `error=access_denied` and no `iss` while discovery is unreachable: `ErrDiscoveryFailed`, flow kept (existing behaviour; prove the test by mutation).
+
+  Expected: FAIL (no record).
+- [ ] **Step 2:** Implement the WARN with a once-per-load marker kept beside the cached metadata, so a reload can warn again. Run with `-race`. Expected: PASS.
+
+### Task 5.5: CHANGELOG (main session)
+
+- [ ] **Step 1:** Under `### Security`, add bullets for D3 and D4. Correct the earlier migration snippet so it no longer reads `q.Get` and `q.Has` on a malformed query.
+
+### Task 6: Gate
+
+- [ ] **Step 1:** Run the scoped commands of `tasks.md` 6.1, then the whole-branch review, then `make check` and `make spec-check` in the background. Read every output.

@@ -51,11 +51,17 @@
 - **Statistic.**
   - The primary statistic is the p10 difference between classes (known minus unknown). p5 is reported beside it.
   - The confidence interval is a 1,000-resample **paired block bootstrap** over the call pairs, so the pairing that alternation creates is kept.
-  - **Observable** means the CI's lower bound is above zero. The within-class spread (p25−p5 of the known class) is reported as context only.
-  - The **self-comparison** splits the known class into random halves and must come out not observable; a run where it does not is invalid. One split alone is a one-sided 95% check, so it would void about one valid run in 40 by chance. The self-check therefore runs five shuffles and voids the run only when a majority come out observable.
-  - With five flows and two environments, each verdict is read at the 95% level and the record says so; nothing is aggregated across flows.
+  - **Observable** means the CI's lower bound is above zero: a one-sided test at the 97.5% level. The within-class spread (p25−p5 of the known class) is reported as context only.
+  - The **A/A pass** validates each flow's measurement under the run's real noise.
+    - After the A/B pass, the flow runs a second pass of at least 2,000 pairs, alternated and timed the same way, whose two sides are both known calls, each on a fresh known user.
+    - Classified like the A/B pass, it must have a CI that includes zero, checked in both directions.
+    - A run where it does not is invalid. It shows that drift, ordering or noise produces a gap where none exists, which a shuffled split of one class cannot show.
+    - A clean run is voided by chance about one time in 20 (two-sided 95%). A voided run is rerun, not recorded.
+    - It replaces the five-shuffle self-check, which an earlier review showed cannot detect drift.
+  - With five flows and two environments, each verdict is read alone and the record says so; nothing is aggregated across flows.
+  - **A call that errors inside the library is not a sample.** The flows log store errors and still answer uniformly, so the harness installs a logger on every wired component that fails the run on any record at Error level, naming the flow. The login key count counts a recorded failure only when the store accepted it.
 - **Attacker's budget, not a fixed threshold.**
-  - For each flow it reports the noise standard deviation and an estimate of the samples needed to resolve the gap, roughly `(sd / gap)²`.
+  - For each flow it reports the noise standard deviation, and the samples needed to resolve the p10 gap at the same one-sided 97.5% level. That is `n · (h / gap)²`, where `h` is the half-width of the bootstrap 95% CI from `n` pairs. It is taken from the p10 estimator's own spread, so the gap and the noise are the same statistic. At least 1; unbounded when the gap is not positive.
   - It states the samples the default limits let an attacker take per candidate and per source, from the per-user issuance limits and the `httpsec` per-source guards (`httpsec/recovery.go:826`).
   - Crosby et al.'s 15–100 µs is reported as a reference for what is resolvable with tens of thousands of samples, not as a cut-off.
 - **Two environments:**
@@ -71,6 +77,30 @@
 - The main session runs the harness and pastes the summary table into **Measurements** below, with the machine, host OS, Go version and PostgreSQL image (`test-scope.md`: the main session reads and judges output).
 - The table states that every gap is a **lower bound**: the test database does not commit durably, so production gaps are at least as large.
 - Then it puts the decision to the owner, with the options and their failure modes as researched (see References), applied across every flow found observable.
+
+### D3. The OIDC callback reads its query strictly, alike on every adapter
+
+- **The gap** (pending reproduction, task 5.1). Two of the adapters read the same malformed pair differently:
+  - net/http's `URL.Query()` drops a pair with an invalid percent-escape or a `;` separator, without error;
+  - Fiber (fasthttp) keeps it.
+
+  The callback reads `iss` through `Query` and `QueryValues`, so on net/http `?iss=https://evil.example;x` reads as absent. Under `Auto` without the advertised flag, or under `Ignored`, the issuer check then passes where Fiber refuses. The same drop lets `iss=a&iss=%zz` pass the repetition check. This breaks the requirement that every adapter answers alike, and the issuer check's purpose (RFC 9207).
+- **Decision** (owner, 2026-12-03): refuse a malformed callback query on every adapter.
+  - The callback parses `Request.RawQuery()` itself, with one strict parser in core `httpsec`, before the provider-independent checks: split on `&` only, decode each key and value, and refuse on any undecodable pair or any `;`.
+  - The parameters it reads (`code`, `state`, `error`, `iss`) and the repetition check all come from that parse, so every adapter sees the same values.
+  - A refusal is `oidc.ErrInvalidState`, like a repeated parameter. It is logged at WARN with the reason `malformed-query` only, never the query, and leaves the flow and its cookie in place.
+- **Rejected:** refusing only a malformed `iss`. That leaves the adapters disagreeing on malformed `code`, `state` and `error` pairs.
+- **Default and override:** none. A malformed query is never a legitimate authorization response, so refusing it is the safe default with no option to relax (`library-design.md` rule 4). The consumer's own handlers keep their adapter's parsing; only the callback changes.
+- **Compatibility.** A callback net/http used to read past is now refused. CHANGELOG `### Security` states it, and corrects the migration snippet that reads `q.Get`/`q.Has`.
+
+### D4. A mistyped issuer-response flag is logged
+
+- **The gap** (pending reproduction, task 5.3). A discovery document whose `authorization_response_iss_parameter_supported` is not a boolean makes every `Auto` callback without `iss` fail as a discovery outage. `issuerResponseAdvertised` returns the error without logging it. It is not a fetch failure, so the cache's warning never fires, and the `httpsec` interceptor leaves outages to the manager. A provider's logins fail with a server error and nothing names the cause.
+- **Decision:** the manager logs a WARN where the check meets the wrong type. The record names the provider and the reason `issuer-flag-mistyped`, never the value. It is logged at most once per provider per metadata load, so a run of callbacks against one cached document does not flood the log. The behaviour is unchanged otherwise:
+  - the flag is not read as false;
+  - discovery and authorization are unaffected;
+  - only the `Auto` check of a response without `iss` fails, as an outage.
+- **Default and override:** the manager's logger, as for every other manager record. No option.
 
 ## Measurements
 
@@ -132,7 +162,7 @@ Crosby et al. resolve 15–100 µs over the Internet with tens of thousands of s
 
 ## Decision
 
-Taken by the owner on 2026-12-03, after the measurements below showed every flow observable. A follow-up change implements it; this change does not.
+Taken by the owner on 2026-12-03, after the measurements above showed every flow observable. A follow-up change implements it; this change does not.
 
 - **Issuing flows** (recovery `Start`, password reset `Request`, magic-link issue): **asynchronous issuance.**
   - Both classes do the same lookup, then return.
@@ -163,10 +193,16 @@ Taken by the owner on 2026-12-03, after the measurements below showed every flow
 | Fewer than 2,000 valid samples in a class | Handled by construction (1.1) | The loop returns exactly the measured pairs or an error naming the flow and class, so a short class never reaches the statistics. The error paths are tested on stub flows |
 | Queued delivery from a known call lands in the next call's window | Handled (1.1) | Randomised order within pairs and a settle gap |
 | The test database's commit cost is absent | Accepted, stated in Measurements | Gaps are reported as lower bounds |
-| Noise from a shared machine or a macOS VM | Accepted, stated in Measurements | Results are tagged with the environment; an invalid self-comparison voids the run |
-| The self-comparison comes out observable by chance on a valid run | Handled, tested (1.2) | Five shuffles, voided only on a majority; one alone would void about 1 run in 40 |
+| Noise from a shared machine or a macOS VM | Handled (4.1), stated in Measurements | Results are tagged with the environment; an A/A pass that comes out observable voids the run |
+| Drift or ordering that biases a flow's timing | Handled, tested (4.1) | The A/A pass of known against known must include zero, two-sided; a void is rerun |
+| A clean run voided by chance | Accepted | About 1 in 20 per flow and environment; the run is repeated and the void is not recorded |
+| A store error inside a flow, answered uniformly | Handled, tested (4.2) | Any Error-level record from a wired component fails the run, naming the flow; a refused failure record is not counted |
 | Latency injection fails, or adds no latency | Handled (1.1) | Environment (b) fails with the reason. A skip would let a run without latency pass as complete |
-| A known login subject fails to resolve and is measured as unknown | Handled, tested (1.1) | The path check counts the failures recorded: two keys for a known subject, one for an unknown |
+| A known login subject fails to resolve and is measured as unknown | Handled, tested (4.2, ungated) | The path check counts the failures recorded: two keys for a known subject, one for an unknown |
+| A callback query with a `;` or an undecodable pair, read differently by each adapter (D3) | Handled, tested (5.1, 5.2) | Refused as an invalid state on every adapter, before any check; the flow and cookie stay; WARN `malformed-query` |
+| A repeated `iss` hidden by a malformed pair (D3) | Handled, tested (5.1, 5.2) | The query is malformed, so it is refused before the repetition check |
+| A discovery flag of the wrong type turns `Auto` callbacks without `iss` into outages with no logged cause (D4) | Handled, tested (5.3, 5.4) | The callback still fails as an outage; one WARN per provider per metadata load names the provider and `issuer-flag-mistyped` |
+| The parser refuses a legitimate callback | Accepted | A conforming authorization server form-encodes its response (RFC 6749 §4.1.2), so a malformed query never comes from one; the refusal is logged with its reason |
 | The run outlives `go test`'s default timeout | Handled (1.1) | The run states `-timeout 60m`, and fails early when the test deadline is too short |
 
 ## Risks / Trade-offs
@@ -188,6 +224,9 @@ None.
 - **The decision.** Re-read on 2026-12-03:
   - [OWASP Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html): a consistent response time "could be achieved by using asynchronous calls or by making sure that the same logic is followed, instead of using a quick exit method". This supports asynchronous issuance.
   - [OWASP Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html): a login that "will go through the same process no matter what the user or the password is". This supports the same logic path for the synchronous flows.
+- **D3, query parsing** (accessed 2026-12-03).
+  - [Go 1.17 release notes, URL query parsing](https://go.dev/doc/go1.17#semicolons): `URL.Query` ignores any setting that contains a semicolon, and `ParseQuery` returns the rest with an error. This is the net/http behaviour behind the gap.
+  - [RFC 9207 §2.4](https://www.rfc-editor.org/rfc/rfc9207.html#section-2.4): a client MUST reject a response whose `iss` does not match, and one without `iss` from a server that supports it. Reading a sent `iss` as absent defeats both.
 - **Practice.**
   - [Ory Kratos account recovery](https://www.ory.com/docs/kratos/self-service/flows/account-recovery-password-reset): search snippet only, so **unverified**.
   - [Django ticket #20760](https://code.djangoproject.com/ticket/20760): dummy hashing for unknown users. Search snippet only, so **unverified**.

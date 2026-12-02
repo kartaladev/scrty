@@ -28,7 +28,40 @@ This change adds a measurement harness and no library behaviour. The red steps a
 - [x] 2.1 Run the harness locally in environments (a) and (b). The main session reads the output and records, in `design.md` under **Measurements**, the table, the environment, the lower-bound statement and the verdict per flow. Verified by the section being filled.
 - [x] 2.2 Put the decision to the owner: (A) dummy work, (B) floor, or (C) keep it accepted, across every flow found observable. Record the answer in `design.md`. Verified by the recorded decision. A fix, if chosen, is proposed as a new change.
 
-## 3. Gate
+## 4. Harness review fixes (D1, after the PR review)
 
-- [ ] 3.1 Run the scoped verification above, and read its output in the main session.
-- [ ] 3.2 Run the whole-branch review of the harness, then the full gate: `make check` and `make spec-check`. Read the output in the main session.
+- [ ] 4.1 Replace the five-shuffle self-check with the A/A pass. After each flow's A/B pass, it runs at least 2,000 pairs of known against known, each on a fresh known user. It voids the run when its CI excludes zero in either direction. Red: an ungated `measure` test on a stub flow whose A/A sides differ by a fixed amount fails without the check and voids with it. Remove `selfCompare`, `selfCheck`, `selfCheckWith` and `majorityObservable` and their tests.
+- [ ] 4.2 Fail the run on a library error that is answered uniformly. Install a logger on every wired component that records Error-level records, and fail the flow when one appears. Count a login failure key only when the store accepted it. Add an ungated test for the login key-count check and the Error-record check, on stub inputs. Red: each test fails with the check disabled.
+- [ ] 4.3 Compute `SamplesNeeded` as `n · (h / gap)²`, where `h` is the bootstrap CI half-width, so the gap and the noise are one statistic at the 97.5% one-sided level. Red: a hand-built row whose CI half-width is known fails on the old `(sd / gap)²` value. Also fix:
+  - the `%w` of a nil error in Recover's check;
+  - the `doc.go` package summary, which should name all five flows;
+  - the godoc and design wording: 97.5% one-sided.
+- [ ] 4.4 Re-run the harness in environments (a) and (b), and re-record **Measurements**. Recompute the extra round trips per environment from the new table, and restate the verdict against the attacker's budget. Verified by the section being replaced from the new run's output, with every A/A pass valid.
+
+## 5. OIDC callback fixes (D3, D4)
+
+- [ ] 5.1 Reproduce D3 with failing conformance cases in `test/httpsecconformance`, run on net/http, Gin and Fiber. Each case must refuse its callback as an invalid state and leave the flow completable:
+  - `?code=c&state=s&iss=https://evil.example;x`;
+  - `?code=c&state=s&iss=%zz`;
+  - `?code=c&state=s&iss=https://a.example&iss=%zz`.
+
+  Red: the net/http and Gin runs fail, because the flow completes or the issuer check passes. Record the failing output (`defect-claims.md`). If every adapter already refuses, the claim was wrong: remove D3's departure and report.
+- [ ] 5.2 Implement D3 in `httpsec`:
+  - one strict parser over `Request.RawQuery()`, used by the callback for `code`, `state`, `error`, `iss` and the repetition check;
+  - a malformed query refused as `oidc.ErrInvalidState`, logged at WARN with the reason `malformed-query` only;
+  - unit tests for the parser: a `;`, a bad escape, an empty query, `+` and `%20`, a repeated key, an encoded key name.
+
+  Verified by 5.1's cases passing on all three adapters, and the existing issuer conformance cases unchanged.
+- [ ] 5.3 Reproduce D4 with a failing test in `authenticate/oidc`. A provider whose discovery gives `"authorization_response_iss_parameter_supported": "true"` (a string) gets an `Auto` callback without `iss`. The test asserts the outage error, the flow kept, and one WARN record naming the provider and `issuer-flag-mistyped`, without the value. Red: no record is written. Also pin the spec's "Denial during a metadata outage" scenario: an error response without `iss` while discovery is unreachable gives the outage error, and the flow is kept. That is a test of existing behaviour, proved by mutation if it passes at once.
+- [ ] 5.4 Implement D4: the WARN, at most once per provider per metadata load. A second callback against the same cached document writes no second record. Authorization, and a callback with a matching `iss`, are unaffected.
+- [ ] 5.5 CHANGELOG `### Security`: the malformed-callback refusal, its effect on net/http, and the corrected migration snippet; the mistyped-flag warning. Verified by `make spec-check` and a read-through.
+
+## 6. Gate
+
+- [ ] 6.1 Run the scoped verification, and read its output in the main session:
+  - the timing package (above);
+  - in the core module, `go test -count=1 ./httpsec/... ./authenticate/... ./oidcprovider/... ./policy/... ./store/sqlstore/...`;
+  - `go test -count=1 ./...` in `httpsec/ginsec`, `httpsec/fibersec` and `httpsec/prblmsec`;
+  - `go test -count=1 ./...` in `test`;
+  - `go vet` and `gofmt -l` for every touched package.
+- [ ] 6.2 Run the whole-branch review against every requirement and decision in this change, then the full gate: `make check` and `make spec-check`. Read the output in the main session.
