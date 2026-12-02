@@ -84,3 +84,10 @@ func lower(c byte) byte {
 
 	return c
 }
+
+// HasPrefixFold reports whether s begins with prefix when only the letters
+// A-Z are folded to a-z, under the same rule as EqualFold. It allocates
+// nothing.
+func HasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && EqualFold(s[:len(prefix)], prefix)
+}

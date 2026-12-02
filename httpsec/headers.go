@@ -516,7 +516,10 @@ func APIHeaders(opts ...HeaderOption) HeaderProfile {
 // built-ins (RequestWithPathPrefix, RequestWithMethod and the others), a
 // composition of them with And, Or and Not, or a function of the request.
 // Profiles are tried in the order given and the first whose matcher selects a
-// request applies; a request none selects gets the document set.
+// request applies; a request none selects gets the document set. The path
+// matchers compare exactly unless the request declares RouteFolding: on fiber
+// with its default settings a profile for "/admin" also applies to "/ADMIN"
+// and "/admin/", the paths fiber routes there.
 //
 // Default: no profile, so every request gets the document set. A nil matcher
 // fails construction: it would select nothing, and the profile would never

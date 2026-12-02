@@ -49,7 +49,7 @@ The dispatches are sequential: B compiles against A's interface, C needs B, and 
 
 **Interfaces:**
 
-- Produces: `type RouteFolding interface { FoldsRoutes() (caseFold, trailingSlash bool) }` in `httpsec`, and `func (r resolvedRequest) FoldsRoutes() (bool, bool)`.
+- Produces: `type RouteFolding interface { FoldsRoutes() RouteFold }` and `type RouteFold struct{ Case, TrailingSlash, DecodedPath bool }` in `httpsec`, and `func (r *resolvedRequest) FoldsRoutes() RouteFold`. (`DecodedPath` was added after the whole-branch review; see design D1.)
 
 **Steps:**
 

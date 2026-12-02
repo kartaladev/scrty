@@ -174,7 +174,7 @@ func (g *Guards) guard(judge judgement) fiber.Handler {
 			return refused(ctx, fmt.Errorf("%w: no authorizer was wired for this route", authorize.ErrAccessDenied))
 		}
 
-		if err := judge(ctx, request{c: fc}, az); err != nil {
+		if err := judge(ctx, newRequest(fc), az); err != nil {
 			// Wrapped, not rewritten. The extractor's error says the record
 			// could not be identified and the authorizer's says what it decided
 			// or what it could not reach, and either is still reachable through

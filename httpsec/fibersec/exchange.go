@@ -34,16 +34,47 @@ import (
 // copy every header and the whole body on every secured request, which is the
 // cost fiber exists to avoid, and the chain needs none of it: an interceptor
 // reads through this abstraction and never reaches for a framework type.
-type request struct{ c fiber.Ctx }
+//
+// fold is the route folding of the app serving the request, read once by
+// newRequest so that a matcher asking on every call copies no configuration.
+// Build a request with newRequest: a literal leaves fold zero, which declares
+// exact routing whatever the app does.
+type request struct {
+	c    fiber.Ctx
+	fold httpsec.RouteFold
+}
+
+// newRequest returns the request adapter over c, with the route folding of the
+// app serving it: fiber ignores case unless CaseSensitive is set, ignores
+// trailing slashes unless StrictRouting is set, and decodes the path before it
+// trims and routes when UnescapePath is set. It reads c.App(), which on a
+// mounted sub-app is the parent whose config routed the request, so one
+// handler registered on several apps answers for the app each request runs on.
+func newRequest(c fiber.Ctx) request {
+	cfg := c.App().Config()
+
+	return request{c: c, fold: httpsec.RouteFold{
+		Case:          !cfg.CaseSensitive,
+		TrailingSlash: !cfg.StrictRouting,
+		DecodedPath:   cfg.UnescapePath,
+	}}
+}
 
 // Compile-time proof that the adapters satisfy the ports the chain runs on.
 var (
 	_ httpsec.Request        = request{}
+	_ httpsec.RouteFolding   = request{}
 	_ httpsec.ResponseWriter = (*responseWriter)(nil)
 )
 
 func (r request) Method() string           { return r.c.Method() }
 func (r request) Query(name string) string { return r.c.Query(name) }
+
+// FoldsRoutes reports the folding of the app serving this request, as
+// newRequest read it when the request was built. By default only literal
+// trailing slashes fold, and an encoded one ("%2F") stays, as fiber routes it;
+// under UnescapePath fiber decodes first, and every trailing slash folds.
+func (r request) FoldsRoutes() httpsec.RouteFold { return r.fold }
 
 // Header answers what fiber's own Get answers for the request, and never
 // changes the request: the first line under the name that holds a value, the

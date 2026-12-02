@@ -200,6 +200,24 @@ app.Use(fibersec.Middleware(browsers))
 
 The cookie is already an opaque random identifier, so encrypting it adds nothing.
 
+**On Fiber, path rules follow fiber's routing.** With fiber's defaults (`CaseSensitive: false`,
+`StrictRouting: false`) the app routes `/ADMIN` and `/admin/` to the `/admin` handler, so the path
+matchers (`RequestWithPath`, `RequestWithPathPrefix`, `RequestWithPathPattern`) ignore ASCII letter
+case and trailing slashes too, and a deny rule for `/admin` cannot be passed by changing the case.
+Only literal trailing slashes fold: fiber routes `/public%2F` to `/:doc`, not `/public`, and so does
+the matcher. The encoded slash stays part of the last segment, so a pattern ending in `*` matches it
+with that segment: `RequestWithPathPattern("/admin/*")` selects `/admin/x%2F`, which fiber routes to
+`/admin/:id`. With `UnescapePath: true` fiber decodes first and routes `/admin%2F` to `/admin`, and
+the matcher folds it too. The setting is read from the serving app on every request, and a mounted
+sub-app follows its parent. Set `CaseSensitive: true` and `StrictRouting: true` for exact matching. One
+limit: fiber folds only to choose the route, and the handler sees the path as the client sent it, so
+a permit naming a resource below a `:param` or `*` route (`/files/readme.txt` in front of
+`/files/*`) also permits `/FILES/README.TXT`, and `RequestWithPath("/readme.txt")` in front of
+`/*` also permits `/readme.txt/`, whose handler is given `readme.txt/`. Select such a resource with
+an exact predicate of your own, or set `CaseSensitive: true` (case) and `StrictRouting: true`
+(trailing slash). A predicate over `Request.Path` sees the path as sent and can read
+`httpsec.RouteFolding`; a `Request` wrapper of your own must forward `FoldsRoutes`.
+
 ### Migrating
 
 Adopting a base path, or upgrading from a build that used the earlier default paths:
@@ -3324,11 +3342,13 @@ chain, err := httpsec.New(
 - **A path argument holding `//` is refused at build** with the same panic, and the chain refuses a
   request path holding an empty segment (`//`) with 400 before any rule runs, so such a path could
   never match.
-- **The path matchers compare the decoded path, case-sensitively.** Write the argument decoded
-  (`/café`, not `/caf%C3%A9`). An encoded slash (`%2F`) decodes to a separator, where `ServeMux`
-  keeps it inside one segment, and fiber routes letter case and a trailing slash to one handler by
-  default. A rule that protects routes should therefore use a prefix or a `**` pattern, and on fiber
-  cover the other spellings or turn on strict routing.
+- **The path matchers compare the decoded path, case-sensitively, with a trailing slash
+  significant, unless the request declares how its router folds paths** (`httpsec.RouteFolding`).
+  fiber's does: with its defaults, a rule for `/admin` also selects `/ADMIN` and `/admin/`, the paths
+  fiber routes to the same handler, and `CaseSensitive: true` with `StrictRouting: true` makes the
+  match exact again. Write the argument decoded (`/café`, not `/caf%C3%A9`). An encoded slash
+  (`%2F`) decodes to a separator, where `ServeMux` and fiber keep it inside one segment. A rule that
+  protects routes should therefore use a prefix or a `**` pattern.
 - **`RequestWithMethod("GET")` also matches `HEAD`**, because a router such as `ServeMux` answers
   `HEAD` from a `GET` route and a rule for `GET` must cover what is served. For `GET` alone, write
   `func(r httpsec.Request) bool { return r.Method() == http.MethodGet }`.

@@ -163,7 +163,7 @@ func Middleware(chain *httpsec.Chain) fiber.Handler {
 		refused := true
 		defer func() { w.chainReturned(refused) }()
 
-		ex := httpsec.NewExchange(ctx, request{c: fc}, w)
+		ex := httpsec.NewExchange(ctx, newRequest(fc), w)
 
 		if err := run(ex); err != nil {
 			// What the route or a later handler returned goes back as it came,

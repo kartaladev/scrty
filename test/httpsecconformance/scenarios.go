@@ -395,6 +395,20 @@ type ChainSpec struct {
 	// (StreamServer.CompressesStream is false), where net/http and gin must compress.
 	Compress bool
 
+	// FiberCaseSensitive and FiberStrictRouting set fiber's own routing options of the
+	// same name on the application the fiber adapter serves, so a scenario can ask for
+	// exact routing. Their zero value is fiber's default, which routes letter case and a
+	// trailing slash to one route. net/http and gin have no such setting and ignore them.
+	FiberCaseSensitive bool
+	FiberStrictRouting bool
+
+	// FiberSubApp, when set, asks the fiber adapter to register the Routes whose path
+	// starts with it in a sub-application with CaseSensitive true, mounted at that
+	// prefix under a parent that keeps the settings above, as a consumer that mounts a
+	// module does. A route's Path is the full path, prefix included. net/http and gin
+	// ignore it and register the full path.
+	FiberSubApp string
+
 	// Built, when set, is called with each chain NewChain builds, so a scenario can reach
 	// the chain the adapter serves, to raise a signal on it.
 	Built func(*httpsec.Chain)
@@ -601,7 +615,7 @@ func Scenarios() []Scenario {
 		unattributableClientAddress(),
 		storeFailureTextStaysOutOfTheRefusal(),
 		twoCookiesAreBothSent(),
-	}, slices.Concat(proxyScenarios(), reauthScenarios(), oidcScenarios(), oidcAssuranceScenarios(), enrolmentScenarios(), requestScenarios(), recoveryScenarios(), passkeyScenarios(), lockoutScenarios(), holdScenarios(), headerScenarios(), corsScenarios(), sessionManagementScenarios(), csrfScenarios(), dpopScenarios(), resourceServerScenarios(), subjectScenarios(), streamScenarios(), signalsScenarios(), signalsThrottleScenarios(), basePathScenarios(), passwordResetScenarios(), sessionCookieScenarios(), sessionBearerConfinementScenarios(), realmScenarios(), cookieReadScenarios())...)
+	}, slices.Concat(proxyScenarios(), reauthScenarios(), oidcScenarios(), oidcAssuranceScenarios(), enrolmentScenarios(), requestScenarios(), recoveryScenarios(), passkeyScenarios(), lockoutScenarios(), holdScenarios(), headerScenarios(), corsScenarios(), sessionManagementScenarios(), csrfScenarios(), dpopScenarios(), resourceServerScenarios(), subjectScenarios(), streamScenarios(), signalsScenarios(), signalsThrottleScenarios(), basePathScenarios(), passwordResetScenarios(), sessionCookieScenarios(), sessionBearerConfinementScenarios(), realmScenarios(), cookieReadScenarios(), routedVariantScenarios())...)
 }
 
 // formLoginOptions is the wiring every login scenario shares.

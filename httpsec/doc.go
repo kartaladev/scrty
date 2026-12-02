@@ -38,7 +38,9 @@
 // RequestWithHeader and SecureRequest, and And, Or and Not compose them. A
 // built-in given an argument that cannot work panics when it is built, with an
 // error wrapping ErrConfig. The path matchers compare the decoded path,
-// case-sensitively; a rule for GET also covers HEAD. ExampleRequestMatcher
+// case-sensitively with a trailing slash significant, unless the request
+// declares RouteFolding: on fiber they follow the app's own CaseSensitive and
+// StrictRouting settings. A rule for GET also covers HEAD. ExampleRequestMatcher
 // writes a rule set with them.
 //
 // # Writing a first factor of your own

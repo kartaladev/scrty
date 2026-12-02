@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +61,9 @@ func (fiberAdapter) Serve(
 		// Above the 32 MiB form cap, so the oversized-upload scenario reaches
 		// the chain instead of fiber's default 4 MiB refusal.
 		BodyLimit: 64 << 20,
+
+		CaseSensitive: spec.FiberCaseSensitive,
+		StrictRouting: spec.FiberStrictRouting,
 	}
 
 	if spec.FrameworkTrustsProxies {
@@ -79,6 +83,14 @@ func (fiberAdapter) Serve(
 
 	app.Use(fibersec.Middleware(spec.NewChain(t)))
 
+	// A sub-application is mounted under the parent after its routes are
+	// registered; its own CaseSensitive is true, and fiber routes it under the
+	// parent's settings.
+	var sub *fiber.App
+	if spec.FiberSubApp != "" {
+		sub = fiber.New(fiber.Config{CaseSensitive: true})
+	}
+
 	for _, route := range spec.Routes {
 		// The guard comes first and the route handler last, which is the order
 		// fiber runs the handlers a route was registered with.
@@ -89,7 +101,16 @@ func (fiberAdapter) Serve(
 			rest = append(rest, h)
 		}
 
-		app.Add([]string{route.Method}, route.Path, handlers[0], rest...)
+		target, path := app, route.Path
+		if sub != nil && strings.HasPrefix(route.Path, spec.FiberSubApp) {
+			target, path = sub, strings.TrimPrefix(route.Path, spec.FiberSubApp)
+		}
+
+		target.Add([]string{route.Method}, path, handlers[0], rest...)
+	}
+
+	if sub != nil {
+		app.Use(spec.FiberSubApp, sub)
 	}
 
 	if spec.NoRoute {
@@ -316,6 +337,87 @@ func TestConformanceFiber(t *testing.T) {
 
 	httpsecconformance.Run(t, fiberAdapter{})
 	httpsecconformance.RunScenarios(t, fiberAdapter{}, httpsecconformance.OIDCProviderScenarios())
+}
+
+// TestFiber_DefaultRoutingFoldsVariants pins the fiber behaviour the routed
+// variants conformance rows depend on: a default app routes case and
+// trailing-slash variants to the registered handler. Those rows accept a 404 as
+// a pass, so without this test a fiber release that stopped folding by default
+// would leave them green while no longer exercising the guarantee.
+func TestFiber_DefaultRoutingFoldsVariants(t *testing.T) {
+	t.Parallel()
+
+	const reached = "reached"
+
+	type testCase struct {
+		name   string
+		cfg    fiber.Config
+		newApp func() *fiber.App // nil builds fiber.New(cfg) with the route
+		path   string
+		assert func(t *testing.T, status int, body string)
+	}
+
+	routed := func(t *testing.T, status int, body string) {
+		t.Helper()
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, reached, body)
+	}
+	notRouted := func(t *testing.T, status int, body string) {
+		t.Helper()
+		assert.Equal(t, http.StatusNotFound, status)
+		assert.NotEqual(t, reached, body)
+	}
+
+	cases := []testCase{
+		{name: "default config routes the exact path", path: "/admin/users", assert: routed},
+		{name: "default config folds case", path: "/ADMIN/users", assert: routed},
+		{name: "default config folds a trailing slash", path: "/admin/users/", assert: routed},
+		{
+			name:   "case-sensitive strict config refuses the case variant",
+			cfg:    fiber.Config{CaseSensitive: true, StrictRouting: true},
+			path:   "/ADMIN/users",
+			assert: notRouted,
+		},
+		{
+			name:   "case-sensitive strict config refuses the trailing slash variant",
+			cfg:    fiber.Config{CaseSensitive: true, StrictRouting: true},
+			path:   "/admin/users/",
+			assert: notRouted,
+		},
+		{
+			// fiber routes a mounted sub-app under the parent's config, which
+			// is why fibersec reads the folding from c.App(), the parent.
+			name: "case-sensitive sub-app mounted under a default parent folds case",
+			newApp: func() *fiber.App {
+				sub := fiber.New(fiber.Config{CaseSensitive: true})
+				sub.Get("/admin/users", func(c fiber.Ctx) error { return c.SendString(reached) })
+
+				parent := fiber.New()
+				parent.Use("/v1", sub)
+
+				return parent
+			},
+			path:   "/V1/ADMIN/users",
+			assert: routed,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			app := fiber.New(tc.cfg)
+			app.Get("/admin/users", func(c fiber.Ctx) error { return c.SendString(reached) })
+
+			if tc.newApp != nil {
+				app = tc.newApp()
+			}
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+			status, _, body := fiberServeFrom(t, app, req, "192.0.2.1:1234")
+			tc.assert(t, status, body)
+		})
+	}
 }
 
 // TestChallengeFiber runs the automation-challenge rows on fiber, which

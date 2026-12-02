@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/token"
 )
 
@@ -188,43 +189,12 @@ func (rs *resourceServer) covers(path string) bool {
 	}
 
 	for _, prefix := range rs.prefixes {
-		if hasPrefixFold(path, prefix) || equalFoldASCII(path, strings.TrimSuffix(prefix, "/")) {
+		if ascii.HasPrefixFold(path, prefix) || ascii.EqualFold(path, strings.TrimSuffix(prefix, "/")) {
 			return true
 		}
 	}
 
 	return false
-}
-
-// hasPrefixFold says s begins with prefix, without regard to ASCII case.
-func hasPrefixFold(s, prefix string) bool {
-	return len(s) >= len(prefix) && equalFoldASCII(s[:len(prefix)], prefix)
-}
-
-// equalFoldASCII says a and b are equal without regard to ASCII case. Every other byte, those of
-// a multi-byte character included, must be equal: Unicode folding (the Kelvin sign as "k") is not
-// a router's case-insensitive match.
-func equalFoldASCII(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	for i := range len(a) {
-		x, y := a[i], b[i]
-		if 'A' <= x && x <= 'Z' {
-			x += 'a' - 'A'
-		}
-
-		if 'A' <= y && y <= 'Z' {
-			y += 'a' - 'A'
-		}
-
-		if x != y {
-			return false
-		}
-	}
-
-	return true
 }
 
 // canonicalPath is path as the resource servers match it: repeated slashes collapsed, so that

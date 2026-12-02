@@ -43,8 +43,9 @@ const textCooldownLookupFailed = "httpsec: the recovery cool-down could not be c
 // would let a request past a gate to a handler the library does not own.
 // Authorization rules the consumer writes can use the built-in request
 // matchers (RequestWithPath and the others), which compare the decoded path
-// exactly: on fiber, write them knowing the router treats letter case and
-// trailing slashes as the same route.
+// as the request's router routes (see RouteFolding): exactly by default, and on
+// fiber with its default settings ignoring ASCII letter case and trailing
+// slashes, as the router does.
 type Route struct{ Method, Path string }
 
 // normalizeRoute is the form a route and a request are compared in by the

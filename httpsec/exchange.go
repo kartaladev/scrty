@@ -50,9 +50,11 @@ type Request interface {
 	// empty segment ("//", counting a decoded "%2F" as "/"), and one that does
 	// not decode, so an interceptor never sees one. A single trailing slash
 	// and "/" are not refused, and the query is not read. Path is otherwise
-	// as sent, and may differ from the path a router serves in letter case
-	// and a trailing slash: a matcher that reads it must cover the spellings
-	// its framework routes to one handler.
+	// as sent, never folded, and may differ from the path a router serves in
+	// letter case and a trailing slash. The built-in path matchers cover those
+	// spellings when the request declares them (RouteFolding, which fiber's
+	// request does); a predicate of the consumer's own that compares Path
+	// reads RouteFolding to do the same.
 	Path() string
 
 	// EscapedPath is the request path as the client sent it, percent-encoding
@@ -177,6 +179,61 @@ type Request interface {
 	// The certificate is reported, not judged: whether its chain and dates are
 	// valid is for the TLS server or the proxy that accepted it to decide.
 	ClientCertificate() *x509.Certificate
+}
+
+// RouteFolding is implemented by a Request whose router sends several
+// spellings of a path to one route. A Request declares it so the built-in
+// path matchers (RequestWithPath, RequestWithPathPrefix and
+// RequestWithPathPattern) select the same requests its router routes to the
+// path they name, and a deny rule cannot be passed by spelling the path
+// another way the router still routes.
+//
+// FoldsRoutes reports which spellings the router treats as one, as a
+// RouteFold. The answer may differ from one request to the next, and is read
+// on each match.
+//
+// A Request that does not implement RouteFolding, which includes the one
+// NewHTTPRequest returns, is matched exactly: case-sensitively, with a
+// trailing slash significant. So is one that answers the zero RouteFold.
+//
+// Path itself is never folded. A consumer predicate that compares Path reads
+// it as the client sent it, and applies the router's folding by asking the
+// request for it:
+//
+//	var fold httpsec.RouteFold
+//	if rf, ok := r.(httpsec.RouteFolding); ok {
+//		fold = rf.FoldsRoutes()
+//	}
+//
+// The chain forwards the declaration through the request it wraps to resolve
+// the client (EnableTrustedProxies, WithHTTPSDeployment). A consumer who wraps
+// a Request in its own type must forward FoldsRoutes too: a wrapper that
+// embeds Request hides it, and the matchers then compare exactly behind it.
+type RouteFolding interface {
+	FoldsRoutes() RouteFold
+}
+
+// RouteFold is the folding a router applies when it chooses a route, as a
+// RouteFolding request declares it. The zero value folds nothing: the path
+// matchers compare exactly.
+type RouteFold struct {
+	// Case means the router ignores the case of the ASCII letters A to Z, and
+	// only those: every other byte, each byte of a non-ASCII letter included,
+	// must match exactly.
+	Case bool
+
+	// TrailingSlash means the router ignores trailing slashes: they are
+	// dropped from the request path, while "/" itself stays "/". Which
+	// trailing slashes count depends on DecodedPath.
+	TrailingSlash bool
+
+	// DecodedPath means the router decodes the path before it trims trailing
+	// slashes and routes, as fiber does under UnescapePath, so every trailing
+	// "/" of Path is folded, an encoded one ("%2F") included. When false, the
+	// router trims the path as sent, and only the trailing slashes written
+	// literally at the end of EscapedPath are folded: "/public%2F" keeps its
+	// slash. It changes nothing unless TrailingSlash is set.
+	DecodedPath bool
 }
 
 // Cookie is a cookie an interceptor sets. It mirrors http.Cookie so the

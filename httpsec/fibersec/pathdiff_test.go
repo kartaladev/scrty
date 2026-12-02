@@ -74,7 +74,8 @@ func badRequest(t *testing.T, r rawTargetResult) {
 // TestFiber_AuthorizationRuleSeesRoutedPath pins that a request fiber would
 // route to /admin/users through a dot segment never reaches it under a rule
 // set that permits /public: the chain refuses the path before any rule reads
-// it. Letter case is left out on purpose: it stays the consumer's to match.
+// it. Letter case is not part of this pin: fiber declares its fold through
+// httpsec.RouteFolding, and the path matchers apply it themselves.
 func TestFiber_AuthorizationRuleSeesRoutedPath(t *testing.T) {
 	t.Parallel()
 
