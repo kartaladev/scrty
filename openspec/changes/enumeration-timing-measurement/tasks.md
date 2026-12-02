@@ -62,10 +62,10 @@ This change adds a measurement harness and no library behaviour. The red steps a
 
 ## 6. Gate
 
-- [ ] 6.1 Run the scoped verification, and read its output in the main session:
+- [x] 6.1 Run the scoped verification, and read its output in the main session:
   - the timing package (above);
   - in the core module, `go test -count=1 ./httpsec/... ./authenticate/... ./oidcprovider/... ./policy/... ./store/sqlstore/...`;
   - `go test -count=1 ./...` in `httpsec/ginsec`, `httpsec/fibersec` and `httpsec/prblmsec`;
   - `go test -count=1 ./...` in `test`;
   - `go vet` and `gofmt -l` for every touched package.
-- [ ] 6.2 Run the whole-branch review against every requirement and decision in this change, then the full gate: `make check` and `make spec-check`. Read the output in the main session.
+- [x] 6.2 Run the whole-branch review against every requirement and decision in this change, then the full gate: `make check` and `make spec-check`. Read the output in the main session.
