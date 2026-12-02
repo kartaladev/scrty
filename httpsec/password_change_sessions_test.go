@@ -203,6 +203,7 @@ func newPwEndWorld(t *testing.T, setup pwEndSetup) *pwEndWorld {
 		httpsec.WithLogger(slog.New(slog.NewTextHandler(w.logs, nil))),
 		httpsec.EnableSecurityEvents(w.events.sink),
 		httpsec.WithoutCSRFProtection(),
+		httpsec.EnableSecurityHeaders(),
 		delivery,
 		httpsec.WithSwitchableRoles(),
 		httpsec.EnableFormLogin(httpsec.FormLoginDeps{
