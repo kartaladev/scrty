@@ -8,9 +8,10 @@ ASVS 5.0 V3.4 (3.4.1, 3.4.3–3.4.6) requires these headers for a browser applic
 
 ## What Changes
 
-- **A cookie chain needs a decision on security headers.**
-  - Building a chain fails with `ErrConfig` when it registers any `CookieAuthenticator` and has neither `EnableSecurityHeaders` nor the new `WithoutSecurityHeaders()`.
-  - This is the same rule, and the same trigger, as the CSRF refusal.
+- **A cookie chain's pages must forbid framing.**
+  - Building a chain fails with `ErrConfig` when it registers any `CookieAuthenticator`, has not given the new `WithoutSecurityHeaders()`, and either lacks `EnableSecurityHeaders` or has a layer whose document policy does not forbid framing. That is the same test the OIDC provider already applies (`forbidsFraming`).
+  - This is the same trigger as the CSRF refusal, and it runs after it.
+  - A consumer not ready for the nonce CSP enables the layer with a framing-only policy, `frame-ancestors 'none'`, which breaks no page.
 - **`WithoutSecurityHeaders()`** is a chain `Option`, the explicit opt-out, for a deployment whose proxy or CDN sets the headers. Its godoc says what it gives up. Giving it together with `EnableSecurityHeaders` is a configuration error.
 - **A chain with no cookie authenticator is unaffected**: bearer-only, API keys, resource servers.
 - **Documentation:**
@@ -18,7 +19,7 @@ ASVS 5.0 V3.4 (3.4.1, 3.4.3–3.4.6) requires these headers for a browser applic
   - the browser-session section of `httpsec/doc.go`;
   - the README cookie example, which gains `EnableSecurityHeaders`;
   - `CHANGELOG.md`, under **Security** and **Breaking**.
-- **BREAKING (0.x):** a cookie chain built without either option now fails construction, with a message naming both options.
+- **BREAKING (0.x):** a cookie chain built without the layer, or with a layer that does not forbid framing, now fails construction, with a message naming the framing-only policy and the opt-out.
 
 ## Capabilities
 
@@ -28,11 +29,11 @@ None.
 
 ### Modified Capabilities
 
-- `security-headers`: new requirement, cookie authentication cannot be enabled without a decision on security headers.
+- `security-headers`: new requirement, cookie authentication cannot be enabled unless its pages forbid framing. ADDED only: "Security headers are off until enabled" is unchanged.
 
 ## Impact
 
-- **Code:** `httpsec/headers.go` (the new option and the construction check), `httpsec/chain.go` (config field, check wiring).
-- **Tests:** `httpsec` construction tables. Every existing test, example and conformance chain that enables a cookie authenticator gains one of the two options. That includes the README example, the `test/` kits and `httpsectest`.
+- **Code:** `httpsec/headers.go` (the new option and the check), `httpsec/options.go` (the config field, and the call in `validate()`).
+- **Tests:** `httpsec` construction tables. Every existing chain that enables a cookie authenticator gains framing protection or the opt-out: about 22 files in `httpsec/`, two in `httpsec/fibersec`, and `test/httpsecconformance/session_cookie_scenarios.go` (task 1.2 lists them).
 - **API:** one new exported option.
 - **Dependencies:** none.
