@@ -25,25 +25,29 @@ This change **reverses the settled requirement** "Usernames are matched exactly 
 
 ## What Changes
 
-- **Usernames are unique ignoring case, deleted users included.** A new identity migration adds a unique index on `lower(username)` over all users. The existing byte-exact constraint stays. Creating, renaming, importing or provisioning `Alice` beside a user named `alice` fails with the already-exists error naming the username.
-- **The migration refuses existing collisions.** Before building the index, it looks for users whose usernames collide ignoring case. If it finds any, it fails, names the colliding user identifiers, and changes nothing. It never renames a user.
-- **Reservations are compared ignoring case.** A reservation of `alice` also blocks `ALICE`, both in provisioning and in an administrative create or rename.
+- **Usernames are unique ignoring case, deleted users included.** A new identity migration adds a unique index, `scrty_users_username_folded`, on `lower(username)` over all users. The existing byte-exact constraint and the baseline's list index stay.
+- **Stores detect the collision before the write.** `UsernameTaken` folds case, so creating, renaming or importing `Alice` beside `alice` fails with the already-exists error naming the username. Provisioning checks the folded name under its identifier lock and returns `ErrUserExists`, so OIDC sign-up answers "provisioning refused", not a server error. The index is the backstop.
+- **The migration refuses existing collisions.** It locks the users table against writes, then looks for users whose usernames collide ignoring case. If it finds any, it fails, naming at most the first 100 user identifiers and the count, never a username, and changes nothing. It never renames a user.
+- **Reservations are compared ignoring case.** A reservation of `alice` also blocks `ALICE`, and its releaser can take it back in any case.
+- **Every `admin.UserStore` must fold.** Uniqueness ignoring case becomes part of the store port's contract, and the public conformance suite checks it.
 - **Lookup stays exact.** `identity.UserLoader.LoadByUsername` matches as given. Lockout and attempt keys stay exact, as the established design requires. A login as `ALICE` for the user `alice` is refused like an unknown user.
-- **A default username policy, replaceable.** `admin` refuses a new username:
+- **A default username policy, replaceable.** `admin` refuses a new username on create or rename:
   - holding a Unicode format character (category Cf, such as U+200B, U+200D or U+FEFF) anywhere;
   - not in Unicode Normalization Form C.
 
-  This comes on top of today's rules: no blank, no edge white space, valid UTF-8, no control characters, length limit. The checks run behind a new port, `admin.UsernamePolicy`, set with `admin.WithUsernamePolicy`, so a consumer can allow ZWJ for a script that needs it, restrict usernames to ASCII, or add a confusables check. A re-sent unchanged username is not checked again, as today.
+  This comes on top of today's rules: no blank, no edge white space, valid UTF-8, no control characters, length limit. The checks run behind a new port, `admin.UsernamePolicy`, set with `admin.WithUsernamePolicy`, so a consumer can allow ZWJ for a script that needs it, restrict usernames to ASCII, or add a confusables check. A re-sent unchanged username is not checked again, and import does not apply the policy. A refusal never quotes the username, even when a consumer policy's error does.
 - **A new dependency:** `golang.org/x/text/unicode/norm`, for the NFC check. It is maintained by the Go project.
 - **Documentation:**
   - godoc for `admin.Users.Create`, `Update` (rename) and `Import` (remove the U+200B sentence);
+  - godoc for `admin.UserStore` (the new contract);
   - godoc for `identity.UserLoader.LoadByUsername` (uniqueness ignores case, lookup is exact);
   - `admin/doc.go` (reservations, policy);
   - `store/migrate` docs (the new migration, its refusal and lock);
-  - `CHANGELOG.md`, under **Breaking** and **Security**.
+  - `CHANGELOG.md`, under `### BREAKING` and `### Security`.
 - **BREAKING (0.x):**
   - the migration refuses a database holding case-colliding usernames;
-  - new usernames that were accepted before (`Alice` beside `alice`, U+200B, non-NFC) are refused.
+  - new usernames that were accepted before (`Alice` beside `alice`, U+200B, non-NFC) are refused;
+  - a consumer `admin.UserStore` that compares exactly fails the conformance suite, whose `Users/Reservation/CaseDiffers` case is reversed.
 
 ## Capabilities
 
@@ -58,19 +62,22 @@ None.
   - "Provisioning refuses a reserved username" also covers case variants.
 - `security-administration`:
   - "Creating a user generates its identifier and refuses a taken name or email" compares usernames ignoring case;
-  - a new requirement covers the default username policy and its override.
+  - "An update may change the username under the rules of creation" compares ignoring case;
+  - "A reserved username is refused to every other user until it expires" compares ignoring case, and its "Case differs" scenario is reversed;
+  - new requirements: the default username policy and its override; every user store compares usernames ignoring case.
 - `schema-migrations`: a new requirement, usernames are unique ignoring case, and the migration refuses existing collisions.
 
 ## Impact
 
 - **Code:**
   - `store/migrate/identity/` (a new migration);
-  - `internal/pgschema` (reservation queries on `lower()`, constraint-name mapping);
-  - `store/sqlstore`, `store/pgxstore` and `store/gormstore` (unique-violation mapping for the new index);
-  - `admin` (policy port, option, validation);
+  - `internal/pgschema` (`UsernameTaken`, `UsernameReserved`, `TakeBackUsername` on `lower()`; provisioning's folded pre-check);
+  - `store/sqlstore`, `store/pgxstore` and `store/gormstore` (provisioning's 23505 mapped to `ErrUserExists`);
+  - `admin` (policy port, option, validation, `ports.go` godoc);
   - `go.mod` (`golang.org/x/text`).
 - **Tests:**
-  - `test/storetest` and `test/admin` conformance;
+  - `test/admin` conformance (reversed and new cases), its guard and reference store;
+  - `test/internal/adminfix` and the per-store suites `test/{sqlstore,pgxstore,gormstore}`;
   - `admin` unit tables;
-  - the migration test against PostgreSQL 15 and 18.
-- **API:** new `admin.UsernamePolicy`, `admin.WithUsernamePolicy` and `admin.DefaultUsernamePolicy`, and no signature changes.
+  - the migration and schema-inventory tests against PostgreSQL 15 and 18.
+- **API:** new `admin.UsernamePolicy`, `admin.WithUsernamePolicy` and `admin.DefaultUsernamePolicy`, and no signature changes. The `admin.UserStore` contract tightens.
