@@ -19,7 +19,7 @@
 - **Samples:** at least 2,000 pairs per flow, after 200 warm-up calls, `runtime.GC()` before each flow, randomised order within a pair, a settle gap between calls.
 - **Subjects:** one known user per known call; a fresh unknown identifier per unknown call; a 100 000-user table.
 - **Limits:** raised only in the harness wiring (`WithIssuanceLimit`, `WithIssuedCodeLimit`, `WithUserLimiter`, the lockout threshold); the recovery limiter is PostgreSQL-backed.
-- **Statistics:** p10 difference primary, p5 reported; a 1,000-resample paired block bootstrap 95% CI; observable means CI low > 0; spread is context only; the random-halves self-comparison must be not observable.
+- **Statistics:** p10 difference primary, p5 reported; a 1,000-resample paired block bootstrap 95% CI; observable means CI low > 0; spread is context only; the random-halves self-comparison runs five shuffles and voids the run only when a majority come out observable.
 - **Budget:** report noise SD, samples needed `≈ (sd / gap)²`, and the samples the default limits allow per candidate and per source.
 - **Latency (b):** a delaying `DialContext` in the harness's connection setup, 1 ms ± 0.2 ms.
 - **No production code changes. No `-race` for the measurement.**
@@ -46,12 +46,16 @@
 
 **Interfaces:**
 
-- Produces: `func classify(pairs []Pair) (Result, error)` in `test/timing`, where `Pair` holds `Known, Unknown time.Duration` and `Result` holds `P10Diff, P5Diff, CILow, CIHigh, Spread, NoiseSD time.Duration`, `SamplesNeeded int` and `Observable bool`.
+- Produces, in `test/timing`:
+  - `func classify(pairs []Pair) (Result, error)`, where `Pair` holds `Known, Unknown time.Duration` and `Result` holds `P10Diff, P5Diff, CILow, CIHigh, Spread, NoiseSD, KnownP10, UnknownP10, KnownMedian, UnknownMedian time.Duration`, `SamplesNeeded int` and `Observable bool`. `SamplesNeeded` is `ceil((NoiseSD / P10Diff)²)`, at least 1, and `math.MaxInt` when `P10Diff <= 0`.
+  - `func selfCheck(known []time.Duration, seeds []uint64) (voided bool, results []Result, err error)`: one `selfCompare` per seed, voided on a strict majority observable.
+  - `func driftByBlock(pairs []Pair, blocks int) ([]Pair, error)`: per-block p10 of each class, in sample order.
 
 **Steps:**
 
 - [ ] **Step 1:** Write `TestClassify` against `classify` returning a zero `Result`. Run `go test -run TestClassify -count=1 ./timing/` in `test`. Expected: FAIL, "expected observable".
-- [ ] **Step 2:** Implement `classify`. Expected: PASS. Then make it always return observable, see the 0 µs row fail, and revert. Commit.
+- [ ] **Step 2:** Implement `classify`. Expected: PASS. Then make it always return observable, see the 0 µs row fail, and revert.
+- [ ] **Step 3:** Add rows, each seen failing first: hand-built pairs whose `SamplesNeeded` equals `ceil((sd / gap)²)` exactly; constant data with a positive gap gives `SamplesNeeded == 1`; known faster gives `math.MaxInt`; the 2 µs / 50 µs seeded row asserts only not observable. Add `selfCheck` with a table over its majority vote (0/5 and 2/5 not voided, 3/5 and 5/5 voided, empty seeds refused), and `driftByBlock` with a ramp row and error rows. Expected: PASS. Commit.
 
 ### Tasks 1.1, 1.3: Measurement
 

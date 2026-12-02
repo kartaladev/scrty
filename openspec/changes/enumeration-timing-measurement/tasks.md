@@ -16,7 +16,9 @@ This change adds a measurement harness and no library behaviour. The red steps a
 - [ ] 1.2 Add `TestClassify`, ungated, a table over synthetic paired duration slices:
   - a 200 µs gap on low-noise data → observable, with the CI excluding zero;
   - a 0 µs gap → not observable;
-  - a 2 µs gap with 50 µs noise → not observable at 2,000 pairs, and the samples-needed estimate above 2,000.
+  - a 2 µs gap with 50 µs noise → not observable at 2,000 pairs;
+  - hand-built pairs with a known gap and spread → a samples-needed estimate equal to `(sd / gap)²`, and at least 1 when the noise is zero;
+  - the self-check voids a run only when a majority of its shuffles come out observable.
 
   Red: write the table against a `classify` returning a zero `Result`, so the first row fails on its assertion; then make `classify` always return observable, and see the second row fail. Verified by the focused run with no environment variable.
 - [ ] 1.3 Add the endpoint cross-check for password reset to 1.1's run: the `httpsec` endpoint over loopback, both classes, reported beside the library row. Verified by the extra row in an `SCRTY_TIMING=1` run.

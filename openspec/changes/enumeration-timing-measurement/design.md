@@ -52,7 +52,7 @@
   - The primary statistic is the p10 difference between classes (known minus unknown). p5 is reported beside it.
   - The confidence interval is a 1,000-resample **paired block bootstrap** over the call pairs, so the pairing that alternation creates is kept.
   - **Observable** means the CI's lower bound is above zero. The within-class spread (p25−p5 of the known class) is reported as context only.
-  - The **self-comparison** splits the known class into random halves and must come out not observable; a run where it does not is invalid.
+  - The **self-comparison** splits the known class into random halves and must come out not observable; a run where it does not is invalid. One split alone is a one-sided 95% check, so it would void about one valid run in 40 by chance. The self-check therefore runs five shuffles and voids the run only when a majority come out observable.
   - With five flows and two environments, each verdict is read at the 95% level and the record says so; nothing is aggregated across flows.
 - **Attacker's budget, not a fixed threshold.**
   - For each flow it reports the noise standard deviation and an estimate of the samples needed to resolve the gap, roughly `(sd / gap)²`.
@@ -87,6 +87,7 @@ _To be filled by task 2.1._
 | Queued delivery from a known call lands in the next call's window | Handled (1.1) | Randomised order within pairs and a settle gap |
 | The test database's commit cost is absent | Accepted, stated in Measurements | Gaps are reported as lower bounds |
 | Noise from a shared machine or a macOS VM | Accepted, stated in Measurements | Results are tagged with the environment; an invalid self-comparison voids the run |
+| The self-comparison comes out observable by chance on a valid run | Handled, tested (1.2) | Five shuffles, voided only on a majority; one alone would void about 1 run in 40 |
 | Latency injection fails | Handled (1.1) | Environment (b) is reported as skipped, with the reason |
 
 ## Risks / Trade-offs
