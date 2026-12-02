@@ -36,11 +36,11 @@ This change adds a measurement harness and no library behaviour. The red steps a
   - the `%w` of a nil error in Recover's check;
   - the `doc.go` package summary, which should name all five flows;
   - the godoc and design wording: 97.5% one-sided.
-- [ ] 4.5 Void a run only when the A/A CI excludes zero **and** the A/A p10 gap is at least 10% of the flow's A/B p10 gap (D1). Red, as rows in `TestMeasure`:
+- [x] 4.5 Void a run only when the A/A CI excludes zero **and** the A/A p10 gap is at least 10% of the flow's A/B p10 gap (D1). Red, as rows in `TestMeasure`:
   - an A/A gap that excludes zero but is 2% of a large A/B gap → not void;
   - one at 20% → void;
   - an A/B gap near zero with an A/A gap that excludes zero → void.
-- [ ] 4.4 Re-run the harness in environments (a) and (b), and re-record **Measurements**. Recompute the extra round trips per environment from the new table, and restate the verdict against the attacker's budget. Verified by the section being replaced from the new run's output, with every A/A pass valid.
+- [x] 4.4 Re-run the harness in environments (a) and (b), and re-record **Measurements**. Recompute the extra round trips per environment from the new table, and restate the verdict against the attacker's budget. Verified by the section being replaced from the new run's output, with every A/A pass valid.
 
 ## 5. OIDC callback fixes (D3, D4)
 

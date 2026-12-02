@@ -112,41 +112,43 @@
 **Environment:**
 - Apple M4 Pro, darwin/arm64, go1.27.4, `GOMAXPROCS` 4, race detector off.
 - PostgreSQL 18.6 (alpine), run by Docker Desktop's Linux VM and reached through its port-forward.
-- Run on 2026-12-03 with `SCRTY_TIMING=1 go test -count=1 -run TestEnumerationTiming -timeout 60m -v ./timing/` in `test`. The run took 400 s.
-- A `SELECT 1` round trip took 137 µs in (a) and 1.07 ms in (b).
+- Run on 2026-12-03 with `SCRTY_TIMING=1 go test -count=1 -run TestEnumerationTiming -timeout 60m -v ./timing/` in `test`, at commit `bd1efef6`. The run took 1,057 s and passed.
+- A `SELECT 1` round trip took 126 µs in (a) and 1.19 ms in (b).
 
-**Lower bounds.** Every gap below is a lower bound. The test database runs without durable commits (`fsync=off`, tmpfs), the 100 000-user table fits in memory, and each user row is minimal. Each of these makes the known path cheaper than in production.
+**Lower bounds.** Every gap below is a lower bound. The test database runs without durable commits (`fsync=off`, `synchronous_commit=off`, `full_page_writes=off`), the 100 000-user table fits in memory, and each user row is minimal. Each of these makes the known path cheaper than in production.
 
-**Reading the table.** Each verdict is read alone, at the 95% level; nothing is aggregated across flows.
+**Reading the table.**
+- Each verdict is a one-sided test at the 97.5% level (the lower bound of the 95% CI above zero), read alone; nothing is aggregated across flows or environments.
+- "Samples needed" is `n · (h / gap)²`, from the p10 estimator's own CI half-width, at the same level.
+- Every A/A pass (known against known) had a CI including zero, so no flow is voided, even without the 10% bar.
 
-**Results.** Known minus unknown, 2,000 pairs per row, in µs:
+**Results.** Known minus unknown, 2,000 pairs per pass, in µs:
 
-| Flow | Env | Known p10 | Unknown p10 | p10 diff | p5 diff | 95% CI | Noise SD | Samples needed | Observable | Self-check |
-|---|---|---|---|---|---|---|---|---|---|---|
-| recovery `Start` | a | 1049.0 | 157.5 | 891.4 | 875.7 | [883.6, 896.4] | 1463.7 | 3 | yes | 0/5 |
-| recovery `Recover` (wrong code) | a | 1477.3 | 150.1 | 1327.1 | 1247.3 | [1259.6, 1368.4] | 186.9 | 1 | yes | 0/5 |
-| password reset `Request` | a | 1065.2 | 162.8 | 902.4 | 891.5 | [896.9, 909.4] | 235.4 | 1 | yes | 0/5 |
-| password reset (HTTP endpoint) | a | 1731.6 | 828.5 | 903.0 | 894.7 | [898.4, 906.4] | 142.7 | 1 | yes | 0/5 |
-| magic-link issue | a | 1036.4 | 157.1 | 879.3 | 814.0 | [844.4, 895.4] | 241.8 | 1 | yes | 1/5 |
-| password login (wrong password) | a | 11065.1 | 10736.5 | 328.6 | 137.1 | [243.2, 400.3] | 1513.5 | 22 | yes | 0/5 |
-| recovery `Start` | b | 10490.5 | 1398.4 | 9092.1 | 8913.7 | [9032.9, 9154.7] | 889.1 | 1 | yes | 0/5 |
-| recovery `Recover` (wrong code) | b | 14501.1 | 1375.9 | 13125.2 | 12784.1 | [12819.8, 13537.6] | 3193.0 | 1 | yes | 0/5 |
-| password reset `Request` | b | 9564.3 | 1259.8 | 8304.5 | 8211.7 | [8267.7, 8344.7] | 1442.7 | 1 | yes | 0/5 |
-| magic-link issue | b | 9641.9 | 1287.1 | 8354.8 | 8181.1 | [8264.2, 8458.8] | 2109.2 | 1 | yes | 0/5 |
-| password login (wrong password) | b | 23525.8 | 22035.9 | 1489.9 | 1519.3 | [1406.2, 1600.4] | 6288.2 | 18 | yes | 1/5 |
+| Flow | Env | Known p10 | Unknown p10 | p10 diff | 95% CI | Samples needed | Observable | A/A p10 diff [95% CI] |
+|---|---|---|---|---|---|---|---|---|
+| recovery `Start` | a | 1044.6 | 142.3 | 902.3 | [880.6, 929.5] | 2 | yes | −5.1 [−13.8, 8.8] |
+| recovery `Recover` (wrong code) | a | 1513.4 | 157.4 | 1355.9 | [1277.0, 1384.9] | 4 | yes | 3.0 [−9.1, 7.6] |
+| password reset `Request` | a | 1034.0 | 160.5 | 873.5 | [858.8, 890.0] | 1 | yes | 1.4 [−9.6, 8.1] |
+| password reset (HTTP endpoint) | a | 1603.4 | 767.7 | 835.8 | [815.2, 851.5] | 1 | yes | 1.0 [−3.8, 8.2] |
+| magic-link issue | a | 1033.9 | 158.7 | 875.2 | [853.3, 893.9] | 2 | yes | −1.0 [−5.3, 2.8] |
+| password login (wrong password) | a | 11095.8 | 10833.5 | 262.3 | [151.8, 361.1] | 319 | yes | 3.7 [−104.0, 126.1] |
+| recovery `Start` | b | 9832.8 | 1324.6 | 8508.1 | [8426.2, 8603.9] | 1 | yes | 15.2 [−75.0, 62.8] |
+| recovery `Recover` (wrong code) | b | 15122.1 | 1417.7 | 13704.4 | [13454.6, 13908.7] | 1 | yes | −0.7 [−110.1, 111.6] |
+| password reset `Request` | b | 10547.5 | 1444.7 | 9102.8 | [8947.3, 9305.0] | 1 | yes | −11.4 [−96.8, 65.6] |
+| magic-link issue | b | 10600.3 | 1470.5 | 9129.9 | [8956.2, 9365.4] | 2 | yes | −37.0 [−120.1, 106.0] |
+| password login (wrong password) | b | 24931.3 | 23200.9 | 1730.5 | [1573.7, 1878.9] | 16 | yes | −13.5 [−207.5, 146.6] |
 
-- **Self-check:** the number of shuffles, of five, that came out observable. No run was voided.
-- **Where the gaps come from.** Each gap, divided by the round-trip cost, gives about the same count of extra store round trips in both environments:
+- **Where the gaps come from.** Dividing each gap by the `SELECT 1` round trip gives the extra round trips the known path makes:
 
-  | Flow | Extra round trips |
-  |---|---|
-  | Issuing flows | 6–7 |
-  | `Recover` | about 10 |
-  | Login | about 1 |
+  | Flow | Extra round trips (a) | Extra round trips (b) |
+  |---|---|---|
+  | Issuing flows | 7.0–7.2 | 7.1–7.6 |
+  | `Recover` | 10.8 | 11.5 |
+  | Login | 2.1 | 1.5 |
 
-  So the gaps are store round trips that only the known path makes, and they grow with store latency.
-- **The handler adds nothing class-dependent.** The HTTP endpoint's gap matches the library's (903.0 against 902.4 µs).
-- **A first run gave the same verdicts.** Every flow was observable there too, with gaps within about 10% of these.
+  The counts agree across environments to within the noise of a minimum round trip, so the gaps are store round trips made only on the known path, and they grow with store latency.
+- **The handler adds nothing class-dependent.** The HTTP endpoint's gap (835.8 µs) is within 5% of the library's (873.5 µs).
+- **Earlier runs gave the same verdicts.** Two runs with the earlier statistics, and a run voided by an A/A gap of 15 µs, all showed every flow observable, with gaps within about 15% of these.
 
 **Attacker's budget.** From the library defaults:
 
@@ -158,12 +160,14 @@
 | magic-link issue | 5/h while links are issued; unlimited on the limit-reached path | none: the endpoint has no source guard |
 | password login | about 34 per 24 h (5 free, then waits from 30 s to 1 h, ceiling 100) | 50 per 15 min |
 
-**Verdict.** Every flow is observable in both environments:
-- The issuing flows and `Recover` resolve in 1 to 3 samples.
-- Login resolves in about 22 samples on loopback and 18 with 1 ms of store latency. Both are within its budget of about 34 per candidate per day.
-- Past an issuance limit, the known path still makes extra round trips (the lookup and the locked count), so an attacker's samples there are not capped.
+**Verdict.**
+- **The issuing flows and `Recover`** are observable in both environments, and 1 to 4 samples resolve them. That is within the first hour's budget for one candidate.
+- **Login** is observable in both environments:
+  - on loopback it needs about 319 samples, roughly 10 days of the per-candidate budget;
+  - with 1 ms of store latency, the realistic case, it needs about 16, within one day.
+- **Past an issuance limit,** the known path still makes extra round trips (the lookup and the locked count), so an attacker's samples there are not capped.
 
-Crosby et al. resolve 15–100 µs over the Internet with tens of thousands of samples. Every gap here is larger, and needs far fewer.
+Crosby et al. resolve 15–100 µs over the Internet with tens of thousands of samples. Every gap here is larger.
 
 ## Decision
 
