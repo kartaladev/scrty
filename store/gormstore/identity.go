@@ -359,7 +359,8 @@ func (s *IdentityStore) Required(ctx context.Context, ref identity.UserID) (bool
 // so that a unique violation it still meets (a case variant that raced in) is
 // identity.ErrUserExists, while an identifier collision stays a database
 // failure. The admin package's username policy is not applied: the username
-// comes from the consumer's provisioning hook, which owns it.
+// is whatever the caller passes (the OIDC broker passes the provider's email
+// claim), and case-insensitive uniqueness still applies.
 func (s *IdentityStore) Provision(
 	ctx context.Context, username string, opts ...identity.UserOption,
 ) (*identity.Details, error) {

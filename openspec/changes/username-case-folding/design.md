@@ -120,7 +120,7 @@
 - **Departure from F41.** The established decision accepted format characters and un-normalised names. scrty now refuses them by default for new names, because invisible characters let two names that look identical coexist after D1. The override restores F41's behaviour.
 - **What the default does not catch.** Invisible or blank characters outside Cf, for example U+3164 and the other Hangul fillers, U+034F COMBINING GRAPHEME JOINER, variation selectors, U+2028 and U+2029 or a no-break space inside the name, U+2800 BRAILLE BLANK, private-use characters, and a leading combining mark; and compatibility variants such as fullwidth letters, which NFC (unlike NFKC) leaves distinct and PostgreSQL `lower()` does not fold, so `ａｌｉｃｅ` can sit beside `alice` (see Non-Goals on lookalikes). Accepted, and left to a consumer policy.
 - **Override:** `WithUsernamePolicy`, for example to allow U+200D where a script needs it, to restrict to ASCII, or to add a UTS #39 confusables check. A replacement cannot weaken D1.
-- **Provisioning.** Just-in-time provisioning through the identity port gets D1, D1a and D3 from the store. The policy is not applied there, because the username comes from the consumer's provisioning hook, which owns it (`library-design.md` rule 5). The godoc says so.
+- **Provisioning.** Just-in-time provisioning through the identity port gets D1, D1a and D3 from the store. The policy is not applied there: the username is whatever the provisioning caller passes, and for scrty's OIDC broker that is the identity provider's email claim, which the broker admits by presence, verification and domain only. A consumer who wants the policy there checks the email with `admin.DefaultUsernamePolicy()` (or its own) in its admission rule or by wrapping the provisioner; the godoc says so. The godoc says so.
 
 ### D4a. Uniqueness ignoring case is part of the `admin.UserStore` contract
 
@@ -150,6 +150,7 @@
 | `Alice` created or renamed beside `alice` | Handled, tested (2.1) | Already-exists naming `username`, from the folded `UsernameTaken`, on all three stores |
 | `Alice` imported beside `alice` | Handled, tested (2.1) | Already-exists naming `username` |
 | `Alice` provisioned (JIT) beside `alice` | Handled, tested (2.2) | `identity.ErrUserExists`; the OIDC broker answers provisioning refused, not a server error |
+| The OIDC broker provisions a user whose email claim holds a character the username policy refuses (for example `alice\u200b@corp.example`) | Accepted, documented (D4) | Provisioned: the policy does not run on provisioning. Case folding still applies. The consumer can apply the policy in its admission rule or by wrapping the provisioner |
 | A rename that changes only the case of the user's own username, with a release | Handled, tested (2.4) | Nothing is reserved: the store takes the new name back after reserving the old one, so the folded take-back removes the row just written. Otherwise the user would reserve a name she still holds, and that row would outlive her next rename made without a release, blocking every case variant from everyone. The same order applies to an import that renames |
 | A 23505 from `InsertUser` that escapes the pre-check | Handled, tested (2.2) | `identity.ErrUserExists`, never a generic failure. The store reads whether the user id is taken before the insert; when it was, a 23505 stays the database failure it was before (a consumer id generator re-issuing an id), since the stores see only the SQLSTATE, not the constraint name, through a driver-neutral interface |
 | A consumer id generator re-issues an id concurrently, between that read and the insert | Accepted (D1a) | Answered as `identity.ErrUserExists` instead of a database failure; nothing is written. A generator that repeats ids is the consumer's defect |
@@ -196,7 +197,7 @@
 
 ## Migration Plan
 
-Apply the new identity migration in a maintenance window. If it refuses, rename the listed users so their usernames no longer collide, then apply again. Rollback drops the two new indexes. A consumer with their own `admin.UserStore` makes it fold usernames and reservations, then re-runs the conformance suite.
+Apply the new identity migration in a maintenance window. If it refuses, rename the listed users so their usernames no longer collide, then apply again. Rollback drops the two new indexes. A consumer with their own `admin.UserStore` makes it fold usernames and reservations, then re-runs the conformance suite. Upgrade every running instance before applying the migration: an older binary against the migrated schema answers a case variant with a generic failure (provisioning a server error instead of "provisioning refused", admin create the generic conflict) until it is upgraded.
 
 ## References
 

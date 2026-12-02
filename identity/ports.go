@@ -254,8 +254,11 @@ type UserProvisioner interface {
 	// holds in any case; this contract does not bind a consumer's own store.
 	// The collision is decided by the write itself, not by a read alone, so
 	// concurrent calls for one username create exactly one user. The username
-	// policy of the admin package is not applied: the username comes from the
-	// consumer's provisioning hook, which owns it. The first role name is
+	// policy of the admin package is not applied: the username is whatever the
+	// caller passes (the OIDC broker passes the provider's email claim), and
+	// case-insensitive uniqueness still applies. A consumer who wants the policy
+	// checks the email with admin.DefaultUsernamePolicy, or its own, in its
+	// admission rule or by wrapping the provisioner. The first role name is
 	// primary and each occurrence of a name creates its own grant. The password
 	// hash is stored exactly as given. The password-changed time is stored only
 	// when the caller names it with WithUserPasswordChangedAt (or

@@ -22,8 +22,11 @@ import (
 // It runs on Users.Create, and on Users.Update when the change names a
 // username that differs, byte for byte, from the stored one. It does not run
 // when an update re-sends the stored username, on Importer.Import, or on
-// just-in-time provisioning through the identity store, whose username belongs
-// to the consumer's provisioning hook.
+// just-in-time provisioning through the identity store, whose username is
+// whatever the provisioning caller passes (the OIDC broker passes the
+// provider's email claim). A consumer who wants this policy there checks the
+// email with DefaultUsernamePolicy, or its own, in its admission rule or by
+// wrapping the provisioner.
 //
 // A policy decides what a username may look like; it cannot make two
 // usernames that differ only in letter case coexist, which the store refuses

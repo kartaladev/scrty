@@ -63,7 +63,10 @@
 // with WithUsernamePolicy, for example to allow U+200D where a script needs
 // it or to refuse lookalikes. The policy runs on Create, and on Update when a
 // username differs from the stored one (which costs one read); it does not run
-// on Import, nor on just-in-time provisioning through the identity port.
+// on Import, nor on just-in-time provisioning through the identity port, where
+// the username is what the caller passes (the OIDC broker passes the provider's
+// email claim); check it with DefaultUsernamePolicy in an admission rule or a
+// wrapping provisioner if the policy should apply there.
 //
 // # Events and audit
 //
