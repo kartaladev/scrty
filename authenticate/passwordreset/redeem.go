@@ -5,12 +5,15 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/diag"
+	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/internal/porterr"
 	"github.com/kartaladev/scrty/token/onetime"
 )
@@ -89,13 +92,40 @@ func (e SpentError) Unwrap() error { return e.Err }
 // and the token is spent, so the user asks for a new link. Step 8 runs detached from the caller's
 // cancellation, bounded, so a client that hangs up once the token is spent
 // does not lose it for nothing.
-func (r *Resets) Redeem(ctx context.Context, token, newPassword string) (Result, error) {
+//
+// Verification slots: with the WithVerificationSlots option, Redeem takes one
+// slot once step 1 has found the token live, so a token that is malformed,
+// unknown, expired or spent costs none. It holds the slot through steps 2 to
+// 8, the policy's checks (one Argon2id derivation per remembered password), the
+// consume and the change, and releases it as soon as step 8 returns, before
+// the user's sign-ins are ended and the notice is sent, and on every earlier
+// exit. When no slot can be taken, Redeem returns before the consume: the token
+// is unspent and redeems later, and the error matches
+// authenticate.ErrVerificationBusy (joined with the context's error when the
+// caller hung up while waiting). The default, with no option, is that Redeem
+// takes no slot and its derivations are not bounded: a caller that calls it
+// directly passes its own slots, and the HTTP chain passes form login's
+// automatically (httpsec.EnablePasswordReset).
+func (r *Resets) Redeem(ctx context.Context, token, newPassword string, opts ...RedeemOption) (Result, error) {
+	cfg := redeemOptions(opts)
+
 	tokens, invitation, ok := r.route(ctx, token)
 	if !ok {
 		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: the presented token is not redeemable")
 
 		return Result{}, ErrInvalidReset
 	}
+
+	// The slot is taken only once the token is known to be live, and before
+	// anything that derives. A refusal here returns before the consume.
+	held, release, err := r.acquire(ctx, cfg.slots)
+	if err != nil {
+		return Result{}, err
+	}
+
+	// Every exit before the explicit release below, a panic included, frees
+	// the slot; release runs once whichever call comes first.
+	defer release()
 
 	var (
 		details *identity.Details
@@ -119,11 +149,16 @@ func (r *Resets) Redeem(ctx context.Context, token, newPassword string) (Result,
 		return nil
 	}
 
-	if _, err := tokens.Redeem(ctx, token, "", check); err != nil {
+	if _, err := tokens.Redeem(held, token, "", check); err != nil {
 		return Result{}, r.redemptionError(ctx, err, refusal)
 	}
 
-	changedAt, err := r.change(ctx, details, newPassword)
+	changedAt, err := r.change(held, details, newPassword)
+
+	// The derivations are over once the change returns: ending sign-ins and
+	// sending the notice hold no slot.
+	release()
+
 	if err != nil {
 		return Result{}, SpentError{User: details.ID, Invitation: invitation, Err: err}
 	}
@@ -133,6 +168,71 @@ func (r *Resets) Redeem(ctx context.Context, token, newPassword string) (Result,
 	r.notifyChanged(ctx, details.Email, changedAt)
 
 	return res, nil
+}
+
+// acquire takes one of slots, when there are any. It returns the context the
+// redemption runs under, holding the slot, and the release, which runs once
+// however often it is called: the port's release may not be idempotent, and
+// Redeem calls it on its way out and again from a deferred call.
+//
+// A refusal is authenticate.ErrVerificationBusy, joined with the context's
+// error and cause when the caller's context ended. The port's own error is
+// logged and never returned, so its text cannot reach a response.
+func (r *Resets) acquire(ctx context.Context, slots authenticate.VerificationSlots) (context.Context, func(), error) {
+	if nilcheck.IsNil(slots) {
+		return ctx, func() {}, nil
+	}
+
+	held, release, err := slots.AcquireVerification(ctx)
+	if err != nil {
+		if release != nil {
+			// The contract says a failed acquisition holds nothing; a port
+			// that broke it still gets its slot back.
+			release()
+		}
+
+		return ctx, func() {}, r.busy(ctx, err)
+	}
+
+	if held == nil {
+		r.logger.LogAttrs(ctx, slog.LevelError,
+			"passwordreset: the verification slots granted a slot with no context; the caller's is used")
+
+		held = ctx
+	}
+
+	if release == nil {
+		return held, func() {}, nil
+	}
+
+	return held, sync.OnceFunc(release), nil
+}
+
+// busy builds the refusal for a failed acquisition: the library's own error,
+// so a port's text is never passed on.
+func (r *Resets) busy(ctx context.Context, err error) error {
+	err = r.sanitize(ctx, err)
+	if !errors.Is(err, authenticate.ErrVerificationBusy) {
+		r.logFailure(ctx, err, "passwordreset: the verification slots failed; the redemption is refused as busy",
+			"verification-slots")
+	} else {
+		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: no verification slot was free in time")
+	}
+
+	ctxErr := ctx.Err()
+	if ctxErr == nil {
+		return authenticate.ErrVerificationBusy
+	}
+
+	// The walk is the abort check as well: a cause whose chain cannot be
+	// walked is left out, so the refusal stays walkable.
+	if matched, abort := detach.CauseWalk(ctx, ctxErr); !matched && abort == nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return errors.Join(authenticate.ErrVerificationBusy, ctxErr, cause)
+		}
+	}
+
+	return errors.Join(authenticate.ErrVerificationBusy, ctxErr)
 }
 
 // route finds the manager that issued token. Check writes nothing, so asking

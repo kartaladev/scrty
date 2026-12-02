@@ -74,7 +74,11 @@
 | `admit` refuses (policy, deactivated user, consumer check) | Handled, tested (1.3) | Refused as today, token usable, slot released by the deferred call |
 | `change` fails after the consume | Handled (existing requirement "Failures after the consume spend the token…") | Unchanged; the slot is released |
 | A panic in the check path | Handled, tested (1.3) | The deferred release runs |
-| The slot port returns a foreign error | Handled, tested (1.2) | `Redeem` returns it joined with `ErrVerificationBusy`; the handler answers busy. The port's text is not shown |
+| The slot port returns a foreign error | Handled, tested (1.2) | `Redeem` returns the library's own `ErrVerificationBusy` (joined with the context's error on a hang-up) and logs the port's error; the handler answers busy. The port's error and text are never returned, even when it already matches busy |
+| `WithVerificationSlots` is given a typed-nil pointer inside the interface | Handled, tested (1.2) | Treated like an untyped nil, with the project's nil check for consumer ports: no bound, as for no option |
+| A redemption is refused busy | Handled, tested (2.1) | The chain logs it through its sampled refusal log under the busy reason, at warn (debug on a hang-up), as login and recovery do, so a burst that starves the slots is visible to the operator |
+| The caller's context is cancelled with a cause that cannot be walked (cyclic or oversized) while waiting for a slot | Handled, tested (1.2) | The busy refusal leaves that cause out and keeps `ErrVerificationBusy` and the context's error, as the authenticator and login do, so `errors.Is` stays bounded and the chain still answers a hang-up |
+| The chain has several form logins backed by different authenticators | Accepted (D2) | Redemption takes the first form login's slots, as account recovery does; a consumer who needs another bound calls `Redeem` with its own `WithVerificationSlots` |
 | The consumer's release is not idempotent | Handled (`sync.OnceFunc`) | Released once |
 | Client hangs up while waiting for a slot | Handled, tested (1.2) | An error matching the context's error and `ErrVerificationBusy`; the token is unspent |
 | Reset encoder larger than form login's | Accepted, documented (D2) | The count bound holds; the memory bound needs the slots sized for the larger encoder |

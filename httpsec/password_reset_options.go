@@ -70,6 +70,23 @@ type PasswordResetOption func(*passwordResetInterceptor) error
 // fails after its token was spent is reported as
 // event.AuthnPasswordChangeFail naming the user, with the same Cause.
 //
+// Redemption holds a verification slot. On a chain with form login, the
+// redeem endpoint takes one of the form-login authenticator's slots (the count
+// and wait of its WithPasswordVerificationLimit) once the token is found live,
+// holds it from the policy's checks to the password write, and releases it
+// before the user's sign-ins are ended and the notice is sent. A malformed,
+// unknown, expired or spent token takes none. When no slot is free within the
+// wait, the endpoint answers 503 with Retry-After: 1, the token stays unspent,
+// and the refusal is neither counted against the source nor reported as a
+// refused redemption. On by default wherever the chain has form login; it is
+// sized by the form-login limit and has no switch of its own, since one would
+// only reopen the unbounded path. A chain without form login, or with Basic
+// authentication only, takes no slot. The slots are sized for form login's
+// password encoder, while the reset manager's policy encodes the new password
+// with its own: the bound on concurrent derivations holds either way, but the
+// memory bound holds only when both encoders are configured alike, or when the
+// slots are sized for the larger one.
+//
 // resets is required. A chain that runs EnableOIDCProvider refuses a manager
 // that has not decided about grants (passwordreset.WithGrantRevoker or
 // passwordreset.WithoutGrantRevocation); the chain never changes the manager,
