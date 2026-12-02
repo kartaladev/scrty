@@ -77,4 +77,4 @@ Table tests follow `table-test`.
 ## 5. Gate
 
 - [x] 5.1 Run the scoped verification above after the last code change, and read its output in the main session.
-- [ ] 5.2 Run the whole-branch review against every requirement in this change's specs, then the full gate: `make check`, `make conformance` and `make spec-check`. Read the output in the main session.
+- [x] 5.2 Run the whole-branch review against every requirement in this change's specs, then the full gate: `make check`, `make conformance` and `make spec-check`. Read the output in the main session.
