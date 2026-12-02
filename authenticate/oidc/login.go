@@ -135,6 +135,10 @@ type CallbackParams struct {
 
 	// Issuer is the response's "iss" parameter (RFC 9207), as received. A
 	// non-empty Issuer counts as present, whatever IssuerPresent says.
+	//
+	// It holds one value, so a caller must refuse a response that repeats
+	// "iss" (for a parsed query q, len(q["iss"]) > 1) before calling, as
+	// httpsec does: passing the first of several would check only that one.
 	Issuer string
 
 	// IssuerPresent marks an "iss" that is present but empty ("iss="), which
@@ -175,15 +179,17 @@ type CallbackParams struct {
 // ErrIssuerMissing when the provider requires it or, under the default, when
 // its discovery document advertises
 // authorization_response_iss_parameter_supported. Only that last case reads
-// the provider's metadata, through the cache; when it cannot be fetched the
-// callback fails with ErrDiscoveryFailed, an outage rather than an
-// authentication failure.
+// the provider's metadata, through the cache; when it cannot be fetched, or
+// gives the flag a value that is not a boolean (missing or null reads as
+// false), the callback fails with ErrDiscoveryFailed, an outage rather than
+// an authentication failure.
 //
 // Every failure at or before completing the flow leaves the flow live and is
 // joined with ErrFlowUnspent, so the caller keeps the flow cookie: an
 // unregistered provider (ErrUnknownProvider), an empty code (ErrInvalidState),
 // a refused "iss" (ErrIssuerMismatch, ErrIssuerMissing), a metadata outage
-// during that check (ErrDiscoveryFailed), a flow the store refuses
+// or a mistyped flag during that check (ErrDiscoveryFailed), a flow the store
+// refuses
 // (ErrInvalidState), and a store fault, which comes back wrapped with fixed
 // library text — still matching the store's own error by identity — and
 // logged at ERROR. After completion the flow is spent, and a
@@ -319,7 +325,7 @@ type AbortedFlow struct {
 // or logging the provider's error text. The response's "iss" is checked first,
 // exactly as Callback checks it, and a refusal (ErrIssuerMismatch,
 // ErrIssuerMissing, or ErrDiscoveryFailed when the check cannot read the
-// provider's metadata) ends nothing and is joined with ErrFlowUnspent. A state
+// provider's metadata or its flag) ends nothing and is joined with ErrFlowUnspent. A state
 // that does not complete the flow changes nothing and returns the zero
 // AbortedFlow with no error. A flow of another provider or state is ended
 // with no Next. An unregistered provider is ErrUnknownProvider and a store
@@ -354,8 +360,8 @@ func (m *RelyingParty) AbortFlowNext(ctx context.Context, params CallbackParams)
 // Only when it returns true may the caller clear the flow cookie or log the
 // provider's error text. The response's "iss" is checked first, as Callback
 // checks it; a refusal (ErrIssuerMismatch, ErrIssuerMissing, or
-// ErrDiscoveryFailed when the check cannot read the provider's metadata)
-// returns false, joined with ErrFlowUnspent. A state that does not complete
+// ErrDiscoveryFailed when the check cannot read the provider's metadata or
+// its flag) returns false, joined with ErrFlowUnspent. A state that does not complete
 // the flow, including an empty one, changes nothing and returns false with no
 // error, so a forged error link cannot cancel someone else's login. An
 // unregistered provider is ErrUnknownProvider, and a store fault comes back
@@ -368,9 +374,9 @@ func (m *RelyingParty) AbortFlow(ctx context.Context, params CallbackParams) (bo
 
 // checkIssuer applies the provider's IssuerResponse policy to the response's
 // "iss" (RFC 9207 section 2.4), before the flow is touched. It returns nil to
-// go on, ErrIssuerMismatch or ErrIssuerMissing to refuse, or the metadata
-// fetch's error when the policy needs the discovery document and it cannot
-// be read. Neither the refusal nor any log carries the received value.
+// go on, ErrIssuerMismatch or ErrIssuerMissing to refuse, or an
+// ErrDiscoveryFailed error when the policy needs the discovery document and
+// it cannot be fetched or its flag is not a boolean. Neither the refusal nor any log carries the received value.
 //
 // A present "iss" is compared with p.Issuer exactly, with no normalisation
 // and no metadata read: discovery already requires the document's issuer to
@@ -395,7 +401,11 @@ func (m *RelyingParty) checkIssuer(ctx context.Context, p Provider, params Callb
 		if err != nil {
 			return err
 		}
-		if md.IssuerResponseSupported {
+		advertised, err := md.issuerResponseAdvertised(p.Name)
+		if err != nil {
+			return err
+		}
+		if advertised {
 			return ErrIssuerMissing
 		}
 		return nil

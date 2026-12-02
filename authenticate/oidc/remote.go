@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -262,13 +263,30 @@ type metadata struct {
 	EndSessionEndpoint    string `json:"end_session_endpoint"`
 	UserInfoEndpoint      string `json:"userinfo_endpoint"`
 
-	// IssuerResponseSupported is the document's
-	// authorization_response_iss_parameter_supported (RFC 9207 section 3):
-	// the server sends "iss" in every authorization response, so a callback
-	// without it is refused under IssuerResponseAuto. A document that omits
-	// it, or gives null, reads as false; one that gives a non-boolean is
-	// unusable. Pinned metadata never advertises it.
-	IssuerResponseSupported bool `json:"authorization_response_iss_parameter_supported"`
+	// IssuerResponseFlag is the document's
+	// authorization_response_iss_parameter_supported (RFC 9207 section 3), as
+	// received. It is kept raw, so a value of the wrong type fails only the
+	// one reader that needs it, issuerResponseAdvertised, and never the
+	// document: Authorize, the exchange and the key set do not read it.
+	// Pinned metadata has none.
+	IssuerResponseFlag json.RawMessage `json:"authorization_response_iss_parameter_supported"`
+}
+
+// issuerResponseAdvertised reports whether the document advertises
+// authorization_response_iss_parameter_supported: the server sends "iss" in
+// every authorization response. A document that omits the flag, or gives
+// null, does not. A value that is not a boolean is never read as false: it is
+// ErrDiscoveryFailed with fixed text naming no part of the value.
+func (md metadata) issuerResponseAdvertised(provider string) (bool, error) {
+	switch string(bytes.TrimSpace(md.IssuerResponseFlag)) {
+	case "", "null", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%w: provider %q: discovery: a member of the document has the wrong type",
+			ErrDiscoveryFailed, provider)
+	}
 }
 
 // pinnedMetadata returns the provider's pinned endpoints, and true when all
@@ -297,8 +315,9 @@ func pinnedMetadata(p Provider) (metadata, bool) {
 // UserInfo endpoint wins over a discovered one. A discovered UserInfo endpoint
 // off the issuer's origin, or with a refused scheme, is dropped with a WARN
 // record rather than failing discovery, since only UserInfo needs it. A
-// member of the wrong type, such as a non-boolean
-// authorization_response_iss_parameter_supported, fails discovery. Every
+// member of the wrong type fails discovery, except
+// authorization_response_iss_parameter_supported, which is kept raw and read
+// only when a callback needs it (see metadata.issuerResponseAdvertised). Every
 // failure wraps ErrDiscoveryFailed and carries no part of the provider's
 // answer.
 func (m *RelyingParty) fetchMetadata(ctx context.Context, p Provider) (metadata, error) {
@@ -322,8 +341,8 @@ func (m *RelyingParty) fetchMetadata(ctx context.Context, p Provider) (metadata,
 	if err := json.Unmarshal(res.Body, &md); err != nil {
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) && typeErr.Field != "" {
-			// Never guessed: a mistyped member, such as a flag given as a
-			// string, makes the document unusable. A top-level value of the
+			// Never guessed: a mistyped member, such as an endpoint given as
+			// a number, makes the document unusable. A top-level value of the
 			// wrong kind names no member and falls through.
 			return fail("a member of the document has the wrong type")
 		}

@@ -120,6 +120,7 @@
 | `Ignored` and `iss=` | Handled, tested (1.2) | No check |
 | A discovery document's `authorization_response_iss_parameter_supported` is not a boolean | Handled, tested (1.6) | Discovery and every reader that does not need the flag work as before. An `Auto` callback without `iss` fails as the discovery outage with the fixed "wrong type" text, the flow unspent; the flag is never read silently as false. Missing or `null` reads as false |
 | A matching `iss` while discovery is down | Handled, tested (1.4) | The check itself fetches nothing; the code exchange then needs the token endpoint from metadata, so the callback fails after the spend as any exchange outage does |
+| A very large `authorization_response_iss_parameter_supported` value | Accepted | Its raw bytes stay in the cached metadata, bounded by the outbound client's response-body limit that bounds the whole document; it reads as the wrong type |
 | Two providers with the same issuer and conflicting pinned endpoints or key-set URI | Handled, tested (1.1) | `ErrConfig` from `NewRegistry`, naming both |
 | Two registrations at one server (same issuer, discovered or same pinned metadata) | Handled, tested (1.1) | Accepted; `iss` is checked against the shared issuer, and the flow state ties the response to its registration |
 | A pinned provider and a discovered provider share an issuer, and the server's discovered metadata differs from the pinned values | Accepted (D3) | Not detectable at construction without fetching discovery; the pinned provider's own endpoints and keys still verify its tokens |

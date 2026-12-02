@@ -493,10 +493,95 @@ func TestCallback_IssuerCheckDiscoveryOutage(t *testing.T) {
 	}
 }
 
-// A discovery document whose issuer-response flag is not a boolean, or that is
-// not a JSON object at all (an array, a string), is unusable, as any other
-// mistyped member is: the flag is never guessed, and the document's values are
-// never echoed.
+// A discovery document whose issuer-response flag is not a boolean is read
+// only where the flag is needed: an Auto callback with no "iss". Every other
+// reader of the document, Authorize, the exchange's metadata read and the key
+// set, works as before, and the mistyped value is never read as false nor
+// echoed. The document is fetched once: a mistyped flag is a successful fetch
+// for the cache, so it causes no refetch and no backoff.
+func TestCallback_MistypedIssuerFlag(t *testing.T) {
+	t.Parallel()
+
+	const marker = "LEAKMARKER-91c4"
+
+	type testCase struct {
+		name   string
+		setup  issuerSetup
+		params func(e *issuerEnv) oidc.CallbackParams
+		assert func(t *testing.T, e *issuerEnv, res oidc.CallbackResult, err error)
+	}
+
+	absent := func(e *issuerEnv) oidc.CallbackParams { return e.absent() }
+	matching := func(e *issuerEnv) oidc.CallbackParams { return e.matching() }
+
+	// completes asserts the login completed off the one discovery fetch
+	// Authorize made.
+	completes := func(t *testing.T, e *issuerEnv, res oidc.CallbackResult, err error) {
+		t.Helper()
+		assertCompleted(t, e, res, err)
+		assert.EqualValues(t, 1, e.p.discoveryCalls.Load(), "the document is fetched once, at Authorize")
+	}
+	// wrongType asserts the discovery outage, unspent and not echoing the
+	// value; a repeat is refused alike from the cache, and the genuine
+	// response with a matching iss then completes.
+	wrongType := func(raw string) func(t *testing.T, e *issuerEnv, res oidc.CallbackResult, err error) {
+		return func(t *testing.T, e *issuerEnv, res oidc.CallbackResult, err error) {
+			t.Helper()
+			require.ErrorIs(t, err, oidc.ErrDiscoveryFailed, "a mistyped flag is read as false")
+			assert.ErrorIs(t, err, oidc.ErrFlowUnspent)
+			assert.NotErrorIs(t, err, authenticate.ErrAuthenticationFailed, "a broken document is not a bad login")
+			assert.Contains(t, err.Error(), "a member of the document has the wrong type")
+			assert.NotContains(t, err.Error(), marker, "the document's values are never echoed")
+			assert.NotContains(t, err.Error(), raw, "the document's values are never echoed")
+			assert.Equal(t, oidc.CallbackResult{}, res)
+			assert.Zero(t, e.p.tokenCalls.Load())
+
+			_, err = e.m.Callback(t.Context(), e.absent())
+			require.ErrorIs(t, err, oidc.ErrDiscoveryFailed)
+			assert.ErrorIs(t, err, oidc.ErrFlowUnspent)
+
+			res, err = e.m.Callback(t.Context(), e.matching())
+			assertCompleted(t, e, res, err)
+			assert.EqualValues(t, 1, e.p.discoveryCalls.Load(), "a mistyped flag causes no refetch")
+		}
+	}
+
+	var cases []testCase
+	for _, raw := range []string{`"true"`, `1`, `[]`, `{}`, `"` + marker + `"`} {
+		flag := issuerSetup{flag: raw}
+		cases = append(cases,
+			testCase{name: "ignored provider completes with flag " + raw,
+				setup: flag.with(oidc.IssuerResponseIgnored), params: absent, assert: completes},
+			testCase{name: "required provider with a matching iss completes with flag " + raw,
+				setup: flag.with(oidc.IssuerResponseRequired), params: matching, assert: completes},
+			testCase{name: "auto provider with a matching iss completes with flag " + raw,
+				setup: flag, params: matching, assert: completes},
+			testCase{name: "auto provider without iss is the discovery outage with flag " + raw,
+				setup: flag, params: absent, assert: wrongType(raw)},
+		)
+	}
+	cases = append(cases,
+		testCase{name: "a null flag reads as false", setup: issuerSetup{flag: `null`}, params: absent, assert: completes},
+		testCase{name: "a missing flag reads as false", setup: silent, params: absent, assert: completes},
+		testCase{name: "a false flag reads as false", setup: issuerSetup{flag: `false`}, params: absent, assert: completes},
+		testCase{name: "a true flag still refuses an absent iss", setup: advertising, params: absent,
+			assert: refusedUnspent(oidc.ErrIssuerMissing)},
+	)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newIssuerEnv(t, tc.setup)
+			res, err := e.m.Callback(t.Context(), tc.params(e))
+			tc.assert(t, e, res, err)
+		})
+	}
+}
+
+// A discovery document with a mistyped member, other than the issuer-response
+// flag, or that is not a JSON object at all (an array, a string), is
+// unusable, and the document's values are never echoed.
 func TestDiscovery_RefusesMalformedDocument(t *testing.T) {
 	t.Parallel()
 
@@ -519,8 +604,11 @@ func TestDiscovery_RefusesMalformedDocument(t *testing.T) {
 	}
 
 	cases := []testCase{
-		{name: "a string flag has the wrong type",
-			serve:  func(t *testing.T, p *testProvider) { serveDiscoveryFlag(t, p, `"`+marker+`"`) },
+		{name: "a mistyped member other than the flag has the wrong type",
+			serve: func(_ *testing.T, p *testProvider) {
+				p.discoveryBody.Store(`{"issuer":"` + p.Issuer() + `","authorization_endpoint":"` + p.Issuer() +
+					`/authorize","token_endpoint":["` + marker + `"],"jwks_uri":"` + p.Issuer() + `/jwks"}`)
+			},
 			assert: refuses("wrong type")},
 		{name: "a top-level array is not an object",
 			serve:  func(_ *testing.T, p *testProvider) { p.discoveryBody.Store(`["not","an","object","` + marker + `"]`) },
