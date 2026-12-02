@@ -43,6 +43,7 @@ func sessionCookieOptions(e *Effects) []httpsec.Option {
 	return []httpsec.Option{
 		httpsec.WithoutCSRFProtection(),
 		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: e.Sessions, Users: fixtureUsers{}}),
+		httpsec.EnableSecurityHeaders(),
 		httpsec.EnableFormLogin(httpsec.FormLoginDeps{
 			Authenticator: &fixtureAuthenticator{calls: &e.authCalls},
 			Sessions:      e.Sessions,

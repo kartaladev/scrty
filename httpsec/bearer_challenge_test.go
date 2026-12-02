@@ -176,6 +176,7 @@ func TestBearerChallenge(t *testing.T) {
 				return []httpsec.Option{
 					httpsec.WithSessions(w.sessions),
 					httpsec.WithoutCSRFProtection(),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.RegisterInterceptor(consumerSessionCookie{sessions: w.sessions}, httpsec.OrderBearerToken),
 				}
 			},

@@ -178,6 +178,7 @@ func TestSessionCookie_TrustedProxiesKeepRawCookies(t *testing.T) {
 			opts := []httpsec.Option{
 				httpsec.EnableCSRFProtection(),
 				httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}),
+				httpsec.EnableSecurityHeaders(),
 			}
 			if tc.proxies {
 				opts = append(opts, httpsec.EnableTrustedProxies(httpsec.TrustedProxies{
@@ -249,7 +250,7 @@ func TestSessionCookie_PaddedNameIgnored(t *testing.T) {
 
 			chain, err := httpsec.New(
 				httpsec.EnableCSRFProtection(),
-				httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}))
+				httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}), httpsec.EnableSecurityHeaders())
 			require.NoError(t, err)
 
 			app := fiber.New(fiber.Config{ErrorHandler: fibersec.ErrorHandler})

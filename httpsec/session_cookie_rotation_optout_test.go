@@ -88,7 +88,7 @@ func TestSessionCookie_WithoutRotation(t *testing.T) {
 	refused := func(t *testing.T, opts []httpsec.SessionCookieOption) {
 		t.Helper()
 
-		_, err := httpsec.New(httpsec.EnableCSRFProtection(), httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{
+		_, err := httpsec.New(httpsec.EnableCSRFProtection(), httpsec.EnableSecurityHeaders(), httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{
 			Sessions: must.Must(session.New()),
 			Users:    NewMockUserLoader(gomock.NewController(t)),
 		}, opts...))

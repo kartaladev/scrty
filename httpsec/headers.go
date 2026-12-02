@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kartaladev/scrty/internal/diag"
 )
@@ -185,6 +186,40 @@ func NewHeaderProfile(opts ...HeaderOption) HeaderProfile {
 // such as at Before(OrderSecurityHeaders), runs outside the layer, and a
 // response it writes carries no security headers. Register a consumer
 // interceptor at or after the layer's slot to have its responses marked.
+//
+// Required on a cookie chain: New fails with ErrConfig when a
+// CookieAuthenticator is registered (EnableSessionCookie, or a consumer's own),
+// unless this layer is enabled with a document profile that forbids framing, or
+// WithoutSecurityHeaders is given. Forbidding framing means an enforced (not
+// report-only) Content-Security-Policy whose frame-ancestors holds only 'none',
+// 'self' or https origins, which the default profile satisfies; a wildcard, a
+// scheme-only source, a wildcard host, a wildcard port (":*") or an http origin
+// does not. The document
+// profile must forbid framing on its own, and a route-matched profile cannot
+// stand in for it. Every profile given with WithHeaderProfile must forbid
+// framing too, because the routes it selects are pages of the same cookie
+// chain: APIHeaders and NewHeaderProfile(WithCSP(StrictCSP())) do, and the
+// error names the first profile that does not by its position. A policy is read
+// as a browser parses it: comma-joined policies in one value are each judged,
+// and one that forbids framing suffices, since a browser enforces them all;
+// tokens are split on ASCII whitespace and compared in ASCII case only; and a
+// directive holding a non-ASCII character is ignored, as a browser ignores it,
+// so an internationalised origin must be written in its punycode (ASCII) form.
+// A typed policy given with WithCSP is judged on the text it renders. A
+// consumer whose pages cannot take the nonce policy yet enables the layer with
+// a policy that restricts nothing but framing, and keeps nosniff,
+// Referrer-Policy, Cross-Origin-Opener-Policy and HSTS:
+//
+//	httpsec.EnableSecurityHeaders(
+//		httpsec.WithHeader("Content-Security-Policy", "frame-ancestors 'none'"),
+//	)
+//
+// A page that must be framed by its own origin uses 'self' instead of 'none'.
+// Giving this layer together with WithoutSecurityHeaders fails construction.
+//
+// A handler that sets its own Content-Security-Policy replaces the layer's, as
+// described above, and New cannot see it: that page is protected against
+// framing only if the handler's own policy carries frame-ancestors.
 //
 // Enabling the layer twice fails construction.
 func EnableSecurityHeaders(opts ...HeaderOption) Option {
@@ -392,37 +427,114 @@ func WithoutHeader(name string) HeaderOption {
 	}
 }
 
-// forbidsFraming reports whether the document profile enforces a policy limiting
-// who may frame it. It reads only the document profile: a route-matched profile
-// is chosen per request, and cannot be seen at construction.
-//
-// Only a frame-ancestors made of 'none', 'self' (keywords in any case) and
-// named https origins limits it: a wildcard source, a scheme-only source, a
-// wildcard host or an http origin lets pages the consumer does not control
-// frame it, and no directive leaves them open. A policy set with WithHeader is
-// read from its text, the first frame-ancestors directive deciding as a browser
-// does.
+// forbidsFraming reports whether the document profile enforces a policy
+// limiting who may frame it. The route profiles are judged one by one by
+// refuseCookiesWithoutFramingProtection.
 func (l *securityHeaders) forbidsFraming() bool {
-	h, ok := l.document.find(headerCSP)
+	return l.document.forbidsFraming()
+}
+
+// forbidsFraming reports whether p enforces a Content-Security-Policy limiting
+// who may frame the response.
+//
+// Only a frame-ancestors made of 'none', 'self' (keywords in any ASCII case)
+// and named https origins limits it: a wildcard source, a scheme-only source, a
+// wildcard host or an http origin lets pages the consumer does not control
+// frame it, and no directive leaves them open. The policy is read as a browser
+// parses it (CSP Level 3, "parse a serialized CSP list"): a value holding
+// several comma-joined policies is judged policy by policy, and framing is
+// forbidden when any of them forbids it, because a browser enforces each one;
+// within a policy the first frame-ancestors directive decides; and tokens are
+// split on ASCII whitespace only and compared in ASCII case only, and a
+// directive holding a non-ASCII character is skipped, so a directive a browser
+// would not recognise or would drop does not count here either. A typed policy
+// is judged on its rendered text, through the same parser.
+func (p HeaderProfile) forbidsFraming() bool {
+	policy, ok := p.cspText()
 	if !ok {
 		return false
 	}
 
-	if h.policy != nil {
-		for _, d := range h.policy.directives {
-			if strings.EqualFold(d.name, "frame-ancestors") {
-				return limitsFraming(d.sources)
-			}
-		}
+	return slices.ContainsFunc(strings.Split(policy, ","), policyForbidsFraming)
+}
 
-		return false
+// cspText returns the enforced Content-Security-Policy p sends, as a browser
+// receives it. A typed policy is rendered with a placeholder nonce, so a nonce
+// source stays in the text and is judged as the browser would judge it, and
+// both kinds of policy go through the one parser.
+func (p HeaderProfile) cspText() (string, bool) {
+	h, ok := p.find(headerCSP)
+	if !ok {
+		return "", false
 	}
 
-	for _, directive := range strings.Split(h.value, ";") {
-		fields := strings.Fields(directive)
-		if len(fields) > 0 && strings.EqualFold(fields[0], "frame-ancestors") {
-			return limitsFraming(fields[1:])
+	if h.policy != nil {
+		return h.policy.render(framingCheckNonce), true
+	}
+
+	return h.value, true
+}
+
+// framingCheckNonce stands in for the per-request nonce when a typed policy is
+// rendered to be judged. Any non-empty ASCII value would do: an empty one would
+// drop the nonce source from the text.
+const framingCheckNonce = "framing-check"
+
+// nonASCIIHint returns a clause for a framing refusal of p when p's policy
+// holds a frame-ancestors directive with a non-ASCII character, which makes a
+// browser, and the check, drop that directive; otherwise it returns "". A
+// non-ASCII character in any other directive has no bearing on the refusal.
+func (p HeaderProfile) nonASCIIHint() string {
+	policy, _ := p.cspText()
+
+	skipped := false
+	for directive := range strings.SplitSeq(policy, ";") {
+		if !strings.ContainsFunc(directive, func(r rune) bool { return r > unicode.MaxASCII }) {
+			continue
 		}
+
+		tokens := strings.FieldsFunc(directive, isCSPWhitespace)
+		if len(tokens) > 0 && asciiLower(tokens[0]) == "frame-ancestors" {
+			skipped = true
+
+			break
+		}
+	}
+
+	if !skipped {
+		return ""
+	}
+
+	return "; a directive holding a non-ASCII character is ignored, as browsers ignore it, " +
+		"so write an internationalised origin in its punycode (ASCII) form"
+}
+
+// policyForbidsFraming reports whether one serialized policy's first
+// frame-ancestors directive limits framing. A directive holding a non-ASCII
+// character is skipped before it is tokenised, as CSP Level 3 "parse a
+// serialized CSP" skips it, so a later frame-ancestors decides as in a browser.
+func policyForbidsFraming(policy string) bool {
+	for directive := range strings.SplitSeq(policy, ";") {
+		if strings.ContainsFunc(directive, func(r rune) bool { return r > unicode.MaxASCII }) {
+			continue
+		}
+
+		tokens := strings.FieldsFunc(directive, isCSPWhitespace)
+		if len(tokens) > 0 && asciiLower(tokens[0]) == "frame-ancestors" {
+			return limitsFraming(tokens[1:])
+		}
+	}
+
+	return false
+}
+
+// isCSPWhitespace reports whether r is ASCII whitespace as CSP defines it
+// (tab, line feed, form feed, carriage return and space). strings.Fields would
+// also split on Unicode spaces, which a browser keeps inside the token.
+func isCSPWhitespace(r rune) bool {
+	switch r {
+	case '\t', '\n', '\f', '\r', ' ':
+		return true
 	}
 
 	return false
@@ -436,12 +548,14 @@ func limitsFraming(sources []string) bool {
 	}
 
 	return !slices.ContainsFunc(sources, func(src string) bool {
-		switch strings.ToLower(src) {
+		lower := asciiLower(src)
+
+		switch lower {
 		case "'self'", "'none'":
 			return false
 		}
 
-		rest, ok := strings.CutPrefix(strings.ToLower(src), "https://")
+		rest, ok := strings.CutPrefix(lower, "https://")
 
 		return !ok || rest == "" || strings.ContainsAny(rest, "*'")
 	})
@@ -524,6 +638,12 @@ func APIHeaders(opts ...HeaderOption) HeaderProfile {
 // Default: no profile, so every request gets the document set. A nil matcher
 // fails construction: it would select nothing, and the profile would never
 // apply.
+//
+// On a chain that authenticates by a cookie, every profile must forbid framing
+// as the document profile must (see EnableSecurityHeaders), or New fails with
+// ErrConfig naming it as WithHeaderProfile #n, counted from 1 in the order
+// given. APIHeaders forbids it; NewHeaderProfile with no editor sends no header
+// at all, and does not.
 //
 // The matcher is a function, so New cannot read the paths it compares and does
 // not check it against WithBasePath: a matcher written for an endpoint's path
@@ -653,4 +773,86 @@ func WithHSTS(maxAge time.Duration, opts ...HSTSOption) HeaderOption {
 
 		return nil
 	}
+}
+
+// WithoutSecurityHeaders builds a chain that sends no security headers, which
+// is the explicit opt-out the construction check asks of a chain that
+// authenticates by a cookie. The chain then sends none of what
+// EnableSecurityHeaders sends, and the library cannot check that anything else
+// does: the deployment must set frame-ancestors (or X-Frame-Options: DENY),
+// X-Content-Type-Options: nosniff, Strict-Transport-Security and a
+// Referrer-Policy itself, for example at a proxy or CDN. Without
+// frame-ancestors another site can frame the chain's pages and act through the
+// user's cookie.
+//
+// Default: a chain registering a CookieAuthenticator fails construction with
+// ErrConfig unless EnableSecurityHeaders is given with a document policy that
+// forbids framing, so the default is the layer, not the opt-out. A chain
+// authenticating by no cookie needs neither, and may give this harmlessly.
+// Giving this together with EnableSecurityHeaders is a configuration error.
+//
+// An OIDC provider chain that gives this must also give
+// WithOIDCPagesCarryFrameAncestors: the two waivers are independent, and the
+// provider's check comes first. The reverse holds too:
+// WithOIDCPagesCarryFrameAncestors covers only the provider's login and consent
+// pages, so a cookie chain that gives it and enables the layer with a policy
+// lacking frame-ancestors is still refused.
+func WithoutSecurityHeaders() Option {
+	return func(c *config) error {
+		c.headersOptOut = true
+
+		return nil
+	}
+}
+
+// refuseCookiesWithoutFramingProtection refuses a chain given both the
+// security-headers layer and its opt-out, and a chain that authenticates by a
+// cookie without the opt-out whose layer is missing, or whose document profile
+// or any route profile does not forbid framing. It runs after every option, so
+// their order does not matter.
+func (c *config) refuseCookiesWithoutFramingProtection() error {
+	layer, enabled := findInterceptor[*securityHeaders](c)
+
+	switch {
+	case enabled && c.headersOptOut:
+		return newConfigError("EnableSecurityHeaders and WithoutSecurityHeaders were both given; give one or the other")
+	case c.headersOptOut || !hasCookieAuthenticator(c):
+		return nil
+	case enabled && layer.forbidsFraming():
+		return refuseRouteProfilesAllowingFraming(layer.profiles)
+	}
+
+	var hint string
+	if enabled {
+		hint = layer.document.nonASCIIHint()
+	}
+
+	return newConfigError("an interceptor authenticates requests by a cookie, and the chain's pages are not "+
+		"protected against framing: another site could frame them and act through the user's cookie; "+
+		"enable EnableSecurityHeaders with a document Content-Security-Policy that is enforced (not report-only) "+
+		"and whose frame-ancestors holds only 'none', 'self' or https origins, or the framing-only form "+
+		`EnableSecurityHeaders(WithHeader("Content-Security-Policy", "frame-ancestors 'none'")), `+
+		"or, if the deployment sets frame-ancestors elsewhere, opt out with WithoutSecurityHeaders%s", hint)
+}
+
+// refuseRouteProfilesAllowingFraming refuses the first route profile that does
+// not forbid framing: a cookie chain serves the routes it selects with it, so
+// those pages could be framed though the document profile forbids it.
+func refuseRouteProfilesAllowingFraming(profiles []routedProfile) error {
+	for i, rp := range profiles {
+		if rp.profile.forbidsFraming() {
+			continue
+		}
+
+		return newConfigError("an interceptor authenticates requests by a cookie, and the header profile given "+
+			"as WithHeaderProfile #%d (counted from 1, in the order given) does not forbid framing: another site "+
+			"could frame the routes it selects and act through the user's cookie; every profile a cookie chain "+
+			"serves needs an enforced (not report-only) Content-Security-Policy whose frame-ancestors holds only "+
+			"'none', 'self' or https origins, as APIHeaders() and NewHeaderProfile(WithCSP(StrictCSP())) have; "+
+			`for a profile not ready for a full policy, use NewHeaderProfile(WithHeader("Content-Security-Policy", `+
+			`"frame-ancestors 'none'")); or, if the deployment sets frame-ancestors elsewhere, opt out with `+
+			"WithoutSecurityHeaders%s", i+1, rp.profile.nonASCIIHint())
+	}
+
+	return nil
 }

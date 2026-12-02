@@ -134,6 +134,7 @@ func passwordlessCookieLogin(t *testing.T, accept string) (served, *session.Sess
 	chain, err := httpsec.New(
 		httpsec.WithoutCSRFProtection(),
 		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: d.sessions, Users: d.users}),
+		httpsec.EnableSecurityHeaders(),
 		httpsec.EnablePasskeys(
 			httpsec.PasskeyDeps{Passkeys: d.manager, Sessions: d.sessions, Users: d.users},
 			httpsec.WithPasskeyPasswordlessLogin()),
@@ -381,7 +382,7 @@ func TestSessionCookie_Answers(t *testing.T) {
 				h.tokens = nil
 				h.linkOpts = append(h.linkOpts, httpsec.WithMagicLinkAllowedRedirects("/inbox"))
 				h.chainOpts = append(h.chainOpts, httpsec.WithoutCSRFProtection(),
-					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}))
+					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}), httpsec.EnableSecurityHeaders())
 
 				chain, err := h.build()
 				require.NoError(t, err)
@@ -398,7 +399,7 @@ func TestSessionCookie_Answers(t *testing.T) {
 				h := newMagicLinkHarness(t)
 				h.tokens = nil
 				h.chainOpts = append(h.chainOpts, httpsec.WithoutCSRFProtection(),
-					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}))
+					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}), httpsec.EnableSecurityHeaders())
 
 				chain, err := h.build()
 				require.NoError(t, err)

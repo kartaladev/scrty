@@ -297,6 +297,9 @@ type config struct {
 	// csrfOptOut is set by WithoutCSRFProtection.
 	csrfOptOut bool
 
+	// headersOptOut is set by WithoutSecurityHeaders.
+	headersOptOut bool
+
 	// cleartextOrigins is set by WithCleartextOrigins.
 	cleartextOrigins bool
 
@@ -538,6 +541,10 @@ func (c *config) validate() error {
 	}
 
 	if err := c.refuseCookiesWithoutCSRF(); err != nil {
+		return err
+	}
+
+	if err := c.refuseCookiesWithoutFramingProtection(); err != nil {
 		return err
 	}
 

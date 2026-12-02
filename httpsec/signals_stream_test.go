@@ -5719,6 +5719,7 @@ func TestSessionSignals_Heartbeat_Admission(t *testing.T) {
 						return []httpsec.Option{
 							httpsec.WithSessions(f.sessions),
 							httpsec.WithoutCSRFProtection(),
+							httpsec.EnableSecurityHeaders(),
 							httpsec.RegisterInterceptor(consumerSessionCookie{sessions: f.sessions}, httpsec.OrderBearerToken),
 						}
 					},

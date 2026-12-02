@@ -790,6 +790,7 @@ func TestSessionCookie_DeliveryPortOtherIssuers(t *testing.T) {
 					httpsec.WithoutCSRFProtection(),
 					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: dep.sessions, Users: dep.users},
 						httpsec.WithSessionDelivery(d)),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.EnablePasskeys(
 						httpsec.PasskeyDeps{Passkeys: dep.manager, Sessions: dep.sessions, Users: dep.users},
 						httpsec.WithPasskeyPasswordlessLogin()),
@@ -810,6 +811,7 @@ func TestSessionCookie_DeliveryPortOtherIssuers(t *testing.T) {
 				h.chainOpts = append(h.chainOpts, httpsec.WithoutCSRFProtection(),
 					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users},
 						httpsec.WithSessionDelivery(d)),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.EnableFormLogin(httpsec.FormLoginDeps{
 						Authenticator: h.authn, Sessions: h.sessions, Attempts: h.attempts,
 					}))
@@ -883,6 +885,7 @@ func TestSessionCookie_DeliveryPortConstruction(t *testing.T) {
 				httpsec.WithoutCSRFProtection(),
 				httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: w.sessions, Users: w.users},
 					httpsec.WithSessionDelivery(tc.delivery)),
+				httpsec.EnableSecurityHeaders(),
 			)
 
 			tc.assert(t, err)

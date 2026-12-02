@@ -365,6 +365,7 @@ func TestSessionCookie_ProviderOnCookieChain(t *testing.T) {
 
 				_, err := httpsec.New(
 					httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: w.sessions, Users: w.users}),
+					httpsec.EnableSecurityHeaders(),
 					httpsec.WithoutCSRFProtection(),
 				)
 				require.NoError(t, err)

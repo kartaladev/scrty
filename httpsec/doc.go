@@ -113,7 +113,7 @@
 // sign-in is one session whichever client holds it:
 //
 //   - Browsers use the cookie chain, at the default paths, with
-//     EnableCSRFProtection beside the cookie.
+//     EnableCSRFProtection and EnableSecurityHeaders beside the cookie.
 //   - Native clients and APIs use the token chain. Under WithBasePath when it
 //     serves built-in endpoints (sign-in, renewal), so its paths do not meet
 //     the cookie chain's. A token chain that only verifies access tokens has no
@@ -142,8 +142,24 @@
 // which sets the successor's cookie. See EnableSessionCookie for the full
 // list.
 //
+// New refuses a cookie chain, whether it uses EnableSessionCookie or a
+// consumer's own CookieAuthenticator, whose pages may be framed: another site
+// could frame them and act through the user's cookie. The layer must be
+// enabled (EnableSecurityHeaders) with a document policy that forbids framing,
+// which the default profile does, and every route profile (WithHeaderProfile)
+// must forbid it too, as APIHeaders does. Pages not ready for the nonce policy enable it
+// with the framing-only form
+// EnableSecurityHeaders(WithHeader("Content-Security-Policy", "frame-ancestors
+// 'none'")), which sends nosniff, Referrer-Policy and HSTS too and breaks no
+// inline script. A deployment whose proxy or CDN sets the headers gives
+// WithoutSecurityHeaders instead, and answers for them itself; an OpenID
+// Provider chain that does so also gives WithOIDCPagesCarryFrameAncestors. The
+// CSRF check is made first. A chain with no cookie authenticator is not
+// affected.
+//
 //	browsers, err := httpsec.New(
 //		httpsec.EnableCSRFProtection(),
+//		httpsec.EnableSecurityHeaders(),
 //		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}),
 //	)
 //	natives, err := httpsec.New(

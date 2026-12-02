@@ -3696,7 +3696,7 @@ func (h *recoveryHarness) options(t *testing.T) []httpsec.Option {
 
 	if h.cookie {
 		opts = append(opts, httpsec.WithoutCSRFProtection(),
-			httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}, h.cookieOpts...))
+			httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: h.users}, h.cookieOpts...), httpsec.EnableSecurityHeaders())
 	}
 
 	if !h.noBinding {

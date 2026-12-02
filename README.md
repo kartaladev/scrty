@@ -144,6 +144,7 @@ manager, so a sign-in is one session whichever client holds it:
 ```go
 browsers, err := httpsec.New(
 	httpsec.EnableCSRFProtection(),
+	httpsec.EnableSecurityHeaders(),
 	httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: users}),
 )
 natives, err := httpsec.New(
@@ -155,6 +156,31 @@ natives, err := httpsec.New(
 mux.Handle("/api/", natives.Middleware()(handler))
 mux.Handle("/", browsers.Middleware()(handler))
 ```
+
+**Security headers.** Like CSRF protection, this is a decision the cookie chain must make:
+`httpsec.New` fails with `ErrConfig` when a cookie authenticator (`EnableSessionCookie`, or your own
+`CookieAuthenticator`) is registered and the chain's pages may be framed, because another site could
+frame them and act through the user's cookie. The CSRF check comes first. Enable the layer with its
+default profile, or, for pages not ready for the nonce policy, with a policy that restricts only
+framing (it still sends `nosniff`, `Referrer-Policy`, COOP and HSTS):
+
+```go
+httpsec.EnableSecurityHeaders() // the full default profile, frame-ancestors 'none' included
+
+httpsec.EnableSecurityHeaders(
+	httpsec.WithHeader("Content-Security-Policy", "frame-ancestors 'none'"), // framing only
+)
+```
+
+A policy that is report-only, has no `frame-ancestors`, or allows a source other than `'none'`,
+`'self'` or a named https origin (a wildcard, a scheme-only source, an `http` origin) is refused too,
+and so is a route profile given to `WithHeaderProfile` that does not forbid framing: `APIHeaders()`
+does, and the error names any profile that does not.
+A deployment whose proxy or CDN sets the headers gives `httpsec.WithoutSecurityHeaders()` instead,
+and sets `frame-ancestors`, `nosniff`, HSTS and `Referrer-Policy` there; the library cannot check
+it. On an OpenID Provider chain that opts out, also give `WithOIDCPagesCarryFrameAncestors`.
+Giving both `EnableSecurityHeaders` and `WithoutSecurityHeaders` is an error. Chains with no cookie
+authenticator are not affected.
 
 A token chain that serves built-in endpoints (sign-in, renewal) moves them under `WithBasePath`.
 One that only verifies access tokens has no built-in endpoint to move, and `WithBasePath` refuses
@@ -3358,7 +3384,9 @@ trusted proxy or the server pins it; see their godoc.
 
 ## Security headers
 
-`httpsec.EnableSecurityHeaders` is off until you enable it. Once enabled, with no
+`httpsec.EnableSecurityHeaders` is off until you enable it, except that a chain with a cookie
+authenticator will not build without it (or the opt-out `httpsec.WithoutSecurityHeaders`), as
+[Browsers and native clients](#browsers-and-native-clients-two-chains) explains. Once enabled, with no
 options, every response the chain produces, its own refusals included, carries:
 
 - `Content-Security-Policy` with a fresh per-response nonce, `'strict-dynamic'`,

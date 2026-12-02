@@ -596,6 +596,13 @@ func WithoutCSRFProtection() Option {
 // WithoutCSRFProtection is given, and with EnableCSRFProtection sign-ins are
 // created holding a token (see CSRFTokens).
 //
+// Declaring it binds the chain to a second construction rule: its pages must
+// forbid framing, or New fails with ErrConfig. Enable EnableSecurityHeaders
+// (its default document profile forbids framing; the framing-only form
+// EnableSecurityHeaders(WithHeader("Content-Security-Policy", "frame-ancestors
+// 'none'")) breaks no page) or, when the deployment sets frame-ancestors
+// elsewhere, give WithoutSecurityHeaders. The CSRF rule is checked first.
+//
 // Such an interceptor calls CheckCSRFToken with the session the cookie
 // resolved, and refuses the request with its error, before handing the session
 // on. It must run after the CSRF layer: New fails with ErrConfig when one is

@@ -41,7 +41,7 @@ func oidcCookieChain(
 	h *oidcHarness, users identity.UserLoader, cookieOpts []httpsec.SessionCookieOption, opts ...httpsec.OIDCOption,
 ) (*httpsec.Chain, error) {
 	h.chainOpts = append(h.chainOpts, httpsec.WithoutCSRFProtection(),
-		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: users}, cookieOpts...))
+		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: users}, cookieOpts...), httpsec.EnableSecurityHeaders())
 
 	return h.assemble(nil, append([]httpsec.OIDCOption{httpsec.WithOIDCSessions(h.sessions)}, opts...)...)
 }
@@ -379,7 +379,7 @@ func TestOIDCLogin_CookieChainRefusesHandoff(t *testing.T) {
 	cookie := func(t *testing.T, h *oidcHarness) {
 		t.Helper()
 		h.chainOpts = append(h.chainOpts, httpsec.WithoutCSRFProtection(),
-			httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: referenceUsers(t)}))
+			httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: h.sessions, Users: referenceUsers(t)}), httpsec.EnableSecurityHeaders())
 	}
 
 	cases := []testCase{
