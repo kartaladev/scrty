@@ -566,7 +566,8 @@ func (s *IdentityStore) SetActive(
 		out     admin.User
 		changed bool
 	)
-	err := s.atomically(ctx, op, func(q DBTX) error {
+	// Deactivating can remove a holder: judged; activating cannot.
+	err := s.atomicallyJudged(ctx, op, !active, func(q DBTX) error {
 		cur, err := lockAdminUser(ctx, q, op, uid, version)
 		if err != nil {
 			return err
@@ -603,7 +604,8 @@ func (s *IdentityStore) DeleteUser(ctx context.Context, ref identity.UserID, ver
 		return notFound(op)
 	}
 
-	return s.atomically(ctx, op, func(q DBTX) error {
+	// Deleting can remove a holder: judged.
+	return s.atomicallyJudged(ctx, op, true, func(q DBTX) error {
 		if _, err := lockAdminUser(ctx, q, op, uid, version); err != nil {
 			return err
 		}
@@ -751,7 +753,8 @@ func (s *IdentityStore) ImportUser(
 	}
 
 	var outcome admin.ImportOutcome
-	err := s.atomically(ctx, op, func(q DBTX) error {
+	// An import can deactivate a user or rebuild their grants: judged.
+	err := s.atomicallyJudged(ctx, op, true, func(q DBTX) error {
 		// Queue behind any other import of this identifier before taking
 		// any other lock (see pgschema.LockImportIdentifier).
 		if _, err := q.Exec(ctx, pgschema.LockImportIdentifier, uid.String()); err != nil {

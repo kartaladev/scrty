@@ -11,7 +11,9 @@
 // deletion, username and email uniqueness, import idempotence and the
 // all-or-nothing grant replacement, and the references groups and
 // organizations hold. RunUserSuite, RunImportSuite, RunRoleSuite,
-// RunGroupSuite and RunOrganizationSuite run one part each.
+// RunGroupSuite and RunOrganizationSuite run one part each. RunLastHolderSuite
+// checks last-holder protection, for an implementation that offers it, over
+// records of its own.
 //
 // Every port and hook a part uses is required by that part. A hook the
 // implementation cannot provide returns ErrHookUnsupported, and the run fails

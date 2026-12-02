@@ -25,7 +25,7 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
 
 ## 1. Types and the error
 
-- [ ] 1.1 Add `admin.ProtectedPrivilege`, `admin.ErrLastHolder` and `admin.LastHolderError` (D7).
+- [x] 1.1 Add `admin.ProtectedPrivilege`, `admin.ErrLastHolder` and `admin.LastHolderError` (D7).
   - Red: `TestErrLastHolder` expects:
     - `errors.Is` matches `ErrLastHolder`;
     - no match with every other administration reason, `ErrConfig` included;
@@ -34,13 +34,13 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
 
 ## 2. The check, the lock and the sqlstore protection
 
-- [ ] 2.1 Add the following to `internal/pgschema`:
+- [x] 2.1 Add the following to `internal/pgschema`:
   - `ProtectedHoldersExist(at, group, resource, privilege)`, built from the existing `asciiFold*` expressions, with exact scope and role-name comparison and the first in-force primary per user (D2);
   - `lastHolderLockClass` and the two-integer lock statement;
   - the rewritten lock-order comment (D3).
 
   Verified by 2.2's fixture table.
-- [ ] 2.2 In `store/sqlstore`, add the following:
+- [x] 2.2 In `store/sqlstore`, add the following:
   - `WithProtectedPrivileges` with an identity-only option kind, failing on a blank field and collapsing folded duplicates;
   - the judged-write wrapper: lock first, check before, write, check after;
   - the D4 call sites;
@@ -62,12 +62,12 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
   - a repeatable-read caller transaction.
 
   Verified by `(cd test && go test -race -count=1 -run LastHolder ./sqlstore/...)`.
-- [ ] 2.3 Do the same in `store/pgxstore`, with `test/pgxstore/last_holder_test.go`. Red: that test fails first. Verified by the pgx run.
-- [ ] 2.4 Do the same in `store/gormstore`, with `test/gormstore/last_holder_test.go`. Red: that test fails first. Verified by the gorm run.
+- [x] 2.3 Do the same in `store/pgxstore`, with `test/pgxstore/last_holder_test.go`. Red: that test fails first. Verified by the pgx run.
+- [x] 2.4 Do the same in `store/gormstore`, with `test/gormstore/last_holder_test.go`. Red: that test fails first. Verified by the gorm run.
 
 ## 3. Conformance
 
-- [ ] 3.1 Add the optional `ProtectionFixture{ WithProtection(ps ...admin.ProtectedPrivilege) (Fixture, error) }`, with the `ErrHookUnsupported` preflight, and `RunLastHolderSuite`. Implement it in `test/internal/adminfix` and in the three harness files (`test/{sqlstore,pgxstore,gormstore}/admin_test.go`). Give the toy stub a full in-memory protection, and add its rows to `TestAdminSuiteIsLoadBearing`.
+- [x] 3.1 Add the optional `ProtectionFixture{ WithProtection(ps ...admin.ProtectedPrivilege) (Fixture, error) }`, with the `ErrHookUnsupported` preflight, and `RunLastHolderSuite`. Implement it in `test/internal/adminfix` and in the three harness files (`test/{sqlstore,pgxstore,gormstore}/admin_test.go`). Give the toy stub a full in-memory protection, and add its rows to `TestAdminSuiteIsLoadBearing`.
   - Each case protects a privilege name of its own, because cases run in parallel on one database.
   - Cases:
     - one row per D4 path, refused or allowed;
@@ -80,17 +80,17 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
     - error text with no username.
 
   Red: the stub variant that checks only after the write fails the fresh-installation case. Verified by the three harnesses and the stub run.
-- [ ] 3.2 Add the race case:
+- [x] 3.2 Add the race case:
   - deactivate one of the last two holders while removing the other's holding assignment;
   - the pair of operations alternates across rounds;
   - a barrier makes sure both writes are in flight before either commits (`awaitAdvisoryWaiter`-style);
   - every round asserts one success, one `ErrLastHolder`, and a holder remaining.
 
-  Red: the stub without the lock fails deterministically. Verified by `(cd test && go test -race -count=1 -run 'LastHolder.*Race' ./admin/... ./sqlstore/... ./pgxstore/... ./gormstore/...)`.
+  Red: the stub without the lock fails deterministically. Verified by `(cd test && go test -race -count=1 -run '^TestAdminLastHolderConformance$/^Race$' ./sqlstore/... ./pgxstore/... ./gormstore/...)`.
 
 ## 4. Documentation
 
-- [ ] 4.1 Write godoc for `ProtectedPrivilege`, `ErrLastHolder` and each store's `WithProtectedPrivileges`, covering:
+- [x] 4.1 Write godoc for `ProtectedPrivilege`, `ErrLastHolder` and each store's `WithProtectedPrivileges`, covering:
   - the default;
   - the holder definition;
   - the judged writes;
@@ -100,11 +100,11 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
   - configuring every writing instance.
 
   Add `ExampleWithProtectedPrivileges` in `store/sqlstore`. Verified by `go test -run Example ./store/sqlstore/` and by `go vet`.
-- [ ] 4.2 Under `## [Unreleased]` in `CHANGELOG.md`, add an *Added* entry. Add a `README.md` section, including mapping `ErrLastHolder` to 409. Verified by review against D1–D7.
+- [x] 4.2 Under `## [Unreleased]` in `CHANGELOG.md`, add an *Added* entry. Add a `README.md` section, including mapping `ErrLastHolder` to 409. Verified by review against D1–D7.
 
 ## 5. Integration
 
-- [ ] 5.1 Run the scoped verification above and read its output. Verified by every command exiting zero.
+- [x] 5.1 Run the scoped verification above and read its output. Verified by every command exiting zero.
 - [ ] 5.2 Final gate before the whole-branch review: `make check` and `make spec-check`. Verified by both exiting zero, with output read after the last code edit.
 
 ## Workflow follow-up

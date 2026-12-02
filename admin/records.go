@@ -465,3 +465,41 @@ type OrganizationPage struct {
 	// it.
 	Next string
 }
+
+// ProtectedPrivilege names a privilege whose last holder an identity store
+// configured to protect it refuses to remove: a group, a resource and a
+// privilege, compared as the default authorizer compares them (surrounding
+// ASCII whitespace trimmed, ASCII letters folded, nothing wider). Every field
+// is required.
+//
+// A user holds it, at the store's clock time once the write holds the
+// protection's locks, when the user is active and
+// not deleted, and the first primary assignment in force at that time (by
+// assignment order; start inclusive, end exclusive) has a non-blank role that
+// is a super role or grants the privilege with scope all (an empty scope or
+// exactly "all"). That is how the default authorizer, loading stored roles,
+// judges a request. A consumer privilege-name comparer, a consumer role
+// loader and roles synchronised from claims are not mirrored, and two
+// privilege rows for one resource that differ only in spelling may be
+// judged differently from the request-time judgement.
+//
+// There is no default: no privilege is protected unless the consumer lists
+// it in the identity store's WithProtectedPrivileges. The writes judged are
+// those that can remove a holder: replacing a role's grants, clearing a
+// role's super flag, a forced role delete, removing or re-marking an
+// assignment, adding a primary assignment, deactivating or deleting a user,
+// import, and an identity-port update that names roles. Holders are judged
+// when a change is made, so an assignment end date that later passes is not
+// refused by anything; keep one holder on an assignment with no end date, or
+// on a super role. Configure every store instance that writes the same
+// tables, and run judged writes in short transactions of their own.
+//
+// The identity database must use UTF8 encoding: the holder check trims
+// Unicode whitespace as the authorizer does, which PostgreSQL does only in
+// UTF8. In any other encoding every judged write fails with a storage error
+// naming the encoding, and changes nothing.
+type ProtectedPrivilege struct {
+	Group     string
+	Resource  string
+	Privilege string
+}

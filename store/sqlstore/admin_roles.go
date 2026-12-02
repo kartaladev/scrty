@@ -177,8 +177,12 @@ func (s *IdentityStore) UpdateRole(
 		return admin.Role{}, invalidInput(op, "a field holds text that cannot be stored")
 	}
 
+	// Clearing the super-role flag can take every holder's super role away:
+	// judged, decided from the change alone before any lock.
+	clearsSuper := change.SuperRole != nil && !*change.SuperRole
+
 	var out admin.Role
-	err := s.atomically(ctx, op, func(q DBTX) error {
+	err := s.atomicallyJudged(ctx, op, clearsSuper, func(q DBTX) error {
 		stored, err := lockAdminRoleFlag(ctx, q, op, name, version)
 		if err != nil {
 			return err
@@ -222,7 +226,8 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, name string, version int
 		return notFound(op)
 	}
 
-	return s.atomically(ctx, op, func(q DBTX) error {
+	// A forced deletion can take the last holder's role away: judged.
+	return s.atomicallyJudged(ctx, op, force, func(q DBTX) error {
 		if err := lockAdminRole(ctx, q, op, name, version); err != nil {
 			return err
 		}
@@ -336,7 +341,8 @@ func (s *IdentityStore) ReplaceGrants(
 	}
 
 	var next int64
-	err = s.atomically(ctx, op, func(q DBTX) error {
+	// Any grant replacement can remove a holding privilege: judged.
+	err = s.atomicallyJudged(ctx, op, true, func(q DBTX) error {
 		if err := lockAdminRole(ctx, q, op, role, version); err != nil {
 			return err
 		}
@@ -448,7 +454,8 @@ func (s *IdentityStore) AddAssignment(
 	}
 
 	var next int64
-	err = s.atomically(ctx, op, func(q DBTX) error {
+	// A new primary grant replaces the user's active one: judged.
+	err = s.atomicallyJudged(ctx, op, assignment.Primary, func(q DBTX) error {
 		// The role first, then the user: the order every writer locks in.
 		var super bool
 		err := q.QueryRowContext(ctx, pgschema.ShareAdminRole, assignment.Role).Scan(&super)
@@ -503,7 +510,8 @@ func (s *IdentityStore) RemoveAssignment(
 	}
 
 	var next int64
-	err := s.atomically(ctx, op, func(q DBTX) error {
+	// Removing a grant can remove the user's active one: judged.
+	err := s.atomicallyJudged(ctx, op, true, func(q DBTX) error {
 		if _, err := lockAdminUser(ctx, q, op, uid, version); err != nil {
 			return err
 		}
@@ -547,7 +555,8 @@ func (s *IdentityStore) SetPrimary(
 	}
 
 	var next int64
-	err := s.atomically(ctx, op, func(q DBTX) error {
+	// Another primary grant replaces the user's active one: judged.
+	err := s.atomicallyJudged(ctx, op, true, func(q DBTX) error {
 		if _, err := lockAdminUser(ctx, q, op, uid, version); err != nil {
 			return err
 		}

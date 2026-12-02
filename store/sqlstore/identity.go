@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync/atomic"
 	"time"
 
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/ctxlog"
 	"github.com/kartaladev/scrty/internal/idgen"
 	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/internal/storekit"
@@ -107,9 +109,12 @@ import (
 // # Defaults and options
 //
 // It honours WithTxResolver, WithIDGenerator (default id.NewV7Generator; the
-// identifiers of the users, grants and password-history entries it creates) and
+// identifiers of the users, grants and password-history entries it creates),
 // WithClock (default clock.System(); every created_at and updated_at it writes,
-// and every password-history entry's retired_at), and refuses any other option.
+// every password-history entry's retired_at, and the time last-holder
+// protection judges holders at), WithProtectedPrivileges (default none; see
+// there) and WithLogger (default: the chain's logger, else slog.Default()),
+// and refuses any other option.
 //
 // # Migrations
 //
@@ -161,20 +166,34 @@ type IdentityStore struct {
 	// savepoints numbers the savepoints this store opens inside a caller's
 	// transaction.
 	savepoints atomic.Uint64
+
+	// protection is the last-holder protection WithProtectedPrivileges
+	// configures; nil protects nothing.
+	protection *protection
 }
 
 // NewIdentityStore returns a PostgreSQL identity store on db.
 //
-// It honours WithTxResolver, WithIDGenerator and WithClock, and refuses any
-// other option, a nil db, a nil option and a nil option value with an error
-// wrapping ErrConfig. It never touches the database.
+// It honours WithTxResolver, WithIDGenerator, WithClock,
+// WithProtectedPrivileges and WithLogger, and refuses any other option, a nil
+// db, a nil option and a nil option value with an error wrapping ErrConfig.
+// It never touches the database.
 func NewIdentityStore(db *sql.DB, opts ...Option) (*IdentityStore, error) {
-	c, err := newConfig(db, opts, optIDGenerator, optClock)
+	c, err := newConfig(db, opts, optIDGenerator, optClock, optProtectedPrivileges, optLogger)
 	if err != nil {
 		return nil, err
 	}
 
-	return &IdentityStore{c: c}, nil
+	logger := c.logger
+	if logger == nil {
+		logger = ctxlog.Routing()
+	}
+	p, err := newProtection(c.protected, logger)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrConfig, protectedProblem(err))
+	}
+
+	return &IdentityStore{c: c, protection: p}, nil
 }
 
 var (
@@ -454,7 +473,8 @@ func (s *IdentityStore) Update(
 	}
 
 	var out *identity.Details
-	err = s.atomically(ctx, op, func(q DBTX) error {
+	// A role rebuild can replace the user's active grant: judged.
+	err = s.atomicallyJudged(ctx, op, len(roles) > 0, func(q DBTX) error {
 		var userID id.ID
 		err := q.QueryRowContext(ctx, pgschema.LockUserByUsername, username).Scan(&userID)
 		if errors.Is(err, sql.ErrNoRows) {

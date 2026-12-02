@@ -2,9 +2,11 @@ package gormstore
 
 import (
 	"fmt"
+	"log/slog"
 
 	"gorm.io/gorm"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/pkg/clock"
 	"github.com/kartaladev/scrty/pkg/id"
@@ -20,6 +22,8 @@ const (
 	optIDGenerator optionKind = 1 << iota
 	optClock
 	optResealOnRead
+	optProtectedPrivileges
+	optLogger
 )
 
 // config is what every store in this package shares: the handle it was
@@ -30,6 +34,12 @@ type config struct {
 	ids          id.Generator
 	clock        clock.Clock
 	resealOnRead bool
+
+	// protected is every privilege WithProtectedPrivileges named, as given;
+	// the identity store normalizes them (see protection).
+	protected []admin.ProtectedPrivilege
+	// logger is WithLogger's logger, nil when not given.
+	logger *slog.Logger
 
 	// lineage binds a session store to the fixed lineage table. Only
 	// NewRefreshTokenStore sets it, and no option can.

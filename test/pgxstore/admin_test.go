@@ -1,9 +1,11 @@
 package pgxstore_test
 
 import (
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/store/pgxstore"
 	admintest "github.com/kartaladev/scrty/test/admin"
 	"github.com/kartaladev/scrty/test/internal/adminfix"
@@ -37,4 +39,23 @@ func TestAdminConformance(t *testing.T) {
 	}
 
 	admintest.RunConformanceSuite(t, factory)
+}
+
+// TestAdminLastHolderConformance runs the administration conformance suite's
+// last-holder part against the pgx identity store, over a database of its
+// own: a super-role holder the other parts leave behind would hold every
+// privilege its cases protect.
+func TestAdminLastHolderConformance(t *testing.T) {
+	t.Parallel()
+
+	db := migratedIdentity(t)
+	store := newIdentityStore(t, db.Pool)
+	protect := func(logger *slog.Logger, ps ...admin.ProtectedPrivilege) (adminfix.Store, error) {
+		return pgxstore.NewIdentityStore(db.Pool, pgxstore.WithProtectedPrivileges(ps...), pgxstore.WithLogger(logger))
+	}
+	factory := func(t *testing.T) admintest.Fixture {
+		return adminfix.Fixture{Store: store, DB: db.DB, T: t, Protect: protect}
+	}
+
+	admintest.RunLastHolderSuite(t, factory)
 }
