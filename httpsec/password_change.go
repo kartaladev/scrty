@@ -409,12 +409,19 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 		return err
 	}
 
+	// A function that switched the active role rotated the session again, so
+	// the resolution is saved on the latest successor, as the role source holds
+	// it in memory. It is worked out before the end, which keeps it whenever
+	// the arriving session cannot be kept; a target that is refused is
+	// answered only after the end, events and clearing, as the change stands.
+	target, targetErr := resolutionTarget(gated, s, src)
+
 	// After the change, never before it: a refused change must end nothing,
 	// since the endpoint asks for no recent proof and ending sign-ins without
 	// one is what session management guards; and a sign-in with the old
 	// password that completed while the function ran is caught here.
 	if !g.keepOtherSessions {
-		g.endOtherSessions(ctx, gated, s)
+		g.endOtherSessions(ctx, gated, s, target)
 	}
 
 	// The password is changed by now, whether or not the session then saves.
@@ -423,14 +430,10 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 
 	g.clearFailures(ctx, who)
 
-	// A function that switched the active role rotated the session again, so
-	// the resolution is saved on the latest successor, as the role source holds
-	// it in memory. Save keeps the selection the switch recorded in the store,
-	// so nothing is loaded, and the successor's first presentation is left to
-	// the browser.
-	target, err := resolutionTarget(gated, s, src)
-	if err != nil {
-		return err
+	// Save keeps the selection a switch recorded in the store, so nothing is
+	// loaded, and the successor's first presentation is left to the browser.
+	if targetErr != nil {
+		return targetErr
 	}
 
 	previous := *target
@@ -465,18 +468,23 @@ const msgSessionsNotEnded = "httpsec: the user's other sessions could not be end
 // answer for ever.
 //
 // gated may be gone by then: the consumer's function may have ended the other
-// sessions itself with the exchange's session, the rotated successor s, or
-// another writer may have deleted it. A keep that names no stored session
-// ends every session of the user, the successor the response is about to save
-// included, so the end keeps s instead whenever gated cannot be shown to be
-// there; see keptOnEnd.
+// sessions itself with the exchange's session, or another writer may have
+// deleted it. A keep that names no stored session ends every session of the
+// user, the one the response is about to save included, so the end keeps
+// saved, that very session, whenever gated cannot be shown to be there; see
+// keptOnEnd. saved is the session the resolution is saved on: s, or the
+// latest successor a role switch inside the function made; nil, when no
+// target could be worked out, stands for s.
 //
 // A failure cannot undo the change, so it does not change the answer: it is
 // logged by a fixed reason and the error's type, never its text or a session
-// identifier, and reported as a SignInEnded failure naming the user. Sessions
-// an earlier delete pass removed stay removed. One SignInEnded success is
-// reported when any session ended, as session management reports it.
-func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s *session.Session) {
+// identifier, and reported as a SignInEnded failure naming the user and the
+// digest of s, as the success is. Sessions an earlier delete pass removed stay
+// removed. One SignInEnded success is reported when another sign-in ended, as
+// session management reports it: the superseded sessions of the caller's own
+// sign-in that the end removes, the arriving one or a rotation a role switch
+// replaced, are not counted.
+func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s, saved *session.Session) {
 	bounded, cancel := detach.Bounded(reqCtx, detach.RevocationTimeout)
 	defer cancel()
 
@@ -484,53 +492,96 @@ func (g *passwordChangeGate) endOtherSessions(reqCtx context.Context, gated, s *
 	// end itself does, so a sink that honours cancellation still hears them.
 	report := context.WithoutCancel(reqCtx)
 
-	n, err := g.sessions.EndOtherSignIns(bounded, gated.UserID, g.keptOnEnd(bounded, gated, s))
+	if saved == nil {
+		saved = s
+	}
+
+	keep, own := g.keptOnEnd(bounded, gated, s, saved)
+
+	n, err := g.sessions.EndOtherSignIns(bounded, gated.UserID, keep)
 	if err != nil {
 		g.log.LogAttrs(report, slog.LevelError, msgSessionsNotEnded, diag.Failure("session-store", err)...)
-		emitEvent(report, event.Event{
-			Name: event.SignInEnded, Outcome: event.OutcomeFailure, User: gated.UserID,
-			Cause: passwordChangeCause,
-		})
+
+		e := sessionEvent(event.SignInEnded, event.OutcomeFailure, s)
+		e.Cause = passwordChangeCause
+		emitEvent(report, e)
 
 		return
 	}
 
-	if n > 0 {
+	if n > own {
 		e := sessionEvent(event.SignInEnded, event.OutcomeSuccess, s)
 		e.Cause = passwordChangeCause
 		emitEvent(report, e)
 	}
 }
 
-// keptOnEnd is the session endOtherSessions keeps. Where nothing rotated,
-// gated is s and is kept without a read. Otherwise gated, the session the
-// request arrived with, is kept while it still loads, so its family's head s
-// and in-flight requests on gated both keep working; and s, the live
-// successor, is kept when it does not.
+// keptOnEnd is the session endOtherSessions keeps, and how many sessions of
+// the caller's own sign-in the end may remove beside the other sign-ins: the
+// store keeps the kept session and its family's head, saved, and removes every
+// other member of the family.
+//
+// Where gated is saved, nothing rotated and gated is kept without a read.
+// Otherwise gated, the session the request arrived with, is kept while it
+// still loads, so saved and in-flight requests on gated both keep working; and
+// saved, the session the response names and saves, is kept when it does not.
+// saved is never loaded: it is the family's head, which loading never treats
+// as reuse.
 //
 // gated is loaded only while the chain's clock is in the first half of its
-// grace window, counted from s's creation, the rotation. Loading a superseded
-// session past its window is reuse and revokes its whole family, s included,
-// so a consumer's function that ran long, or a manager clock ahead of the
-// chain's by up to half the window, must never get there. Past that point, or
-// when the load fails for any reason, s is kept: gated, a member of s's
-// family, then ends at once, which costs only in-flight requests on it, while
-// keeping a gated that is gone would end every session of the user, the one
-// they changed the password from included.
-func (g *passwordChangeGate) keptOnEnd(ctx context.Context, gated, s *session.Session) *session.Session {
-	if s == nil || gated.ID == s.ID {
-		return gated
+// grace window, counted from the creation of the session that superseded it:
+// s, the change's rotation, or saved when the change rotated nothing and a
+// role switch did. Loading a superseded session past its window is reuse and
+// revokes its whole family, saved included, so a consumer's function that ran
+// long, or a manager clock ahead of the chain's by up to half the window, must
+// never get there. Past that point, or when the load fails for any reason,
+// saved is kept: gated, a member of saved's family, then ends at once, which
+// costs only in-flight requests on it, while keeping a gated that is gone
+// would end every session of the user, the one they changed the password
+// from included.
+//
+// The count is an upper bound: a member counted may already be gone, removed
+// by the consumer's function or another writer, and then an end that also
+// removed as many other sign-ins goes unreported. gated is not counted when
+// its load answered that it is not stored.
+func (g *passwordChangeGate) keptOnEnd(ctx context.Context, gated, s, saved *session.Session) (*session.Session, int) {
+	if gated.ID == saved.ID {
+		return gated, 0
 	}
 
-	if g.now == nil || !g.now().Before(s.CreatedAt.Add(g.grace/2)) {
-		return s
+	successor := s
+	if s.ID == gated.ID {
+		successor = saved
 	}
 
-	if _, err := g.sessions.Load(ctx, gated.ID); err != nil {
-		return s
+	if g.now != nil && g.now().Before(successor.CreatedAt.Add(g.grace/2)) {
+		_, err := g.sessions.Load(ctx, gated.ID)
+		if err == nil {
+			return gated, ownRemoved(gated, saved, s)
+		}
+
+		if errors.Is(err, session.ErrNotFound) {
+			return saved, ownRemoved(saved, saved, s)
+		}
 	}
 
-	return gated
+	return saved, ownRemoved(saved, saved, gated, s)
+}
+
+// ownRemoved counts the distinct sessions among members that are neither
+// keep nor head, the two an end keeping keep leaves of its family.
+func ownRemoved(keep, head *session.Session, members ...*session.Session) int {
+	seen := make(map[string]struct{}, len(members))
+
+	for _, m := range members {
+		if m == nil || m.ID == keep.ID || m.ID == head.ID {
+			continue
+		}
+
+		seen[m.ID] = struct{}{}
+	}
+
+	return len(seen)
 }
 
 // errResolutionNotOwn refuses to save a password change's resolution on a

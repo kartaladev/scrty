@@ -33,6 +33,7 @@ import (
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/detach"
+	"github.com/kartaladev/scrty/internal/eventsink"
 	"github.com/kartaladev/scrty/internal/must"
 	"github.com/kartaladev/scrty/policy/lockout"
 	"github.com/kartaladev/scrty/session"
@@ -331,10 +332,27 @@ func TestPasswordChange_EndsOtherSessionsByDefault(t *testing.T) {
 	type testCase struct {
 		name     string
 		gateOpts []httpsec.PasswordChangeOption
+		// cookie runs the row on a cookie chain, which rotates the session at
+		// the change, instead of a bearer one.
+		cookie bool
 		// alone ends ada's second sign-in before the change, so she has no
 		// other session.
-		alone  bool
+		alone bool
+		// change is the row's change function; nil writes the new password.
+		change func(w *pwEndWorld) func(ex *httpsec.Exchange) error
 		assert func(t *testing.T, w *pwEndWorld, out served)
+	}
+
+	// nothingReported is what a row whose user has no other sign-in asserts:
+	// the change succeeds, and no SignInEnded is reported although the end may
+	// have removed sessions of the caller's own sign-in.
+	nothingReported := func(t *testing.T, w *pwEndWorld, out served) {
+		t.Helper()
+
+		require.NoError(t, out.err)
+		assert.Equal(t, http.StatusNoContent, out.rec.Code)
+		assert.True(t, w.loads(t, w.bob.ID))
+		assert.Empty(t, w.events.named(event.SignInEnded), "no other sign-in ended, so none is reported")
 	}
 
 	cases := []testCase{
@@ -384,6 +402,37 @@ func TestPasswordChange_EndsOtherSessionsByDefault(t *testing.T) {
 			},
 		},
 		{
+			name:   "a user alone whose change outlasts half the grace window reports no end of her own arriving session",
+			cookie: true,
+			alone:  true,
+			change: func(w *pwEndWorld) func(ex *httpsec.Exchange) error {
+				return func(ex *httpsec.Exchange) error {
+					// Past half the window, still inside it: the end keeps the
+					// successor and removes the arriving session, which is
+					// the caller's own sign-in.
+					w.clk.Advance(session.DefaultRenewalGrace * 3 / 4)
+
+					return w.writeNewPassword(ex)
+				}
+			},
+			assert: nothingReported,
+		},
+		{
+			name:   "a user alone who switches role inside the change reports no end of her own superseded sessions",
+			cookie: true,
+			alone:  true,
+			change: func(w *pwEndWorld) func(ex *httpsec.Exchange) error {
+				return func(ex *httpsec.Exchange) error {
+					if err := w.chain.SwitchActiveRole(ex.Context(), "audit"); err != nil {
+						return err
+					}
+
+					return w.writeNewPassword(ex)
+				}
+			},
+			assert: nothingReported,
+		},
+		{
 			name:     "with the opt-out, ada's other session keeps working",
 			gateOpts: []httpsec.PasswordChangeOption{httpsec.WithoutPasswordChangeSessionRevocation()},
 			assert: func(t *testing.T, w *pwEndWorld, out served) {
@@ -403,7 +452,11 @@ func TestPasswordChange_EndsOtherSessionsByDefault(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			w := newPwEndWorld(t, pwEndSetup{bearer: true, gateOpts: tc.gateOpts})
+			w := newPwEndWorld(t, pwEndSetup{bearer: !tc.cookie, gateOpts: tc.gateOpts})
+			if tc.change != nil {
+				w.change = tc.change(w)
+			}
+
 			if tc.alone {
 				require.NoError(t, w.sessions.Delete(t.Context(), w.ada2.ID))
 			}
@@ -530,6 +583,8 @@ func TestPasswordChange_EndFollowsTheChange(t *testing.T) {
 				assert.Equal(t, event.OutcomeFailure, failed[0].Outcome)
 				assert.Equal(t, e2eUser, failed[0].User)
 				assert.Equal(t, "password_change", failed[0].Cause)
+				assert.Equal(t, eventsink.SessionDigest(reSetAs(t, w.chain, out, w.ada.ID)), failed[0].Session,
+					"the failure names the caller's session by its digest, as the success does")
 
 				logs := w.logs.String()
 				assert.Contains(t, logs, "could not be ended", "the failure is logged")
@@ -784,6 +839,51 @@ func TestPasswordChange_EndKeepsTheArrivingSession(t *testing.T) {
 				require.NoError(t, err, "the switch's successor survives the end")
 				assert.Equal(t, "audit", s.SelectedRole)
 				assert.False(t, s.PasswordChangePending)
+			},
+		},
+		{
+			name: "a function that switches role and then ends the other sessions itself keeps the switch's successor",
+			change: func(w *pwEndWorld) func(ex *httpsec.Exchange) error {
+				return func(ex *httpsec.Exchange) error {
+					if err := w.chain.SwitchActiveRole(ex.Context(), "audit"); err != nil {
+						return err
+					}
+
+					// The exchange's session, not the latest successor the
+					// switch made: neither the arriving session nor the
+					// change's rotation is the session the response saves.
+					if _, err := w.sessions.EndOtherSignIns(ex.Context(), ex.Session.UserID, ex.Session); err != nil {
+						return err
+					}
+
+					return w.writeNewPassword(ex)
+				}
+			},
+			assert: func(t *testing.T, w *pwEndWorld, out served) {
+				t.Helper()
+
+				require.NoError(t, out.err, "the change succeeds")
+				assert.Equal(t, http.StatusNoContent, out.rec.Code)
+
+				var last *http.Cookie
+				for _, c := range out.rec.Result().Cookies() { //nolint:bodyclose // a recorder's result has no body to close
+					if c.Name == httpsec.DefaultSessionCookieName {
+						last = c
+					}
+				}
+				require.NotNil(t, last)
+
+				s, err := w.sessions.Load(t.Context(), last.Value)
+				require.NoError(t, err, "the switch's successor the cookie names survives the end")
+				assert.Equal(t, "audit", s.SelectedRole)
+				assert.False(t, s.PasswordChangePending, "the resolution is saved on it")
+
+				visit := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/orders", nil)
+				w.present(visit, last.Value)
+				assert.NoError(t, serve(t, w.chain, visit).err, "a request on the switch's successor works")
+
+				assert.False(t, w.loads(t, w.ada2.ID), "ada's other session is ended")
+				assert.True(t, w.loads(t, w.bob.ID), "another user's session is untouched")
 			},
 		},
 	}
