@@ -51,6 +51,7 @@
   4. `CREATE UNIQUE INDEX scrty_users_username_folded ON scrty_users (lower(username));`
   5. `CREATE INDEX scrty_username_reservations_folded ON scrty_username_reservations (lower(username));`
   6. Down drops the two new indexes, `IF EXISTS`. It never touches the baseline's `scrty_users_username_lower`.
+  - **As built.** The reservations index (step 5) is built before the users index (step 4). In this order a writer that slipped in after the guard would be visible, so the tests prove the explicit `LOCK TABLE` is needed; in the listed order the unique build's own lock would hide a missing one. The guard raises SQLSTATE 23505, the code PostgreSQL itself uses for a duplicate key.
 - **Why the guard.** Building a unique index over colliding rows fails on its own, but PostgreSQL's message quotes the colliding username (`Key (lower(username))=(…) is duplicated`). The guard fails first, with identifiers only. The `SHARE` lock makes the guard's answer hold for the build.
 - **The exact constraint and the list index stay.** Dropping either changes nothing the guarantee needs, and the list index still serves paging.
 - **Why `lower()` and not a Go-computed key.**
@@ -117,7 +118,7 @@
   - It uses `unicode.Is(unicode.Cf, r)` from the standard library.
   - It uses `norm.NFC.IsNormalString` from `golang.org/x/text/unicode/norm`. That is a new direct dependency, maintained by the Go project and already in the test, pgxstore and gormstore modules' graphs (v0.44.0). The supply-chain spec has no rule against it, and the supply-chain checks apply.
 - **Departure from F41.** The established decision accepted format characters and un-normalised names. scrty now refuses them by default for new names, because invisible characters let two names that look identical coexist after D1. The override restores F41's behaviour.
-- **What the default does not catch.** Invisible characters outside Cf (U+3164 HANGUL FILLER, U+034F COMBINING GRAPHEME JOINER, a no-break space inside the name). Accepted, and left to a consumer policy.
+- **What the default does not catch.** Invisible or blank characters outside Cf, for example U+3164 and the other Hangul fillers, U+034F COMBINING GRAPHEME JOINER, variation selectors, U+2028 and U+2029 or a no-break space inside the name, U+2800 BRAILLE BLANK, private-use characters, and a leading combining mark; and compatibility variants such as fullwidth letters, which NFC (unlike NFKC) leaves distinct and PostgreSQL `lower()` does not fold, so `ａｌｉｃｅ` can sit beside `alice` (see Non-Goals on lookalikes). Accepted, and left to a consumer policy.
 - **Override:** `WithUsernamePolicy`, for example to allow U+200D where a script needs it, to restrict to ASCII, or to add a UTS #39 confusables check. A replacement cannot weaken D1.
 - **Provisioning.** Just-in-time provisioning through the identity port gets D1, D1a and D3 from the store. The policy is not applied there, because the username comes from the consumer's provisioning hook, which owns it (`library-design.md` rule 5). The godoc says so.
 
@@ -166,7 +167,7 @@
 | Legacy reservation rows `ada` (released by A) and `Ada` (released by B) | Accepted, documented (D3) | Each blocks the other's releaser until it expires |
 | U+200B or U+FEFF anywhere, decomposed accents | Handled, tested (3.1) | `ErrInvalidInput`, fixed text without the username |
 | NFC text with combining marks that have no precomposed form | Handled, tested (3.1) | Accepted |
-| U+3164, U+034F, a no-break space inside the name | Accepted, documented (D4) | Accepted by the default; a consumer policy can refuse them |
+| Invisible or blank characters outside Cf and fullwidth variants (for example U+3164, U+034F, variation selectors, U+2028 or a no-break space inside the name, `ａｌｉｃｅ`) | Accepted, documented (D4) | Accepted by the default; a consumer policy can refuse them |
 | Stored username that fails the new policy, re-sent unchanged | Handled, tested (3.2) | Accepted. Not re-checked (settled) |
 | A concurrent rename between `Update`'s read and write | Handled, tested (3.2) | The version conflict, never an unchecked name |
 | Import of a username that fails the policy | Accepted, documented (Non-Goals) | Imported; uniqueness ignoring case still applies |

@@ -13,7 +13,8 @@ import (
 
 // TestIdentitySet pins the identity set's directory, its default version
 // table, its baseline file followed by the migration that adds group and
-// organization versions, what that migration adds and removes, and that no
+// organization versions and the one that makes usernames unique ignoring case,
+// what those migrations add and remove, and that no
 // identity table declares a foreign key (the identity migration set is
 // independent of security state).
 func TestIdentitySet(t *testing.T) {
@@ -37,7 +38,8 @@ func TestIdentitySet(t *testing.T) {
 	assert.Equal(t, []string{
 		"20261201000000_identity.sql",
 		"20261202000000_group_organization_versions.sql",
-	}, names, "the identity set is the baseline followed by the version migration")
+		"20261203000000_username_case_insensitive.sql",
+	}, names, "the identity set is the baseline, the version migration, then the case-insensitive username migration")
 
 	later, err := fs.ReadFile(sub, "20261202000000_group_organization_versions.sql")
 	require.NoError(t, err)
@@ -60,6 +62,27 @@ func TestIdentitySet(t *testing.T) {
 	} {
 		assert.Contains(t, down, want)
 	}
+
+	folded, err := fs.ReadFile(sub, "20261203000000_username_case_insensitive.sql")
+	require.NoError(t, err)
+	up, down, found = strings.Cut(string(folded), "-- +goose Down")
+	require.True(t, found, "the case-insensitive username migration has a Down section")
+	assertInOrder(t, up,
+		"SET LOCAL lock_timeout = '5s'",
+		"LOCK TABLE scrty_users IN SHARE MODE",
+		"-- +goose StatementBegin",
+		"PARTITION BY lower(username)",
+		"-- +goose StatementEnd",
+		"CREATE INDEX scrty_username_reservations_folded ON scrty_username_reservations (lower(username))",
+		"CREATE UNIQUE INDEX scrty_users_username_folded ON scrty_users (lower(username))",
+	)
+	assert.NotContains(t, up, "INDEX scrty_users_username_lower", "the baseline's list index is left alone")
+	assertInOrder(t, down,
+		"SET LOCAL lock_timeout = '5s'",
+		"DROP INDEX IF EXISTS scrty_users_username_folded",
+		"DROP INDEX IF EXISTS scrty_username_reservations_folded",
+	)
+	assert.NotContains(t, down, "scrty_users_username_lower", "the rollback leaves the baseline's list index alone")
 
 	for _, name := range names {
 		data, err := fs.ReadFile(sub, name)
@@ -285,5 +308,20 @@ func TestContainsNoTransactionAnnotation(t *testing.T) {
 			got := containsNoTransactionAnnotation(tc.content)
 			tc.assert(t, got)
 		})
+	}
+}
+
+// assertInOrder fails unless every one of want occurs in text, each after the
+// one before it.
+func assertInOrder(t *testing.T, text string, want ...string) {
+	t.Helper()
+
+	rest := text
+	for _, w := range want {
+		i := strings.Index(rest, w)
+		if !assert.GreaterOrEqual(t, i, 0, "%q is missing, or out of order", w) {
+			return
+		}
+		rest = rest[i+len(w):]
 	}
 }

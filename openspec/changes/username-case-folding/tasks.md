@@ -22,20 +22,20 @@ Table tests follow `table-test`. PostgreSQL comes from the existing `use-testcon
 
 ## 1. Migration (D1)
 
-- [ ] 1.1 Add `TestIdentityMigration_UsernameUniqueIgnoringCase` in `test`:
+- [x] 1.1 Add `TestIdentityMigration_UsernameUniqueIgnoringCase` in `test`:
   - on a populated database, apply the set; existing users load, and the baseline's `scrty_users_username_lower` list index still exists;
   - inserting `ALICE` beside `alice` fails on `scrty_users_username_folded`;
   - Down drops only the two new indexes.
 
   Red: the insert succeeds without the migration. Verified by the focused run on both images.
-- [ ] 1.2 Add `TestIdentityMigration_RefusesExistingCaseCollision`, a table:
+- [x] 1.2 Add `TestIdentityMigration_RefusesExistingCaseCollision`, a table:
   - `alice` and a deleted `Alice` → the migration fails; the error names both identifiers and neither username; both rows are unchanged; no version is recorded;
   - 400 000 colliding rows → the error names 100 identifiers and the count, and stays under 8 KiB;
   - a writer inserting a case variant from another connection while the migration holds its lock → the writer waits, then fails on the new index; no error quotes a username;
   - Down, then a case variant created, then Up → Up refuses and names their identifiers.
 
   Red: no guard exists, so the build's own error quotes the username. Verified by the focused run on both images.
-- [ ] 1.3 Write the migration (D1 steps 1–6) with `-- +goose StatementBegin` / `StatementEnd` around the `DO` block. Add the two index names to the schema-inventory test, and run the migration rollback suite. Verified by the test-module scope on both images.
+- [x] 1.3 Write the migration (D1 steps 1–6) with `-- +goose StatementBegin` / `StatementEnd` around the `DO` block. Add the two index names to the schema-inventory test, and run the migration rollback suite. Verified by the test-module scope on both images.
 
 ## 2. Stores and reservations (D1a, D3)
 

@@ -72,7 +72,7 @@ func TestIdentityMigration_GroupOrganizationVersionsOnPopulatedDatabase(t *testi
 		{
 			name: "Down leaves the rows readable",
 			assert: func(t *testing.T, db *sql.DB, p *goose.Provider) {
-				_, err := p.Up(t.Context())
+				_, err := p.UpTo(t.Context(), identityVersionsMigration)
 				require.NoError(t, err)
 
 				res, err := p.Down(t.Context())
@@ -102,7 +102,7 @@ func TestIdentityMigration_GroupOrganizationVersionsOnPopulatedDatabase(t *testi
 		{
 			name: "Down twice succeeds",
 			assert: func(t *testing.T, db *sql.DB, p *goose.Provider) {
-				_, err := p.Up(t.Context())
+				_, err := p.UpTo(t.Context(), identityVersionsMigration)
 				require.NoError(t, err)
 				_, err = p.Down(t.Context())
 				require.NoError(t, err)
