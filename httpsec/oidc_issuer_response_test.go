@@ -18,8 +18,9 @@ import (
 // TestOIDCCallback_PassesIssuer pins that the callback hands the response's
 // "iss" (RFC 9207) to the manager with its presence read from the query's key
 // set, refuses a repeated one whatever the provider's policy, and that a refusal
-// on "iss" leaves the flow and its cookie live, reports one refused login and
-// logs its reason, never the received value.
+// on "iss" leaves the flow and its cookie live, emits no failed-login event (it
+// is checked before the flow is found, as an invalid state is) and logs its
+// reason, never the received value.
 func TestOIDCCallback_PassesIssuer(t *testing.T) {
 	t.Parallel()
 
@@ -32,8 +33,11 @@ func TestOIDCCallback_PassesIssuer(t *testing.T) {
 		policy oidc.IssuerResponsePolicy
 
 		// query is the callback's raw query; the genuine one with iss appended
-		// where extra is not empty.
+		// by withIss where a row needs it.
 		query func(h *oidcHarness, l oidcLogin) string
+
+		// handle replaces the flow cookie's value when not empty.
+		handle string
 
 		assert func(t *testing.T, h *oidcHarness, rec *eventRecorder, c *httpsec.Chain, l oidcLogin, out served)
 	}
@@ -64,7 +68,8 @@ func TestOIDCCallback_PassesIssuer(t *testing.T) {
 			assert.Empty(t, out.rec.Header().Get("Location"))
 			assert.Zero(t, h.storedHandoffs(t))
 
-			assert.Len(t, rec.named(event.AuthnLoginFail), 1, "one refused-login event; saw %v", rec.all())
+			assert.Empty(t, rec.named(event.AuthnLoginFail), "an issuer refusal is logged, not counted as a login; saw %v", rec.all())
+			assert.Contains(t, h.logs.String(), "level=WARN")
 			assert.Contains(t, h.logs.String(), "reason="+reason)
 			assert.NotContains(t, h.logs.String(), foreign, "the received value is never logged")
 
@@ -72,6 +77,18 @@ func TestOIDCCallback_PassesIssuer(t *testing.T) {
 			require.NoError(t, genuine.err, "the flow survived the refused callback")
 			assert.Equal(t, http.StatusFound, genuine.rec.Code)
 		}
+	}
+
+	// forged asserts a callback that names no flow of the browser's emits no
+	// event, whatever its iss, and is answered as an authentication failure.
+	forged := func(t *testing.T, h *oidcHarness, rec *eventRecorder, _ *httpsec.Chain, _ oidcLogin, out served) {
+		t.Helper()
+
+		require.Error(t, out.err)
+		assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(out.err))
+		assert.Empty(t, rec.all(), "a forged callback is no login attempt")
+		assert.Empty(t, out.rec.Header().Values("Set-Cookie"))
+		assert.NotContains(t, h.logs.String(), foreign, "the received value is never logged")
 	}
 
 	// refusedAtHandler asserts a callback refused before the manager was asked.
@@ -167,6 +184,22 @@ func TestOIDCCallback_PassesIssuer(t *testing.T) {
 			assert: refused(oidc.ErrIssuerMissing, "issuer-missing"),
 		},
 		{
+			name: "a forged callback with a made-up cookie and state and a foreign iss emits no event",
+			query: func(*oidcHarness, oidcLogin) string {
+				return url.Values{"code": {"forged"}, "state": {"forged"}, "iss": {foreign}}.Encode()
+			},
+			handle: "forged-cookie",
+			assert: forged,
+		},
+		{
+			name: "a forged error callback with a made-up cookie and state and a foreign iss emits no event",
+			query: func(*oidcHarness, oidcLogin) string {
+				return url.Values{"error": {"access_denied"}, "state": {"forged"}, "iss": {foreign}}.Encode()
+			},
+			handle: "forged-cookie",
+			assert: forged,
+		},
+		{
 			// The handler's guard answers before the manager is asked: an error link
 			// without a state names no flow, so it causes no store operation.
 			name:   "a stateless error link is an invalid state before the manager is asked",
@@ -201,7 +234,12 @@ func TestOIDCCallback_PassesIssuer(t *testing.T) {
 			c := h.chain(t)
 			l := startLogin(t, c, "")
 
-			out := serve(t, c, callbackRequest(t.Context(), tc.query(h, l), l.handle))
+			handle := l.handle
+			if tc.handle != "" {
+				handle = tc.handle
+			}
+
+			out := serve(t, c, callbackRequest(t.Context(), tc.query(h, l), handle))
 			tc.assert(t, h, rec, c, l, out)
 		})
 	}
@@ -226,6 +264,35 @@ func TestOIDCCallback_ParkedRequestRefusedOnIssuer(t *testing.T) {
 	})
 
 	require.ErrorIs(t, a.err, oidc.ErrIssuerMismatch)
+	assert.Empty(t, a.header.Get("Location"), "no return to the login page")
+	assert.Nil(t, a.cookie(httpsec.DefaultOIDCFlowCookieName), "the flow cookie is kept")
+	assert.Equal(t, oidcprovider.StageLogin, f.stage(t, handle, flow), "the request stays parked")
+
+	genuine := f.callBack(t, login, flowCookieOf(flowCookie, flow))
+	require.NoError(t, genuine.err, "the flow survived the refused callback")
+}
+
+// TestOIDCCallback_ParkedRequestErrorResponseRefusedOnIssuer pins that an error
+// response of a parked request's login, carrying its real state and a foreign
+// "iss", is answered plainly: no return to the login page, the flow cookie kept
+// and the request still parked, so the genuine callback completes.
+func TestOIDCCallback_ParkedRequestErrorResponseRefusedOnIssuer(t *testing.T) {
+	t.Parallel()
+
+	f := newCompletionFlow(t, completionSetup{})
+	handle, flow := f.park(t, flowWeb)
+	login := f.startSSO(t, parkedAt(handle))
+
+	query := url.Values{"error": {"access_denied"}, "state": {login.state}, "iss": {"https://a.example"}}.Encode()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		f.issuer+httpsec.DefaultOIDCCallbackPath+testOIDCProvider+"?"+query, nil)
+
+	a := f.serve(t, req, []flowChange{
+		flowCookieOf(httpsec.DefaultOIDCFlowCookieName, login.rpFlow), flowCookieOf(flowCookie, flow),
+	})
+
+	require.ErrorIs(t, a.err, oidc.ErrIssuerMismatch)
+	assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(a.err))
 	assert.Empty(t, a.header.Get("Location"), "no return to the login page")
 	assert.Nil(t, a.cookie(httpsec.DefaultOIDCFlowCookieName), "the flow cookie is kept")
 	assert.Equal(t, oidcprovider.StageLogin, f.stage(t, handle, flow), "the request stays parked")

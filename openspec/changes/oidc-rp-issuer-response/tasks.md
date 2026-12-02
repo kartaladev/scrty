@@ -53,7 +53,7 @@ Table tests follow `table-test`.
 
 ## 2. HTTP layer (D4)
 
-- [ ] 2.1 Add `TestOIDCCallback_PassesIssuer`, a table over the handler:
+- [x] 2.1 Add `TestOIDCCallback_PassesIssuer`, a table over the handler:
   - `iss` forwarded with its presence from the key set; `?iss` and `?iss=` both present;
   - `iss=https%3A%2F%2Fa.example` decoded once and matching;
   - a repeated `iss` refused, including for an `Ignored` provider;
