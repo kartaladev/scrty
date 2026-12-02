@@ -64,6 +64,9 @@ func TestPathMatchers_FollowDeclaredCaseFold(t *testing.T) {
 		{name: "kelvin sign is not k in a pattern", build: pathPattern("/key/*"), req: caseFolded("/Key/x"), assert: matches(false)},
 		{name: "non-ASCII letters compare exactly", build: exactPath("/ä"), req: caseFolded("/Ä"), assert: matches(false)},
 		{name: "non-ASCII letters compare exactly in a pattern", build: pathPattern("/ä/**"), req: caseFolded("/Ä/x"), assert: matches(false)},
+		{name: "prefix covers a capitalised path with a trailing slash", build: pathPrefix("/admin"), req: caseFolded("/ADMIN/"), assert: matches(true)},
+		{name: "prefix does not cover a capitalised longer name", build: pathPrefix("/admin"), req: caseFolded("/ADMINISTRATOR"), assert: matches(false)},
+		{name: "pattern with both folds declared", build: pathPattern("/api/*/orders"), req: foldingRequest{Request: requestFor(http.MethodGet, "/API/v1/ORDERS/"), caseFold: true, trailingSlash: true}, assert: matches(true)},
 		{name: "case fold alone keeps a trailing slash significant in a pattern", build: pathPattern("/admin"), req: caseFolded("/ADMIN/"), assert: matches(false)},
 	})
 }
@@ -166,6 +169,8 @@ func TestPathMatchers_FoldedNoAlloc(t *testing.T) {
 	}
 
 	noAlloc := func(t *testing.T, got bool, allocs float64) {
+		t.Helper()
+
 		assert.True(t, got)
 		assert.Zero(t, allocs, "a folded match must not allocate")
 	}

@@ -46,11 +46,15 @@ func TestChain_KeepsRouteFoldingAcrossClientResolution(t *testing.T) {
 	}
 
 	denied := func(t *testing.T, err error, handlerRan bool) {
+		t.Helper()
+
 		require.ErrorIs(t, err, authorize.ErrAccessDenied)
 		require.False(t, handlerRan, "the handler must not run for a denied request")
 	}
 
 	permitted := func(t *testing.T, err error, handlerRan bool) {
+		t.Helper()
+
 		require.NoError(t, err)
 		require.True(t, handlerRan, "an exact request for another spelling is not the rule's")
 	}

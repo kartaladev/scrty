@@ -39,11 +39,22 @@ type request struct{ c fiber.Ctx }
 // Compile-time proof that the adapters satisfy the ports the chain runs on.
 var (
 	_ httpsec.Request        = request{}
+	_ httpsec.RouteFolding   = request{}
 	_ httpsec.ResponseWriter = (*responseWriter)(nil)
 )
 
 func (r request) Method() string           { return r.c.Method() }
 func (r request) Query(name string) string { return r.c.Query(name) }
+
+// FoldsRoutes reports the folding of the app serving this request, read from
+// its Config on each call: fiber ignores case unless CaseSensitive is set, and
+// ignores trailing slashes unless StrictRouting is set. Nothing is cached, so
+// one handler mounted on several apps answers for the app each request runs on.
+func (r request) FoldsRoutes() (caseFold, trailingSlash bool) {
+	cfg := r.c.App().Config()
+
+	return !cfg.CaseSensitive, !cfg.StrictRouting
+}
 
 // Header answers what fiber's own Get answers for the request, and never
 // changes the request: the first line under the name that holds a value, the

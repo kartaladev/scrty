@@ -123,7 +123,7 @@
 ## Risks / Trade-offs
 
 - [A permit rule on fiber now also covers case variants] → For a permit naming a literal route this is the routing fiber already applies, so nothing new is reached. For a permit naming a resource beneath a parameter or wildcard route, a case variant **is** newly permitted (D4). Stated under **Breaking**, with the remedy.
-- [Per-call type assertion and config read on the hot path] → One interface assertion per matcher call and one config read per request. The benchmark in task 1.5 checks that the folded paths allocate nothing. Measured (Apple M4 Pro, 6 runs): a folded comparison costs about 15–33 ns more per call than an exact one (exact 27 vs 4 ns, prefix 20 vs 5 ns, pattern 43 vs 10 ns), at 0 allocations. Accepted: a chain evaluates a handful of matchers per request, so the added cost is well under a microsecond.
+- [Per-call type assertion and config read on the hot path] → One interface assertion per matcher call and one config read per request. The benchmark in task 1.5 checks that the folded paths allocate nothing. Measured (Apple M4 Pro, 6 runs): a folded comparison that matches costs about 15–33 ns more per call than an exact comparison that fails early on length (exact 27 vs 4 ns, prefix 20 vs 5 ns, pattern 43 vs 10 ns), so the true added cost is smaller, at 0 allocations. Accepted: a chain evaluates a handful of matchers per request, so the added cost is well under a microsecond.
 
 ## Migration Plan
 

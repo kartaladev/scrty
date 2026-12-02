@@ -47,14 +47,14 @@ Table tests follow `table-test`.
 
 ## 2. fibersec declares fiber's routing (D2)
 
-- [ ] 2.1 Add `TestRequest_FoldsRoutesFollowsServingApp`, a fibersec table:
+- [x] 2.1 Add `TestRequest_FoldsRoutesFollowsServingApp`, a fibersec table:
   - the four combinations of `CaseSensitive` and `StrictRouting`, asserting `FoldsRoutes()`;
   - one `Middleware` handler registered on two apps with different settings: each request reports its own app's fold;
   - a sub-app with `CaseSensitive: true` mounted under a default parent: a request to the sub-app reports the parent's fold;
   - concurrent requests on two apps under `-race`.
 
   Red: fibersec's request does not implement the interface, so the type assertion fails the test. Verified by the focused run in `httpsec/fibersec`.
-- [ ] 2.2 Implement: `FoldsRoutes` reads `r.c.App().Config()` on each call. No cache, no option. Run the fibersec scope with `-race`.
+- [x] 2.2 Implement: `FoldsRoutes` reads `r.c.App().Config()` on each call. No cache, no option. Run the fibersec scope with `-race`.
 
 ## 3. Conformance over fiber's real router (spec "The fiber adapter declares fiber's routing fold")
 

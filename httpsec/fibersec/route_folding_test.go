@@ -1,0 +1,184 @@
+package fibersec_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/httpsec/fibersec"
+)
+
+// foldReport is what one request's chain saw when it asked the request for its
+// route folding.
+type foldReport struct {
+	declared                bool
+	caseFold, trailingSlash bool
+}
+
+// foldProbe is a chain whose interceptor records, per request id, the folding
+// the request declares as the chain sees it.
+type foldProbe struct {
+	mu      sync.Mutex
+	reports map[string]foldReport
+}
+
+func (p *foldProbe) chain(t *testing.T) *httpsec.Chain {
+	t.Helper()
+
+	p.reports = map[string]foldReport{}
+
+	probe := httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
+		var rep foldReport
+
+		if rf, ok := ex.Request.(httpsec.RouteFolding); ok {
+			rep.declared = true
+			rep.caseFold, rep.trailingSlash = rf.FoldsRoutes()
+		}
+
+		p.mu.Lock()
+		p.reports[strings.Clone(ex.Request.Query("id"))] = rep
+		p.mu.Unlock()
+
+		return next(ex)
+	})
+
+	return newChain(t, httpsec.RegisterInterceptor(probe, httpsec.OrderBearerToken))
+}
+
+func (p *foldProbe) report(id string) foldReport {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.reports[id]
+}
+
+// Reports the two apps the tests run requests on: fiber's defaults fold both
+// ways, and an app with both strict settings folds nothing.
+var (
+	foldsBoth    = foldReport{declared: true, caseFold: true, trailingSlash: true}
+	foldsNothing = foldReport{declared: true}
+)
+
+func appWith(cfg fiber.Config, mw fiber.Handler) *fiber.App {
+	app := fiber.New(cfg)
+	app.Use(mw)
+	app.Get("/*", func(c fiber.Ctx) error { return c.SendStatus(http.StatusNoContent) })
+
+	return app
+}
+
+func call(t *testing.T, app *fiber.App, id string) {
+	t.Helper()
+
+	res := serve(t, app, httptest.NewRequest(http.MethodGet, "/x?id="+id, nil))
+	require.Equal(t, http.StatusNoContent, res.status)
+}
+
+func TestRequest_FoldsRoutesFollowsServingApp(t *testing.T) {
+	t.Run("the four settings of the serving app", func(t *testing.T) {
+		type testCase struct {
+			name   string
+			cfg    fiber.Config
+			assert func(t *testing.T, got foldReport)
+		}
+
+		declares := func(caseFold, trailingSlash bool) func(t *testing.T, got foldReport) {
+			return func(t *testing.T, got foldReport) {
+				require.True(t, got.declared, "the request must implement httpsec.RouteFolding")
+				assert.Equal(t, caseFold, got.caseFold, "caseFold")
+				assert.Equal(t, trailingSlash, got.trailingSlash, "trailingSlash")
+			}
+		}
+
+		cases := []testCase{
+			{name: "defaults fold both", cfg: fiber.Config{}, assert: declares(true, true)},
+			{name: "case sensitive folds slashes only", cfg: fiber.Config{CaseSensitive: true}, assert: declares(false, true)},
+			{name: "strict routing folds case only", cfg: fiber.Config{StrictRouting: true}, assert: declares(true, false)},
+			{name: "both strict folds nothing", cfg: fiber.Config{CaseSensitive: true, StrictRouting: true}, assert: declares(false, false)},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var p foldProbe
+
+				app := appWith(tc.cfg, fibersec.Middleware(p.chain(t)))
+				call(t, app, "r")
+				tc.assert(t, p.report("r"))
+			})
+		}
+	})
+
+	t.Run("one middleware on two apps reports each app's own settings", func(t *testing.T) {
+		var p foldProbe
+
+		mw := fibersec.Middleware(p.chain(t))
+		lax := appWith(fiber.Config{}, mw)
+		strict := appWith(fiber.Config{CaseSensitive: true, StrictRouting: true}, mw)
+
+		call(t, lax, "lax")
+		call(t, strict, "strict")
+
+		assert.Equal(t, foldsBoth, p.report("lax"))
+		assert.Equal(t, foldsNothing, p.report("strict"))
+	})
+
+	t.Run("a mounted sub-app follows the app serving the request", func(t *testing.T) {
+		var p foldProbe
+
+		sub := fiber.New(fiber.Config{CaseSensitive: true})
+		sub.Use(fibersec.Middleware(p.chain(t)))
+		sub.Get("/*", func(c fiber.Ctx) error { return c.SendStatus(http.StatusNoContent) })
+
+		parent := fiber.New()
+		parent.Use("/sub", sub)
+
+		res := serve(t, parent, httptest.NewRequest(http.MethodGet, "/sub/x?id=m", nil))
+		require.Equal(t, http.StatusNoContent, res.status)
+
+		assert.Equal(t, foldsBoth, p.report("m"))
+	})
+
+	t.Run("concurrent requests on two apps keep their own answers", func(t *testing.T) {
+		var p foldProbe
+
+		mw := fibersec.Middleware(p.chain(t))
+		lax := appWith(fiber.Config{}, mw)
+		strict := appWith(fiber.Config{CaseSensitive: true, StrictRouting: true}, mw)
+
+		const n = 20
+
+		laxID := func(i int) string { return fmt.Sprintf("lax%d", i) }
+		strictID := func(i int) string { return fmt.Sprintf("strict%d", i) }
+
+		var wg sync.WaitGroup
+
+		for i := range n {
+			wg.Add(2)
+
+			go func() {
+				defer wg.Done()
+				call(t, lax, laxID(i))
+			}()
+
+			go func() {
+				defer wg.Done()
+				call(t, strict, strictID(i))
+			}()
+		}
+
+		wg.Wait()
+
+		for i := range n {
+			assert.Equal(t, foldsBoth, p.report(laxID(i)))
+			assert.Equal(t, foldsNothing, p.report(strictID(i)))
+		}
+	})
+}
