@@ -118,10 +118,11 @@ func (e AlreadyExistsError) Is(target error) bool { return target == ErrAlreadyE
 // installation with no holder yet is not blocked.
 var ErrLastHolder = errors.New("admin: the change would leave no holder of a protected privilege")
 
-// LastHolderError returns an error wrapping ErrLastHolder that names p as
-// group/resource/privilege, spelled as p gives it. An identity store returns
-// it for the protected privilege whose last holder the refused change would
-// have removed; a store that enforces protection of its own returns it too.
-func LastHolderError(p ProtectedPrivilege) error {
-	return fmt.Errorf("%w: %s/%s/%s", ErrLastHolder, p.Group, p.Resource, p.Privilege)
+// LastHolderError returns an error wrapping ErrLastHolder that names protected
+// as group/resource/privilege, spelled as protected gives it. An identity store
+// returns it for the protected privilege whose last holder the refused change
+// would have removed; a store that enforces protection of its own returns it
+// too.
+func LastHolderError(protected ProtectedPrivilege) error {
+	return fmt.Errorf("%w: %s/%s/%s", ErrLastHolder, protected.Group, protected.Resource, protected.Privilege)
 }

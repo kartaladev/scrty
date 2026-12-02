@@ -105,7 +105,7 @@ Table tests follow the `table-test` skill. PostgreSQL comes from the existing `u
 ## 5. Integration
 
 - [x] 5.1 Run the scoped verification above and read its output. Verified by every command exiting zero.
-- [ ] 5.2 Final gate before the whole-branch review: `make check` and `make spec-check`. Verified by both exiting zero, with output read after the last code edit.
+- [x] 5.2 Final gate before the whole-branch review: `make check` and `make spec-check`. Verified by both exiting zero, with output read after the last code edit.
 
 ## Workflow follow-up
 

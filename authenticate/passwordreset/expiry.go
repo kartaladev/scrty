@@ -5,7 +5,7 @@ import (
 	"github.com/kartaladev/scrty/token/onetime"
 )
 
-// ExpiryTasks returns the tasks that delete the expired tokens of r: one for
+// ExpiryTasks returns the tasks that delete the expired tokens of resets: one for
 // reset tokens, named "password-reset-tokens", and one for invitation tokens,
 // named "password-invitation-tokens".
 //
@@ -13,9 +13,9 @@ import (
 // neither deletes a token still inside the issuance window, expired or not, so
 // a sweep cannot free issuance quota. A token store that cannot purge yields
 // an error matching expiry.ErrPurgeUnsupported.
-func ExpiryTasks(r *Resets) []expiry.Task {
+func ExpiryTasks(resets *Resets) []expiry.Task {
 	return []expiry.Task{
-		onetime.ExpiryTaskNamed("password-reset-tokens", r.resets),
-		onetime.ExpiryTaskNamed("password-invitation-tokens", r.invitations),
+		onetime.ExpiryTaskNamed("password-reset-tokens", resets.resets),
+		onetime.ExpiryTaskNamed("password-invitation-tokens", resets.invitations),
 	}
 }

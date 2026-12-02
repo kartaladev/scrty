@@ -24,7 +24,7 @@ import (
 // scheme and headers. A consumer predicate that reads the body makes the
 // request buffer it, and a predicate that panics propagates that panic: the
 // combinators add no recovery.
-type RequestMatcher func(r Request) bool
+type RequestMatcher func(request Request) bool
 
 // AnyRequest returns a matcher that accepts every request. It is the match of
 // a trailing catch-all rule, such as one that permits whatever no earlier rule

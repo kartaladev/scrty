@@ -152,7 +152,7 @@ Table tests follow the `table-test` skill. Doubles for `Users`, `SessionEnder`, 
 ## 9. Integration
 
 - [x] 9.1 Run the scoped verification above and read its output. Verified by every command exiting zero.
-- [ ] 9.2 Final gate before the whole-branch review: `make check` and `make spec-check`. Verified by both exiting zero, with output read after the last code edit.
+- [x] 9.2 Final gate before the whole-branch review: `make check` and `make spec-check`. Verified by both exiting zero, with output read after the last code edit.
 
 ## Workflow follow-up
 

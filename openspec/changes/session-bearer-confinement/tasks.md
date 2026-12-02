@@ -104,7 +104,7 @@ Table tests follow the `table-test` skill. Each task states how completion is ve
 ## 6. Integration
 
 - [x] 6.1 Run the scoped verification above and read its output. Verified by every command exiting zero.
-- [ ] 6.2 Final gate before the whole-branch review: `make check` and `make spec-check`. Verified by both exiting zero, with output read after the last code edit.
+- [x] 6.2 Final gate before the whole-branch review: `make check` and `make spec-check`. Verified by both exiting zero, with output read after the last code edit.
 
 ## Workflow follow-up
 

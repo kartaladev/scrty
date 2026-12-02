@@ -227,7 +227,7 @@ The full suite runs once, in group 6.
 
 ## 6. Final gate
 
-- [ ] 6.1 Run `make check` and `make spec-check` once after the last code edit, and read their
+- [x] 6.1 Run `make check` and `make spec-check` once after the last code edit, and read their
   output in the main session. Then run the whole-branch review against every requirement in
   `specs/http-request-matching` and `specs/security-headers`. Verified by both targets passing, and
   by a review with no open findings. A finding fixed afterwards re-runs this task.

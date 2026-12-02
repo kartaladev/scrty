@@ -44,14 +44,14 @@ type ProtectionFixture interface {
 type ProtectedFixture interface {
 	Fixture
 
-	// HoldProtection takes the serialisation point a judged write of p
+	// HoldProtection takes the serialisation point a judged write of protected
 	// takes, as a judged write would, and holds it until the returned hold
 	// is released. The suite holds it to make sure two judged writes are
 	// both in flight before either commits, and to check that a write the
 	// protection does not judge never waits on it. A SQL fixture opens a
 	// transaction of its own and takes the advisory lock a judged write
 	// takes first.
-	HoldProtection(ctx context.Context, p admin.ProtectedPrivilege) (ProtectionHold, error)
+	HoldProtection(ctx context.Context, protected admin.ProtectedPrivilege) (ProtectionHold, error)
 
 	// ProtectionLog returns every record the protected store has logged so
 	// far, oldest first. The suite reads it to check that a protected
