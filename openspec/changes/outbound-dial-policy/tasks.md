@@ -59,16 +59,16 @@ Table tests follow `table-test`.
 
 ## 3. Provider wiring (D3)
 
-- [ ] 3.1 Add `TestLogoutDelivery_RefusesPrivateDestinationByDefault`, a table: a client whose logout URI is an `httptest` TLS server reached as `localhost` → delivery fails, no connection arrives, the failure is reported; with `WithPrivateClientDestinations()` and a `srv.Certificate()` transport → delivered; with `HTTPS_PROXY` set → the built delivery transport's `Proxy` is nil. Red: delivered today. Verified by the focused run.
-- [ ] 3.2 Add `TestProvider_ConsumerOutboundNeedsDialPolicy`, a table:
+- [x] 3.1 Add `TestLogoutDelivery_RefusesPrivateDestinationByDefault`, a table: a client whose logout URI is an `httptest` TLS server reached as `localhost` → delivery fails, no connection arrives, the failure is reported; with `WithPrivateClientDestinations()` and a `srv.Certificate()` transport → delivered; with `HTTPS_PROXY` set → the built delivery transport's `Proxy` is nil. Red: delivered today. Verified by the focused run.
+- [x] 3.2 Add `TestProvider_ConsumerOutboundNeedsDialPolicy`, a table:
   - `WithOutbound(outbound.New())` → `ErrConfig`;
   - with a policy → builds;
   - with `WithPrivateClientDestinations()` → builds;
   - `WithLogoutOutbound(outbound.WithHTTPClient(clientWithProxy))` and with `srv.Client()` → `ErrConfig: WithLogoutOutbound: …`.
 
   Verified by the focused run.
-- [ ] 3.3 Add `TestClientKeys_RefusesPrivateDestinationByDefault`: a private-key JWT client whose key-set URI is on loopback → authentication fails as for an unreachable key set. Opted out → succeeds. Verified by the focused run.
-- [ ] 3.4 Implement D3. Move every existing test that passes `srv.Client()` or delivers or fetches over loopback (`oidcprovider/backchannel_test.go`, `backchannel_pool_test.go`, `clientkeys_test.go`, `provider_test.go`, `endsession_porterr_test.go`, `oidcprovider_logroute_test.go`, `authorize_test.go`, and any `httpsec` or `test/` test gopls finds building a provider) to the opt-out or a `srv.Certificate()` transport with a loopback policy. Add `WithPrivateClientDestinations()` to `test/cmd/conformanceop/op.go`. Verified by the full scope.
+- [x] 3.3 Add `TestClientKeys_RefusesPrivateDestinationByDefault`: a private-key JWT client whose key-set URI is on loopback → authentication fails as for an unreachable key set. Opted out → succeeds. Verified by the focused run.
+- [x] 3.4 Implement D3. Move every existing test that passes `srv.Client()` or delivers or fetches over loopback (`oidcprovider/backchannel_test.go`, `backchannel_pool_test.go`, `clientkeys_test.go`, `provider_test.go`, `endsession_porterr_test.go`, `oidcprovider_logroute_test.go`, `authorize_test.go`, and any `httpsec` or `test/` test gopls finds building a provider) to the opt-out or a `srv.Certificate()` transport with a loopback policy. Add `WithPrivateClientDestinations()` to `test/cmd/conformanceop/op.go`. Verified by the full scope.
 
 ## 4. Documentation (D4)
 
