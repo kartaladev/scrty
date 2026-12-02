@@ -250,6 +250,14 @@
 // One that exposes none keeps the identifier as typed as its key, and a rename
 // then leaves its lockout state behind.
 //
+// A password attempt that finds every verification slot of the authenticator
+// busy (authenticate.WithPasswordVerificationLimit) is refused with
+// authenticate.ErrVerificationBusy, which StatusForError maps to 503, and the
+// response carries Retry-After: 1. The refusal comes before the account is
+// loaded or judged and counts as no failure, so it says nothing about the
+// account. An authenticator that does not offer authenticate.VerificationSlots
+// is not bounded here and cannot be answered busy.
+//
 // The ready-made renderer is the prblmsec module,
 // github.com/kartaladev/scrty/httpsec/prblmsec: it answers each refusal as an
 // RFC 9457 problem document through prblm, with the status StatusForError

@@ -78,7 +78,7 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
   - a client that hangs up during acquisition → logged as a hangup, not `verification_busy`.
 
   Verified by `go test -run 'Busy' -count=1 ./httpsec/`.
-- [ ] 2.3 Add a problem-details rendering test: through `prblmsec` on net/http, gin and fiber, a busy refusal keeps `Retry-After: 1` and status 503. Verified by `(cd httpsec/prblmsec && go test -run Busy -count=1 ./...)`, `(cd httpsec/ginsec && go test -run Busy -count=1 ./...)` and `(cd httpsec/fibersec && go test -run Busy -count=1 ./...)`.
+- [x] 2.3 Add a problem-details rendering test: through `prblmsec` on net/http, gin and fiber, a busy refusal keeps `Retry-After: 1` and status 503. Verified by `(cd httpsec/prblmsec && go test -run Busy -count=1 ./...)`, `(cd httpsec/ginsec && go test -run Busy -count=1 ./...)` and `(cd httpsec/fibersec && go test -run Busy -count=1 ./...)`.
 
 ## 3. Recovery (D3)
 
@@ -96,7 +96,7 @@ Table tests follow `table-test`. Concurrency tests use a gate-blocking test enco
 
 ## 4. Documentation (D4)
 
-- [ ] 4.1 Update:
+- [x] 4.1 Update:
   - the `NewArgon2idEncoder` sizing paragraph;
   - the `Encoder`/`Upgrader` godoc on the parameter-migration window (F5);
   - `WithPasswordVerificationLimit`: its default, memory sizing, the per-authenticator budget, and that `GOMAXPROCS` is read once;

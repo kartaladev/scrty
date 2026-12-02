@@ -37,12 +37,15 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
   - a URL carried inside one path segment (`/proxy/https%3A%2F%2Fexample.com`) decodes to a path with `//` and answers 400. Carry the URL in the query, which is not read;
   - a single trailing slash and `/` are still served.
 
+- **A burst of password attempts now gets 503 instead of waiting without bound.** Form login, Basic, the re-proof and account recovery's password proof answer `authenticate.ErrVerificationBusy` with 503 and `Retry-After: 1` when no password verification slot frees up within the wait (2 seconds by default). The refusal is not a failed attempt and never reaches the lockout. A consumer wrapper around the built-in authenticator forwards `authenticate.VerificationSlots` to get the 503; without it the attempt waits for a slot. `authenticate.WithPasswordVerificationLimit(slots, maxWait)` sets the slots and the wait.
+
 ### Fixed
 
 - `magiclink.New` built a link base URL with a doubled pair of brackets for an IPv6 origin that carries a port, so `http://[::1]:8080` produced links on `http://[[::1]]:8080`. The brackets are now written once.
 
 ### Security
 
+- `authenticate`: password derivations are now bounded. Each Argon2id derivation allocates 64 MiB, and nothing limited how many ran at once, so a burst of logins, or of attempts on unknown users, could exhaust memory. The built-in authenticator now runs at most `GOMAXPROCS` derivations at once (read once at construction), counting verifications, the reference verification for unknown users and the encode of a hash upgrade, and the chain refuses the excess with 503 before the account is judged. `authenticate.WithPasswordVerificationLimit` replaces the slots and the wait; size the slots from the memory budget (slots times 64 MiB). The `NewArgon2idEncoder` documentation no longer says the source rate limit bounds the total. The documentation also states that, during a parameter migration, a user with an older hash and an unknown user take different times, which the login-time upgrade closes.
 - `httpsec`: a request that carries the session cookie more than once is now refused with 401 (`httpsec.ErrDuplicateSessionCookie`, matching `ErrAuthenticationRequired`) before any session lookup, and the cookie is no longer expired. Before, the duplicate was judged malformed, charged to the source and answered with an expiry of the victim's cookie, so a sibling subdomain that planted a twin cookie under a shared `WithSessionCookieDomain` could sign the user out. The refusal is not charged to the throttle and reports the new `event.SessionCookieConflict` (`scrty_session_cookie_conflict`), naming the client address and no cookie value. What a consumer sees:
   - a planted twin locks the user out while it lives, logout included, until it expires or the user clears cookies; watch the event to spot it;
   - three refusals still come first, each with no conflict event: an unsafe cross-site request is refused by CSRF, a duplicate beside `Authorization` by the cookie guard, and a duplicate beside a caller another authenticator already published (an API key header, a client certificate) by the cookie session;

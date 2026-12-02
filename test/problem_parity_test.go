@@ -63,7 +63,11 @@ const (
 	parityUsername = "ada"
 	parityPassword = "s3cret" //nolint:gosec // a fixture credential
 	parityPeer     = "198.51.100.7"
-	parityOrigin   = "http://example.com"
+
+	// parityBusyPassword makes the fixture authenticator answer as an
+	// authenticator whose every verification slot is held does.
+	parityBusyPassword = "busy" //nolint:gosec // a fixture credential
+	parityOrigin       = "http://example.com"
 
 	paritySecuredPath = "/records/r-1"
 	parityBoomPath    = "/boom"
@@ -153,6 +157,10 @@ type parityAuthenticator struct{}
 
 func (parityAuthenticator) Authenticate(_ context.Context, c identity.Credentials) (*authenticate.Authentication, error) {
 	up, ok := c.(*identity.UsernamePassword)
+	if ok && string(up.Password) == parityBusyPassword {
+		return nil, authenticate.ErrVerificationBusy
+	}
+
 	if !ok || up.Username != parityUsername || string(up.Password) != parityPassword {
 		return nil, authenticate.ErrAuthenticationFailed
 	}
@@ -615,6 +623,17 @@ func TestProblemParity(t *testing.T) {
 				assert.Equal(t, typePrefix+"authentication-failed", r.problem(t)["type"])
 				assert.Equal(t, 1, countPrefix(r.header.Values("WWW-Authenticate"), "Basic"),
 					"WWW-Authenticate: Basic appears exactly once: %v", r.header.Values("WWW-Authenticate"))
+			},
+		},
+		{
+			name: "busy password refusal",
+			request: parityPost(httpsec.DefaultLoginPath,
+				map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+				"username="+parityUsername+"&password="+parityBusyPassword),
+			assert: func(t *testing.T, r parityResponse) {
+				assert.Equal(t, http.StatusServiceUnavailable, r.status)
+				assert.Equal(t, []string{"1"}, r.header.Values("Retry-After"),
+					"the chain's retry hint is kept")
 			},
 		},
 		{
