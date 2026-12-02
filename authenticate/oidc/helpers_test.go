@@ -654,7 +654,7 @@ type callbackEnv struct {
 // genuine is the callback the provider's real redirect produces.
 func (e *callbackEnv) genuine(t *testing.T) (oidc.CallbackResult, error) {
 	t.Helper()
-	return e.m.Callback(t.Context(), "corp", "the-code", e.flow.State, e.auth.Handle)
+	return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: e.flow.State, Handle: e.auth.Handle})
 }
 
 // expectBroker makes the broker resolve exactly one identity to alice.

@@ -41,8 +41,8 @@
   }
 
   func (m *RelyingParty) Callback(ctx context.Context, p CallbackParams) (CallbackResult, error)
-  func (m *RelyingParty) AbortFlowNext(ctx context.Context, p CallbackParams) (next string, err error)
-  func (m *RelyingParty) AbortFlow(ctx context.Context, p CallbackParams) error
+  func (m *RelyingParty) AbortFlowNext(ctx context.Context, p CallbackParams) (AbortedFlow, error)
+  func (m *RelyingParty) AbortFlow(ctx context.Context, p CallbackParams) (bool, error)
   ```
 
   - **Presence:** `iss` is present when `Issuer != "" || IssuerPresent`. A caller who sets `Issuer` and forgets `IssuerPresent` is checked, never skipped; the zero value means "absent" only when both are empty.
@@ -77,7 +77,7 @@
   An unknown value is `ErrConfig` from `NewRegistry`.
 - **Default:** `Auto`. For a pinned provider, `Auto` checks only when the response carries `iss`, as RFC 9207 §2.4 allows ("deployment-specific ways, for example static configuration").
 - **A departure from a SHOULD.** RFC 9207 §2.4 says clients SHOULD discard responses carrying `iss` from servers that do not advertise support. scrty instead checks such an `iss` and accepts it when it matches. Reason: pinned providers never advertise, and a matching `iss` is positive evidence, never weaker than none. A mismatching one is refused either way.
-- **Issuers are unique.** `NewRegistry` refuses two providers with the same `Issuer` with `ErrConfig`, as RFC 9207 §4 requires ("MUST NOT allow multiple authorization servers to use the same issuer identifier"); otherwise `iss` could not tell them apart.
+- **One issuer, one authorization server.** RFC 9207 §4 requires that a client "MUST NOT allow multiple authorization servers to use the same issuer identifier". Several client registrations at one server legitimately share its issuer (for example several clients of one Keycloak realm), so `NewRegistry` does not refuse a shared issuer as such. It refuses, with `ErrConfig` naming both providers, two providers that share an issuer and pin conflicting server metadata (authorization endpoint, token endpoint or key-set URI): that is two servers claiming one issuer. Discovered providers sharing an issuer read the same metadata, so they are one server. `iss` identifies the server, not the registration; the per-provider flow state binds a response to its registration. Endpoints are compared as exact strings, as `iss` is: a pair that differs only in spelling (an explicit default port) is refused rather than guessed equal, and writing the same string fixes it. Decided by the owner on 2026-12-02, narrowing the proposal's blanket refusal, which would have broken several clients at one server.
 - **Override:**
   - `Required` makes a pinned provider, or any provider, demand `iss`.
   - `Ignored` is for a provider that sends a non-matching `iss`. It skips every issuer check; a repeated `iss` is still refused at the handler. Its godoc states what it gives up: mix-up protection then rests on the distinct callback path alone, and that path can be waived. This follows `library-design.md` rule 4.
@@ -117,7 +117,9 @@
 | Path check waived, pinned or non-advertising provider under `Auto` | Accepted, documented (D3) | No mix-up defence when `iss` is absent; `Required` closes it |
 | Provider sends a non-matching `iss` legitimately | Handled by override (D3) | The consumer sets `Ignored`, with the cost documented |
 | `Ignored` and `iss=` | Handled, tested (1.2) | No check |
-| Two providers with the same issuer | Handled, tested (1.1) | `ErrConfig` from `NewRegistry` |
+| Two providers with the same issuer and conflicting pinned endpoints or key-set URI | Handled, tested (1.1) | `ErrConfig` from `NewRegistry`, naming both |
+| Two registrations at one server (same issuer, discovered or same pinned metadata) | Handled, tested (1.1) | Accepted; `iss` is checked against the shared issuer, and the flow state ties the response to its registration |
+| A pinned provider and a discovered provider share an issuer, and the server's discovered metadata differs from the pinned values | Accepted (D3) | Not detectable at construction without fetching discovery; the pinned provider's own endpoints and keys still verify its tokens |
 | Received `iss` logged | Handled, tested (2.1) | The log names the reason only, never the value |
 | Unknown `IssuerResponse` value | Handled, tested (1.1) | `ErrConfig` from `NewRegistry` |
 
@@ -125,11 +127,11 @@
 
 - [A real provider advertises the flag but omits `iss`] → It is refused. The log reason names `issuer-missing`, and `Ignored` is the documented escape.
 - [Breaking signatures] → Two production callers in scrty. The CHANGELOG shows the mechanical rewrite.
-- [A deployment with two providers sharing an issuer stops building] → Intended: `iss` cannot protect such a pair. The error names both providers.
+- [A deployment whose providers share an issuer but pin conflicting endpoints stops building] → Intended: that is two servers claiming one issuer, which `iss` cannot tell apart. The error names both providers. Several registrations at one server keep building.
 
 ## Migration Plan
 
-Callers of `RelyingParty.Callback`, `AbortFlowNext` and `AbortFlow` pass `oidc.CallbackParams{...}`. `httpsec` users change nothing, unless two of their providers share an issuer.
+Callers of `RelyingParty.Callback`, `AbortFlowNext` and `AbortFlow` pass `oidc.CallbackParams{...}`. `httpsec` users change nothing, unless two of their providers share an issuer while pinning conflicting endpoints.
 
 ## References
 

@@ -159,7 +159,9 @@ func (i *oidcInterceptor) callback(ex *Exchange, provider string) error {
 		return oidc.ErrInvalidState
 	}
 
-	res, err := i.manager.Callback(ex.Context(), provider, code, state, handle)
+	res, err := i.manager.Callback(ex.Context(), oidc.CallbackParams{
+		Provider: provider, Code: code, State: state, Handle: handle,
+	})
 
 	// The failure may be the consumer's broker's, so it is read once,
 	// through the bounded walk (readCallbackFailure). One the walk gives up
@@ -353,7 +355,9 @@ func (i *oidcInterceptor) providerError(ex *Exchange, provider, handle string) e
 		return oidc.ErrInvalidState
 	}
 
-	aborted, err := i.manager.AbortFlowNext(ex.Context(), provider, state, handle)
+	aborted, err := i.manager.AbortFlowNext(ex.Context(), oidc.CallbackParams{
+		Provider: provider, State: state, Handle: handle,
+	})
 	if err != nil {
 		// A store fault, which the manager has already logged.
 		return err

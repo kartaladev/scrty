@@ -22,6 +22,37 @@ const (
 	ClientSecretBasic
 )
 
+// IssuerResponsePolicy is how a provider's callback treats the "iss"
+// parameter of the authorization response (RFC 9207), which tells the
+// relying party which authorization server sent the response.
+type IssuerResponsePolicy int
+
+const (
+	// IssuerResponseAuto checks "iss" when the response carries it, against
+	// the provider's Issuer, exactly; and requires it when the provider's
+	// discovery document advertises
+	// authorization_response_iss_parameter_supported. It is the zero value,
+	// and so the default.
+	//
+	// A pinned provider has no discovery document, so under this setting its
+	// responses are checked only when they carry "iss". If the provider never
+	// sends it, and the distinct callback path check is also waived, nothing
+	// then tells its responses apart from another provider's: set
+	// IssuerResponseRequired to close that gap.
+	IssuerResponseAuto IssuerResponsePolicy = iota
+
+	// IssuerResponseRequired refuses every response that carries no "iss",
+	// whatever discovery advertises. Use it for a pinned provider known to
+	// send the parameter.
+	IssuerResponseRequired
+
+	// IssuerResponseIgnored skips every issuer check, for a provider whose
+	// "iss" legitimately differs from its Issuer. It gives up the RFC 9207
+	// mix-up defence: the provider is then protected against mix-up only by
+	// its distinct callback path, and that check can be waived.
+	IssuerResponseIgnored
+)
+
 var defaultScopes = [...]string{"openid", "profile", "email"}
 
 // DefaultScopes returns the scopes requested from a provider whose Scopes is
@@ -138,6 +169,11 @@ type Provider struct {
 	// NewRegistry with ErrConfig, because a short key makes the signature
 	// cheap to guess offline.
 	SigningAlgs []string
+
+	// IssuerResponse is how the callback treats the authorization response's
+	// "iss" parameter. The zero value is IssuerResponseAuto. A value outside
+	// the three named settings fails NewRegistry with ErrConfig.
+	IssuerResponse IssuerResponsePolicy
 }
 
 // Registry holds the providers the application trusts, validated. Build one
@@ -151,7 +187,9 @@ type Registry struct {
 // order given.
 //
 // It returns an error wrapping ErrConfig, naming the provider and the field,
-// when no provider is given, when two share a name, or when any provider is
+// when no provider is given, when two share a name, when two share an issuer
+// (compared exactly, as given) but pin different authorization, token or
+// key-set endpoints, or when any provider is
 // invalid: an empty name or one not usable as a single URL path segment; a
 // missing issuer, client id or redirect URL; an issuer, redirect URL,
 // end-session, UserInfo or pinned endpoint that is not an absolute URL with a scheme, a
@@ -159,7 +197,7 @@ type Registry struct {
 // redirect URL with a fragment; only some of the three endpoints pinned;
 // configured scopes without "openid"; an empty or unknown algorithm list, one
 // including "none", or a symmetric algorithm with no client secret; or an
-// unknown client authentication method.
+// unknown client authentication method or issuer response setting.
 //
 // It does not check the URLs' scheme: that follows the outbound client, which
 // NewRelyingParty holds and checks against.
@@ -173,6 +211,8 @@ func NewRegistry(providers ...Provider) (*Registry, error) {
 		names:     make([]string, 0, len(providers)),
 		providers: make(map[string]Provider, len(providers)),
 	}
+	// pinnedAt maps an issuer to the first provider that pins its endpoints.
+	pinnedAt := make(map[string]Provider, len(providers))
 	for _, p := range providers {
 		if err := validateProvider(p); err != nil {
 			return nil, err
@@ -180,10 +220,44 @@ func NewRegistry(providers ...Provider) (*Registry, error) {
 		if _, dup := r.providers[p.Name]; dup {
 			return nil, fmt.Errorf("%w: duplicate provider name %q", ErrConfig, p.Name)
 		}
+		if err := checkSharedIssuer(pinnedAt, p); err != nil {
+			return nil, err
+		}
 		r.names = append(r.names, p.Name)
 		r.providers[p.Name] = resolveProvider(p)
 	}
 	return r, nil
+}
+
+// checkSharedIssuer refuses p when an earlier provider with the same issuer
+// pins different server metadata: that is two authorization servers claiming
+// one issuer, which a response's "iss" cannot tell apart (RFC 9207 section
+// 4). Providers sharing an issuer without such a conflict are registrations
+// at one server, and are accepted. A discovered provider pins nothing, so it
+// never conflicts; whether the server's discovered metadata agrees with
+// another provider's pins is not checked here, since that needs a fetch.
+//
+// Issuers and endpoints are compared exactly, as given, as the response's
+// "iss" is compared with the issuer. Two spellings of one URL, such as one
+// with the default port written out, therefore conflict: the refusal is the
+// safe side, and writing the same string fixes it.
+func checkSharedIssuer(pinnedAt map[string]Provider, p Provider) error {
+	if p.TokenEndpoint == "" {
+		return nil // discovered: the three endpoints are pinned all together or not at all
+	}
+	first, ok := pinnedAt[p.Issuer]
+	if !ok {
+		pinnedAt[p.Issuer] = p
+		return nil
+	}
+	if first.AuthorizationEndpoint != p.AuthorizationEndpoint ||
+		first.TokenEndpoint != p.TokenEndpoint ||
+		first.JWKSURI != p.JWKSURI {
+		return fmt.Errorf("%w: providers %q and %q share the issuer %q but pin different endpoints; "+
+			"providers at one authorization server must pin the same authorization, token and key-set endpoints",
+			ErrConfig, first.Name, p.Name, p.Issuer)
+	}
+	return nil
 }
 
 // Lookup returns the named provider with its defaults resolved. The returned
@@ -299,6 +373,12 @@ func validateProvider(p Provider) error {
 	case ClientSecretPost, ClientSecretBasic:
 	default:
 		return refuse("unknown client authentication method %d", p.ClientAuth)
+	}
+
+	switch p.IssuerResponse {
+	case IssuerResponseAuto, IssuerResponseRequired, IssuerResponseIgnored:
+	default:
+		return refuse("unknown issuer response setting %d", p.IssuerResponse)
 	}
 	return nil
 }

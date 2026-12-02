@@ -24,12 +24,12 @@ Table tests follow `table-test`.
 
 ## 1. Core check (D1–D3)
 
-- [ ] 1.1 Move `Callback`, `AbortFlowNext` and `AbortFlow` to `CallbackParams`, and add `Provider.IssuerResponse`, as a signature-only step:
+- [x] 1.1 Move `Callback`, `AbortFlowNext` and `AbortFlow` to `CallbackParams`, and add `Provider.IssuerResponse`, as a signature-only step:
   - no behaviour change: the new fields are ignored;
   - every caller found by gopls is updated: `httpsec/oidc_login.go:162, :356`, `httpsec/chain_test.go:1689, :1737, :1870`, `test/httpsecconformance/oidc_scenarios.go:161, :346`, `oidc_assurance_scenarios.go:79`, `test/oidc/brokered_signin_test.go:290`, and the 26 `authenticate/oidc` tests;
-  - an unknown `IssuerResponse` value, and two providers sharing an issuer, are refused by `NewRegistry`.
+  - an unknown `IssuerResponse` value, and two providers sharing an issuer while pinning conflicting endpoints or key-set URIs, are refused by `NewRegistry`; two registrations at one server (same issuer, discovered or the same pinned metadata) are accepted.
 
-  Write `TestNewRegistry_RefusesUnknownIssuerResponse` and `TestNewRegistry_RefusesSharedIssuer` first, red on "built without error". Verified by the scoped run being green.
+  Write `TestNewRegistry_RefusesUnknownIssuerResponse` and `TestNewRegistry_SharedIssuer` (a table: conflicting pinned token endpoint, authorization endpoint or key-set URI refused; two discovered providers, and two with the same pinned metadata, accepted) first, red on "built without error" for the refused rows. Verified by the scoped run being green.
 - [ ] 1.2 Add `TestCallback_ChecksIssuer`, a table over discovered (flag true and false) and pinned providers and the three settings:
   - matching → completes;
   - mismatching, and a trailing-slash difference → `ErrIssuerMismatch` and `ErrFlowUnspent`, and the flow then completes with the right `iss`;

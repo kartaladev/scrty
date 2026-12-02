@@ -462,7 +462,7 @@ func TestManagerCallback(t *testing.T) {
 		{
 			name: "a forged callback leaves the victim's flow completable",
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "corp", "attacker-code", "attacker", e.auth.Handle)
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "attacker-code", State: "attacker", Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, e *callbackEnv, got oidc.CallbackResult, err error) {
 				require.ErrorIs(t, err, oidc.ErrInvalidState)
@@ -476,7 +476,7 @@ func TestManagerCallback(t *testing.T) {
 		{
 			name: "a callback through another provider's path leaves the flow completable",
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "partner", "the-code", e.flow.State, e.auth.Handle)
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "partner", Code: "the-code", State: e.flow.State, Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, e *callbackEnv, _ oidc.CallbackResult, err error) {
 				require.ErrorIs(t, err, oidc.ErrInvalidState)
@@ -488,7 +488,7 @@ func TestManagerCallback(t *testing.T) {
 		{
 			name: "an empty code is refused without touching the flow",
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "corp", "", e.flow.State, e.auth.Handle)
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", State: e.flow.State, Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, e *callbackEnv, _ oidc.CallbackResult, err error) {
 				require.ErrorIs(t, err, oidc.ErrInvalidState)
@@ -501,7 +501,7 @@ func TestManagerCallback(t *testing.T) {
 		{
 			name: "an unknown provider",
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "nope", "the-code", e.flow.State, e.auth.Handle)
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "nope", Code: "the-code", State: e.flow.State, Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, e *callbackEnv, _ oidc.CallbackResult, err error) {
 				require.ErrorIs(t, err, oidc.ErrUnknownProvider)
@@ -518,7 +518,7 @@ func TestManagerCallback(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "corp", "the-code", "s", "h")
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, e *callbackEnv, _ oidc.CallbackResult, err error) {
 				require.ErrorIs(t, err, dbDown)
@@ -590,7 +590,7 @@ func TestManagerCallback(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "corp", "the-code", "s", "h")
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, e *callbackEnv, got oidc.CallbackResult, err error) {
 				require.ErrorIs(t, err, oidc.ErrInvalidState)
@@ -802,7 +802,7 @@ func TestManagerCallback(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
-				return e.m.Callback(t.Context(), "corp", "the-code", "s", "h")
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, e *callbackEnv, _ oidc.CallbackResult, err error) {
 				require.ErrorIs(t, err, errRedactionFixture, "the store's error is still reachable by identity")
@@ -820,7 +820,7 @@ func TestManagerCallback(t *testing.T) {
 			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) {
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
-				return e.m.Callback(ctx, "corp", "the-code", e.flow.State, e.auth.Handle)
+				return e.m.Callback(ctx, oidc.CallbackParams{Provider: "corp", Code: "the-code", State: e.flow.State, Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, _ *callbackEnv, got oidc.CallbackResult, err error) {
 				require.ErrorIs(t, err, context.Canceled)
@@ -877,7 +877,7 @@ func TestManagerCallbackAbortFlow(t *testing.T) {
 		{
 			name: "a forged error link changes nothing",
 			act: func(t *testing.T, e *callbackEnv) (bool, error) {
-				return e.m.AbortFlow(t.Context(), "corp", "", e.auth.Handle)
+				return e.m.AbortFlow(t.Context(), oidc.CallbackParams{Provider: "corp", Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, e *callbackEnv, ended bool, err error) {
 				require.NoError(t, err)
@@ -890,7 +890,7 @@ func TestManagerCallbackAbortFlow(t *testing.T) {
 		{
 			name: "an error link with a wrong state changes nothing",
 			act: func(t *testing.T, e *callbackEnv) (bool, error) {
-				return e.m.AbortFlow(t.Context(), "corp", "attacker", e.auth.Handle)
+				return e.m.AbortFlow(t.Context(), oidc.CallbackParams{Provider: "corp", State: "attacker", Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, e *callbackEnv, ended bool, err error) {
 				require.NoError(t, err)
@@ -903,7 +903,7 @@ func TestManagerCallbackAbortFlow(t *testing.T) {
 		{
 			name: "a genuine denial ends the flow",
 			act: func(t *testing.T, e *callbackEnv) (bool, error) {
-				return e.m.AbortFlow(t.Context(), "corp", e.flow.State, e.auth.Handle)
+				return e.m.AbortFlow(t.Context(), oidc.CallbackParams{Provider: "corp", State: e.flow.State, Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, e *callbackEnv, ended bool, err error) {
 				require.NoError(t, err)
@@ -922,7 +922,7 @@ func TestManagerCallbackAbortFlow(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (bool, error) {
-				return e.m.AbortFlow(t.Context(), "corp", "s", "h")
+				return e.m.AbortFlow(t.Context(), oidc.CallbackParams{Provider: "corp", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, _ *callbackEnv, ended bool, err error) {
 				require.NoError(t, err)
@@ -932,7 +932,7 @@ func TestManagerCallbackAbortFlow(t *testing.T) {
 		{
 			name: "an unknown provider ends nothing",
 			act: func(t *testing.T, e *callbackEnv) (bool, error) {
-				return e.m.AbortFlow(t.Context(), "nope", e.flow.State, e.auth.Handle)
+				return e.m.AbortFlow(t.Context(), oidc.CallbackParams{Provider: "nope", State: e.flow.State, Handle: e.auth.Handle})
 			},
 			assert: func(t *testing.T, e *callbackEnv, ended bool, err error) {
 				require.ErrorIs(t, err, oidc.ErrUnknownProvider)
@@ -950,7 +950,7 @@ func TestManagerCallbackAbortFlow(t *testing.T) {
 				return s
 			},
 			act: func(t *testing.T, e *callbackEnv) (bool, error) {
-				return e.m.AbortFlow(t.Context(), "corp", "s", "h")
+				return e.m.AbortFlow(t.Context(), oidc.CallbackParams{Provider: "corp", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, _ *callbackEnv, ended bool, err error) {
 				require.ErrorIs(t, err, dbDown)

@@ -226,7 +226,7 @@ func TestLogRoute_SummaryPerKey_RelyingParty(t *testing.T) { //nolint:parallelte
 					}
 
 					for range 3 {
-						_, err := m.Callback(ctx, provider, "code", "state", "unknown-handle")
+						_, err := m.Callback(ctx, oidc.CallbackParams{Provider: provider, Code: "code", State: "state", Handle: "unknown-handle"})
 						require.Error(t, err)
 					}
 				}, func() {

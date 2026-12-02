@@ -158,7 +158,7 @@ func completeLogin(t *testing.T, e *Effects) {
 
 	q := callbackQuery(t, fx.CallbackPath)
 
-	res, err := fx.RelyingParty.Callback(t.Context(), OIDCProvider, q.Get("code"), q.Get("state"), fx.FlowHandle)
+	res, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle})
 	require.NoError(t, err)
 
 	fx.HandoffCode, err = fx.Handoffs.Issue(t.Context(), res)
@@ -343,7 +343,7 @@ func oidcForgedCallbackIsRefused() Scenario {
 
 			fx := res.Effects.OIDC
 			q := callbackQuery(t, fx.CallbackPath)
-			_, err := fx.RelyingParty.Callback(t.Context(), OIDCProvider, q.Get("code"), q.Get("state"), fx.FlowHandle)
+			_, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle})
 			assert.NoError(t, err, "the refused callback left the browser's flow completable")
 		},
 	}

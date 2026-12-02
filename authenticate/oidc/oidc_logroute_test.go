@@ -306,7 +306,7 @@ func TestLogRoute_SuppressedSummary(t *testing.T) { //nolint:paralleltest // it 
 				require.NoError(t, err)
 
 				for range 3 {
-					_, err = m.Callback(ctx, "corp", "code", "state", "unknown-handle")
+					_, err = m.Callback(ctx, oidc.CallbackParams{Provider: "corp", Code: "code", State: "state", Handle: "unknown-handle"})
 					require.Error(t, err)
 				}
 

@@ -54,12 +54,16 @@ Each provider SHALL have an issuer-response setting. By default it SHALL check `
 - **WHEN** a provider is set to ignore `iss`, and its callback carries `iss=https://other.example`
 - **THEN** the callback completes the flow
 
-### Requirement: Two providers cannot share an issuer
-Building the provider registry SHALL fail with a configuration error when two providers have the same issuer.
+### Requirement: Two authorization servers cannot share an issuer
+Building the provider registry SHALL fail with a configuration error when two providers have the same issuer and pin conflicting server metadata: a different authorization endpoint, token endpoint or key-set URI. Providers that share an issuer without conflicting pinned metadata are registrations at one authorization server and SHALL be accepted.
 
-#### Scenario: Shared issuer
-- **WHEN** providers `a` and `b` are both registered with issuer `https://idp.example` and different endpoints
+#### Scenario: Two servers claim one issuer
+- **WHEN** providers `a` and `b` are both registered with issuer `https://idp.example` and pin different token endpoints
 - **THEN** building the registry fails with a configuration error naming both providers
+
+#### Scenario: Two registrations at one server
+- **WHEN** providers `a` and `b` are both registered with issuer `https://idp.example`, each with its own client, and both use discovery or pin the same endpoints
+- **THEN** the registry is built, and each provider's callback checks `iss` against that issuer
 
 ## MODIFIED Requirements
 

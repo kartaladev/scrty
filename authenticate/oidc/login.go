@@ -114,15 +114,45 @@ func (m *RelyingParty) Authorize(ctx context.Context, provider, next string) (Au
 // store has consumed the flow.
 var errForeignFlow = fmt.Errorf("%w: the flow store completed a flow other than the one presented", ErrInvalidState)
 
+// CallbackParams are the parameters of an authorization response, as the
+// provider redirected the user back with them, together with the flow handle
+// the caller kept from Authorize. Callback takes a code response, and
+// AbortFlowNext and AbortFlow an error response, with Code empty.
+type CallbackParams struct {
+	// Provider is the name of the provider the response is for, as
+	// registered.
+	Provider string
+
+	// Code is the response's authorization code. It is empty for an error
+	// response.
+	Code string
+
+	// State is the response's state, which must match the flow's.
+	State string
+
+	// Handle names the flow, as Authorize returned it.
+	Handle string
+
+	// Issuer is the response's "iss" parameter (RFC 9207), as received. A
+	// non-empty Issuer counts as present, whatever IssuerPresent says.
+	Issuer string
+
+	// IssuerPresent marks an "iss" that is present but empty ("iss="), which
+	// a caller reading the query's key set can tell apart from no "iss" at
+	// all. The parameter is absent only when IssuerPresent is false and
+	// Issuer is empty.
+	IssuerPresent bool
+}
+
 // Callback completes a login the provider has redirected back with a code.
 //
-// It completes the flow the handle names, bound to provider and state, then
-// exchanges the code with the flow's PKCE verifier, verifies the ID token
-// against the flow's nonce and resolves the identity through the broker: by
-// BrokerUpstream, with the token response's access token as an Upstream, when
-// the broker implements UpstreamBroker and its AcceptsUpstream reports true
-// for provider, and by Broker otherwise. The access
-// token lives only in that Upstream, for this call: it is never part of the
+// It completes the flow params.Handle names, bound to params.Provider and
+// params.State, then exchanges params.Code with the flow's PKCE verifier,
+// verifies the ID token against the flow's nonce and resolves the identity
+// through the broker: by BrokerUpstream, with the token response's access
+// token as an Upstream, when the broker implements UpstreamBroker and its
+// AcceptsUpstream reports true for the provider, and by Broker otherwise. The
+// access token lives only in that Upstream, for this call: it is never part of the
 // result, a flow, a log or an error, and the refresh token is discarded. It
 // returns the principal, the provider, its issuer, the provider session (the
 // token's sid, empty when there is none), the raw ID token, the flow's
@@ -148,19 +178,19 @@ var errForeignFlow = fmt.Errorf("%w: the flow store completed a flow other than 
 // completed a flow of another provider or state, ErrDiscoveryFailed,
 // ErrExchangeFailed, ErrInvalidIDToken, or the broker's error as the broker
 // returned it (ErrNoLinkedAccount, ErrProvisioningRefused, or a failure).
-func (m *RelyingParty) Callback(ctx context.Context, provider, code, state, handle string) (CallbackResult, error) {
+func (m *RelyingParty) Callback(ctx context.Context, params CallbackParams) (CallbackResult, error) {
 	unspent := func(err error) (CallbackResult, error) {
 		return CallbackResult{}, errors.Join(err, ErrFlowUnspent)
 	}
 
-	p, ok := m.registry.Lookup(provider)
+	p, ok := m.registry.Lookup(params.Provider)
 	if !ok {
 		return unspent(ErrUnknownProvider)
 	}
-	if code == "" {
+	if params.Code == "" {
 		return unspent(ErrInvalidState)
 	}
-	f, err := m.completeFlow(ctx, p.Name, state, handle)
+	f, err := m.completeFlow(ctx, p.Name, params.State, params.Handle)
 	switch {
 	case errors.Is(err, errForeignFlow):
 		// The store completed, and so spent, a flow of another provider or state.
@@ -178,7 +208,7 @@ func (m *RelyingParty) Callback(ctx context.Context, provider, code, state, hand
 	if err != nil {
 		return spent(err)
 	}
-	raw, accessToken, err := m.exchange(ctx, p, md, code, f.Verifier)
+	raw, accessToken, err := m.exchange(ctx, p, md, params.Code, f.Verifier)
 	if err != nil {
 		return spent(err)
 	}
@@ -273,12 +303,12 @@ type AbortedFlow struct {
 // of another provider or state is ended with no Next. An unregistered provider
 // is ErrUnknownProvider and a store fault is returned wrapped; neither ends the
 // flow.
-func (m *RelyingParty) AbortFlowNext(ctx context.Context, provider, state, handle string) (AbortedFlow, error) {
-	p, ok := m.registry.Lookup(provider)
+func (m *RelyingParty) AbortFlowNext(ctx context.Context, params CallbackParams) (AbortedFlow, error) {
+	p, ok := m.registry.Lookup(params.Provider)
 	if !ok {
 		return AbortedFlow{}, ErrUnknownProvider
 	}
-	f, err := m.completeFlow(ctx, p.Name, state, handle)
+	f, err := m.completeFlow(ctx, p.Name, params.State, params.Handle)
 	switch {
 	case errors.Is(err, errForeignFlow):
 		return AbortedFlow{Ended: true}, nil // the store spent it; it cannot be completed again
@@ -300,8 +330,8 @@ func (m *RelyingParty) AbortFlowNext(ctx context.Context, provider, state, handl
 // ErrUnknownProvider, and a store fault comes back wrapped with fixed library
 // text, still matching the store's own error by identity; neither ends the
 // flow.
-func (m *RelyingParty) AbortFlow(ctx context.Context, provider, state, handle string) (bool, error) {
-	res, err := m.AbortFlowNext(ctx, provider, state, handle)
+func (m *RelyingParty) AbortFlow(ctx context.Context, params CallbackParams) (bool, error) {
+	res, err := m.AbortFlowNext(ctx, params)
 	return res.Ended, err
 }
 

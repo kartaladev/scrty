@@ -264,11 +264,11 @@ func pe6aRun(t *testing.T, p *testProvider, site pe6aSite, portErr error, cancel
 		case pe6aBegin:
 			out.authz, rerr = m.Authorize(ctx, "corp", "/after")
 		case pe6aBroker:
-			out.result, rerr = m.Callback(ctx, "corp", "the-code", env.flow.State, env.auth.Handle)
+			out.result, rerr = m.Callback(ctx, oidc.CallbackParams{Provider: "corp", Code: "the-code", State: env.flow.State, Handle: env.auth.Handle})
 		case pe6aCompleteCB:
-			out.result, rerr = m.Callback(ctx, "corp", "the-code", "the-state", "the-handle")
+			out.result, rerr = m.Callback(ctx, oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "the-state", Handle: "the-handle"})
 		case pe6aCompleteAbort:
-			out.ended, rerr = m.AbortFlow(ctx, "corp", "the-state", "the-handle")
+			out.ended, rerr = m.AbortFlow(ctx, oidc.CallbackParams{Provider: "corp", State: "the-state", Handle: "the-handle"})
 		case pe6aDeleteExpired:
 			out.count, rerr = m.PurgeExpiredFlows(ctx)
 		case pe6aMeetsAssurance:

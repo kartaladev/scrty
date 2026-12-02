@@ -84,7 +84,7 @@ func TestOidcReturnedErrors(t *testing.T) {
 				t.Helper()
 
 				e := newCallbackEnv(t, now, failingCompletion)
-				return e.m.Callback(t.Context(), "corp", "the-code", "s", "h")
+				return e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, _ any, err error) {
 				assertNoLeak(t, err)
@@ -98,7 +98,7 @@ func TestOidcReturnedErrors(t *testing.T) {
 				t.Helper()
 
 				e := newCallbackEnv(t, now, failingCompletion)
-				return e.m.AbortFlow(t.Context(), "corp", "s", "h")
+				return e.m.AbortFlow(t.Context(), oidc.CallbackParams{Provider: "corp", State: "s", Handle: "h"})
 			},
 			assert: func(t *testing.T, ended any, err error) {
 				assertNoLeak(t, err)

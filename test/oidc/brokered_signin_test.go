@@ -287,7 +287,7 @@ func (h *brokeredHarness) signIn(t *testing.T, rp *oidc.RelyingParty, subject st
 	u, err := url.Parse(callback)
 	require.NoError(t, err)
 
-	return rp.Callback(t.Context(), brokeredProvider, u.Query().Get("code"), u.Query().Get("state"), authz.Handle)
+	return rp.Callback(t.Context(), oidc.CallbackParams{Provider: brokeredProvider, Code: u.Query().Get("code"), State: u.Query().Get("state"), Handle: authz.Handle})
 }
 
 // importUser seeds a user as another system would have exported it.

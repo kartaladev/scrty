@@ -23,7 +23,7 @@ scrty's own provider already sends `iss` and advertises `authorization_response_
   - **required by discovery:** when the provider's discovery document advertises `authorization_response_iss_parameter_supported: true`, a response without `iss` is refused with the new `ErrIssuerMissing`;
   - **unspent on refusal:** the refusal leaves the flow in place (`ErrFlowUnspent`), so a forged response cannot end a victim's sign-in.
 - **Error responses are checked the same way**, through the abort functions, before the flow is ended, since RFC 9207 says an error must not be assumed to come from the intended server.
-- **Two providers cannot share an issuer** (RFC 9207 §4): `NewRegistry` refuses it.
+- **Two authorization servers cannot share an issuer** (RFC 9207 §4): `NewRegistry` refuses providers that share an issuer while pinning conflicting endpoints; several registrations at one server are allowed.
 - **Repeated `iss` is refused**, as repeated `code`, `state` and `error` already are.
 - **Per-provider setting `Provider.IssuerResponse`:**
   - `IssuerResponseAuto` (the default): check if present, and require when advertised;
@@ -37,7 +37,7 @@ scrty's own provider already sends `iss` and advertises `authorization_response_
 - **BREAKING (0.x):**
   - `RelyingParty.Callback`'s, `AbortFlowNext`'s and `AbortFlow`'s signatures change;
   - a provider that advertises the parameter but does not send it is now refused;
-  - two providers sharing an issuer fail construction.
+  - two providers sharing an issuer while pinning conflicting endpoints fail construction.
 
 ## Capabilities
 
@@ -48,7 +48,7 @@ None.
 ### Modified Capabilities
 
 - `oidc-login`:
-  - new requirements: the callback checks the authorization server's `iss` response parameter; a provider can require or ignore it; two providers cannot share an issuer;
+  - new requirements: the callback checks the authorization server's `iss` response parameter; a provider can require or ignore it; two authorization servers cannot share an issuer;
   - "A provider error redirect cannot cancel someone else's login" ends a flow only for a response that passes the issuer check;
   - "Endpoints fail in a way that separates bad input from outages" names the two new authentication failures.
 
