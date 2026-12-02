@@ -78,7 +78,7 @@ Table tests follow `table-test`.
 ## 4. Integration
 
 - [x] 4.1 Run the scoped verification and read its output.
-- [ ] 4.2 Final gate: run `make check` and `make spec-check`, and read their output after the last code edit.
+- [x] 4.2 Final gate: run `make check` and `make spec-check`, and read their output after the last code edit.
 
 ## Workflow follow-up
 
