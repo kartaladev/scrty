@@ -32,6 +32,23 @@ var (
 	// user for a verified external identity is refused.
 	ErrProvisioningRefused = authFailure("oidc: account provisioning refused")
 
+	// ErrIssuerMismatch is returned when an authorization response, a code or
+	// an error alike, carries an "iss" parameter (RFC 9207) that is not
+	// exactly the provider's issuer, including an empty "iss=" and one that
+	// differs only by a trailing slash. The response may come from another
+	// authorization server, so the flow is left live: the error is always
+	// joined with ErrFlowUnspent. The received value is never part of the
+	// error.
+	ErrIssuerMismatch = authFailure("oidc: the authorization response names another issuer")
+
+	// ErrIssuerMissing is returned when an authorization response carries no
+	// "iss" parameter although the provider requires one: its
+	// IssuerResponse is IssuerResponseRequired, or it is IssuerResponseAuto
+	// and its discovery document advertises
+	// authorization_response_iss_parameter_supported. The flow is left live:
+	// the error is always joined with ErrFlowUnspent.
+	ErrIssuerMissing = authFailure("oidc: the authorization response carries no issuer")
+
 	// ErrInvalidHandoff is returned for every refused handoff redemption,
 	// whatever the cause, so the response reveals none of them.
 	ErrInvalidHandoff = authFailure("oidc: invalid handoff code")

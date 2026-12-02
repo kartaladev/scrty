@@ -240,7 +240,8 @@ func NewRegistry(providers ...Provider) (*Registry, error) {
 // Issuers and endpoints are compared exactly, as given, as the response's
 // "iss" is compared with the issuer. Two spellings of one URL, such as one
 // with the default port written out, therefore conflict: the refusal is the
-// safe side, and writing the same string fixes it.
+// safe side, and writing the same string fixes it. The refusal names which
+// endpoints differ, never their values.
 func checkSharedIssuer(pinnedAt map[string]Provider, p Provider) error {
 	if p.TokenEndpoint == "" {
 		return nil // discovered: the three endpoints are pinned all together or not at all
@@ -250,14 +251,27 @@ func checkSharedIssuer(pinnedAt map[string]Provider, p Provider) error {
 		pinnedAt[p.Issuer] = p
 		return nil
 	}
-	if first.AuthorizationEndpoint != p.AuthorizationEndpoint ||
-		first.TokenEndpoint != p.TokenEndpoint ||
-		first.JWKSURI != p.JWKSURI {
-		return fmt.Errorf("%w: providers %q and %q share the issuer %q but pin different endpoints; "+
-			"providers at one authorization server must pin the same authorization, token and key-set endpoints",
-			ErrConfig, first.Name, p.Name, p.Issuer)
+	// Only which endpoint differs is named, never its value.
+	var differs []string
+	if first.AuthorizationEndpoint != p.AuthorizationEndpoint {
+		differs = append(differs, "authorization endpoint")
 	}
-	return nil
+	if first.TokenEndpoint != p.TokenEndpoint {
+		differs = append(differs, "token endpoint")
+	}
+	if first.JWKSURI != p.JWKSURI {
+		differs = append(differs, "key-set URI")
+	}
+	if len(differs) == 0 {
+		return nil
+	}
+	named := differs[len(differs)-1]
+	if len(differs) > 1 {
+		named = strings.Join(differs[:len(differs)-1], ", ") + " and " + named
+	}
+	return fmt.Errorf("%w: providers %q and %q share the issuer %q but pin a different %s; "+
+		"providers at one authorization server must pin the same authorization endpoint, token endpoint and key-set URI",
+		ErrConfig, first.Name, p.Name, p.Issuer, named)
 }
 
 // Lookup returns the named provider with its defaults resolved. The returned

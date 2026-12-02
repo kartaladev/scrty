@@ -30,7 +30,7 @@ Table tests follow `table-test`.
   - an unknown `IssuerResponse` value, and two providers sharing an issuer while pinning conflicting endpoints or key-set URIs, are refused by `NewRegistry`; two registrations at one server (same issuer, discovered or the same pinned metadata) are accepted.
 
   Write `TestNewRegistry_RefusesUnknownIssuerResponse` and `TestNewRegistry_SharedIssuer` (a table: conflicting pinned token endpoint, authorization endpoint or key-set URI refused; two discovered providers, and two with the same pinned metadata, accepted) first, red on "built without error" for the refused rows. Verified by the scoped run being green.
-- [ ] 1.2 Add `TestCallback_ChecksIssuer`, a table over discovered (flag true and false) and pinned providers and the three settings:
+- [x] 1.2 Add `TestCallback_ChecksIssuer`, a table over discovered (flag true and false) and pinned providers and the three settings:
   - matching → completes;
   - mismatching, and a trailing-slash difference → `ErrIssuerMismatch` and `ErrFlowUnspent`, and the flow then completes with the right `iss`;
   - absent with the flag true, or `Required` → `ErrIssuerMissing`, unspent;
@@ -42,14 +42,14 @@ Table tests follow `table-test`.
   - a parked-request flow refused on `iss` → `ErrFlowUnspent`, and no `Next`.
 
   Red: the new fields are ignored, so the refusal rows complete. Verified by the focused run.
-- [ ] 1.3 Add `TestAbortFlowNext_ChecksIssuer`, a table:
+- [x] 1.3 Add `TestAbortFlowNext_ChecksIssuer`, a table:
   - an error response with a foreign `iss` → `ErrIssuerMismatch`, the flow still completable;
   - an error response from an advertising provider without `iss` → `ErrIssuerMissing`, the flow still completable;
   - an error response with a matching `iss` → the flow ended, and a parked flow's `next` returned.
 
   Red: today the abort ends the flow for the first two rows. Verified by the focused run.
-- [ ] 1.4 Add `TestCallback_IssuerCheckDiscoveryOutage`: an `Auto` provider, its metadata expired by a fake clock past the TTL after `Authorize`, discovery unreachable, no `iss` → the discovery outage joined with `ErrFlowUnspent`, not an authentication failure. A present `iss` in the same state → compared with no fetch. Red: today the flow is spent and the failure comes at the exchange. Verified by the focused run.
-- [ ] 1.5 Implement D2 and D3, add `ErrIssuerMismatch` and `ErrIssuerMissing`, and parse the flag in `remote.go`. Verified by the `authenticate/oidc` scope with `-race`.
+- [x] 1.4 Add `TestCallback_IssuerCheckDiscoveryOutage`: an `Auto` provider, its metadata expired by a fake clock past the TTL after `Authorize`, discovery unreachable, no `iss` → the discovery outage joined with `ErrFlowUnspent`, not an authentication failure. A present `iss` in the same state → compared with no fetch. Red: today the flow is spent and the failure comes at the exchange. Verified by the focused run.
+- [x] 1.5 Implement D2 and D3, add `ErrIssuerMismatch` and `ErrIssuerMissing`, and parse the flag in `remote.go`. Verified by the `authenticate/oidc` scope with `-race`.
 
 ## 2. HTTP layer (D4)
 

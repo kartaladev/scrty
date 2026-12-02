@@ -126,7 +126,9 @@ func TestCallback_FailureAfterSpendCarriesNext(t *testing.T) {
 			e := newCallbackEnv(t, now, parkedFlowStore)
 			tc.setup(t, e)
 
-			got, err := e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h"})
+			// A matching iss needs no metadata before the spend, so every
+			// failure here comes after it.
+			got, err := e.m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "s", Handle: "h", Issuer: e.p.Issuer()})
 
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, oidc.ErrFlowUnspent, "the flow is spent")

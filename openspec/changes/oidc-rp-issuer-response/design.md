@@ -117,6 +117,8 @@
 | Path check waived, pinned or non-advertising provider under `Auto` | Accepted, documented (D3) | No mix-up defence when `iss` is absent; `Required` closes it |
 | Provider sends a non-matching `iss` legitimately | Handled by override (D3) | The consumer sets `Ignored`, with the cost documented |
 | `Ignored` and `iss=` | Handled, tested (1.2) | No check |
+| A discovery document's `authorization_response_iss_parameter_supported` is not a boolean | Handled, tested (1.5) | Discovery fails with the fixed "wrong type" text, so the flag is never read silently as false; missing or `null` reads as false |
+| A matching `iss` while discovery is down | Handled, tested (1.4) | The check itself fetches nothing; the code exchange then needs the token endpoint from metadata, so the callback fails after the spend as any exchange outage does |
 | Two providers with the same issuer and conflicting pinned endpoints or key-set URI | Handled, tested (1.1) | `ErrConfig` from `NewRegistry`, naming both |
 | Two registrations at one server (same issuer, discovered or same pinned metadata) | Handled, tested (1.1) | Accepted; `iss` is checked against the shared issuer, and the flow state ties the response to its registration |
 | A pinned provider and a discovered provider share an issuer, and the server's discovered metadata differs from the pinned values | Accepted (D3) | Not detectable at construction without fetching discovery; the pinned provider's own endpoints and keys still verify its tokens |

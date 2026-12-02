@@ -487,7 +487,7 @@ func TestManagerFlushRefusalLogs(t *testing.T) {
 				require.NoError(t, err)
 
 				for range 3 {
-					_, err := m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "the-state", Handle: "the-handle"})
+					_, err := m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "the-state", Handle: "the-handle", Issuer: flushProvider().Issuer})
 					require.Error(t, err)
 				}
 
@@ -567,7 +567,7 @@ func TestManagerFlushRefusalLogs(t *testing.T) {
 				require.NoError(t, err)
 
 				for range 3 {
-					_, err := m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "the-state", Handle: "the-handle"})
+					_, err := m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "the-state", Handle: "the-handle", Issuer: flushProvider().Issuer})
 					require.Error(t, err)
 				}
 
@@ -579,7 +579,7 @@ func TestManagerFlushRefusalLogs(t *testing.T) {
 				// One more callback failure of the same reason, after the
 				// flush, must be written again rather than counted as still
 				// suppressed.
-				_, err := m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "the-state", Handle: "the-handle"})
+				_, err := m.Callback(t.Context(), oidc.CallbackParams{Provider: "corp", Code: "the-code", State: "the-state", Handle: "the-handle", Issuer: flushProvider().Issuer})
 				require.Error(t, err)
 			},
 			assert: func(t *testing.T, err error, logs string) {

@@ -261,6 +261,14 @@ type metadata struct {
 	JWKSURI               string `json:"jwks_uri"`
 	EndSessionEndpoint    string `json:"end_session_endpoint"`
 	UserInfoEndpoint      string `json:"userinfo_endpoint"`
+
+	// IssuerResponseSupported is the document's
+	// authorization_response_iss_parameter_supported (RFC 9207 section 3):
+	// the server sends "iss" in every authorization response, so a callback
+	// without it is refused under IssuerResponseAuto. A document that omits
+	// it, or gives null, reads as false; one that gives a non-boolean is
+	// unusable. Pinned metadata never advertises it.
+	IssuerResponseSupported bool `json:"authorization_response_iss_parameter_supported"`
 }
 
 // pinnedMetadata returns the provider's pinned endpoints, and true when all
@@ -288,8 +296,11 @@ func pinnedMetadata(p Provider) (metadata, bool) {
 // origin with a scheme the outbound client allows. A pinned end-session or
 // UserInfo endpoint wins over a discovered one. A discovered UserInfo endpoint
 // off the issuer's origin, or with a refused scheme, is dropped with a WARN
-// record rather than failing discovery, since only UserInfo needs it. Every failure wraps ErrDiscoveryFailed
-// and carries no part of the provider's answer.
+// record rather than failing discovery, since only UserInfo needs it. A
+// member of the wrong type, such as a non-boolean
+// authorization_response_iss_parameter_supported, fails discovery. Every
+// failure wraps ErrDiscoveryFailed and carries no part of the provider's
+// answer.
 func (m *RelyingParty) fetchMetadata(ctx context.Context, p Provider) (metadata, error) {
 	if md, ok := pinnedMetadata(p); ok {
 		return md, nil
@@ -309,6 +320,12 @@ func (m *RelyingParty) fetchMetadata(ctx context.Context, p Provider) (metadata,
 
 	var md metadata
 	if err := json.Unmarshal(res.Body, &md); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			// Never guessed: a mistyped member, such as a flag given as a
+			// string, makes the document unusable.
+			return fail("a member of the document has the wrong type")
+		}
 		return fail("the document is not a JSON object")
 	}
 	if md.Issuer != p.Issuer {
