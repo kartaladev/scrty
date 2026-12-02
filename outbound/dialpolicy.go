@@ -82,6 +82,8 @@ type DialPolicy func(ctx context.Context, network string, addr netip.AddrPort) e
 //     One with its own TLSClientConfig and no ForceAttemptHTTP2, or with a
 //     non-nil TLSNextProto, keeps speaking HTTP/1. The transport the library
 //     builds keeps HTTP/2.
+//     A Transport.Protocols the consumer set takes precedence over all of this,
+//     as in net/http, and the clone keeps it (Clone copies it).
 //   - http.Transport.Clone does not copy a consumer Transport's RegisterProtocol
 //     registrations, such as HTTP/3 or another alternative round tripper, so a
 //     policy client does not use them.
@@ -210,13 +212,17 @@ func guardClient(hc *http.Client, policy DialPolicy, resolver *net.Resolver) (*h
 		if err := guardable(rt); err != nil {
 			return nil, err
 		}
+		// Decided before Clone: Clone runs net/http's one-time HTTP/2 setup on
+		// rt, which fills in TLSNextProto and would hide that the consumer set
+		// neither field.
+		keepsHTTP2 := rt.ForceAttemptHTTP2 || (rt.TLSClientConfig == nil && rt.TLSNextProto == nil)
 		tr = rt.Clone()
 		// Installing a DialContext turns off net/http's automatic HTTP/2, so
 		// force it back on exactly where net/http would have negotiated it on
 		// its own: when the consumer forced it, or set neither TLSClientConfig
 		// nor TLSNextProto. A transport with its own TLSClientConfig, or a
 		// non-nil TLSNextProto, spoke HTTP/1 before and still does.
-		tr.ForceAttemptHTTP2 = rt.ForceAttemptHTTP2 || (rt.TLSClientConfig == nil && rt.TLSNextProto == nil)
+		tr.ForceAttemptHTTP2 = keepsHTTP2
 	default:
 		return nil, fmt.Errorf(
 			"%w: WithDialPolicy cannot guard the WithHTTPClient client: its Transport is a %T, "+

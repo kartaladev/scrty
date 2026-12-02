@@ -367,7 +367,10 @@ func TestClient_DialPolicy(t *testing.T) {
 			ctx: func(f *dialFixture, ctx context.Context) context.Context {
 				cancelled, cancel := context.WithCancel(ctx)
 				go func() {
-					<-f.policyEntered
+					select {
+					case <-f.policyEntered:
+					case <-ctx.Done():
+					}
 					cancel()
 				}()
 
@@ -897,6 +900,19 @@ func TestNew_DialPolicyRefusesUnguardableTransport(t *testing.T) {
 				require.True(t, ok)
 				assert.NotSame(t, own, tr)
 				assert.Nil(t, own.DialContext, "the consumer's transport is not mutated")
+				assert.False(t, own.ForceAttemptHTTP2, "the consumer's transport is not mutated")
+			},
+		},
+		{
+			name:  "a bare consumer transport keeps the HTTP/2 net/http would have negotiated for it",
+			setup: withTransport(&http.Transport{}),
+			assert: func(t *testing.T, c *Client, consumer *http.Client, err error) {
+				require.NoError(t, err)
+				tr := assertGuarded(t, c)
+				assert.True(t, tr.ForceAttemptHTTP2, "net/http would have negotiated HTTP/2 for this transport")
+
+				own, ok := consumer.Transport.(*http.Transport)
+				require.True(t, ok)
 				assert.False(t, own.ForceAttemptHTTP2, "the consumer's transport is not mutated")
 			},
 		},
