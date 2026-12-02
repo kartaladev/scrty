@@ -42,10 +42,13 @@
   // RouteFolding is implemented by a Request whose router treats some
   // different paths as one route.
   type RouteFolding interface {
-      // FoldsRoutes reports how: case is ASCII letter case, slash is
-      // trailing slashes.
-      FoldsRoutes() (caseFold, trailingSlash bool)
+      FoldsRoutes() RouteFold
   }
+
+  // RouteFold says how: Case is ASCII letter case, TrailingSlash is
+  // trailing slashes, DecodedPath says the router routes (and trims) the
+  // decoded path rather than the path as sent.
+  type RouteFold struct{ Case, TrailingSlash, DecodedPath bool }
   ```
 
 - **The path matchers.** They type-assert the request once per call:
@@ -54,6 +57,7 @@
     - the request path loses its trailing `/` (every one, as fiber trims; through the chain there is at most one), except that `/` stays `/`;
     - the exact and pattern arguments are compared in the same trimmed form;
     - the prefix matcher already ignores a trailing slash.
+  - which trailing slashes are trimmed follows the path the router routes on. fiber routes the path as sent unless `UnescapePath` is set, so by default only slashes written literally in the escaped path are trimmed: a trailing `%2F` stays part of the route segment (`/public%2F` routes to `/:doc`), and trimming it would let an exact permit for `/public` select it. With `UnescapePath`, fiber decodes first and then trims, so `DecodedPath` is declared and every trailing `/` of the decoded path is trimmed; otherwise a deny on exact `/admin` would miss `/admin%2F`, which fiber routes to `/admin`. Both directions came out of the whole-branch review.
   - The pattern matcher folds segment by segment with the same function, so `**` and `*` keep their meaning.
 - **ASCII only.** fiber folds only `A`–`Z`, so `strings.ToLower` would be wrong. For example, it would map U+212A KELVIN SIGN to `k`, which fiber does not do, and open a new differential in the other direction.
 - **The chain's own wrapper forwards the declaration.** `resolvedRequest` gains a `FoldsRoutes` method that forwards to the request it wraps (exact when that one declares nothing). It is the only type in `httpsec` that embeds `Request`. Without it, every fiber deployment behind a trusted proxy or with `WithHTTPSDeployment` would silently match exactly and keep the bypass.
@@ -67,7 +71,7 @@
 
 ### D2. fibersec reads the serving application's settings on each request
 
-- **Mechanism.** fibersec's `request` answers `FoldsRoutes` from `r.c.App().Config()`: case folding when `CaseSensitive` is false, trailing-slash folding when `StrictRouting` is false. It is read per request, as `exchange.go:79` already reads the config, so nothing is cached.
+- **Mechanism.** fibersec's `request` answers `FoldsRoutes` from `r.c.App().Config()`: case folding when `CaseSensitive` is false, trailing-slash folding when `StrictRouting` is false, and `DecodedPath` when `UnescapePath` is true. It is read once per request, when fibersec builds the request (`exchange.go:79` already reads the config there), and kept as two booleans, so a matcher call copies no configuration and nothing outlives the request.
 - **Why per request.** `fibersec.Middleware(chain)` is never given a `*fiber.App`, so it cannot read the config at construction. Caching the first request's answer would be wrong when one middleware handler is registered on two apps with different settings: the second app would get the first app's fold and keep the bypass.
 - **Mounted sub-apps.** fiber serves a mounted sub-app's routes under the parent's config, and `c.App()` is the parent there, so reading `c.App()` follows exactly the config that routed the request.
 - **Default:** fiber's defaults declare both foldings.
@@ -88,6 +92,7 @@
 ### D4. The permit-direction limit is stated, not engineered away
 
 - **The limit.** fiber folds case only to choose the route; the handler sees the case the client sent. Once matchers fold, a permit rule that names a resource *beneath* a `:param` or `*` route also selects that resource's case variants. Example: `Permit RequestWithPath("/files/readme.txt")` in front of `app.Get("/files/*", static)` also permits `/FILES/README.TXT`, and the handler serves `README.TXT`, a different object on a case-sensitive store. Today that request is denied.
+- **The same holds for a trailing slash.** `Permit RequestWithPath("/readme.txt")` in front of `app.Get("/*", serve)` also permits `/readme.txt/`, and the handler receives `readme.txt/`. `StrictRouting: true` removes it.
 - **Decision (owner, 2026-12-02):** fold everywhere, matching fiber's routing, and state the limit in godoc, the README, the CHANGELOG **Breaking** entry and a failure-mode row. A consumer who permits a resource below a parameter or wildcard route uses their own exact predicate, or sets `CaseSensitive: true`.
 - **Rejected:**
   - **Exact-case variants of the matchers:** more API, and the consumer must still choose correctly.
@@ -106,6 +111,9 @@
 | A consumer `Request` wrapper that does not forward `FoldsRoutes` | Accepted, documented (D3) | Exact matching behind that wrapper; the godoc says to forward |
 | Consumer predicate combined with a built-in matcher (`RequestWithPathPrefix("/admin").And(myPred)`) | Accepted, documented (D3) | The consumer's half compares `Path()` as sent; the godoc shows reading `FoldsRoutes` |
 | Permit naming a resource below a `:param` or `*` route (`/files/readme.txt` before `/files/*`) | Accepted, documented (D4) | Case variants are permitted too, and the handler sees the client's case. Use an exact predicate or `CaseSensitive: true` |
+| Permit naming a resource below a `*` route, requested with a trailing slash (`/readme.txt/` before `/*`) | Accepted, documented (D4) | The trailing-slash variant is permitted too, and the handler sees `readme.txt/`. Use an exact predicate or `StrictRouting: true` |
+| Request ending in an encoded slash (`/public%2F`) on fiber defaults, permit on exact `/public` | Handled, tested (review fix) | Not trimmed, because fiber does not trim it either: the permit does not select it |
+| Request ending in an encoded slash (`/admin%2F`) on fiber with `UnescapePath`, deny on exact `/admin` | Handled, tested (review fix) | fiber decodes, trims and routes it to `/admin`; the request declares `DecodedPath`, the slash is trimmed, and the deny selects it |
 | Header profiles and session-bearer confinement on fiber | Handled, tested (3.1) | Their matchers fold too, so they select what fiber routes. Stated under **Breaking** |
 | Exact-match exemptions (CSRF on `EscapedPath`, session-cookie guard, recovery gate) and built-in endpoint dispatch | Accepted (fail closed) | They stay exact, so a case variant gets the stricter treatment |
 | Request path or argument holding non-ASCII letters (`/Ä`, U+212A) | Handled, tested (1.2) | Compared exactly outside `A`–`Z`, as fiber routes |
@@ -115,7 +123,7 @@
 | Consumer `Request` implementation, net/http or gin | Handled, tested (1.4, 3.1) | No declaration, so exact matching, unchanged |
 | Consumer predicate written over `Path()` | Accepted, documented (D3) | Sees the path as sent. The godoc shows how to read `FoldsRoutes` |
 | `%2F` kept encoded by fiber but decoded by the chain | Accepted, documented (D3) | The existing permit-direction caveat, now naming fiber. Pair a permit with a deny, or use `Not` on `EscapedPath` |
-| A sub-app mounted with `Mount` | Handled, tested (2.1) | fiber routes it under the parent's config and `c.App()` is the parent, so the declaration follows the config that routed it |
+| A sub-app mounted with `Mount` | Handled, tested (2.1; fiber's own routing pinned in the fiber harness) | fiber routes it under the parent's config and `c.App()` is the parent, so the declaration follows the config that routed it |
 | One middleware handler registered on two apps with different settings | Handled, tested (2.1) | Each request reads its own serving app's config |
 | fiber changes its folding in a later release | Handled, tested (3.1) | The conformance case compares against fiber's real router, so an upgrade that changes folding fails CI |
 | Concurrent requests read the folding | Handled, tested (2.1) | fiber's config is read-only while serving; the concurrent row runs under `-race` |

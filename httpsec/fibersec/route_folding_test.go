@@ -8,12 +8,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/httpsec/fibersec"
 )
@@ -21,8 +24,8 @@ import (
 // foldReport is what one request's chain saw when it asked the request for its
 // route folding.
 type foldReport struct {
-	declared                bool
-	caseFold, trailingSlash bool
+	declared bool
+	fold     httpsec.RouteFold
 }
 
 // foldProbe is a chain whose interceptor records, per request id, the folding
@@ -42,7 +45,7 @@ func (p *foldProbe) chain(t *testing.T) *httpsec.Chain {
 
 		if rf, ok := ex.Request.(httpsec.RouteFolding); ok {
 			rep.declared = true
-			rep.caseFold, rep.trailingSlash = rf.FoldsRoutes()
+			rep.fold = rf.FoldsRoutes()
 		}
 
 		p.mu.Lock()
@@ -65,7 +68,7 @@ func (p *foldProbe) report(id string) foldReport {
 // Reports the two apps the tests run requests on: fiber's defaults fold both
 // ways, and an app with both strict settings folds nothing.
 var (
-	foldsBoth    = foldReport{declared: true, caseFold: true, trailingSlash: true}
+	foldsBoth    = foldReport{declared: true, fold: httpsec.RouteFold{Case: true, TrailingSlash: true}}
 	foldsNothing = foldReport{declared: true}
 )
 
@@ -108,26 +111,27 @@ type callResult struct {
 }
 
 func TestRequest_FoldsRoutesFollowsServingApp(t *testing.T) {
-	t.Run("the four settings of the serving app", func(t *testing.T) {
+	t.Run("the settings of the serving app", func(t *testing.T) {
 		type testCase struct {
 			name   string
 			cfg    fiber.Config
 			assert func(t *testing.T, got foldReport)
 		}
 
-		declares := func(caseFold, trailingSlash bool) func(t *testing.T, got foldReport) {
+		declares := func(want httpsec.RouteFold) func(t *testing.T, got foldReport) {
 			return func(t *testing.T, got foldReport) {
 				require.True(t, got.declared, "the request must implement httpsec.RouteFolding")
-				assert.Equal(t, caseFold, got.caseFold, "caseFold")
-				assert.Equal(t, trailingSlash, got.trailingSlash, "trailingSlash")
+				assert.Equal(t, want, got.fold)
 			}
 		}
 
 		cases := []testCase{
-			{name: "defaults fold both", cfg: fiber.Config{}, assert: declares(true, true)},
-			{name: "case sensitive folds slashes only", cfg: fiber.Config{CaseSensitive: true}, assert: declares(false, true)},
-			{name: "strict routing folds case only", cfg: fiber.Config{StrictRouting: true}, assert: declares(true, false)},
-			{name: "both strict folds nothing", cfg: fiber.Config{CaseSensitive: true, StrictRouting: true}, assert: declares(false, false)},
+			{name: "defaults fold both", cfg: fiber.Config{}, assert: declares(httpsec.RouteFold{Case: true, TrailingSlash: true})},
+			{name: "case sensitive folds slashes only", cfg: fiber.Config{CaseSensitive: true}, assert: declares(httpsec.RouteFold{TrailingSlash: true})},
+			{name: "strict routing folds case only", cfg: fiber.Config{StrictRouting: true}, assert: declares(httpsec.RouteFold{Case: true})},
+			{name: "both strict folds nothing", cfg: fiber.Config{CaseSensitive: true, StrictRouting: true}, assert: declares(httpsec.RouteFold{})},
+			{name: "unescape path routes on the decoded path", cfg: fiber.Config{UnescapePath: true}, assert: declares(httpsec.RouteFold{Case: true, TrailingSlash: true, DecodedPath: true})},
+			{name: "unescape path under strict settings", cfg: fiber.Config{CaseSensitive: true, StrictRouting: true, UnescapePath: true}, assert: declares(httpsec.RouteFold{DecodedPath: true})},
 		}
 
 		for _, tc := range cases {
@@ -219,4 +223,113 @@ func TestRequest_FoldsRoutesFollowsServingApp(t *testing.T) {
 			assert.Equal(t, foldsNothing, p.report(strictID(i)))
 		}
 	})
+}
+
+// TestFiber_EncodedTrailingSlashIsNotFolded pins that an exact permit selects
+// only what fiber routes to the permitted route. fiber folds a trailing slash
+// written literally, and keeps an encoded one ("%2F") inside the last segment,
+// so "/public%2F" routes to "/:doc", and the permit for "/public" must not
+// select it. Targets are sent as written over a real connection.
+func TestFiber_EncodedTrailingSlashIsNotFolded(t *testing.T) {
+	t.Parallel()
+
+	rules := []authorize.Rule[httpsec.Request]{
+		{Match: httpsec.RequestWithPath("/public"), Require: authorize.PermitAll()},
+		{Match: httpsec.AnyRequest(), Require: authorize.DenyAll()},
+	}
+
+	type testCase struct {
+		name   string
+		target string
+		assert func(t *testing.T, r rawTargetResult)
+	}
+
+	public := func(t *testing.T, r rawTargetResult) {
+		t.Helper()
+		assert.Equal(t, http.StatusOK, r.status)
+		assert.Equal(t, "public", r.body)
+		assert.False(t, r.reached, "the /:doc handler ran")
+	}
+	refused := func(t *testing.T, r rawTargetResult) {
+		t.Helper()
+		assert.Equal(t, http.StatusForbidden, r.status, "the /public permit selected a request fiber routes to /:doc")
+		assert.False(t, r.reached, "the /:doc handler ran (body %q)", r.body)
+	}
+
+	cases := []testCase{
+		{name: "control: the permitted path", target: "/public", assert: public},
+		{name: "control: a literal trailing slash folds to the permitted route", target: "/public/", assert: public},
+		{name: "encoded trailing slash", target: "/public%2F", assert: refused},
+		{name: "lower-case encoded trailing slash", target: "/public%2f", assert: refused},
+		// Decoded, this holds an empty segment, which the chain refuses before
+		// any rule reads it.
+		{name: "literal slash after an encoded one", target: "/public%2F/", assert: badRequest},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			chain := newChain(t, httpsec.EnableAuthorization(NewMockAuthorizer(gomock.NewController(t)), rules...))
+
+			var reached atomic.Bool
+
+			app := fiber.New(fiber.Config{ErrorHandler: fibersec.ErrorHandler})
+			app.Use(fibersec.Middleware(chain))
+			app.Get("/public", func(c fiber.Ctx) error { return c.SendString("public") })
+			app.Get("/:doc", func(c fiber.Ctx) error { reached.Store(true); return c.SendString("doc " + c.Params("doc")) })
+
+			tc.assert(t, sendRawTarget(t, app, &reached, http.MethodGet, tc.target, ""))
+		})
+	}
+}
+
+// TestFiber_UnescapePathFoldsEncodedTrailingSlash pins that a deny on an exact
+// path selects every request fiber routes to it when the app sets
+// UnescapePath. fiber then decodes the path before it trims trailing slashes,
+// so "/admin%2F" is routed to "/admin", and the deny must select it. Targets
+// are sent as written over a real connection.
+func TestFiber_UnescapePathFoldsEncodedTrailingSlash(t *testing.T) {
+	t.Parallel()
+
+	rules := []authorize.Rule[httpsec.Request]{
+		{Match: httpsec.RequestWithPath("/admin"), Require: authorize.DenyAll()},
+		{Match: httpsec.AnyRequest(), Require: authorize.PermitAll()},
+	}
+
+	type testCase struct {
+		name   string
+		target string
+		assert func(t *testing.T, r rawTargetResult)
+	}
+
+	denied := func(t *testing.T, r rawTargetResult) {
+		t.Helper()
+		assert.False(t, r.reached, "the /admin handler ran (status %d)", r.status)
+		assert.Equal(t, http.StatusForbidden, r.status, "the /admin deny did not select a request fiber routes to /admin")
+	}
+
+	cases := []testCase{
+		{name: "control: the denied path", target: "/admin", assert: denied},
+		{name: "control: a literal trailing slash", target: "/admin/", assert: denied},
+		{name: "encoded trailing slash", target: "/admin%2F", assert: denied},
+		{name: "lower-case encoded trailing slash", target: "/admin%2f", assert: denied},
+		{name: "encoded trailing slash in capitals", target: "/ADMIN%2F", assert: denied},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			chain := newChain(t, httpsec.EnableAuthorization(NewMockAuthorizer(gomock.NewController(t)), rules...))
+
+			var reached atomic.Bool
+
+			app := fiber.New(fiber.Config{UnescapePath: true, ErrorHandler: fibersec.ErrorHandler})
+			app.Use(fibersec.Middleware(chain))
+			app.Get("/admin", func(c fiber.Ctx) error { reached.Store(true); return c.SendString("admin") })
+
+			tc.assert(t, sendRawTarget(t, app, &reached, http.MethodGet, tc.target, ""))
+		})
+	}
 }

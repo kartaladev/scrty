@@ -352,6 +352,7 @@ func TestFiber_DefaultRoutingFoldsVariants(t *testing.T) {
 	type testCase struct {
 		name   string
 		cfg    fiber.Config
+		newApp func() *fiber.App // nil builds fiber.New(cfg) with the route
 		path   string
 		assert func(t *testing.T, status int, body string)
 	}
@@ -383,6 +384,22 @@ func TestFiber_DefaultRoutingFoldsVariants(t *testing.T) {
 			path:   "/admin/users/",
 			assert: notRouted,
 		},
+		{
+			// fiber routes a mounted sub-app under the parent's config, which
+			// is why fibersec reads the folding from c.App(), the parent.
+			name: "case-sensitive sub-app mounted under a default parent folds case",
+			newApp: func() *fiber.App {
+				sub := fiber.New(fiber.Config{CaseSensitive: true})
+				sub.Get("/admin/users", func(c fiber.Ctx) error { return c.SendString(reached) })
+
+				parent := fiber.New()
+				parent.Use("/v1", sub)
+
+				return parent
+			},
+			path:   "/V1/ADMIN/users",
+			assert: routed,
+		},
 	}
 
 	for _, tc := range cases {
@@ -391,6 +408,10 @@ func TestFiber_DefaultRoutingFoldsVariants(t *testing.T) {
 
 			app := fiber.New(tc.cfg)
 			app.Get("/admin/users", func(c fiber.Ctx) error { return c.SendString(reached) })
+
+			if tc.newApp != nil {
+				app = tc.newApp()
+			}
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
 			status, _, body := fiberServeFrom(t, app, req, "192.0.2.1:1234")

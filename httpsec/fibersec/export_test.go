@@ -20,7 +20,7 @@ import (
 
 // NewRequest exposes the request adapter, so a test can read an accessor
 // against a fiber context it holds itself.
-func NewRequest(c fiber.Ctx) httpsec.Request { return request{c: c} }
+func NewRequest(c fiber.Ctx) httpsec.Request { return newRequest(c) }
 
 // NewResponseWriter exposes the response adapter, for the same reason.
 func NewResponseWriter(c fiber.Ctx) httpsec.ResponseWriter { return &responseWriter{c: c} }

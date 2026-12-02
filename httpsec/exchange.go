@@ -188,24 +188,21 @@ type Request interface {
 // path they name, and a deny rule cannot be passed by spelling the path
 // another way the router still routes.
 //
-// FoldsRoutes reports which spellings the router treats as one. caseFold
-// means it ignores the case of the ASCII letters A to Z, and only those:
-// every other byte, each byte of a non-ASCII letter included, must match
-// exactly. trailingSlash means it ignores trailing slashes: every trailing "/"
-// is dropped from the request path, while "/" itself stays "/". The answer
-// may differ from one request to the next, and is read on each match.
+// FoldsRoutes reports which spellings the router treats as one, as a
+// RouteFold. The answer may differ from one request to the next, and is read
+// on each match.
 //
 // A Request that does not implement RouteFolding, which includes the one
 // NewHTTPRequest returns, is matched exactly: case-sensitively, with a
-// trailing slash significant. So is one that answers false for both.
+// trailing slash significant. So is one that answers the zero RouteFold.
 //
 // Path itself is never folded. A consumer predicate that compares Path reads
 // it as the client sent it, and applies the router's folding by asking the
 // request for it:
 //
-//	caseFold := false
+//	var fold httpsec.RouteFold
 //	if rf, ok := r.(httpsec.RouteFolding); ok {
-//		caseFold, _ = rf.FoldsRoutes()
+//		fold = rf.FoldsRoutes()
 //	}
 //
 // The chain forwards the declaration through the request it wraps to resolve
@@ -213,7 +210,30 @@ type Request interface {
 // a Request in its own type must forward FoldsRoutes too: a wrapper that
 // embeds Request hides it, and the matchers then compare exactly behind it.
 type RouteFolding interface {
-	FoldsRoutes() (caseFold, trailingSlash bool)
+	FoldsRoutes() RouteFold
+}
+
+// RouteFold is the folding a router applies when it chooses a route, as a
+// RouteFolding request declares it. The zero value folds nothing: the path
+// matchers compare exactly.
+type RouteFold struct {
+	// Case means the router ignores the case of the ASCII letters A to Z, and
+	// only those: every other byte, each byte of a non-ASCII letter included,
+	// must match exactly.
+	Case bool
+
+	// TrailingSlash means the router ignores trailing slashes: they are
+	// dropped from the request path, while "/" itself stays "/". Which
+	// trailing slashes count depends on DecodedPath.
+	TrailingSlash bool
+
+	// DecodedPath means the router decodes the path before it trims trailing
+	// slashes and routes, as fiber does under UnescapePath, so every trailing
+	// "/" of Path is folded, an encoded one ("%2F") included. When false, the
+	// router trims the path as sent, and only the trailing slashes written
+	// literally at the end of EscapedPath are folded: "/public%2F" keeps its
+	// slash. It changes nothing unless TrailingSlash is set.
+	DecodedPath bool
 }
 
 // Cookie is a cookie an interceptor sets. It mirrors http.Cookie so the

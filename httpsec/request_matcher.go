@@ -136,9 +136,13 @@ func checkPathArg(fn, arg string) {
 // A request that declares RouteFolding is compared the way its router routes.
 // On fiber, with its default settings, the comparison ignores the case of the
 // ASCII letters A to Z and every trailing slash, so "/admin" also matches
-// "/ADMIN" and "/admin/", the paths fiber routes to the same handler. Setting
-// fiber's CaseSensitive and StrictRouting to true makes the comparison exact
-// again. A consumer who needs another comparison, such as a case-insensitive
+// "/ADMIN" and "/admin/", the paths fiber routes to the same handler. Only
+// slashes the client wrote literally are ignored: fiber trims the raw path, so
+// an encoded slash ("%2F") stays part of the last segment, and "/admin%2F"
+// does not match "/admin", as fiber does not route it there. Under fiber's
+// UnescapePath, which decodes before it trims (RouteFold.DecodedPath), every
+// trailing slash is ignored and "/admin%2F" matches. Setting fiber's
+// CaseSensitive and StrictRouting to true makes the comparison exact again. A consumer who needs another comparison, such as a case-insensitive
 // one on a request that declares no folding, or one on Request.EscapedPath,
 // writes its own predicate.
 //
@@ -162,6 +166,10 @@ func checkPathArg(fn, arg string) {
 // also permits "/FILES/README.TXT", and the handler is given "README.TXT",
 // which can be a different object. Select such a resource with a predicate of
 // your own that compares Request.Path exactly, or set CaseSensitive to true.
+// The same holds for a trailing slash: RequestWithPath("/readme.txt") in front
+// of app.Get("/*", serve) also permits "/readme.txt/", and the handler is
+// given "readme.txt/". Use such a predicate there too, or set StrictRouting to
+// true.
 //
 // An argument holding "?", "#" or a percent-escape matches only a path that
 // decodes to exactly those bytes, since a decoded path can hold them ("%3F",
@@ -179,15 +187,15 @@ func RequestWithPath(path string) RequestMatcher {
 
 	return func(r Request) bool {
 		p := r.Path()
-		caseFold, slashFold := routeFolding(r)
+		fold := routeFolding(r)
 
 		want, wantFolded := path, folded
-		if slashFold {
-			p = trimTrailingSlashes(p)
+		if fold.TrailingSlash {
+			p = trimFoldedTrailingSlashes(p, r, fold)
 			want, wantFolded = trimmed, trimmedFolded
 		}
 
-		if caseFold {
+		if fold.Case {
 			return ascii.EqualFold(p, wantFolded)
 		}
 
@@ -197,12 +205,12 @@ func RequestWithPath(path string) RequestMatcher {
 
 // routeFolding reports the folding r's router declares through RouteFolding,
 // and none when r does not implement it.
-func routeFolding(r Request) (caseFold, trailingSlash bool) {
+func routeFolding(r Request) RouteFold {
 	if rf, ok := r.(RouteFolding); ok {
 		return rf.FoldsRoutes()
 	}
 
-	return false, false
+	return RouteFold{}
 }
 
 // trimTrailingSlashes returns p without its trailing slashes, every one of
@@ -212,6 +220,35 @@ func routeFolding(r Request) (caseFold, trailingSlash bool) {
 func trimTrailingSlashes(p string) string {
 	for len(p) > 1 && p[len(p)-1] == '/' {
 		p = p[:len(p)-1]
+	}
+
+	return p
+}
+
+// trimFoldedTrailingSlashes returns p, r's decoded path, without the trailing
+// slashes r's router folds, as fold declares them. With fold.DecodedPath the
+// router trims the decoded path, so every trailing slash goes. Otherwise it
+// trims the path as sent, so only the slashes r's escaped path ends with
+// literally go: an encoded slash ("%2F") is not trimmed, nor is any slash
+// before it, because such a router keeps it inside the last segment and routes
+// it there, and a request whose EscapedPath does not end in "/" has nothing
+// trimmed, which compares it exactly. A path made only of slashes keeps one.
+//
+// EscapedPath is read only when p ends in a slash past the root, so a request
+// with no trailing slash pays nothing for it. The result is a substring of p.
+func trimFoldedTrailingSlashes(p string, r Request, fold RouteFold) string {
+	if len(p) <= 1 || p[len(p)-1] != '/' {
+		return p
+	}
+
+	if fold.DecodedPath {
+		return trimTrailingSlashes(p)
+	}
+
+	escaped := r.EscapedPath()
+
+	for len(p) > 1 && p[len(p)-1] == '/' && escaped != "" && escaped[len(escaped)-1] == '/' {
+		p, escaped = p[:len(p)-1], escaped[:len(escaped)-1]
 	}
 
 	return p
@@ -259,7 +296,7 @@ func RequestWithPathPrefix(prefix string) RequestMatcher {
 	return func(r Request) bool {
 		p := r.Path()
 
-		if caseFold, _ := routeFolding(r); caseFold {
+		if routeFolding(r).Case {
 			return ascii.EqualFold(p, baseFolded) || ascii.HasPrefixFold(p, underFolded)
 		}
 
@@ -284,11 +321,13 @@ func RequestWithPathPrefix(prefix string) RequestMatcher {
 // A request that declares RouteFolding is compared as its router routes, a
 // segment at a time, so "*" and "**" keep their meaning. On fiber with its
 // default settings a literal ignores the case of the ASCII letters A to Z, so
-// "/Admin/**" also matches "/ADMIN/users", and trailing slashes are ignored,
-// so "/api/" matches "/api" too. fiber's CaseSensitive and StrictRouting set to
-// true make the comparison exact. The permit-direction limit of RequestWithPath
-// holds here: a permit pattern above a ":param" or "*" route on fiber also
-// permits case variants, and the handler sees the client's case.
+// "/Admin/**" also matches "/ADMIN/users", and trailing slashes the client
+// wrote literally are ignored, so "/api/" matches "/api" too; an encoded one
+// ("%2F") is not, as for RequestWithPath. fiber's CaseSensitive and
+// StrictRouting set to true make the comparison exact. The permit-direction
+// limit of RequestWithPath holds here: a permit pattern above a ":param" or "*"
+// route on fiber also permits case variants and trailing-slash variants, and
+// the handler sees the path as the client sent it.
 //
 // A wildcard is always a whole segment; a consumer who needs a partial-segment
 // or regular-expression match writes its own predicate with path.Match or
@@ -325,13 +364,13 @@ func RequestWithPathPattern(pattern string) RequestMatcher {
 
 	return func(r Request) bool {
 		p := r.Path()
-		caseFold, slashFold := routeFolding(r)
+		fold := routeFolding(r)
 
-		if slashFold {
-			return matchSegments(trimmedSegs, trimTrailingSlashes(p), caseFold)
+		if fold.TrailingSlash {
+			return matchSegments(trimmedSegs, trimFoldedTrailingSlashes(p, r, fold), fold.Case)
 		}
 
-		return matchSegments(segs, p, caseFold)
+		return matchSegments(segs, p, fold.Case)
 	}
 }
 

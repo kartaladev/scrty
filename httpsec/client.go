@@ -261,7 +261,7 @@ func (r *resolvedRequest) Secure() bool { return r.client.Secure }
 // which embedding Request alone would hide, so the path matchers fold behind
 // the wrapper as they do without it. It declares no folding when the adapter's
 // request declares none.
-func (r *resolvedRequest) FoldsRoutes() (caseFold, trailingSlash bool) {
+func (r *resolvedRequest) FoldsRoutes() RouteFold {
 	return routeFolding(r.Request)
 }
 

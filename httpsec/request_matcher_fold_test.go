@@ -14,16 +14,22 @@ import (
 type foldingRequest struct {
 	httpsec.Request
 
-	caseFold, trailingSlash bool
+	caseFold, trailingSlash, decodedPath bool
 }
 
-func (r foldingRequest) FoldsRoutes() (caseFold, trailingSlash bool) {
-	return r.caseFold, r.trailingSlash
+func (r foldingRequest) FoldsRoutes() httpsec.RouteFold {
+	return httpsec.RouteFold{Case: r.caseFold, TrailingSlash: r.trailingSlash, DecodedPath: r.decodedPath}
 }
 
 // caseFolded is a GET request for target whose router folds ASCII case only.
 func caseFolded(target string) httpsec.Request {
 	return foldingRequest{Request: requestFor(http.MethodGet, target), caseFold: true}
+}
+
+// decodedSlashFolded is a GET request for target whose router folds trailing
+// slashes on the decoded path, as fiber does under UnescapePath.
+func decodedSlashFolded(target string) httpsec.Request {
+	return foldingRequest{Request: requestFor(http.MethodGet, target), trailingSlash: true, decodedPath: true}
 }
 
 // slashFolded is a GET request for target whose router folds trailing slashes
@@ -89,6 +95,30 @@ func TestPathMatchers_FollowDeclaredTrailingSlashFold(t *testing.T) {
 		{name: "prefix is unchanged by slash fold", build: pathPrefix("/admin"), req: slashFolded("/admin//"), assert: matches(true)},
 		{name: "both folds together", build: exactPath("/admin/users"), req: foldingRequest{Request: requestFor(http.MethodGet, "/ADMIN/Users/"), caseFold: true, trailingSlash: true}, assert: matches(true)},
 		{name: "no fold declared keeps the trailing slash significant", build: exactPath("/admin"), req: requestFor(http.MethodGet, "/admin/"), assert: matches(false)},
+		// Only slashes written literally are folded: fiber trims the raw path,
+		// so an encoded slash stays part of the last segment and routes there.
+		{name: "exact folds a literal trailing slash", build: exactPath("/public"), req: slashFolded("/public/"), assert: matches(true)},
+		{name: "exact does not fold an encoded trailing slash", build: exactPath("/public"), req: slashFolded("/public%2F"), assert: matches(false)},
+		{name: "exact does not fold a lower-case encoded trailing slash", build: exactPath("/public"), req: slashFolded("/public%2f"), assert: matches(false)},
+		{name: "exact folds only the literal slash after an encoded one", build: exactPath("/public"), req: slashFolded("/public%2F/"), assert: matches(false)},
+		{name: "exact folds nothing behind a trailing encoded slash", build: exactPath("/public"), req: slashFolded("/public/%2F"), assert: matches(false)},
+		{name: "exact argument with a trailing slash does not match an encoded one", build: exactPath("/public/"), req: slashFolded("/public%2F"), assert: matches(false)},
+		{name: "exact root does not match an encoded slash", build: exactPath("/"), req: slashFolded("/%2F"), assert: matches(false)},
+		{name: "exact with both folds does not fold an encoded trailing slash", build: exactPath("/public"), req: foldingRequest{Request: requestFor(http.MethodGet, "/PUBLIC%2F"), caseFold: true, trailingSlash: true}, assert: matches(false)},
+		{name: "pattern folds a literal trailing slash", build: pathPattern("/public"), req: slashFolded("/public/"), assert: matches(true)},
+		{name: "pattern does not fold an encoded trailing slash", build: pathPattern("/public"), req: slashFolded("/public%2F"), assert: matches(false)},
+		{name: "pattern folds only the literal slash after an encoded one", build: pathPattern("/public"), req: slashFolded("/public%2F/"), assert: matches(false)},
+		{name: "pattern star does not fold an encoded trailing slash", build: pathPattern("/files/*"), req: slashFolded("/files/a%2F"), assert: matches(false)},
+		// A router that decodes before it trims (fiber's UnescapePath) folds
+		// an encoded trailing slash too.
+		{name: "exact on a decoded-path router folds an encoded trailing slash", build: exactPath("/admin"), req: decodedSlashFolded("/admin%2F"), assert: matches(true)},
+		{name: "exact on a decoded-path router folds a lower-case encoded trailing slash", build: exactPath("/admin"), req: decodedSlashFolded("/admin%2f"), assert: matches(true)},
+		{name: "exact on a decoded-path router folds encoded and literal slashes", build: exactPath("/admin"), req: decodedSlashFolded("/admin%2F/"), assert: matches(true)},
+		{name: "exact on a decoded-path router keeps root", build: exactPath("/"), req: decodedSlashFolded("/%2F"), assert: matches(true)},
+		{name: "exact on a decoded-path router still refuses another path", build: exactPath("/admin"), req: decodedSlashFolded("/admins%2F"), assert: matches(false)},
+		{name: "pattern on a decoded-path router folds an encoded trailing slash", build: pathPattern("/admin"), req: decodedSlashFolded("/admin%2F"), assert: matches(true)},
+		{name: "exact with both folds on a decoded-path router", build: exactPath("/admin"), req: foldingRequest{Request: requestFor(http.MethodGet, "/ADMIN%2F"), caseFold: true, trailingSlash: true, decodedPath: true}, assert: matches(true)},
+		{name: "decoded path without the slash fold keeps the slash significant", build: exactPath("/admin"), req: foldingRequest{Request: requestFor(http.MethodGet, "/admin%2F"), decodedPath: true}, assert: matches(false)},
 	})
 }
 

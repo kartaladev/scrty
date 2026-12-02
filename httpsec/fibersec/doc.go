@@ -58,11 +58,18 @@
 //   - with CaseSensitive false, fiber's default, the ASCII letters A to Z are
 //     compared without regard to case, and only those: every other byte, a
 //     non-ASCII letter included, must match exactly, as in fiber;
-//   - with StrictRouting false, fiber's default, trailing slashes are
-//     ignored, and "/" stays "/".
+//   - with StrictRouting false, fiber's default, trailing slashes the client
+//     wrote literally are ignored, and "/" stays "/". An encoded slash ("%2F")
+//     is not: fiber trims the raw path and routes "/public%2F" to "/:doc", not
+//     to "/public", so RequestWithPath("/public") does not select it either;
+//   - with UnescapePath true, fiber decodes the path before it trims and
+//     routes, so "/admin%2F" is routed to "/admin", and every trailing slash
+//     of the decoded path is ignored, an encoded one included, so a deny for
+//     "/admin" selects it.
 //
-// The declaration is read from the serving app's own Config on every request,
-// so nothing is cached and one Middleware used on two apps follows each app.
+// The declaration is read from the serving app's own Config once per request,
+// when this package builds the request it gives the chain, so nothing outlives
+// the request and one Middleware used on two apps follows each app.
 // A sub-app attached with Mount is served under its parent's Config, and the
 // matchers follow the parent. There is no fibersec option for it: an option
 // that turned the fold off could only reopen the bypass.
@@ -74,9 +81,9 @@
 // a predicate of your own that compares it sees "/ADMIN". It applies the same
 // folding by asking the request:
 //
-//	caseFold := false
+//	var fold httpsec.RouteFold
 //	if rf, ok := r.(httpsec.RouteFolding); ok {
-//		caseFold, _ = rf.FoldsRoutes()
+//		fold = rf.FoldsRoutes()
 //	}
 //
 // A Request type of your own that wraps this one must forward FoldsRoutes: a
@@ -84,14 +91,17 @@
 // compare exactly behind it, which on fiber with default settings leaves the
 // bypass open.
 //
-// Folding has one limit in the permit direction. fiber folds case only to
+// Folding has a limit in the permit direction. fiber folds case only to
 // choose the route; the handler sees the case the client sent, in parameter
 // and wildcard values and in c.Path(). A permit that names a resource below a
 // ":param" or "*" route, such as RequestWithPath("/files/readme.txt") in front
 // of app.Get("/files/*", serve), therefore also permits "/FILES/README.TXT",
 // and the handler is given "README.TXT", which can be a different object on a
 // case-sensitive store. Select such a resource with an exact predicate of your
-// own, or set CaseSensitive to true.
+// own, or set CaseSensitive to true. The same holds for a trailing slash:
+// RequestWithPath("/readme.txt") in front of app.Get("/*", serve) also permits
+// "/readme.txt/", and the handler is given "readme.txt/". Use an exact
+// predicate there too, or set StrictRouting to true.
 //
 // An encoded slash is a separate difference: the chain decodes "%2F" to a
 // separator while fiber keeps it encoded unless UnescapePath is set. Pair a

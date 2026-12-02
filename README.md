@@ -204,12 +204,16 @@ The cookie is already an opaque random identifier, so encrypting it adds nothing
 `StrictRouting: false`) the app routes `/ADMIN` and `/admin/` to the `/admin` handler, so the path
 matchers (`RequestWithPath`, `RequestWithPathPrefix`, `RequestWithPathPattern`) ignore ASCII letter
 case and trailing slashes too, and a deny rule for `/admin` cannot be passed by changing the case.
-The setting is read from the serving app on every request, and a mounted sub-app follows its parent.
-Set `CaseSensitive: true` and `StrictRouting: true` for exact matching. One limit: fiber folds case
-only to choose the route, and the handler sees the client's case, so a permit naming a resource
-below a `:param` or `*` route (`/files/readme.txt` in front of `/files/*`) also permits
-`/FILES/README.TXT`. Select such a resource with an exact predicate of your own, or set
-`CaseSensitive: true`. A predicate over `Request.Path` sees the path as sent and can read
+Only literal trailing slashes fold: fiber routes `/public%2F` to `/:doc`, not `/public`, and so does
+the matcher; with `UnescapePath: true` fiber decodes first and routes `/admin%2F` to `/admin`, and
+the matcher folds it too. The setting is read from the serving app on every request, and a mounted sub-app
+follows its parent. Set `CaseSensitive: true` and `StrictRouting: true` for exact matching. One
+limit: fiber folds only to choose the route, and the handler sees the path as the client sent it, so
+a permit naming a resource below a `:param` or `*` route (`/files/readme.txt` in front of
+`/files/*`) also permits `/FILES/README.TXT`, and `RequestWithPath("/readme.txt")` in front of
+`/*` also permits `/readme.txt/`, whose handler is given `readme.txt/`. Select such a resource with
+an exact predicate of your own, or set `CaseSensitive: true` (case) and `StrictRouting: true`
+(trailing slash). A predicate over `Request.Path` sees the path as sent and can read
 `httpsec.RouteFolding`; a `Request` wrapper of your own must forward `FoldsRoutes`.
 
 ### Migrating
