@@ -879,15 +879,15 @@ Each path SHALL be replaceable by an option. The start and complete endpoints SH
 - **THEN** the held recovery is cancelled
 
 ### Requirement: The cool-down guard runs after authentication
-When the recovery cool-down is enabled, the chain SHALL register its guard after bearer authentication, so it sees the session's user. It SHALL act only on the requests the consumer marked, each marked by method and path. A request SHALL match a marked route when its method is the marked method, treating `HEAD` as `GET`, and its path equals the marked path ignoring ASCII letter case and any trailing slashes (a marked or requested `/` stays `/`), so that no framework's lenient routing can reach a marked route by a path the guard does not match. Matching SHALL be this broad only for the cool-down, whose matches refuse; every path the chain exempts from a gate or answers itself SHALL stay an exact match. It SHALL let requests without a session through for later interceptors to decide.
+When the recovery cool-down is enabled, the chain SHALL register its guard after bearer authentication, so it sees the session's user. It SHALL act only on the requests the consumer marked, each marked by method and path. A request SHALL match a marked route when its method is the marked method, treating `HEAD` as `GET`, and its path equals the marked path ignoring ASCII letter case and a trailing slash (a marked or requested `/` stays `/`; a run of slashes is refused before the chain runs), so that no framework's lenient routing can reach a marked route by a path the guard does not match. Matching SHALL be this broad only for the cool-down, whose matches refuse; every path the chain exempts from a gate or answers itself SHALL stay an exact match. It SHALL let requests without a session through for later interceptors to decide.
 
 #### Scenario: Unauthenticated marked request
 - **WHEN** a request without a session posts to a marked route
 - **THEN** the cool-down guard does not refuse it, and authorization decides
 
 #### Scenario: Letter case and trailing slash
-- **WHEN** `POST /account/email` is marked and a recovered session inside its cool-down posts to `/Account/Email`, `/account/email/` or `/account/email//`
-- **THEN** the request is refused as it would be on `/account/email`
+- **WHEN** `POST /account/email` is marked and a recovered session inside its cool-down posts to `/Account/Email` or `/account/email/`
+- **THEN** the request is refused as it would be on `/account/email`, and a post to `/account/email//` is refused with 400 before the chain runs
 
 #### Scenario: HEAD on a marked GET route
 - **WHEN** `GET /account/export` is marked and a recovered session inside its cool-down sends `HEAD /account/export`
@@ -1360,7 +1360,7 @@ An endpoint that requires a recent authentication SHALL judge it by the session'
 - **THEN** the request is refused as needing reauthentication
 
 ### Requirement: Unknown session references are throttled per source
-The session-reference bearer SHALL, by default, refuse a request before any store lookup when its source has recorded too many refused references within the window, and SHALL record a failure for the source whenever it refuses a presented reference: malformed, unknown, expired, unreadable, reused, or whose user is gone, is not the user the session records, or is not active. A policy refusal of a valid session SHALL NOT be recorded. A load that fails as a dependency failure, such as a session store, cipher or user store outage, and a load the request's own context ended, SHALL NOT be recorded, because no refusal was reached. The default SHALL be 100 failures per source per minute, in its own limiter namespace.
+The session-reference bearer SHALL, by default, refuse a request before any store lookup when its source has recorded too many refused references within the window, and SHALL record a failure for the source whenever it refuses a presented reference: malformed, unknown, expired, unreadable, reused, or whose user is gone, is not the user the session records, or is not active. A policy refusal of a valid session SHALL NOT be recorded. A load that fails as a dependency failure, such as a session store, cipher or user store outage, and a load the request's own context ended, SHALL NOT be recorded, because no refusal was reached. A reference refused because the request is outside the requests confinement accepts SHALL NOT be recorded, since no reference was judged. The default SHALL be 100 failures per source per minute, in its own limiter namespace.
 
 #### Scenario: Flood of unknown references
 - **WHEN** one source presents 100 well-formed unknown references within a minute, and then a live one
@@ -1373,6 +1373,10 @@ The session-reference bearer SHALL, by default, refuse a request before any stor
 #### Scenario: An outage spends nothing
 - **WHEN** one source presents a live reference 101 times within a minute while the session store fails every load with an error that is not a refusal
 - **THEN** each request fails as a dependency failure, and none is refused by the guard
+
+#### Scenario: Confinement refusals spend nothing
+- **WHEN** confinement is configured and one source sends 500 session references to requests outside the accepted ones within one minute
+- **THEN** every request is refused as outside the accepted requests, and none is refused by the guard
 
 ### Requirement: The session-reference guard's limiter is replaceable
 A consumer SHALL be able to supply the session-reference bearer's limiter, and a shared limiter factory SHALL build it as it builds every guarded flow's.
@@ -2240,7 +2244,7 @@ When the provider is enabled, building a chain SHALL fail with a configuration e
 - **THEN** the chain is built and the OpenID configuration answers at `/tenant-1/.well-known/openid-configuration`
 
 ### Requirement: A request path with a dot segment is refused before the chain runs
-After client resolution and before any interceptor, the chain SHALL refuse with the malformed-request error (400) a request whose path, read as sent and again decoded once, holds a `.` or `..` segment, and one whose path does not decode. The refusal SHALL carry the security headers when that layer is enabled. Repeated slashes SHALL NOT be refused. There SHALL be no option to turn this off.
+After client resolution and before any interceptor, the chain SHALL refuse with the malformed-request error (400) a request whose path, read as sent and again decoded once, holds a `.` or `..` segment, and one whose path does not decode. The refusal SHALL carry the security headers when that layer is enabled. There SHALL be no option to turn this off.
 
 #### Scenario: Parent segment
 - **WHEN** a request for `/public/../admin/users` reaches a chain whose rules permit `/public` and deny `/admin`
@@ -2263,7 +2267,7 @@ After client resolution and before any interceptor, the chain SHALL refuse with 
 - **THEN** it is refused with 400
 
 #### Scenario: Dots inside a segment
-- **WHEN** a request is sent for `/files/report..v2.txt`, `/.well-known/jwks.json` or `/a//b`
+- **WHEN** a request is sent for `/files/report..v2.txt` or `/.well-known/jwks.json`
 - **THEN** it is not refused by this check
 
 #### Scenario: Refusal carries the security headers
@@ -2556,3 +2560,148 @@ The password logins (form, Basic, re-proof, recovery's password proof) SHALL jud
 #### Scenario: Re-proof clears the account
 - **WHEN** `ada`, renamed from `ada.old`, has four failures in the window and passes a password re-proof from her session
 - **THEN** her account has no failures in the window
+
+### Requirement: A request path with an empty segment is refused before the chain runs
+Beside the dot-segment check, the chain SHALL refuse with the malformed-request error (400) a request whose path, read as sent and again decoded once, holds an empty segment: two `/` in a row, counting a decoded `%2F` as `/`. The query SHALL NOT be read. A single trailing slash and the root path SHALL NOT be refused. There SHALL be no option to turn this off.
+
+#### Scenario: Leading double slash
+- **WHEN** a request for `//admin/users` reaches a gin engine with `RemoveExtraSlash` on and a chain whose rules deny the prefix `/admin`
+- **THEN** it is refused with 400 and neither the rules nor the handler run
+
+#### Scenario: Encoded leading slash
+- **WHEN** a request for `/%2Fadmin/users` reaches a gin engine with `RemoveExtraSlash` on and a chain whose rules deny the prefix `/admin`
+- **THEN** it is refused with 400 and neither the rules nor the handler run
+
+#### Scenario: Interior, trailing and encoded double slash
+- **WHEN** a request is sent for `/admin//users`, `/a//`, `/%2F` or `/admin%2F/users`
+- **THEN** it is refused with 400
+
+#### Scenario: URL inside a path segment
+- **WHEN** a request is sent for `/proxy/https%3A%2F%2Fexample.com`
+- **THEN** it is refused with 400, because its decoded path holds an empty segment
+
+#### Scenario: Double slash in the query
+- **WHEN** a request is sent for `/search?next=//example.com`
+- **THEN** it is not refused by this check
+
+#### Scenario: Trailing slash and root
+- **WHEN** a request is sent for `/admin/users/` or `/`
+- **THEN** it is not refused by this check
+
+#### Scenario: Refusal carries the security headers
+- **WHEN** security headers are enabled and a request for `//a` is refused
+- **THEN** the 400 response carries the layer's headers
+
+### Requirement: Session references authenticate on every request unless the consumer confines them
+By default a session reference SHALL authenticate on any request. A consumer SHALL be able to confine session references by giving a request matcher: a reference SHALL then authenticate only on a request the chain answers, matched by the endpoint's listed path and one of its listed methods, and on a request the matcher matches. A missing matcher SHALL fail construction with a configuration error.
+
+#### Scenario: Default
+- **WHEN** confinement is not configured and a live session reference is sent to the consumer route `GET /api/v1/vessels`
+- **THEN** the request is authenticated
+
+#### Scenario: Confined to the chain's own endpoints
+- **WHEN** the consumer confines with a matcher that matches nothing, and a live session reference is sent to the resume endpoint and to `GET /api/v1/vessels`
+- **THEN** the resume is authenticated and the consumer route is refused as outside the accepted requests
+
+#### Scenario: Consumer admits its API
+- **WHEN** the consumer confines with a matcher for the path prefix `/api/v1`, and a live session reference is sent to `/api/v1/vessels` and to `/internal/jobs`
+- **THEN** the request to `/api/v1/vessels` is authenticated and the request to `/internal/jobs` is refused as outside the accepted requests
+
+#### Scenario: Missing matcher
+- **WHEN** a chain is built with session-reference authentication and a nil confinement matcher
+- **THEN** construction fails with an error identifiable as a configuration error
+
+### Requirement: Confinement matches the chain's endpoints by path and method
+Under confinement, a request SHALL count as one the chain answers only when its path equals an endpoint's listed path, with each path parameter matching one non-empty segment and subtree endpoints matching beneath their path, and its method is one the endpoint lists, a `GET` endpoint also accepting `HEAD`. Paths SHALL be compared as the chain's endpoints compare them, resolved under the base path. An endpoint the chain does not enable SHALL NOT count.
+
+#### Scenario: Path parameter
+- **WHEN** confinement is configured and `DELETE /oauth2/consents/web-app` carries a live session reference
+- **THEN** the request is authenticated
+
+#### Scenario: Other method on a built-in path
+- **WHEN** confinement is configured, form login answers `POST /sign-in/password`, and a live session reference is sent with `GET /sign-in/password` to the consumer's page at that path
+- **THEN** the request is refused as outside the accepted requests
+
+#### Scenario: Base path
+- **WHEN** confinement is configured with base path `/api/v1/auth`, and a live session reference is sent to `GET /api/v1/auth/sessions` and to `GET /sessions`
+- **THEN** the first is authenticated and the second is refused as outside the accepted requests
+
+#### Scenario: Disabled endpoint
+- **WHEN** confinement is configured, session management is not enabled, and a live session reference is sent to `GET /sessions`
+- **THEN** the request is refused as outside the accepted requests
+
+#### Scenario: HEAD on a GET endpoint
+- **WHEN** confinement is configured and `HEAD /session/signals` carries a live session reference
+- **THEN** the request is not refused as outside the accepted requests
+
+### Requirement: A confined reference outside the accepted requests is refused without lookup
+Under confinement, a request carrying a session reference outside the accepted requests SHALL be refused with an error identifiable both as the authentication-required error and as a session reference not accepted on that request, before any session or user store call and before any sender-constraint proof is checked. Live, unknown and malformed references SHALL receive the same answer. The refusal SHALL be logged through the chain's sampled refusal log without the reference.
+
+#### Scenario: No store call
+- **WHEN** a live session reference is sent outside the accepted requests
+- **THEN** the response is 401 and neither the session store nor the user store is called
+
+#### Scenario: Live and unknown look alike
+- **WHEN** a live session reference and an unknown well-formed identifier are each sent outside the accepted requests
+- **THEN** both receive the same status, headers and body
+
+#### Scenario: Sender-bound reference
+- **WHEN** DPoP is enabled and a session reference with a valid DPoP proof is sent outside the accepted requests
+- **THEN** it is refused as outside the accepted requests without checking the proof
+
+#### Scenario: Other credentials unaffected
+- **WHEN** confinement is configured and a request to `/api/v1/vessels` carries an access token the chain's resource server accepts, or carries no credential
+- **THEN** the request is handled as without confinement
+
+### Requirement: The session cookie mode is not confined
+Confinement SHALL apply to session references presented as bearer values only. A session presented as the chain's session cookie SHALL be judged as before, on every request.
+
+#### Scenario: Cookie on a consumer route
+- **WHEN** a chain delivers sessions as cookies and a request to the consumer route `/account` carries a live session cookie
+- **THEN** the request is authenticated as before
+
+### Requirement: Password reset endpoints plug into the chain
+When password reset is enabled, the chain SHALL list its request and confirm endpoints among the endpoints it answers, as requiring nothing, at their paths resolved under the base path, and SHALL include them in the single collision check. A collision with another endpoint's path SHALL fail construction with a configuration error. A chain SHALL enable password reset at most once.
+
+#### Scenario: Listed endpoints
+- **WHEN** password reset is enabled under base path `/api/v1/auth`
+- **THEN** the endpoint list includes `POST /api/v1/auth/password-reset` and `POST /api/v1/auth/password-reset/redeem`, each requiring nothing
+
+#### Scenario: Collision
+- **WHEN** the consumer sets the reset request path to `/sign-in/password` while form login uses that path
+- **THEN** construction fails with a configuration error
+
+#### Scenario: Enabled twice
+- **WHEN** a chain is built with password reset enabled twice
+- **THEN** construction fails with a configuration error
+
+#### Scenario: Session reference not needed
+- **WHEN** a reset is redeemed with no `Authorization` header
+- **THEN** the redemption is processed as for any caller
+
+### Requirement: The password flows take a verification slot before judging the account
+Form login, Basic authentication and re-proof SHALL take a verification slot after the source check and the automation challenge, and before the identifier is resolved or the account judged, releasing it when the password judgement returns. A busy refusal SHALL answer 503 with `Retry-After: 1`, record nothing against the source or username, emit no refusal event, and log through the sampled refusal log, apart from a caller that hung up. It SHALL be the same for every account and account state.
+
+#### Scenario: Busy form login
+- **WHEN** a form login is refused as busy
+- **THEN** the response is 503 with `Retry-After: 1`, the user store is not called, and neither the source guard nor the username's failure count changes
+
+#### Scenario: Busy Basic authentication
+- **WHEN** a Basic-authenticated request is refused as busy
+- **THEN** the response is 503 with `Retry-After: 1`, the handler does not run, and nothing is recorded
+
+#### Scenario: Locked and free accounts look alike when busy
+- **WHEN** every slot is held and one form login names a concealed locked account and another names an unlocked one
+- **THEN** both responses have the same status, headers and body
+
+#### Scenario: Authenticator that hides its slots
+- **WHEN** a consumer's wrapper around the built-in authenticator does not offer slots, and every slot is held
+- **THEN** no request is answered as busy; locked and unlocked accounts both wait for a slot
+
+#### Scenario: Source limit and challenge still apply first
+- **WHEN** a source is over its login limit, or fails the automation challenge, while every slot is held
+- **THEN** it is refused as throttled or by the challenge, without waiting for a slot
+
+#### Scenario: Header survives problem rendering
+- **WHEN** a busy refusal is rendered as problem details through net/http, gin or fiber
+- **THEN** the response is 503 and carries `Retry-After: 1`

@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Administration errors carry one reason each
-Every administration failure the application can act on SHALL be identifiable by exactly one reason: not found, already exists (naming the field), still assigned, stale update, unknown privilege, invalid input, no actor, sessions not revoked (for a committed rename whose opted-in session revocation failed), or last holder (for a change refused by last-holder protection). A storage failure SHALL match none of them. Error text SHALL NOT contain a username, email, attribute value or password hash.
+Every administration failure the application can act on SHALL be identifiable by exactly one reason: not found, already exists (naming the field), still assigned, stale update, unknown privilege, invalid input, no actor, sessions not revoked (for a committed rename, deactivation, deletion or administrator's password set whose opted-in session or grant revocation failed), or last holder (for a change refused by last-holder protection). A storage failure SHALL match none of them. Error text SHALL NOT contain a username, email, attribute value or password hash.
 
 #### Scenario: Storage outage
 - **WHEN** the store's connection fails during an update
@@ -16,6 +16,10 @@ Every administration failure the application can act on SHALL be identifiable by
 #### Scenario: Sessions not revoked
 - **WHEN** a rename commits and the configured session revoker then fails
 - **THEN** the error matches the sessions-not-revoked reason and the revoker's error, and the text contains neither username
+
+#### Scenario: Sessions not revoked after a deletion
+- **WHEN** the deletion of `ada` commits and the configured session revoker then fails
+- **THEN** the error matches the sessions-not-revoked reason and the revoker's error, `ada` loads as not found, and one user-deleted event was emitted
 
 #### Scenario: Last holder
 - **WHEN** deactivating `root` is refused by the protection of group `settings`, resource `roles`, privilege `update`
