@@ -14,3 +14,14 @@ A link request SHALL draw its binding value and resolve the address, and SHALL d
 #### Scenario: Consumer opts into synchronous issuance
 - **WHEN** the magic-link manager is built with synchronous issuance and a link is requested for an active user
 - **THEN** the link is issued and handed to the sender before the request returns
+
+### Requirement: Link requests are limited per source
+The request endpoint SHALL check the request's source with its own source guard before resolving the address: 10 requests per source per hour by default, from a limiter no other flow uses, replaceable by an option. A throttled or unattributable source SHALL be answered exactly as any request is, with the same binding cookie, and SHALL cause no lookup and no issuance.
+
+#### Scenario: Eleventh request in an hour
+- **WHEN** one source has sent ten link requests in the last hour and sends an eleventh for an active user's address
+- **THEN** the request is answered as any request is, the user store is not called, and no link is issued
+
+#### Scenario: Consumer limiter
+- **WHEN** the consumer replaces the request limiter with one allowing 100 requests per source per hour, and a source sends its eleventh request
+- **THEN** the request is handled as usual

@@ -4,135 +4,199 @@ Every task is test-first:
 
 1. Write the failing test.
 2. Run it with a focused `go test -run '<Name>' -count=1`.
-3. Confirm it fails on its assertion, for the intended reason. A compile error is not a red step.
+3. Confirm it fails on its assertion, for the intended reason. A compile error is not a red step; a stub that compiles and answers wrongly is the red step.
 4. Implement.
 5. Re-run.
 
-Table tests follow `table-test`; test doubles follow `use-mockgen`; PostgreSQL comes from the existing testcontainers helpers (`use-testcontainers`).
+Table tests follow `table-test`; test doubles follow `use-mockgen`; PostgreSQL comes from the `test` module's helpers (`use-testcontainers`). Goroutine leaks are checked with goleak where a task names it.
 
-**Scoped verification** (`test-scope.md`). Each group names its changed packages. Their transitive dependents are found with the `go list` recipe and listed per lane in `plans.md`. Every group ends with `go vet` and `gofmt -l` over what it touched. The full suite runs once, in group 9.
+**Scoped verification** (`test-scope.md`). Each group names its changed packages. `plans.md` lists, per lane, the transitive dependents across every workspace module, found with the `go list` recipe. Every group ends with `go vet` and `gofmt -l` over what it touched. The full suite runs once, in group 10.
 
-## 1. Dummy subject (D4)
+## 1. Identity: dummy subject and matched forms (D6)
 
-- [ ] 1.1 Add `TestDummySubject` in `identity`, a table covering:
-  - the same identifier twice gives equal values;
-  - `nobody` and `Nobody` differ;
-  - the empty identifier gives a valid dummy subject;
-  - the length is 57 and the value starts with `scrty.unknown.`;
-  - a fixed vector pins the derivation;
-  - `IsDummySubject` is true for derived values, and false for a UUID, the empty reference, the prefix alone, and the prefix with a wrong length.
+- [ ] 1.1 Add `TestDummySubject` in `identity`, a table:
+  - deterministic;
+  - `nobody` ≠ `Nobody`;
+  - `""` is valid;
+  - length 57 with the `scrty.unknown.` prefix;
+  - a fixed vector computed from the formula;
+  - `IsDummySubject` is true for derived values, false for a UUID, `""`, the prefix alone, and a wrong length.
 
-  Implement `identity.DummySubject` and `identity.IsDummySubject`. The godoc states the reserved form and that consumer references in it are unsupported. Verify: the test, plus `go test ./identity/...`.
+  Implement `DummySubject` and `IsDummySubject`. The godoc states the reserved form.
+- [ ] 1.2 Add `TestMatchedForms`, a table:
+  - default username form is exact (`Ada` stays `Ada`);
+  - default email form is lowercased (`Ada@Example.COM` becomes `ada@example.com`);
+  - a loader implementing `identity.MatchForms` has its forms used;
+  - a typed-nil `MatchForms` falls back to the defaults.
+
+  Implement `identity.MatchForms` and `identity.UsernameForm(loader any, s string)` / `EmailForm(loader any, s string)`. The godoc states the non-ASCII limit.
 
 ## 2. One-statement user load (D1)
 
-- [ ] 2.1 Add a statement-counting test for each default store (`sqlstore`, `pgxstore`, `gormstore`). It counts statements through a counting `DBTX`, a pgx tracer, or a GORM callback. Cases:
-  - load by username, by email and by id, for a found user with an organization in a group and three grants (the second one primary), and for a missing user;
-  - each load is exactly one statement.
+- [ ] 2.1 Add a statement-counting test per default store, in `test/sqlstore`, `test/pgxstore` and `test/gormstore`, where PostgreSQL is available. It counts through a counting `DBTX`, a pgx tracer and a GORM callback. Loads by username, email and id, each for:
+  - a found user with an organization in a group and three grants;
+  - a found user with an organization without a group;
+  - a missing user.
 
-  Red: a found user counts 2 or more.
-- [ ] 2.2 Add the one-statement load queries to `internal/pgschema`: user row, `json_agg` of grants ordered primary first then by position, and organization and group by `LEFT JOIN`. Switch the three stores' loads to them. Verify:
-  - 2.1 passes;
-  - the store conformance suite's load cases pass for all three stores, unchanged;
-  - new conformance cases pass: grant order, an organization without a group, an organization reference naming no row, a user without grants, and grant validity times equal to the microsecond.
-- [ ] 2.3 Add to the `identity.UserLoader` and `identity.EmailLoader` godoc the equal-cost expectation and its consequence (`identity-model`). This is docs only, so it has no red step; the reviewer checks it against the spec text.
+  Every load must be one statement. Red: found users count 2 to 4.
+- [ ] 2.2 Before changing the query, add load cases to the identity conformance suite (`test/identity/conformance.go`), run through `test/{sqlstore,pgxstore,gormstore}`:
+  - grant order with a tie at one position (ordered by id);
+  - an organization without a group;
+  - an organization reference naming no row;
+  - no grants;
+  - NULL validity times;
+  - a non-UTC session time zone, with times equal to the microsecond;
+  - fifty grants.
 
-## 3. Background runner (D2)
+  For each case, make a red step against the new query's first draft. At minimum, the tie case must fail against `ORDER BY is_primary DESC, position`.
+- [ ] 2.3 Add the one-statement queries to `internal/pgschema`, with grants as `json_agg` in `is_primary DESC, position, id` order and times as epoch microseconds. Switch the three stores' loads to them. Verify 2.1, 2.2 and the unchanged conformance suite on all three stores.
+- [ ] 2.4 Add the equal-cost paragraph to the `UserLoader` and `EmailLoader` godoc (`identity-model`). Docs only; the reviewer checks it against the spec.
 
-- [ ] 3.1 `background.NewPool` construction. Add `TestNewPool`, a table: defaults reported as 2, 256 and 30 s; each option replaces its default; zero or negative workers, queue size or timeout gives `ErrConfig`; a nil logger gives `ErrConfig`.
-- [ ] 3.2 `Run`. Add tests:
-  - a job runs with the caller's values and without its cancellation (the caller's ctx is cancelled before the job runs);
-  - the job's context ends at the job timeout;
-  - a full queue returns `ErrQueueFull` at once, without waiting (barrier: the workers are held busy and the queue is filled);
-  - a nil job or a nil context gives `ErrConfig`.
-- [ ] 3.3 Panic containment. Add a test where a panicking job, then a normal job, gives one ERROR record carrying the panic value's type and not its text, and the second job runs. Also cover `runtime.Goexit` in a job: the worker is replaced and later jobs still run.
-- [ ] 3.4 `Shutdown`. Add tests:
-  - queued jobs are drained and it returns nil;
-  - a stalled job with a short context returns that context's error;
-  - a second call is idempotent;
-  - a nil ctx gives `ErrConfig`;
-  - `Run` after shutdown gives `ErrShutdown`;
-  - a race test: `Run` calls racing `Shutdown` under `-race`, where every `Run` that returned nil has its job run.
+## 3. Jobs outside the request's transaction (D9)
 
-## 4. Issuing flows on the runner (D2, D3)
+- [ ] 3.1 Add `storekit.WithoutAmbientTx(ctx)`. For each default store, add a test in the `test` module showing that a write under that marker ignores both `WithTx` and a `TxResolver`. Red: the write joins the transaction and is rolled back with it.
 
-The three sub-lanes, 4.1–4.3, own disjoint packages and can run in parallel once group 3 lands.
+## 4. Background runner (D2, D3)
 
-- [ ] 4.1 Recovery `Start`. Add tests:
-  - with workers held busy, `Start` for an active user returns before `IssueWithin` is called, and the code is issued and sent once released;
-  - an unknown, inactive or reference-less username hands no job to the runner (a mock `Runner`);
-  - `RecoveryStarted` is still reported for every start;
-  - `WithSynchronousIssuance` issues before return;
-  - `WithIssuanceRunner` uses the consumer runner and `Shutdown` leaves it running;
-  - a refusing runner gives one ERROR naming the type;
-  - a nil or typed-nil runner, a runner with sizing options, and a runner with synchronous issuance each give `ErrConfig`;
-  - `Shutdown` drains.
+- [ ] 4.1 `TestNewPool`, a table: the defaults; each option; zero or negative values give `ErrConfig`; a nil logger gives `ErrConfig`; no goroutine is started before the first `Run` (goleak).
+- [ ] 4.2 `TestPool_Run`:
+  - a job runs on the context it carries;
+  - full queue: workers held by a barrier and 256 jobs queued, so the next `Run` returns `ErrQueueFull` within 50 ms, unlogged;
+  - `Pending()` counts queued and running jobs;
+  - a nil job gives `ErrConfig`.
+- [ ] 4.3 `TestPool_PanicAndGoexit`:
+  - a panicking job gives one ERROR record with `panic_type`, not the panic's text, and the next job runs;
+  - a `Goexit` job: the next job runs;
+  - a log handler that panics during that record: the process continues.
+- [ ] 4.4 `TestPool_Shutdown`:
+  - it drains;
+  - a short context gives `ctx.Err()`;
+  - it is idempotent;
+  - a nil context gives `ErrConfig`;
+  - `Run` afterwards gives `ErrShutdown`;
+  - shutdown before any `Run` returns nil.
 
-  Implement the options, the reporters and `Shutdown` on `Recoverer`. Migrate the existing `recovery` tests that read the outbox or token store right after `Start`: they wait for the drain, or use `WithSynchronousIssuance` where the test is about issuance itself.
-- [ ] 4.2 Password reset `Request`: the same set of tests as 4.1, plus "a consumer check runs in the job, not before return". The lookup stays under `detach.Bounded`. Implement and migrate `authenticate/passwordreset` tests.
-- [ ] 4.3 Magic-link `Request`: the same set of tests as 4.1, plus "the job's link is bound to the nonce returned in the result" and "the result for a known and an unknown address has the same shape". Implement and migrate `authenticate/magiclink` tests.
-- [ ] 4.4 `httpsec`. Add a test: `(*Chain).Shutdown(ctx)` drains the `Recoverer` the chain built; a nil ctx gives `ErrConfig`; it is idempotent; it does not shut down a runner the consumer passed through `recovery.WithIssuanceRunner`. Implement. Migrate the `httpsec` tests and the `test/httpsecconformance` scenarios (password reset, recovery, magic link) that read the outbox right after the 202, so they wait on the drain.
+  Also `TestPool_RunRacingShutdown` under `-race`: every `Run` that returned nil had its job run.
+- [ ] 4.5 `background.Coalescer`. Add `TestCoalescer`:
+  - a second admit while a job is pending is refused;
+  - an admit within the cooldown after `Done` is refused, and one after it is admitted;
+  - entries expire;
+  - at capacity, a new key is refused;
+  - concurrent admits for one key admit exactly one (barrier, `-race`);
+  - a zero or negative cooldown or capacity gives `ErrConfig`.
 
-## 5. `Recover`'s same path (D5)
+  It uses the injected clock.
 
-- [ ] 5.1 Add `TestRecover_UnknownTakesKnownPath`, a table over an unknown username, an inactive user and a reference-less user, each against a known user with a wrong saved code and a wrong issued code. It uses recording limiter and code-store doubles and asserts:
-  - the same calls in the same order;
-  - the same error (bare `ErrRefused`, not `RefusedAfterValidCode`);
-  - the same event with no user;
-  - nothing spent.
+## 5. Issuing flows on the runner (D2–D5, D9)
 
-  Red: the unknown rows make no calls.
-- [ ] 5.2 Add tests:
-  - the dummy subject at its user limit is refused at the limit check, after five refusals within 15 minutes;
-  - a failing user limiter during an unknown recovery is answered as for a known user;
-  - the guard: a code store stubbed to match for the dummy subject is still refused with `ErrRefused`, with no password check, MFA or spend called;
-  - no log record or event names the dummy subject.
+- [ ] 5.1 Recovery `Start`. Add `TestStart_Background`:
+  - with workers held, `Start` returns before `IssueWithin`, and the code is issued and sent afterwards;
+  - unknown, inactive and empty-ID usernames hand no job to the runner;
+  - `RecoveryStarted` is reported for every start;
+  - the details are copied at enqueue;
+  - the job runs outside a `WithTx` transaction on the request context;
+  - a flood of 500 starts for one user gives one job, and one more after the cooldown;
+  - full queue, a full coalescing table, a refusing runner, a panicking runner and after-shutdown each give one sampled ERROR naming the flow and type;
+  - the reporters for the defaults and for sized options;
+  - `WithSynchronousIssuance` issues before return, under the job bound;
+  - a consumer runner is used, its jobs arrive detached and bounded, and `Shutdown` leaves it alone;
+  - `ErrConfig` for a nil runner, a typed-nil runner, a runner with sizing options, a runner with synchronous issuance, and a zero cooldown;
+  - `Shutdown` drains;
+  - goleak: a manager whose construction fails starts nothing.
 
-  Implement D5 in `recovery/recover.go`.
+  Implement, then migrate the tests in `recovery` that read results right after `Start` (`start_test.go`, `recoverer_test.go`, `events_test.go`, `start_porterr_test.go`, `misc_porterr_test.go`, `detached_deadline_test.go`, `example_test.go`). Add `t.Cleanup(Shutdown)` wherever a test builds a manager.
+- [ ] 5.2 Password reset `Request`: the same set of tests as 5.1, plus:
+  - a consumer check runs in the job;
+  - `WithRequestTimeout` bounds only the lookup, and the job is bounded by `WithIssuanceTimeout`;
+  - the "synchronous delivery" scenario: the message is sent within the job, and before return only with synchronous issuance too.
 
-## 6. Login's dummy account (D6)
+  Implement, then migrate the `authenticate/passwordreset` tests.
+- [ ] 5.3 Magic-link `Request`: the same set of tests as 5.1, plus:
+  - the issued link is bound to `result.BindingNonce`;
+  - known and unknown results have the same shape;
+  - `next` is captured by value.
 
-- [ ] 6.1 Add tests in `httpsec`, with a resolving authenticator over the in-memory attempt store:
-  - an unknown identifier's refused password makes the same lockout store calls, in the same order, as a known user's, and writes two failures in one pair write;
-  - its failures are counted under the dummy account, and the fifth locks it;
-  - a record with an empty ID is keyed the same way;
-  - an authenticator with no resolver still counts under the identifier as presented;
-  - a known user's key is unchanged.
+  Implement, then migrate the `authenticate/magiclink` tests.
+- [ ] 5.4 `(*httpsec.Chain).Shutdown`. Add `TestChain_Shutdown`:
+  - it drains the `Recoverer` the chain built, then closes the session signals;
+  - nil context gives `ErrConfig`;
+  - it is idempotent;
+  - a consumer runner passed through `recovery.WithIssuanceRunner` stays running;
+  - a chain with recovery off returns nil;
+  - goleak: a chain whose construction fails after building the `Recoverer` leaks nothing.
 
-  Red: the unknown identifier writes one failure.
+  Implement, then migrate `httpsec/password_reset_test.go`, `httpsec/magiclink_test.go` and the recovery tests, plus `test/password_reset_test.go`, `test/httpsecconformance/{password_reset,recovery,hold,passkey}_scenarios.go` and `authenticate/passkey/recovery_kind_test.go`.
+- [ ] 5.5 The magic-link request guard (D5). Add tests:
+  - an eleventh request from one source within an hour is answered as any request is, with the cookie set, and the store not called;
+  - a consumer limiter set through `WithMagicLinkRequestLimiter` replaces the default;
+  - an unattributable source is answered alike.
+
+  Implement it in `httpsec/magiclink*.go`.
+- [ ] 5.6 The stop order. Add a test: shutting the `QueuedSender` down before a manager's drain gives the failure record for each drained message. The godoc of each `Shutdown` states the order.
+
+## 6. `Recover`'s same path (D7)
+
+- [ ] 6.1 Add `TestRecover_UnknownTakesKnownPath`. Rows:
+  - an unknown username;
+  - an inactive user;
+  - an empty-ID user;
+  - a malformed saved code for an unknown username.
+
+  Each row is compared with known `u-1` given the same proofs: the ordered limiter and code-store calls, a bare `ErrRefused` without `RefusedAfterValidCode`, the same event with no user, and nothing spent. Red: the unknown rows make no calls.
 - [ ] 6.2 Add tests:
-  - the lockout observer, for a dummy account's lock, is told the identifier as submitted;
+  - the dummy at its limit is refused at the limit check;
+  - an unknown username during a limiter outage is answered as a known one;
+  - the guard: a code store stubbed to match the dummy still gives `ErrRefused`, with no password check, MFA or spend;
+  - a consumer loader with `MatchForms` folding usernames: `Nobody` and `nobody` share one limit;
+  - no log record or event contains `identity.DummySubjectPrefix`.
+
+  Implement D7.
+
+## 7. Login: matched-form key and shadow row (D8)
+
+- [ ] 7.1 Add tests in `httpsec`, for form login and Basic, over a pair-recording attempt store and over a two-write store:
+  - an unknown identifier's refusal makes the same lockout store calls as a known user's, and writes two rows, the second under the shadow key;
+  - pre-authentication reads only the identifier's own key;
+  - `Nobody@x` and `nobody@x` with login by email share one count;
+  - an identifier of whitespace only takes the same path;
+  - a known user is unchanged.
+
+  Red: the unknown refusal writes one row. Update `httpsec/login_account_key_test.go` (`TestLogin_ResolvesBeforeLockout`) to the new expectations, red first.
+- [ ] 7.2 Add tests:
+  - the lockout observer is never told of a shadow key, on either the pair or the two-write path;
+  - an operator reset of `nobody` clears `nobody`'s lock;
   - the failed-login event carries no user;
-  - no log record names the dummy subject.
+  - no log names a dummy.
 
-  Implement D6 in `httpsec/login.go` and `policy/lockout`. Update the `policy.Input.Account` godoc.
-- [ ] 6.3 Update the existing `security-policy` conformance scenarios in `test/httpsecconformance` for the new key of an unknown identifier ("Unknown identifier", "Account without a user identifier"), red first against the old expectation.
+  Implement D8 in `httpsec/login.go`, `authenticate` (the resolver's matched-form `Key`) and `policy/lockout`. Document the in-memory store's capacity in its godoc.
 
-## 7. Documentation
+## 8. Documentation
 
-- [ ] 7.1 Rewrite the timing godoc of `recovery.Start` and `recovery.Request`, the `# Timing` section of `authenticate/passwordreset/doc.go`, and the "What the uniform result does not close" section of `authenticate/magiclink/doc.go`, to what now holds, and name the remaining accepted residue from the failure modes. Add package godoc for `background`. Docs only; the reviewer checks it against design D2–D6.
-- [ ] 7.2 CHANGELOG:
-  - `### Security`: the closed timing gaps in the five flows, and F11.
+- [ ] 8.1 Rewrite the timing godoc of `recovery.(*Recoverer).Start` and of the `recovery.Request` type, the `# Timing` section of `authenticate/passwordreset/doc.go`, and the "What the uniform result does not close" section of `authenticate/magiclink/doc.go`. Say what now holds, and the residue the failure modes accept: the enqueue and coalescing lookup, the decode, consumer loaders, consumer hooks, case folding beyond ASCII, and the crash window. Add the package godoc for `background`. Docs only; the reviewer checks against D1–D10.
+- [ ] 8.2 CHANGELOG:
+  - `### Security`: the timing gaps closed in the five flows, under the audit's finding F11 from the archived `enumeration-timing-measurement` proposal; the flood channel closed by coalescing; the magic-link request guard.
   - `### BREAKING`:
-    - the `Shutdown` methods, including the chain's;
+    - the `Shutdown` methods and the stop order;
     - issuance no longer complete when the call returns, with `WithSynchronousIssuance`;
-    - `Input.Account` set for unknown identifiers;
-    - the lockout key change for unknown identifiers.
+    - magic-link requests limited per source;
+    - unknown email identifiers counted under their lowercased form.
 
-## 8. Measurement (D7)
+## 9. Measurement (D10)
 
-- [ ] 8.1 Update the `test/timing` per-call path checks:
-  - an unknown `Recover` charges the user and code limiters as a known one does;
-  - an unknown login records two keys;
-  - an issuing flow's job has completed before the next pair: wait on the outbox, then confirm the queue is drained.
+- [ ] 9.1 Update `test/timing`:
+  - seed realistic users (two grants, an organization in a group);
+  - path checks: an unknown `Recover` charges the user and code limiters; an unknown login writes two rows;
+  - issuing flows wait on the outbox and on the default pool's `IssuancePending() == 0`.
 
-  Red: the old checks fail against the new paths. Their ungated tests run in every build.
-- [ ] 8.2 The main session runs `SCRTY_TIMING=1 go test -count=1 -run TestEnumerationTiming -timeout 60m -v ./timing/` in `test`. It records the table in `design.md` under Measurements, in the same form as the archived measurement, at the commit measured. Pass: every flow is not observable in both environments, with every A/A pass valid. Any flow still observable is put to the owner before 9.1.
+  Red: the old checks fail. The ungated tests run in every build.
+- [ ] 9.2 Add the flood-then-canary pass. Per issuing flow and candidate class, interleaved: 500 requests for the candidate, then a timed canary request for an unrelated known account and the canary's delivery time. Its statistics reuse the A/B helper. Ungated tests run on stub flows.
+- [ ] 9.3 The main session runs `SCRTY_TIMING=1 go test -count=1 -run TestEnumerationTiming -timeout 90m -v ./timing/` in `test`, and records both passes in `design.md` under Measurements, at the commit measured. Pass: every flow is not observable in both passes and both environments, with every A/A pass valid. Any flow still observable is put to the owner before 10.1.
 
-## 9. Gate
+## 10. Gate
 
-- [ ] 9.1 Whole-branch review against every requirement in this change's specs. Then `make check`, `make conformance` and `make spec-check`, read by the main session, after the last code edit.
+- [ ] 10.1 Whole-branch review against every requirement in this change's specs. Then `make check`, `make conformance` and `make spec-check`, read by the main session, after the last code edit.
 
 ## Workflow follow-up
 
-- `/opsx:verify enumeration-timing-equalization`, `/code-review high <PR>`, merge, `/opsx:archive` with sync.
+- Merge the proposal PR. The implementation goes on its own branch and PR.
+- `/opsx:verify enumeration-timing-equalization`, `/code-review high <PR>`, merge, then `/opsx:archive` with sync.

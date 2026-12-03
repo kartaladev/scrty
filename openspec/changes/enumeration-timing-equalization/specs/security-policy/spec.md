@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Lockout counts against the resolved account
-At every password login, with or without login by email, an identifier that resolves to a user SHALL be locked, counted, held and cleared under that user's identifier, before the pre-authentication phase runs, so the username and the email share one budget and one hold. An identifier that resolves to no user, or to a record without a user identifier, SHALL be locked, counted, held and cleared under the dummy account derived from the identifier as presented (`identity-model`), so a refusal for it makes the same store calls, writes the same number of failures, and locks and holds on the same terms as a refusal for a user. The policy input SHALL carry that dummy account as its account, recognisable as a dummy subject. Where the authenticator resolves no identifiers, attempts SHALL be counted under the identifier as presented, as before.
+At every password login, with or without login by email, an identifier that resolves to a user SHALL be locked, counted, held and cleared under that user's identifier, before the pre-authentication phase runs, so the username and the email share one budget and one hold. An identifier that resolves to no user SHALL be counted under the identifier in the form the loader matches it (`identity-model`), so case variants that would reach one account share one budget whether an account exists or not.
 
 #### Scenario: Shared budget
 - **WHEN** login by email is on with a threshold of 5, three failures were made with `ada` and two with `ada@example.com`, her verified email
@@ -13,7 +13,11 @@ At every password login, with or without login by email, an identifier that reso
 
 #### Scenario: Unknown identifier
 - **WHEN** login by email is on and `nobody@example.com` fails five times
-- **THEN** the failures are counted under the dummy account derived from `nobody@example.com`, and pre-authentication for `nobody@example.com` is denied as locked
+- **THEN** the failures are counted under `nobody@example.com`
+
+#### Scenario: Case variants of an unknown email
+- **WHEN** login by email is on and `Nobody@Example.com`, `NOBODY@example.com` and `nobody@example.COM` fail, with no account for that address
+- **THEN** all three failures are counted under `nobody@example.com`, as case variants of an account's email are counted under that account
 
 #### Scenario: Username-only login
 - **WHEN** login by email is off, and five failures were made with `ada`, which names a user
@@ -29,25 +33,25 @@ At every password login, with or without login by email, an identifier that reso
 
 #### Scenario: Account without a user identifier
 - **WHEN** the loader answers `ada` with a record whose user identifier is empty
-- **THEN** the attempt is refused as for an unknown identifier and counted under the dummy account derived from `ada`
+- **THEN** the attempt is refused as for an unknown identifier and counted under `ada` as presented
 
 #### Scenario: Full in-memory store
 - **WHEN** login by email is on, the in-memory attempt store is full and holds `ada`'s account record, and five wrong passwords are posted for her, each typed as a different case variant of her email
 - **THEN** the five failures are counted under her account, and pre-authentication for `ada` is denied as locked
 
-#### Scenario: No identifier resolution
-- **WHEN** the consumer's authenticator resolves no identifiers and `ada` fails five times
-- **THEN** the failures are counted under `ada` as presented
-
 ## ADDED Requirements
 
-### Requirement: A dummy account is never reported as a user
-A lockout observer report, a security event and a log record for an attempt counted under a dummy account SHALL name the identifier as submitted, as they did before for an identifier that resolved to no user, and SHALL NOT name the dummy account as a user.
+### Requirement: An unknown identifier's refusal writes as much as a known one's
+A refused password for an identifier that resolves to no user SHALL write two failure rows, as one for a user does: under its key, and, when that equals the identifier as typed, under a shadow key from the identifier's dummy subject (`identity-model`). A shadow key SHALL never be judged, reported, cleared or shown as a user, and SHALL age out with the window. This holds for form login and Basic, with a pair write or two writes.
 
-#### Scenario: Observer told of an unknown identifier's lock
+#### Scenario: Shadow row for an unknown identifier
+- **WHEN** a refused password for the unknown identifier `nobody` is recorded
+- **THEN** two failures are written in one write, one under `nobody` and one under the shadow key, and pre-authentication for `nobody` reads only `nobody`'s count
+
+#### Scenario: Observer not told of the shadow
 - **WHEN** the consumer supplies an observer and `nobody` fails a fifth time within the window
-- **THEN** the observer is told that `nobody`, as submitted, is locked with five failures, and nothing names a user
+- **THEN** the observer is told that `nobody` is locked with five failures, and is told nothing about the shadow key
 
-#### Scenario: Failed-login event for an unknown identifier
-- **WHEN** a sink watches events and `nobody` fails a login
-- **THEN** the failed-login event carries no user
+#### Scenario: Basic authentication
+- **WHEN** Basic authentication refuses a password for `ada`, which names a user, and for the unknown identifier `nobody`
+- **THEN** both refusals make the same lockout store calls and each writes two failures

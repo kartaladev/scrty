@@ -16,10 +16,10 @@ A recovery start SHALL look the username up and SHALL do nothing else before it 
 - **THEN** the code is issued and handed to the sender before the start returns
 
 ### Requirement: A recovery for an unknown account runs the same steps as a refused one
-When a recovery names no user, an inactive user, or a user without a user reference, it SHALL run a known user's steps, up to the first refusal, against the dummy subject of the submitted username (`identity-model`): the user-limit check, every presented code's check, and the failure record. Its answer, event, source charge, user limit and dependency failures SHALL be those of a known user. It SHALL NOT succeed, spend anything, or go past the code checks.
+When a recovery names no user, an inactive user, or a user without a user reference, it SHALL run a known user's steps against the dummy subject of the username's matched form (`identity-model`): the user-limit check, the code checks in order up to the first refused code, and the failure record. Its answer, event, source charge, user limit and dependency failures SHALL be those of a known user. It SHALL NOT succeed, spend anything, or go past the code checks.
 
 #### Scenario: Same store work
-- **WHEN** one recovery names an unknown username and another names `u-1` with a wrong saved code and a wrong issued code
+- **WHEN** one recovery names an unknown username and another names `u-1`, each with a wrong saved code and a wrong issued code
 - **THEN** both are refused with the same recovery-refused error, and both make the same limiter and code-store calls in the same order
 
 #### Scenario: Dummy subject at the limit
