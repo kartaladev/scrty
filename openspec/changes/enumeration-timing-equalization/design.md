@@ -35,7 +35,7 @@ See proposal.md for why. What the code does today. The counts come from reading 
   - `Recoverer`, `Resets` and `Links` have none.
   - The `httpsec` chain has `CloseSessionSignals` (`httpsec/signals_close.go:104`) and no general shutdown. It builds the `Recoverer` itself (`httpsec/recovery.go:314`), and can still fail after that (`:330-340`). The consumer builds `Resets` and `Links`.
 - **The magic-link request endpoint has no per-source guard** (`httpsec/magiclink.go:365`). Recovery start and reset requests have one: 10 per source per hour.
-- **The user reference is opaque.** The identity-model spec forbids deriving meaning from its format. A dummy subject needs a carve-out (D4).
+- **The user reference is opaque.** The identity-model spec forbids deriving meaning from its format. A dummy subject needs a carve-out (D6).
 
 ## Goals / Non-Goals
 
@@ -91,7 +91,8 @@ See proposal.md for why. What the code does today. The counts come from reading 
   |---|---|
   | `WithIssuanceWorkers`, `WithIssuanceQueue` | Size the pool |
   | `WithIssuanceTimeout` | Bounds each job, with the default pool or a consumer runner |
-  | `WithIssuanceCooldown` | D3 |
+  | `WithIssuanceCooldown`, `WithIssuanceCooldownCapacity` | D3 |
+| `WithSynchronousIssuance()` | D4 |
   | `WithIssuanceRunner(r)` | Replaces the pool. A configuration error with the sizing options or with `WithSynchronousIssuance` |
 
   Reporters `IssuanceWorkers()`, `IssuanceQueue()`, `IssuanceTimeout()` and `IssuancePending()` return the values in force. The pool's figures are zero under a consumer runner or synchronous issuance.
