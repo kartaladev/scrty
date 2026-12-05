@@ -1,5 +1,9 @@
 # Proposal
 
+> **Status: deferred** (decided 2026-12-03). This change is applied only after `admin-endpoints` is archived and released. Before it is applied, it is refreshed against main, and gains these requirements from later changes:
+> - `admin-password-reset-trigger`: `Resets.Trigger` stays in the foreground and outside per-user coalescing, and its separate token purpose is not counted by `Request`'s issuance;
+> - `admin-delegation`, if it lands first: the scoped single-user load it adds is equalized like the other lookups.
+
 ## Why
 
 `enumeration-timing-measurement` (archived 2026-12-03) measured five flows against the default PostgreSQL stores. In every flow, response time tells a known account from an unknown one, and 1 to 319 samples resolve the gap, within the default limits' budget. The owner decided the fix on 2026-12-03:
