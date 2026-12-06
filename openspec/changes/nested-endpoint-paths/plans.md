@@ -114,7 +114,7 @@
 **Files:** `httpsec/collisions.go`, `httpsec/collisions_test.go`.
 
 **Interfaces:**
-- `pathClaim` becomes `{match PathMatch; segs []claimSeg; subtree bool}`, where `claimSeg{literal string; param bool}`.
+- `pathClaim` keeps `{match PathMatch; base string}`, so the existing `TestClaimsMeet` literals stay unchanged. For a template, `base` is the whole declared path. A `segments()` method derives the segment list D3 describes: a literal or a parameter at each position, plus a subtree flag.
 - `claimsMeet(a, b pathClaim) bool`; `sameShape(a, b pathClaim) bool` is used when either claim is a template, and `onePath` is kept, unchanged, for pairs with no template.
 - `placement` prints the declared path.
 

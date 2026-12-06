@@ -2,6 +2,7 @@ package httpsec
 
 import (
 	"net/http"
+	"slices"
 	"sync"
 )
 
@@ -19,15 +20,63 @@ type templateTestFeature struct {
 	declared []endpointPath
 	eps      []Endpoint
 
-	// handle, when set, answers a dispatched request. Dispatch through the
-	// template matcher reads it once the matcher exists.
+	// handle, when set, answers a dispatched request after it is recorded;
+	// unset, the request is answered 204.
 	handle func(ex *Exchange, operationID string, values []string) error
 
 	mu    sync.Mutex
 	calls []templateCall
 }
 
-func (f *templateTestFeature) Intercept(ex *Exchange, next Next) error { return next(ex) }
+// Intercept dispatches the request through templateMatch, the way a built-in
+// on a template endpoint does: each template entry is matched at its declared,
+// base-resolved path against the escaped request path.
+//
+// A declared method on a matching path is recorded and answered. A value that
+// decodes to a slash is refused on a declared method, and on any method when
+// other methods are refused, since the request is malformed whatever its
+// method. Another method on a matching path is refused 405 under
+// OtherMethodsRefused and passes through otherwise. An entry requiring
+// authentication refuses a request with none. Everything else passes through.
+func (f *templateTestFeature) Intercept(ex *Exchange, next Next) error {
+	method, escaped := ex.Request.Method(), ex.Request.EscapedPath()
+
+	for i, e := range f.eps {
+		if e.Match != MatchTemplate {
+			continue
+		}
+
+		values, ok, err := templateMatch(f.declared[i].at(), escaped)
+		declared := slices.Contains(e.Methods, method)
+
+		switch {
+		case err != nil && (declared || e.OtherMethods == OtherMethodsRefused):
+			return err
+		case err != nil, !ok:
+			continue
+		case !declared && e.OtherMethods == OtherMethodsRefused:
+			ex.Writer.WriteHeader(http.StatusMethodNotAllowed)
+
+			return nil
+		case !declared:
+			continue
+		case e.Requires == RequiresAuthentication && ex.Authentication == nil:
+			return ErrAuthenticationRequired
+		}
+
+		f.record(e.OperationID, values)
+
+		if f.handle != nil {
+			return f.handle(ex, e.OperationID, values)
+		}
+
+		ex.Writer.WriteHeader(http.StatusNoContent)
+
+		return nil
+	}
+
+	return next(ex)
+}
 
 // record notes one answered request.
 func (f *templateTestFeature) record(operationID string, values []string) {
