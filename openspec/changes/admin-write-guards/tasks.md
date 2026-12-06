@@ -64,13 +64,13 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 3. The write-guard conformance suite in `test/admin`
 
-- [ ] 3.1 Add the fixture interface `GuardFixture` beside `ProtectionFixture`, with `WithGuards`, and the barrier hooks `HoldRole(ctx, name, mode)` and `HoldLastSuper(ctx)`, modelled on `ProtectedFixture.HoldProtection`. Add the entry point `RunWriteGuardSuite`, separate from `RunConformanceSuite`. A fixture without `GuardFixture` fails `RunWriteGuardSuite` before any case with `ErrHookUnsupported`; `RunConformanceSuite` is unchanged.
+- [x] 3.1 Add the fixture interface `GuardFixture` beside `ProtectionFixture`, with `WithGuards`, and the barrier hooks `HoldRole(ctx, name, mode)` and `HoldLastSuper(ctx)`, modelled on `ProtectedFixture.HoldProtection`. Add the entry point `RunWriteGuardSuite`, separate from `RunConformanceSuite`. A fixture without `GuardFixture` fails `RunWriteGuardSuite` before any case with `ErrHookUnsupported`; `RunConformanceSuite` is unchanged.
   - Red: `TestGuardSuiteNeedsHook` and `TestConformanceSuiteIgnoresGuardHook` (toy fixture without the hook).
   - Verified by `go test -tags admin_stub -run 'TestGuardSuiteNeedsHook|TestConformanceSuiteIgnoresGuardHook' ./test/admin/...`.
-- [ ] 3.2 Implement the guards in the `admin_stub` toy store (test-only), with lock emulation for the barrier hooks, so the suite passes against it before any mutation is applied.
+- [x] 3.2 Implement the guards in the `admin_stub` toy store (test-only), with lock emulation for the barrier hooks, so the suite passes against it before any mutation is applied.
   - Red: the suite from 3.3 run against the toy store fails on its assertions until the toy guards exist.
   - Verified by `go test -tags admin_stub -run TestAdminSuiteIsLoadBearing/baseline ./test/admin/...`.
-- [ ] 3.3 Add the sequential cases of `RunWriteGuardSuite`, one per spec scenario:
+- [x] 3.3 Add the sequential cases of `RunWriteGuardSuite`, one per spec scenario:
   - `super-actor`: one case per write method of the `UserStore`, `ImportStore`, `RoleStore`, `GrantStore`, `AssignmentStore`, `GroupStore` and `OrganizationStore` ports, listed from the interfaces with gopls, except `PurgeUsernameReservations`; no active role; blank role; unknown role; look-alike role; dormant super role; switched super role; demoted before the write; storage failure reading the role; a non-super actor on an unknown id;
   - `self`: update, password, activation, deletion, assignment, import; own record with a stale version; non-super first; own role allowed;
   - no actor on a direct port call; system actor not judged by `super-actor` or `self`; purge not judged;
@@ -80,13 +80,13 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
   - `CheckTarget`: no actor, non-super, self, unknown, system actor existence only, allowed.
   - Red: the suite runs against `sqlstore` with a compiling stub `WithWriteGuards` that judges nothing (added first, in 4.1's file), and each case fails on its assertion.
   - Verified by the run's failure list.
-- [ ] 3.4 Add the race cases, each repeated `raceRounds` times with the `together` helper in `test/admin/conformance.go`, each with a barrier from 3.1:
+- [x] 3.4 Add the race cases, each repeated `raceRounds` times with the `together` helper in `test/admin/conformance.go`, each with a barrier from 3.1:
   - a display-name update (no advisory lock) racing the clearing of the actor's role's super flag, with a second super holder on another role;
   - two writes each removing one of the last two super-role holders;
   - two super actors updating each other's role descriptions (no `40P01`);
   - two super actors on one role updating its description (no `40P01`).
   - Verified red as in 3.3.
-- [ ] 3.5 Add toy-store mutations to `TestAdminSuiteIsLoadBearing`, each of which must fail at least one case:
+- [x] 3.5 Add toy-store mutations to `TestAdminSuiteIsLoadBearing`, each of which must fail at least one case:
   - `defectTrustsPrincipalFlag` (judges the principal's super flag, not the stored one);
   - `defectFoldsActorRole` (matches the role name ignoring case);
   - `defectUnlockedActorRead` (reads the actor's role without a row lock);

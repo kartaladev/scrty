@@ -148,7 +148,8 @@ When the guards are on, every judged write runs through `atomicallyJudged`.
 **Choice.**
 - Judged writes keep `admin-last-holder`'s lock order: protected-privilege and last-super advisory locks (only for writes that can remove a holder), import lock, group, organization and role rows, user rows in id order, then identifier locks.
 - **A write that cannot remove a holder takes no advisory lock**: only the actor's role-row lock below, so the settled "unrelated change does not wait" still holds for the protection.
-- The actor's role row is locked in the role-row position. **Every role row a judged write locks, the actor's included, is locked once, in stored-name byte order (`ORDER BY name`, as `KnownRoles` reads them), in the strongest mode the write needs on it:** `FOR UPDATE` where the write changes or deletes that role, `FOR SHARE` otherwise.
+- The actor's role row is locked in the role-row position. **Every role row a judged write locks, the actor's included, is locked once, in stored-name byte order, in the strongest mode the write needs on it:** `FOR UPDATE` where the write changes or deletes that role, `FOR SHARE` for the actor's role, `FOR KEY SHARE` for a role the write grants.
+- **Accepted:** byte order can differ from the database collation that `KnownRoles` reads in, on a write that is not judged (a system actor's or an identity-port write). No deadlock follows: such a write takes only `FOR KEY SHARE` role locks, which conflict only with `FOR UPDATE`, and a judged write holds `FOR UPDATE` on at most one role, so no wait cycle can form.
 - `UpdateRole` and `DeleteRole` already take `FOR UPDATE` on their role. A write racing the clearing of the actor's super flag therefore waits for it, or makes it wait.
 
 **Why one order and one mode per row.**
@@ -246,6 +247,7 @@ All decided 2026-12-06:
 | Guard option on a non-identity store | Handled, tested | Configuration error at construction |
 | Several store instances configured differently | Accepted, documented (D1 pattern) | Only writes through the guarded instance are judged |
 | Write inside a caller's transaction at REPEATABLE READ or stricter | Handled, tested (existing `requireReadCommittedAmbient`) | `ErrIsolationTooStrong` |
+| Identity-port update naming roles (OIDC role sync) inside a caller's REPEATABLE READ transaction, guards on | Handled: judged by last super, so the isolation check applies even without protected privileges | `ErrIsolationTooStrong`, as for a protected store today |
 | Write inside a caller's READ COMMITTED transaction holding earlier locks | Accepted, documented, as in `admin-last-holder` | Possible `40P01` as a storage error |
 | An identity database not in UTF8 | Handled (existing) | Storage error naming the encoding |
 | A consumer store without the guard port | Accepted: `Guards()` reports disabled; `admin-endpoints` refuses it at construction | `ErrConfig` there |

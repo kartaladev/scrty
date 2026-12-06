@@ -36,8 +36,8 @@
 1. **An actor whose `ActiveRole` is `" ops "` while `ops` is super.** Expected: `super-actor` (exact match, no trimming of the looked-up name). Row in 2.3 and 3.3.
 2. **A super actor deleting a role they do not hold while another write locks it.** Expected: completes or fails stale, never `40P01`. Row in 3.4.
 3. **`ImportUser` of a new user (no existing id) by a super actor.** Expected: not `self`, not refused. Row in 3.3.
-4. **Clearing the super flag of a role nobody holds as primary.** Expected: allowed, and no advisory lock is taken (no holder removed). Row in 3.3.
-5. **`CheckTarget` with a canonical-form variant of the actor's own id.** Expected: `self`. Row in 1.5 and 3.3.
+4. **Clearing the super flag of a role nobody holds as primary.** Expected: allowed. The suite asserts only that it is allowed; whether it skips the advisory lock is an implementation choice (D4 lists clearing a super flag among the changes that can remove a holder). Row in 3.3.
+5. **`CheckTarget` with a non-canonical spelling of the actor's own id.** Expected: refused, never allowed: `self`, or `ErrNotFound` where the store accepts only canonical ids (D3). Row in 1.5 and 3.3.
 
 ---
 
