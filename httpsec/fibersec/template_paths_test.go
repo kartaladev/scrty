@@ -1,6 +1,7 @@
 package fibersec_test
 
 import (
+	"cmp"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -19,13 +20,16 @@ type templateSeen struct {
 	reached bool
 }
 
-// templateRecorder returns an interceptor that records the exchange's paths
-// into out, then hands the request on.
-func templateRecorder(out *templateSeen) httpsec.Interceptor {
+// templateRecorder returns an interceptor that stores what the exchange saw in
+// out, then hands the request on. Fiber runs it on the server's goroutine, so
+// out is atomic for the test goroutine that reads it.
+func templateRecorder(out *atomic.Pointer[templateSeen]) httpsec.Interceptor {
 	return httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
-		out.path = ex.Request.Path()
-		out.escaped = ex.Request.EscapedPath()
-		out.reached = true
+		out.Store(&templateSeen{
+			path:    ex.Request.Path(),
+			escaped: ex.Request.EscapedPath(),
+			reached: true,
+		})
 
 		return next(ex)
 	})
@@ -42,11 +46,11 @@ func TestTemplatePaths(t *testing.T) {
 	type testCase struct {
 		name   string
 		target string
-		assert func(t *testing.T, seen templateSeen, status int)
+		assert func(t *testing.T, seen *templateSeen, status int)
 	}
 
-	sees := func(escaped, decoded string) func(t *testing.T, seen templateSeen, status int) {
-		return func(t *testing.T, seen templateSeen, status int) {
+	sees := func(escaped, decoded string) func(t *testing.T, seen *templateSeen, status int) {
+		return func(t *testing.T, seen *templateSeen, status int) {
 			t.Helper()
 			assert.Equal(t, http.StatusOK, status, "the chain refused the request")
 			assert.True(t, seen.reached, "the request did not reach the chain's interceptors")
@@ -67,7 +71,7 @@ func TestTemplatePaths(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var seen templateSeen
+			var seen atomic.Pointer[templateSeen]
 
 			chain := newChain(t, httpsec.RegisterInterceptor(templateRecorder(&seen), httpsec.After(httpsec.OrderLogout)))
 
@@ -75,11 +79,14 @@ func TestTemplatePaths(t *testing.T) {
 			app.Use(fibersec.Middleware(chain))
 			app.All("/*", func(c fiber.Ctx) error { return c.SendStatus(http.StatusOK) })
 
+			// The helper reports whether a handler ran; these cases read the
+			// recorder instead, so the flag is only handed through.
 			var handlerRan atomic.Bool
 
 			res := sendRawTarget(t, app, &handlerRan, http.MethodPost, tc.target, "")
 
-			tc.assert(t, seen, res.status)
+			// A request the chain refused leaves the recorder empty.
+			tc.assert(t, cmp.Or(seen.Load(), &templateSeen{}), res.status)
 		})
 	}
 }

@@ -25,11 +25,11 @@ Table tests follow the `table-test` skill. The spec's "test operation" is a test
 
 ## 1. The kind and its declaration
 
-- [ ] 1.1 Add `MatchTemplate`, its `String()`, `withTemplate`, and the `checkDeclared` rules (D1). The rules are: at least one parameter, unique names, no mixed segment, no trailing slash.
+- [x] 1.1 Add `MatchTemplate`, its `String()`, `withTemplate`, and the `checkDeclared` rules (D1). The rules are: at least one parameter, unique names, no mixed segment, no trailing slash.
   - Red: `TestCheckDeclaredTemplate` (table) has one row per rule, plus a valid template.
   - Red: `TestEndpointEnums_String` (`endpoints_internal_test.go:229`) gains the new row.
   - Verified by `go test -run 'TestCheckDeclaredTemplate|TestEndpointEnums_String' ./httpsec/`.
-- [ ] 1.2 Add the internal test hook that declares a test-only built-in. It records the values it is called with.
+- [x] 1.2 Add the internal test hook that declares a test-only built-in. It records the values it is called with.
   - Red: a test that enables it and expects it in `Chain.Endpoints()` with `MatchTemplate`.
   - Verified by `go test -run TestEndpointsListTemplate ./httpsec/`.
 
@@ -80,7 +80,7 @@ Table tests follow the `table-test` skill. The spec's "test operation" is a test
 
 ## 5. Adapters
 
-- [ ] 5.1 Send the spec's encoded-slash and `%20` requests, plus one nested path, through each adapter: `ginsec` (beside `pathdiff_test.go`), `fibersec` (beside `pathdiff_test.go`) and net/http in `httpsec`. Assert that `EscapedPath()` hands the chain the escaped path unchanged on every adapter (the spec's "Every framework hands over the escaped path"). This settles, for gin and fiber, the earlier unverified question. The end-to-end outcome on all three adapters is covered by `admin-endpoints` 8.1.
+- [x] 5.1 Send the spec's encoded-slash and `%20` requests, plus one nested path, through each adapter: `ginsec` (beside `pathdiff_test.go`), `fibersec` (beside `pathdiff_test.go`) and net/http in `httpsec`. Assert that `EscapedPath()` hands the chain the escaped path unchanged on every adapter (the spec's "Every framework hands over the escaped path"). This settles, for gin and fiber, the earlier unverified question. The end-to-end outcome on all three adapters is covered by `admin-endpoints` 8.1.
   - Verified by `(cd httpsec/ginsec && go test -race -count=1 -run TestTemplatePaths ./...)`, `(cd httpsec/fibersec && go test -race -count=1 -run TestTemplatePaths ./...)` and `go test -run TestTemplatePaths ./httpsec/`.
 
 ## 6. Documentation
