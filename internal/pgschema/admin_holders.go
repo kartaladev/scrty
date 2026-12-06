@@ -42,6 +42,30 @@ const unicodeSpace = `(` + asciiSpace + ` || E'\u0085\u00A0\u1680\u2000\u2001\u2
 	`\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000')`
 
 const (
+	// activeGrantsCTE is the CTE active_grants, which the holder statements
+	// share so that "the user's active grant at $1" is defined once. It reads
+	// the users of the CTE candidates (user_id), and yields for each of them
+	// that is active and not soft-deleted the first of its primary grants in
+	// force at $1 (start_date NULL or not after $1, valid_until NULL or
+	// after $1), by (position, id): user_id, role_name and super_role, the
+	// grant's own copy of the flag. A later primary grant is never taken in
+	// its place, nor a non-primary one.
+	activeGrantsCTE = `active_grants AS (
+  SELECT DISTINCT ON (a.user_id) a.user_id, a.role_name, a.super_role
+  FROM scrty_assigned_roles a JOIN scrty_users u ON u.id = a.user_id
+  WHERE a.user_id IN (SELECT user_id FROM candidates)
+    AND u.active AND u.deleted_at IS NULL
+    AND a.is_primary
+    AND (a.start_date IS NULL OR a.start_date <= $1::timestamptz)
+    AND (a.valid_until IS NULL OR a.valid_until > $1::timestamptz)
+  ORDER BY a.user_id, a.position, a.id
+)`
+
+	// roleNameNotBlank is true for a role_name that is not blank after
+	// trimming Unicode whitespace (unicodeSpace), as the default authorizer
+	// judges it.
+	roleNameNotBlank = `btrim(role_name, ` + unicodeSpace + `) <> ''`
+
 	asciiFoldPrivilege = `translate(btrim(privilege, ` + asciiSpace + `), ` + asciiUpper + `, ` + asciiLower + `)`
 	asciiFoldArg4      = `translate(btrim($4::text, ` + asciiSpace + `), ` + asciiUpper + `, ` + asciiLower + `)`
 
@@ -88,18 +112,9 @@ const (
 ), candidates AS (
   SELECT DISTINCT user_id FROM scrty_assigned_roles
   WHERE is_primary AND (super_role OR role_name IN (SELECT role_name FROM granting))
-), active_grants AS (
-  SELECT DISTINCT ON (a.user_id) a.user_id, a.role_name, a.super_role
-  FROM scrty_assigned_roles a JOIN scrty_users u ON u.id = a.user_id
-  WHERE a.user_id IN (SELECT user_id FROM candidates)
-    AND u.active AND u.deleted_at IS NULL
-    AND a.is_primary
-    AND (a.start_date IS NULL OR a.start_date <= $1::timestamptz)
-    AND (a.valid_until IS NULL OR a.valid_until > $1::timestamptz)
-  ORDER BY a.user_id, a.position, a.id
-)
+), ` + activeGrantsCTE + `
 SELECT EXISTS (SELECT 1 FROM active_grants
-  WHERE btrim(role_name, ` + unicodeSpace + `) <> ''
+  WHERE ` + roleNameNotBlank + `
     AND (super_role OR role_name IN (SELECT role_name FROM granting)))`
 )
 
