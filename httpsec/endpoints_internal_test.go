@@ -246,6 +246,7 @@ func TestEndpointEnums_String(t *testing.T) {
 		{"exact", MatchExact, is("MatchExact")},
 		{"segment", MatchSegment, is("MatchSegment")},
 		{"subtree", MatchSubtree, is("MatchSubtree")},
+		{"template", MatchTemplate, is("MatchTemplate")},
 		{"no match kind", PathMatch(0), is("PathMatch(0)")},
 		{"pass through", OtherMethodsPassThrough, is("OtherMethodsPassThrough")},
 		{"refused", OtherMethodsRefused, is("OtherMethodsRefused")},
@@ -267,4 +268,98 @@ func TestEndpointEnums_String(t *testing.T) {
 			tc.assert(t, tc.value.String())
 		})
 	}
+}
+
+// TestCheckDeclaredTemplate pins what a template declaration must be: at
+// least one parameter, each named by a letter and letters or digits, no name
+// twice, no segment mixing literal text with a parameter, no trailing slash.
+// The other kinds keep their rules.
+func TestCheckDeclaredTemplate(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		match  PathMatch
+		path   string
+		assert func(t *testing.T, err error)
+	}
+
+	ok := func(t *testing.T, err error) {
+		t.Helper()
+		assert.NoError(t, err)
+	}
+
+	refused := func(want string) func(t *testing.T, err error) {
+		return func(t *testing.T, err error) {
+			t.Helper()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), want)
+		}
+	}
+
+	const rule = "a well-formed template path"
+
+	cases := []testCase{
+		{"valid", MatchTemplate, "/things/{id}/archive", ok},
+		{"valid parameter only", MatchTemplate, "/{id}", ok},
+		{"valid two parameters", MatchTemplate, "/a/{x}/b/{y2}", ok},
+		{"no parameter", MatchTemplate, "/things/archive", refused(rule)},
+		{"duplicate name", MatchTemplate, "/a/{id}/b/{id}", refused(rule)},
+		{"mixed segment", MatchTemplate, "/a/x{id}", refused(rule)},
+		{"mixed segment suffix", MatchTemplate, "/a/{id}x", refused(rule)},
+		{"trailing slash", MatchTemplate, "/a/{id}/", refused(rule)},
+		{"invalid name leading digit", MatchTemplate, "/a/{1d}", refused(rule)},
+		{"empty name", MatchTemplate, "/a/{}", refused(rule)},
+		{"name with dash", MatchTemplate, "/a/{my-id}", refused(rule)},
+		{"unclosed brace", MatchTemplate, "/a/{id", refused(rule)},
+		{"empty segment", MatchTemplate, "/a//{id}", refused(rule)},
+		{"exact still refuses a placeholder", MatchExact, "/a/{id}", refused("a literal path for an exact match")},
+		{"segment keeps its rules", MatchSegment, "/a/{id}", ok},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := declaredAt("scrty.test", tc.path)
+			e.Match = tc.match
+
+			tc.assert(t, checkDeclared(e))
+		})
+	}
+}
+
+// TestEndpointsListTemplate pins that a template endpoint a built-in
+// declares is listed at its resolved path with the template kind.
+func TestEndpointsListTemplate(t *testing.T) {
+	t.Parallel()
+
+	c, err := New(
+		WithBasePath("/auth"),
+		withTestEndpoints(templateEndpoint("scrty.test.archive", "/things/{id}/archive")),
+	)
+	require.NoError(t, err)
+
+	var got []Endpoint
+
+	for _, e := range c.Endpoints() {
+		if e.OperationID == "scrty.test.archive" {
+			got = append(got, e)
+		}
+	}
+
+	require.Len(t, got, 1)
+	assert.Equal(t, "/auth/things/{id}/archive", got[0].Path)
+	assert.Equal(t, MatchTemplate, got[0].Match)
+	assert.Equal(t, []string{http.MethodPost}, got[0].Methods)
+}
+
+// TestWithTemplate pins how a template path is built from its prefix and the
+// library's segments, a trailing slash on the prefix set aside.
+func TestWithTemplate(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "/admin/users/{id}/archive", withTemplate("/admin/users", "{id}", "archive"))
+	assert.Equal(t, "/admin/users/{id}/archive", withTemplate("/admin/users/", "{id}", "archive"))
+	assert.Equal(t, "/admin/users/{id}", withTemplate("/admin/users", "{id}"))
 }

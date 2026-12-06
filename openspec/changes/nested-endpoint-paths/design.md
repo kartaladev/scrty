@@ -58,7 +58,8 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
   - the path has at least one parameter;
   - each parameter name is unique within the path and matches `[a-zA-Z][a-zA-Z0-9]*`;
   - no segment mixes literal text with a parameter;
-  - the path does not end in `/`.
+  - the path does not end in `/`;
+  - no segment is empty (`/a//{id}`), since a request with an empty segment is refused before the chain runs and such a template could never answer.
 
 **Default and override:** there is nothing to configure. The kind is the library's declaration of its own operations. Consumers see it only in `Chain.Endpoints()`.
 
