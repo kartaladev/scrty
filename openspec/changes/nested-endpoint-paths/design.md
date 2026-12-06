@@ -58,7 +58,8 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
   - the path has at least one parameter;
   - each parameter name is unique within the path and matches `[a-zA-Z][a-zA-Z0-9]*`;
   - no segment mixes literal text with a parameter;
-  - the path does not end in `/`.
+  - the path does not end in `/`;
+  - no segment is empty (`/a//{id}`), since a request with an empty segment is refused before the chain runs and such a template could never answer.
 
 **Default and override:** there is nothing to configure. The kind is the library's declaration of its own operations. Consumers see it only in `Chain.Endpoints()`.
 
@@ -79,12 +80,14 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 **Decoded-shape backstop** (decided 2026-12-06). Escaped matching alone leaves a gap: `POST /things/x%2Farchive` has two escaped segments under `/things` and so matches no three-segment template, yet its decoded path `/things/x/archive` has the template's shape. A consumer handler or another component matching decoded paths would then see what looks like the built-in's operation, and `POST /things/42/%61rchive` does the same through an encoded letter. So, at the chain's entry, beside `refuseDotSegments` and before any interceptor:
 - only when the escaped path differs from the decoded path (it holds a `%`), the decoded path is compared with every template endpoint's shape;
 - if it matches a template whose escaped comparison does not match the request, the request is refused with `ErrMalformedRequest` (400).
+- the decoded path is compared **by shape only**, with no second decode: decoding it again would let `POST /things/%25%2Farchive` (decoded once to `/things/%/archive`) fail the comparison on a stray `%` and reach the consumer;
+- a request whose **escaped** path has a template's shape and one of whose parameters decodes to a value containing `/` is refused there too, whatever its method. A template that passes other methods through would otherwise hand `GET /things/a%2Fb/archive` to the consumer's handler, and the requirement refuses such a value without regard to method (N1).
 
 Because it runs at the entry, the 400 comes before the method check (405) and before authentication (401): an encoded request aimed at a template is malformed whatever else is wrong with it. Requests with no `%` pay nothing.
 
 A second form, `templateMatches(tmpl, escapedPath) bool`, runs the same comparison and collects no values. It decodes only to test for `/`, without allocating. Confinement and the collision checks use it, because confinement's matching is pinned at zero allocations (`TestSessionBearerAcceptedRequests_MatchAllocatesNothing`). Both forms share one segment walker, so they cannot disagree.
 
-The same function backs dispatch, the collision check, confinement and the stale checks. The case-folded cool-down comparison lower-cases both operands first, as `oneSegmentBelow` callers do today.
+The same walker backs dispatch, confinement and the stale checks. The collision check compares two declarations rather than a declaration and a request, so it compares claims segment by segment with the same rule, a parameter meeting exactly one non-empty segment (D3). The case-folded cool-down comparison lower-cases both operands first, as `oneSegmentBelow` callers do today.
 
 **Why the escaped path.**
 - Matching the decoded path lets `POST /admin/users/x%2Fdeactivate` reach the deactivate operation for user `x`, while every proxy, gateway or log that keys on the escaped path sees a request to `/admin/users/{something}`.
@@ -108,6 +111,7 @@ The same function backs dispatch, the collision check, confinement and the stale
 - When at least one of the two operations is a template, `onePath` is replaced by a **same-shape** test: the same segment count, the same literals at the same positions and parameters at the same positions, whatever their names. When neither is a template, `onePath` keeps today's semantics, trimmed bases compared whatever the kinds, so pinned verdicts such as the MFA listing at the verify prefix (`collisions_test.go:388-398`, "told apart only by method") are unchanged.
   - Same-shape operations collide unless they are declared sharers (`SharesPath`) whose methods differ. This keeps today's rule that one path carries operations told apart by method only within one feature that declares it.
   - Different-shape operations collide when their claims meet and their methods meet.
+  - A template whose claim meets the claim of **another feature's prefix kind** (segment or subtree) collides whatever the methods, as a segment endpoint does under `onePath` today. A segment endpoint is a one-parameter template, so turning one into the other must not weaken the rule that only one declaring feature may split a path by method. Decided 2026-12-06 after the dispatch review; reasoned from scrty's own settled `http-security-chain` spec.
 - The existing exact/segment and segment/subtree cases become special cases of the segment-list comparison. A table test in the change pins every existing collision test unchanged.
 - `placement` writes a template's path as declared, `"/admin/users/{id}/deactivate"`.
 

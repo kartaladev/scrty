@@ -82,6 +82,12 @@ const (
 	// answers every request there in its methods, one naming nothing it knows
 	// included, which it refuses.
 	MatchSubtree
+
+	// MatchTemplate matches a path of literal segments and {name} parameter
+	// segments, such as "/admin/users/{id}/deactivate": the same number of
+	// segments, each literal one equal to the request's, each parameter one
+	// non-empty. The endpoint reads the parameter values.
+	MatchTemplate
 )
 
 // String names the match kind as its constant does.
@@ -93,6 +99,8 @@ func (m PathMatch) String() string {
 		return "MatchSegment"
 	case MatchSubtree:
 		return "MatchSubtree"
+	case MatchTemplate:
+		return "MatchTemplate"
 	default:
 		return fmt.Sprintf("PathMatch(%d)", uint8(m))
 	}
@@ -460,7 +468,11 @@ func checkDeclared(e Endpoint) error {
 		missing = append(missing, "a literal path for an exact match")
 	}
 
-	if e.Match < MatchExact || e.Match > MatchSubtree {
+	if e.Match == MatchTemplate && !wellFormedTemplate(e.Path) {
+		missing = append(missing, "a well-formed template path")
+	}
+
+	if e.Match < MatchExact || e.Match > MatchTemplate {
 		missing = append(missing, "a match kind")
 	}
 
@@ -511,4 +523,68 @@ func declare(feature, placedBy, id, path string, match PathMatch, other MethodPo
 // "/sso/login/{provider}".
 func withSegment(prefix, name string) string {
 	return strings.TrimSuffix(prefix, "/") + "/{" + name + "}"
+}
+
+// withTemplate is prefix followed by the segments rest, each a library
+// constant: a literal such as "deactivate" or a parameter written {name}. A
+// trailing slash on prefix is set aside, so "/admin/users/" and "archive"
+// with "{id}" give "/admin/users/{id}/archive".
+func withTemplate(prefix string, rest ...string) string {
+	return strings.TrimSuffix(prefix, "/") + "/" + strings.Join(rest, "/")
+}
+
+// wellFormedTemplate reports whether path is a template path: it starts with
+// "/", has no empty segment (so no trailing "/"), every segment is a literal
+// or exactly one {name} parameter, with name a letter followed by letters and
+// digits, no name appears twice, and at least one parameter is present.
+func wellFormedTemplate(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/")
+	if !ok {
+		return false
+	}
+
+	var names []string
+
+	for seg := range strings.SplitSeq(rest, "/") {
+		if seg == "" {
+			return false
+		}
+
+		if !strings.ContainsAny(seg, "{}") {
+			continue
+		}
+
+		name, isParam := strings.CutPrefix(seg, "{")
+		if !isParam {
+			return false
+		}
+
+		name, isParam = strings.CutSuffix(name, "}")
+		if !isParam || !validParamName(name) || slices.Contains(names, name) {
+			return false
+		}
+
+		names = append(names, name)
+	}
+
+	return len(names) > 0
+}
+
+// validParamName reports whether name is a letter followed by letters and
+// digits, all ASCII.
+func validParamName(name string) bool {
+	if name == "" {
+		return false
+	}
+
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+
+		isLetter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if !isLetter && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+
+	return true
 }
