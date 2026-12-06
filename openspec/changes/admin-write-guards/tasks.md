@@ -25,26 +25,26 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 1. Types, errors and accessors in `admin`
 
-- [ ] 1.1 Add the escalation error and helpers (D8): `admin.ErrEscalation`, `EscalationError{Rule}`, `RuleSuperActor`, `RuleSelf`; `admin.LastSuperHolderError()` wrapping `ErrLastHolder` with the fixed text from D4.
+- [x] 1.1 Add the escalation error and helpers (D8): `admin.ErrEscalation`, `EscalationError{Rule}`, `RuleSuperActor`, `RuleSelf`; `admin.LastSuperHolderError()` wrapping `ErrLastHolder` with the fixed text from D4.
   - Red: `TestErrEscalation` (table) expects:
     - `errors.Is` matches its own reason;
     - no match with every other administration reason, `ErrConfig` included; `ErrEscalation` never matches `ErrLastHolder` and the reverse;
     - `LastSuperHolderError()` matches `ErrLastHolder` and no other reason, with exactly the D4 text;
     - escalation text names the rule only.
   - Verified by `go test -run TestErrEscalation ./admin/`.
-- [ ] 1.2 Add `admin.IsSystemActor(ctx) bool` (D2), mirroring `ActorFrom`'s precedence.
+- [x] 1.2 Add `admin.IsSystemActor(ctx) bool` (D2), mirroring `ActorFrom`'s precedence.
   - Red: `TestIsSystemActor` (table): bare context; system actor only; principal with an id; principal with an id and a system actor (principal wins: false); principal with an empty id and a system actor (true).
   - Verified by `go test -run TestIsSystemActor ./admin/`.
-- [ ] 1.3 Add `GuardReport` (defensive copy of `Protected`), the optional `GuardReporter` and `TargetChecker` ports, and `Guards()` on every service (D6). `admin.NewUsers` refuses a store that reports guards on without implementing `TargetChecker`.
+- [x] 1.3 Add `GuardReport` (defensive copy of `Protected`), the optional `GuardReporter` and `TargetChecker` ports, and `Guards()` on every service (D6). `admin.NewUsers` refuses a store that reports guards on without implementing `TargetChecker`.
   - Red: `TestServicesReportGuards` (table) with mockgen doubles: reports on with the target port; reports on without it (`NewUsers` gives `ErrConfig`); does not report (zero value); the returned `Protected` slice mutated by the caller does not change the next report.
   - Verified by `go test -run TestServicesReportGuards ./admin/`.
-- [ ] 1.4 Add `Users.RevokesSessions()` and `Users.RevokesGrants()` (D6).
+- [x] 1.4 Add `Users.RevokesSessions()` and `Users.RevokesGrants()` (D6).
   - Red: `TestUsersReportsRevocation` (table): neither option, each one, both.
   - Verified by `go test -run TestUsersReportsRevocation ./admin/`.
-- [ ] 1.5 Add `Users.CheckTarget` (D7). No actor gives `ErrNoActor` before the port is called; otherwise it calls the `TargetChecker` port, and returns nil when the store reports the guards off.
+- [x] 1.5 Add `Users.CheckTarget` (D7). No actor gives `ErrNoActor` before the port is called; otherwise it calls the `TargetChecker` port, and returns nil when the store reports the guards off.
   - Red: `TestUsersCheckTarget` (table): no actor; guards off; port allows; port refuses with `super-actor`; port refuses with `self`; port answers not found; storage error passed through.
   - Verified by `go test -run TestUsersCheckTarget ./admin/`.
-- [ ] 1.6 Under the guards, `Users.SetPassword` calls `CheckTarget` before the password policy (D2).
+- [x] 1.6 Under the guards, `Users.SetPassword` calls `CheckTarget` before the password policy (D2).
   - Red: `TestUsersSetPasswordChecksTargetFirst` (table) with a mockgen policy double: a refused target never reaches the policy and records no history; an allowed one does.
   - Verified by `go test -run TestUsersSetPasswordChecksTargetFirst ./admin/`.
 

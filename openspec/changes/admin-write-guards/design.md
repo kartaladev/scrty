@@ -240,6 +240,8 @@ All decided 2026-12-06:
 | Actor demoted between `CheckTarget` and the reset or session read | Accepted (D7) | The action runs once; the next call is refused |
 | Store reports guards on but has no `TargetChecker` | Handled, tested (D6) | `ErrConfig` at `admin.NewUsers` |
 | Wrapper embeds a guarded store and overrides writes | Accepted, documented (D6) | Report says on; overridden writes unjudged |
+| Typed-nil store, or a wrapper embedding a nil `GuardReporter` or `TargetChecker` | Accepted: a consumer wiring bug, as for every other port the services take | Panic at `admin.NewUsers` or at the first `CheckTarget` |
+| Store's report turns on after `admin.NewUsers` while it has no `TargetChecker` | Handled, tested | `ErrConfig` from `CheckTarget`, never nil |
 | Consumer's own authorizer or role loader differs | Accepted, documented, as in `admin-last-holder` D2 | Guard and request-time judgement may differ |
 | Guard option on a non-identity store | Handled, tested | Configuration error at construction |
 | Several store instances configured differently | Accepted, documented (D1 pattern) | Only writes through the guarded instance are judged |
