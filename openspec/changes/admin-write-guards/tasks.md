@@ -50,11 +50,11 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 2. Statements in `internal/pgschema`
 
-- [ ] 2.1 Add `ActorRoleSuper(lockMode)`: `scrty_roles.super_role` of the role whose stored name equals the argument exactly, with `FOR SHARE` or `FOR UPDATE` (D2, D5). No row means not super.
+- [x] 2.1 Add `ActorRoleSuper(lockMode)`: `scrty_roles.super_role` of the role whose stored name equals the argument exactly, with `FOR SHARE` or `FOR UPDATE` (D2, D5). No row means not super.
   - Verified by 2.3's table.
-- [ ] 2.2 Add `SuperHoldersExist(at)`, true when an active, undeleted user's first primary assignment in force at `at` has a non-blank role with `a.super_role` set (D4). Reuse the holder statement's assignment-order and window logic rather than writing a second one. Add the last-super advisory lock key beside the protected-privilege keys, and update the lock-order comment (D5).
+- [x] 2.2 Add `SuperHoldersExist(at)`, true when an active, undeleted user's first primary assignment in force at `at` has a non-blank role with `a.super_role` set (D4). Reuse the holder statement's assignment-order and window logic rather than writing a second one. Add the last-super advisory lock key beside the protected-privilege keys, and update the lock-order comment (D5).
   - Verified by 2.3's table.
-- [ ] 2.3 Add a fixture table covering 2.1–2.2 at the statement level:
+- [x] 2.3 Add a fixture table covering 2.1–2.2 at the statement level:
   - a super role, a non-super role, an unknown role;
   - look-alikes that must not match: a letter-case variant, surrounding whitespace, a non-ASCII look-alike;
   - holders: primary super, non-primary super only, future-dated, expired, inactive user, deleted user, blank role name;

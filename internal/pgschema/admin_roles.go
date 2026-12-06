@@ -12,15 +12,22 @@ import (
 // two writers wait on each other in a cycle:
 //
 //  1. the protected-privilege advisory locks (LockProtectedPrivilege), one
-//     per protected privilege in ProtectedKey order, which a judged write of
-//     a store configured with last-holder protection takes before anything
-//     else (see admin_holders.go);
+//     per protected privilege in ProtectedKey order, then the last-super
+//     advisory lock (LockLastSuper), which a judged write of a store
+//     configured with last-holder protection or write guards takes before
+//     anything else, and only when it can remove a holder (see
+//     admin_holders.go and guards.go). The last-super lock always comes after
+//     the protected-privilege locks, so every writer takes the two kinds in
+//     one order;
 //  2. the import advisory lock (LockImportIdentifier), which an import takes
 //     before any lock but those of 1;
 //  3. role rows: FOR UPDATE for a role write (update, grant replacement,
 //     deletion), FOR KEY SHARE for a write that grants a role to a user
 //     (ShareAdminRole, KnownRoles), so a role being deleted cannot gain a
-//     holder its deletion did not see;
+//     holder its deletion did not see. Under write guards the actor's role
+//     row (ActorRoleSuper) is locked here too: every role row a judged write
+//     locks, the actor's included, is locked once, in stored-name byte order,
+//     in the strongest mode the write needs on it;
 //  4. user rows, in identifier order (LockAdminUser, LockRoleHolders,
 //     LockHistoryOwner);
 //  5. the organization a user write names, FOR KEY SHARE
@@ -47,8 +54,9 @@ import (
 // except that an identity update naming roles, under last-holder protection,
 // takes the locks of 1 first.
 //
-// Advisory locks are therefore not all last: the protected-privilege and
-// import locks come first, and only the identifier locks come after the rows.
+// Advisory locks are therefore not all last: the protected-privilege,
+// last-super and import locks come first, and only the identifier locks come
+// after the rows.
 //
 // A write to a user's grants locks the user's row (LockAdminUser) and
 // increases the user's version with SyncUserPrimaryRole; a role's grants
