@@ -36,8 +36,13 @@ func TestBrokenAdminStore(t *testing.T) {
 	factory := func(t *testing.T) admintest.Fixture {
 		t.Helper()
 
-		if defect(d) == variantNoGroupFixture {
+		switch defect(d) {
+		case variantNoGroupFixture:
 			return plainFixture{newToyFixture(defect(d))}
+		case variantNoGuardFixture:
+			f := newToyFixture(defect(d))
+
+			return noGuardFixture{Fixture: f, GroupFixture: f}
 		}
 
 		return newToyFixture(defect(d))
@@ -56,6 +61,8 @@ func TestBrokenAdminStore(t *testing.T) {
 		admintest.RunOrganizationSuite(t, factory)
 	case "lastholder":
 		admintest.RunLastHolderSuite(t, factory)
+	case "writeguards":
+		admintest.RunWriteGuardSuite(t, factory(t))
 	default:
 		admintest.RunConformanceSuite(t, factory)
 	}
@@ -65,8 +72,9 @@ func TestBrokenAdminStore(t *testing.T) {
 // carries, the part and the case it runs, and the case that must fail.
 type guard struct {
 	defect defect
-	// part is "users", "import", "roles", "groups", "organizations" or
-	// "lastholder" to run one part, empty for the whole suite.
+	// part is "users", "import", "roles", "groups", "organizations",
+	// "lastholder" or "writeguards" to run one part, empty for the whole
+	// suite.
 	part string
 	// run is the -test.run pattern below TestBrokenAdminStore, empty for
 	// every case of the part.
@@ -179,6 +187,28 @@ var guards = []guard{
 	{defect: defectUnlockedGroupDelete, run: "Groups/DeleteRace", failing: "Groups/DeleteRace"},
 	{defect: defectLastHolderAfterOnly, part: "lastholder", run: "FreshInstallation", failing: "FreshInstallation"},
 	{defect: defectLastHolderUnlocked, part: "lastholder", run: "Race", failing: "Race"},
+	{defect: defectTrustsPrincipalFlag, part: "writeguards", run: "SuperActor/demoted before the write", failing: "SuperActor/demoted_before_the_write"},
+	{defect: defectFoldsActorRole, part: "writeguards", run: "SuperActor/look-alike role", failing: "SuperActor/look-alike_role"},
+	{defect: defectUnlockedActorRead, part: "writeguards", run: "Races/DemotionRacesWrite", failing: "Races/DemotionRacesWrite"},
+	{defect: defectShareThenUpgrade, part: "writeguards", run: "Races/SharedRoleUpdates", failing: "Races/SharedRoleUpdates"},
+	{defect: defectShareLockFirst, part: "writeguards", run: "Races/CrossRoleUpdates", failing: "Races/CrossRoleUpdates"},
+	{defect: defectUnjudgedWrite, part: "writeguards", run: "SuperActor/EveryWrite/" + unjudgedOp, failing: "SuperActor/EveryWrite/" + unjudgedOp},
+	{defect: defectNoLastSuper, part: "writeguards", run: "LastSuper/deactivate", failing: "LastSuper/deactivate"},
+	{defect: defectNoLastSuper, part: "writeguards", run: "Races/LastTwoHoldersRemoved", failing: "Races/LastTwoHoldersRemoved"},
+	{defect: defectNoSelf, part: "writeguards", run: "Self/update", failing: "Self/update"},
+	{defect: defectNoActorTrusted, part: "writeguards", run: "Outside/no actor on a direct port call", failing: "Outside/no_actor_on_a_direct_port_call"},
+	{defect: defectReadThenLock, part: "writeguards", run: "Races/DemotionQueuedBeforeWrite", failing: "Races/DemotionQueuedBeforeWrite"},
+	{defect: defectFoldsActorRole, part: "writeguards", run: "SuperActor/look-alike of a super role, not stored", failing: "SuperActor/look-alike_of_a_super_role,_not_stored"},
+	{defect: defectTrustsPrincipalFlag, part: "writeguards", run: "SuperActor/stored super role behind a principal flag that is not set", failing: "SuperActor/stored_super_role_behind_a_principal_flag_that_is_not_set"},
+	{defect: defectChecksBeforeJudging, part: "writeguards", run: "SuperActor/EveryWrite/" + checkFirstOp, failing: "SuperActor/EveryWrite/" + checkFirstOp},
+	{defect: defectFoldedSelfLookup, part: "writeguards", run: "Self/own record under an upper-case identifier", failing: "Self/own_record_under_an_upper-case_identifier"},
+	{defect: defectNoSelf, part: "writeguards", run: "Self/activation", failing: "Self/activation"},
+	{defect: defectLogsSuperAlways, part: "writeguards", run: "LastSuper/no holder yet", failing: "LastSuper/no_holder_yet"},
+	{defect: defectDecoratedLastSuper, part: "writeguards", run: "LastSuper/deactivate", failing: "LastSuper/deactivate"},
+	{defect: defectNoLastSuper, part: "writeguards", run: "LastSuper/serialised/force delete", failing: "LastSuper/serialised/force_delete"},
+	{defect: defectNoLastSuper, part: "writeguards", run: "LastSuper/serialised/identity-port role sync", failing: "LastSuper/serialised/identity-port_role_sync"},
+	{defect: defectJudgesIdentityPort, part: "writeguards", run: "Outside/identity-port provisioning not judged", failing: "Outside/identity-port_provisioning_not_judged"},
+	{defect: defectJudgesIdentityPort, part: "writeguards", run: "Outside/password-history write not judged", failing: "Outside/password-history_write_not_judged"},
 }
 
 // TestAdminSuiteIsLoadBearing checks the suite itself: the conforming toy
@@ -245,6 +275,24 @@ func TestAdminSuiteIsLoadBearing(t *testing.T) {
 			name:   "a conforming store passes the last-holder part",
 			guard:  guard{defect: defectNone, part: "lastholder"},
 			assert: passes("the last-holder part rejected a conforming store, so its defects below may fail for the wrong reason"),
+		},
+		{
+			name:  "baseline: a conforming store passes the write-guard part",
+			guard: guard{defect: defectNone, part: "writeguards"},
+			assert: passes("the write-guard part rejected a conforming store, so its defects below may fail " +
+				"for the wrong reason"),
+		},
+		{
+			name: "the role-read fault case runs over a fixture whose fault reaches its seeding",
+			guard: guard{defect: variantFaultReachesSeeding, part: "writeguards",
+				run: "SuperActor/storage failure reading the role"},
+			assert: func(t *testing.T, err error, output string) {
+				t.Helper()
+				passes("the case installed the fault before seeding what it needs, so a fixture whose fault "+
+					"reaches its own seeding cannot run it")(t, err, output)
+				assert.Contains(t, output, "--- PASS: TestBrokenAdminStore/SuperActor/storage_failure_reading_the_role (",
+					"the case did not run to a pass:\n%s", output)
+			},
 		},
 		{
 			name:  "the last-holder part refuses a fixture without protection at the preflight",

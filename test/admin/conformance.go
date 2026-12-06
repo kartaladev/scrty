@@ -304,6 +304,7 @@ var (
 var adminReasons = []error{
 	admin.ErrNotFound, admin.ErrAlreadyExists, admin.ErrStillAssigned, admin.ErrStaleUpdate,
 	admin.ErrUnknownPrivilege, admin.ErrInvalidInput, admin.ErrNoActor, admin.ErrConfig, admin.ErrLastHolder,
+	admin.ErrEscalation, admin.ErrSessionsNotRevoked,
 }
 
 // reasonOf names the administration sentinel err matches, or "none".
