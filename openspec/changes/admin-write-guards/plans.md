@@ -48,8 +48,8 @@
 **Interfaces (produces):**
 - `var ErrEscalation`; `type EscalationError struct{ Rule string }` with `Error()` and `Unwrap() error` (→ `ErrEscalation`); `RuleSuperActor`, `RuleSelf`; `func LastSuperHolderError() error`
 - `func IsSystemActor(ctx context.Context) bool`
-- `type GuardReport struct{ Enabled bool; Protected []ProtectedPrivilege }`; `type GuardReporter interface{ Guards() GuardReport }`; `type TargetChecker interface{ CheckTarget(ctx context.Context, user identity.UserID) error }`
-- `(*Users).Guards()`, `(*Roles).Guards()`, `(*Assignments).Guards()` → `GuardReport`; `(*Users).RevokesSessions() bool`, `(*Users).RevokesGrants() bool`; `(*Users).CheckTarget(ctx, user) error`
+- `type GuardReport struct{ Enabled bool; Protected []ProtectedPrivilege }`; `type GuardReporter interface{ WriteGuards() GuardReport }` (store port, design D6); `type TargetChecker interface{ CheckTarget(ctx context.Context, user identity.UserID) error }`
+- `Guards() GuardReport` on every service (Users, Roles, Assignments, Grants, Groups, Organizations, Importer); `(*Users).RevokesSessions() bool`, `(*Users).RevokesGrants() bool`; `(*Users).CheckTarget(ctx, user) error`
 
 - [ ] **Step 1: Write** the six tests named in tasks 1.1–1.6, with Review Focus 5 in `TestUsersCheckTarget`.
 - [ ] **Step 2: Run** `go test -run 'TestErrEscalation|TestIsSystemActor|TestServicesReportGuards|TestUsersReportsRevocation|TestUsersCheckTarget|TestUsersSetPasswordChecksTargetFirst' -count=1 ./admin/`. Expect each to FAIL on its assertion (stubs compile).
@@ -62,9 +62,9 @@
 **Files:** `internal/pgschema/guards.go` (new), `internal/pgschema` lock-key file and lock-order comment; `test/sqlstore/guard_statements_test.go`.
 
 **Interfaces (produces):**
-- `func ActorRoleSuper(lock LockMode) string` — args `($1 role name)`, returns one `bool` row or none.
-- `func SuperHoldersExist() string` — args `($1 at timestamptz, $2 excluded user id or NULL)`, returns `bool`; reuses the holder statement's assignment order and window.
-- `const LastSuperLockKey int64`
+- `type LockMode` (`LockUpdate` zero value, `LockShare`); `func ActorRoleSuper(lock LockMode) string` — args `($1 role name)`, returns one `bool` row or none.
+- `func SuperHoldersExist() string` — args `($1 at timestamptz)`, returns `bool`; reuses the holder statement's assignment order and window.
+- `const LastSuperLockClass int32` and the statement `LockLastSuper` (two-key advisory lock, class distinct from the protected-privilege and import classes; taken after every protected-privilege lock and before the import lock)
 
 - [ ] **Step 1: Write** `TestGuardStatements` (table) with the rows in task 2.3 and Review Focus 1.
 - [ ] **Step 2: Run** it against stubs returning the opposite: `(cd test && go test -race -count=1 -run TestGuardStatements ./sqlstore/...)`. Expect every row to FAIL.

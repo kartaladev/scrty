@@ -118,7 +118,64 @@ func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 
 	cfg.fillDefaults()
 
+	// A store whose guards are on must also implement the target check: without
+	// it CheckTarget would answer nil and every route relying on it would skip
+	// the rules.
+	if guardsEnabled(store) {
+		if _, ok := store.(TargetChecker); !ok {
+			return nil, errNoTargetChecker()
+		}
+	}
+
 	return &Users{store: store, cfg: cfg}, nil
+}
+
+// Guards reports whether the user store judges writes by the write guards
+// (GuardReport). It reports the zero value, guards off, when the store does
+// not implement GuardReporter, which is the default. Protected is a copy.
+func (u *Users) Guards() GuardReport { return reportGuards(u.store) }
+
+// RevokesSessions reports whether WithSessionRevocation gave a session
+// revoker. Default: false, no account change ends a session.
+func (u *Users) RevokesSessions() bool { return u.cfg.revoker != nil }
+
+// RevokesGrants reports whether WithGrantRevocation gave a grant revoker.
+// Default: false, no account change revokes a provider grant.
+func (u *Users) RevokesGrants() bool { return u.cfg.grants != nil }
+
+// CheckTarget reports whether the actor in ctx may act on the user, without
+// writing anything: it is for an action that does not write the identity
+// store, such as sending a password-reset link or reading a user's sessions,
+// and applies the same rules as a judged write.
+//
+// A context with neither a principal nor a system actor is ErrNoActor, before
+// the store is called. Without the write guards (Guards), which is the
+// default, it then returns nil and the store is not called. With them it
+// returns what the store's TargetChecker returns, unchanged: an
+// EscalationError (RuleSuperActor, RuleSelf), ErrNotFound for an unknown or
+// deleted user, or a storage error. The user's identifier is passed to the
+// store as given, whatever its spelling; the store compares it as it
+// identifies users.
+//
+// The check and the later action are not atomic: an actor demoted in between
+// acts once more.
+func (u *Users) CheckTarget(ctx context.Context, userID identity.UserID) error {
+	if _, err := ActorFrom(ctx); err != nil {
+		return err
+	}
+
+	if !guardsEnabled(u.store) {
+		return nil
+	}
+
+	checker, ok := u.store.(TargetChecker)
+	if !ok {
+		// NewUsers refuses this wiring; a store whose report changed since is
+		// refused rather than treated as allowing.
+		return errNoTargetChecker()
+	}
+
+	return checker.CheckTarget(ctx, userID)
 }
 
 // List returns a page of live users matching the filter, ordered by
@@ -772,6 +829,14 @@ func (u *Users) SetPassword(ctx context.Context, userID identity.UserID, version
 
 	if len(plain) > MaxPasswordBytes {
 		return User{}, password.RejectedError{Rule: password.RuleTooLong}
+	}
+
+	// Under the write guards, judge the target before anything is read, hashed
+	// or retired: a refused call writes no history row and spends no hashing.
+	// The store judges again inside the write.
+	// CheckTarget is a no-op with the guards off.
+	if err := u.CheckTarget(ctx, userID); err != nil {
+		return User{}, err
 	}
 
 	current, err := u.store.GetUser(ctx, userID)

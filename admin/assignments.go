@@ -203,3 +203,9 @@ func assignedValues(roles []*identity.AssignedRole) []identity.AssignedRole {
 
 	return out
 }
+
+// Guards reports whether the store behind Assignments judges writes by the write guards, and
+// which privileges it protects (GuardReport). It reports the zero value, guards
+// off, when the store does not implement GuardReporter, which is the default.
+// Protected is a copy: changing it changes nothing.
+func (s *Assignments) Guards() GuardReport { return reportGuards(s.store) }

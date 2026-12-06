@@ -342,3 +342,9 @@ func cloneRole(r Role) Role {
 
 	return r
 }
+
+// Guards reports whether the store behind Roles judges writes by the write guards, and
+// which privileges it protects (GuardReport). It reports the zero value, guards
+// off, when the store does not implement GuardReporter, which is the default.
+// Protected is a copy: changing it changes nothing.
+func (s *Roles) Guards() GuardReport { return reportGuards(s.store) }
