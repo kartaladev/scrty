@@ -36,8 +36,8 @@
 1. **An actor whose `ActiveRole` is `" ops "` while `ops` is super.** Expected: `super-actor` (exact match, no trimming of the looked-up name). Row in 2.3 and 3.3.
 2. **A super actor deleting a role they do not hold while another write locks it.** Expected: completes or fails stale, never `40P01`. Row in 3.4.
 3. **`ImportUser` of a new user (no existing id) by a super actor.** Expected: not `self`, not refused. Row in 3.3.
-4. **Clearing the super flag of a role nobody holds as primary.** Expected: allowed, and no advisory lock is taken (no holder removed). Row in 3.3.
-5. **`CheckTarget` with a canonical-form variant of the actor's own id.** Expected: `self`. Row in 1.5 and 3.3.
+4. **Clearing the super flag of a role nobody holds as primary.** Expected: allowed. The suite asserts only that it is allowed; whether it skips the advisory lock is an implementation choice (D4 lists clearing a super flag among the changes that can remove a holder). Row in 3.3.
+5. **`CheckTarget` with a non-canonical spelling of the actor's own id.** Expected: refused, never allowed: `self`, or `ErrNotFound` where the store accepts only canonical ids (D3). Row in 1.5 and 3.3.
 
 ---
 
@@ -48,8 +48,8 @@
 **Interfaces (produces):**
 - `var ErrEscalation`; `type EscalationError struct{ Rule string }` with `Error()` and `Unwrap() error` (→ `ErrEscalation`); `RuleSuperActor`, `RuleSelf`; `func LastSuperHolderError() error`
 - `func IsSystemActor(ctx context.Context) bool`
-- `type GuardReport struct{ Enabled bool; Protected []ProtectedPrivilege }`; `type GuardReporter interface{ Guards() GuardReport }`; `type TargetChecker interface{ CheckTarget(ctx context.Context, user identity.UserID) error }`
-- `(*Users).Guards()`, `(*Roles).Guards()`, `(*Assignments).Guards()` → `GuardReport`; `(*Users).RevokesSessions() bool`, `(*Users).RevokesGrants() bool`; `(*Users).CheckTarget(ctx, user) error`
+- `type GuardReport struct{ Enabled bool; Protected []ProtectedPrivilege }`; `type GuardReporter interface{ WriteGuards() GuardReport }` (store port, design D6); `type TargetChecker interface{ CheckTarget(ctx context.Context, user identity.UserID) error }`
+- `Guards() GuardReport` on every service (Users, Roles, Assignments, Grants, Groups, Organizations, Importer); `(*Users).RevokesSessions() bool`, `(*Users).RevokesGrants() bool`; `(*Users).CheckTarget(ctx, user) error`
 
 - [ ] **Step 1: Write** the six tests named in tasks 1.1–1.6, with Review Focus 5 in `TestUsersCheckTarget`.
 - [ ] **Step 2: Run** `go test -run 'TestErrEscalation|TestIsSystemActor|TestServicesReportGuards|TestUsersReportsRevocation|TestUsersCheckTarget|TestUsersSetPasswordChecksTargetFirst' -count=1 ./admin/`. Expect each to FAIL on its assertion (stubs compile).
@@ -62,9 +62,9 @@
 **Files:** `internal/pgschema/guards.go` (new), `internal/pgschema` lock-key file and lock-order comment; `test/sqlstore/guard_statements_test.go`.
 
 **Interfaces (produces):**
-- `func ActorRoleSuper(lock LockMode) string` — args `($1 role name)`, returns one `bool` row or none.
-- `func SuperHoldersExist() string` — args `($1 at timestamptz, $2 excluded user id or NULL)`, returns `bool`; reuses the holder statement's assignment order and window.
-- `const LastSuperLockKey int64`
+- `type LockMode` (`LockUpdate` zero value, `LockShare`); `func ActorRoleSuper(lock LockMode) string` — args `($1 role name)`, returns one `bool` row or none.
+- `func SuperHoldersExist() string` — args `($1 at timestamptz)`, returns `bool`; reuses the holder statement's assignment order and window.
+- `const LastSuperLockClass int32` and the statement `LockLastSuper` (two-key advisory lock, class distinct from the protected-privilege and import classes; taken after every protected-privilege lock and before the import lock)
 
 - [ ] **Step 1: Write** `TestGuardStatements` (table) with the rows in task 2.3 and Review Focus 1.
 - [ ] **Step 2: Run** it against stubs returning the opposite: `(cd test && go test -race -count=1 -run TestGuardStatements ./sqlstore/...)`. Expect every row to FAIL.

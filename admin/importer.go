@@ -225,3 +225,9 @@ func importedRecord(u ImportedUser) User {
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
 }
+
+// Guards reports whether the importer's store judges writes by the write guards, and
+// which privileges it protects (GuardReport). It reports the zero value, guards
+// off, when the store does not implement GuardReporter, which is the default.
+// Protected is a copy: changing it changes nothing.
+func (s *Importer) Guards() GuardReport { return reportGuards(s.store) }

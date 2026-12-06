@@ -25,36 +25,36 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 1. Types, errors and accessors in `admin`
 
-- [ ] 1.1 Add the escalation error and helpers (D8): `admin.ErrEscalation`, `EscalationError{Rule}`, `RuleSuperActor`, `RuleSelf`; `admin.LastSuperHolderError()` wrapping `ErrLastHolder` with the fixed text from D4.
+- [x] 1.1 Add the escalation error and helpers (D8): `admin.ErrEscalation`, `EscalationError{Rule}`, `RuleSuperActor`, `RuleSelf`; `admin.LastSuperHolderError()` wrapping `ErrLastHolder` with the fixed text from D4.
   - Red: `TestErrEscalation` (table) expects:
     - `errors.Is` matches its own reason;
     - no match with every other administration reason, `ErrConfig` included; `ErrEscalation` never matches `ErrLastHolder` and the reverse;
     - `LastSuperHolderError()` matches `ErrLastHolder` and no other reason, with exactly the D4 text;
     - escalation text names the rule only.
   - Verified by `go test -run TestErrEscalation ./admin/`.
-- [ ] 1.2 Add `admin.IsSystemActor(ctx) bool` (D2), mirroring `ActorFrom`'s precedence.
+- [x] 1.2 Add `admin.IsSystemActor(ctx) bool` (D2), mirroring `ActorFrom`'s precedence.
   - Red: `TestIsSystemActor` (table): bare context; system actor only; principal with an id; principal with an id and a system actor (principal wins: false); principal with an empty id and a system actor (true).
   - Verified by `go test -run TestIsSystemActor ./admin/`.
-- [ ] 1.3 Add `GuardReport` (defensive copy of `Protected`), the optional `GuardReporter` and `TargetChecker` ports, and `Guards()` on every service (D6). `admin.NewUsers` refuses a store that reports guards on without implementing `TargetChecker`.
+- [x] 1.3 Add `GuardReport` (defensive copy of `Protected`), the optional `GuardReporter` and `TargetChecker` ports, and `Guards()` on every service (D6). `admin.NewUsers` refuses a store that reports guards on without implementing `TargetChecker`.
   - Red: `TestServicesReportGuards` (table) with mockgen doubles: reports on with the target port; reports on without it (`NewUsers` gives `ErrConfig`); does not report (zero value); the returned `Protected` slice mutated by the caller does not change the next report.
   - Verified by `go test -run TestServicesReportGuards ./admin/`.
-- [ ] 1.4 Add `Users.RevokesSessions()` and `Users.RevokesGrants()` (D6).
+- [x] 1.4 Add `Users.RevokesSessions()` and `Users.RevokesGrants()` (D6).
   - Red: `TestUsersReportsRevocation` (table): neither option, each one, both.
   - Verified by `go test -run TestUsersReportsRevocation ./admin/`.
-- [ ] 1.5 Add `Users.CheckTarget` (D7). No actor gives `ErrNoActor` before the port is called; otherwise it calls the `TargetChecker` port, and returns nil when the store reports the guards off.
+- [x] 1.5 Add `Users.CheckTarget` (D7). No actor gives `ErrNoActor` before the port is called; otherwise it calls the `TargetChecker` port, and returns nil when the store reports the guards off.
   - Red: `TestUsersCheckTarget` (table): no actor; guards off; port allows; port refuses with `super-actor`; port refuses with `self`; port answers not found; storage error passed through.
   - Verified by `go test -run TestUsersCheckTarget ./admin/`.
-- [ ] 1.6 Under the guards, `Users.SetPassword` calls `CheckTarget` before the password policy (D2).
+- [x] 1.6 Under the guards, `Users.SetPassword` calls `CheckTarget` before the password policy (D2).
   - Red: `TestUsersSetPasswordChecksTargetFirst` (table) with a mockgen policy double: a refused target never reaches the policy and records no history; an allowed one does.
   - Verified by `go test -run TestUsersSetPasswordChecksTargetFirst ./admin/`.
 
 ## 2. Statements in `internal/pgschema`
 
-- [ ] 2.1 Add `ActorRoleSuper(lockMode)`: `scrty_roles.super_role` of the role whose stored name equals the argument exactly, with `FOR SHARE` or `FOR UPDATE` (D2, D5). No row means not super.
+- [x] 2.1 Add `ActorRoleSuper(lockMode)`: `scrty_roles.super_role` of the role whose stored name equals the argument exactly, with `FOR SHARE` or `FOR UPDATE` (D2, D5). No row means not super.
   - Verified by 2.3's table.
-- [ ] 2.2 Add `SuperHoldersExist(at)`, true when an active, undeleted user's first primary assignment in force at `at` has a non-blank role with `a.super_role` set (D4). Reuse the holder statement's assignment-order and window logic rather than writing a second one. Add the last-super advisory lock key beside the protected-privilege keys, and update the lock-order comment (D5).
+- [x] 2.2 Add `SuperHoldersExist(at)`, true when an active, undeleted user's first primary assignment in force at `at` has a non-blank role with `a.super_role` set (D4). Reuse the holder statement's assignment-order and window logic rather than writing a second one. Add the last-super advisory lock key beside the protected-privilege keys, and update the lock-order comment (D5).
   - Verified by 2.3's table.
-- [ ] 2.3 Add a fixture table covering 2.1–2.2 at the statement level:
+- [x] 2.3 Add a fixture table covering 2.1–2.2 at the statement level:
   - a super role, a non-super role, an unknown role;
   - look-alikes that must not match: a letter-case variant, surrounding whitespace, a non-ASCII look-alike;
   - holders: primary super, non-primary super only, future-dated, expired, inactive user, deleted user, blank role name;
@@ -64,13 +64,13 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 3. The write-guard conformance suite in `test/admin`
 
-- [ ] 3.1 Add the fixture interface `GuardFixture` beside `ProtectionFixture`, with `WithGuards`, and the barrier hooks `HoldRole(ctx, name, mode)` and `HoldLastSuper(ctx)`, modelled on `ProtectedFixture.HoldProtection`. Add the entry point `RunWriteGuardSuite`, separate from `RunConformanceSuite`. A fixture without `GuardFixture` fails `RunWriteGuardSuite` before any case with `ErrHookUnsupported`; `RunConformanceSuite` is unchanged.
+- [x] 3.1 Add the fixture interface `GuardFixture` beside `ProtectionFixture`, with `WithGuards`, and the barrier hooks `HoldRole(ctx, name, mode)` and `HoldLastSuper(ctx)`, modelled on `ProtectedFixture.HoldProtection`. Add the entry point `RunWriteGuardSuite`, separate from `RunConformanceSuite`. A fixture without `GuardFixture` fails `RunWriteGuardSuite` before any case with `ErrHookUnsupported`; `RunConformanceSuite` is unchanged.
   - Red: `TestGuardSuiteNeedsHook` and `TestConformanceSuiteIgnoresGuardHook` (toy fixture without the hook).
   - Verified by `go test -tags admin_stub -run 'TestGuardSuiteNeedsHook|TestConformanceSuiteIgnoresGuardHook' ./test/admin/...`.
-- [ ] 3.2 Implement the guards in the `admin_stub` toy store (test-only), with lock emulation for the barrier hooks, so the suite passes against it before any mutation is applied.
+- [x] 3.2 Implement the guards in the `admin_stub` toy store (test-only), with lock emulation for the barrier hooks, so the suite passes against it before any mutation is applied.
   - Red: the suite from 3.3 run against the toy store fails on its assertions until the toy guards exist.
   - Verified by `go test -tags admin_stub -run TestAdminSuiteIsLoadBearing/baseline ./test/admin/...`.
-- [ ] 3.3 Add the sequential cases of `RunWriteGuardSuite`, one per spec scenario:
+- [x] 3.3 Add the sequential cases of `RunWriteGuardSuite`, one per spec scenario:
   - `super-actor`: one case per write method of the `UserStore`, `ImportStore`, `RoleStore`, `GrantStore`, `AssignmentStore`, `GroupStore` and `OrganizationStore` ports, listed from the interfaces with gopls, except `PurgeUsernameReservations`; no active role; blank role; unknown role; look-alike role; dormant super role; switched super role; demoted before the write; storage failure reading the role; a non-super actor on an unknown id;
   - `self`: update, password, activation, deletion, assignment, import; own record with a stale version; non-super first; own role allowed;
   - no actor on a direct port call; system actor not judged by `super-actor` or `self`; purge not judged;
@@ -80,13 +80,13 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
   - `CheckTarget`: no actor, non-super, self, unknown, system actor existence only, allowed.
   - Red: the suite runs against `sqlstore` with a compiling stub `WithWriteGuards` that judges nothing (added first, in 4.1's file), and each case fails on its assertion.
   - Verified by the run's failure list.
-- [ ] 3.4 Add the race cases, each repeated `raceRounds` times with the `together` helper in `test/admin/conformance.go`, each with a barrier from 3.1:
+- [x] 3.4 Add the race cases, each repeated `raceRounds` times with the `together` helper in `test/admin/conformance.go`, each with a barrier from 3.1:
   - a display-name update (no advisory lock) racing the clearing of the actor's role's super flag, with a second super holder on another role;
   - two writes each removing one of the last two super-role holders;
   - two super actors updating each other's role descriptions (no `40P01`);
   - two super actors on one role updating its description (no `40P01`).
   - Verified red as in 3.3.
-- [ ] 3.5 Add toy-store mutations to `TestAdminSuiteIsLoadBearing`, each of which must fail at least one case:
+- [x] 3.5 Add toy-store mutations to `TestAdminSuiteIsLoadBearing`, each of which must fail at least one case:
   - `defectTrustsPrincipalFlag` (judges the principal's super flag, not the stored one);
   - `defectFoldsActorRole` (matches the role name ignoring case);
   - `defectUnlockedActorRead` (reads the actor's role without a row lock);

@@ -48,12 +48,19 @@ func ActorFrom(ctx context.Context) (string, error) {
 		return actor, nil
 	}
 
-	if name, ok := ctx.Value(systemActorKey{}).(string); ok && validActorText(systemPrefix+name) &&
-		strings.TrimSpace(name) != "" {
+	if name, ok := systemActorName(ctx); ok {
 		return systemPrefix + name, nil
 	}
 
 	return "", ErrNoActor
+}
+
+// systemActorName returns the name WithSystemActor attached to ctx, and whether
+// it is a valid one: not blank, and an actor within the limits of validActorText.
+func systemActorName(ctx context.Context) (string, bool) {
+	name, ok := ctx.Value(systemActorKey{}).(string)
+
+	return name, ok && validActorText(systemPrefix+name) && strings.TrimSpace(name) != ""
 }
 
 // validActorText reports whether s can name an actor: not blank, within
@@ -69,3 +76,22 @@ func validActorText(s string) bool {
 // MaxActorBytes bounds an actor as ActorFrom returns it: a principal's
 // identifier, or "system:" and a system actor's name.
 const MaxActorBytes = 256
+
+// IsSystemActor reports whether ctx's actor is a system actor: no principal
+// with a non-empty identifier, and a valid name attached with WithSystemActor.
+// It follows ActorFrom's precedence, so a principal with an identifier wins
+// over a system actor, and a principal with an empty identifier does not; a
+// blank or malformed system actor name is no actor and reports false. It does
+// not say whether the principal's identifier is a valid actor: ActorFrom does.
+//
+// An identity store uses it to tell trusted in-process automation from a
+// person when it judges a write.
+func IsSystemActor(ctx context.Context) bool {
+	if p, ok := identity.PrincipalFromContext(ctx); ok && p != nil && p.ID != "" {
+		return false
+	}
+
+	_, ok := systemActorName(ctx)
+
+	return ok
+}

@@ -27,7 +27,7 @@ Every administration failure the application can act on SHALL be identifiable by
 
 #### Scenario: Last super-role holder
 - **WHEN** deactivating `root`, the only super-role holder, is refused by the write guards
-- **THEN** the error matches the last-holder reason and no other, and its text is `admin: the change would remove the last super-role holder`
+- **THEN** the error matches the last-holder reason and no other, carries the last-holder refusal whose text is exactly `admin: the change would remove the last super-role holder`, and names no user
 
 #### Scenario: Escalation
 - **WHEN** the write guards refuse `alice`'s update of `bob` because `alice`'s active role is not a super role
@@ -153,7 +153,7 @@ Under the guards, an update, password set, activation change, deletion, assignme
 - **THEN** the update succeeds
 
 ### Requirement: The last super-role holder cannot be removed under the guards
-Under the guards, a change that would leave no active super-role holder, when at least one existed before it, SHALL be refused with the last-holder reason and the fixed text `admin: the change would remove the last super-role holder`, and SHALL change nothing, whoever the actor is and whichever port carries the change.
+Under the guards, a change that would leave no active super-role holder, when at least one existed before it, SHALL be refused with the last-holder reason, carrying a refusal whose text is exactly `admin: the change would remove the last super-role holder`, and SHALL change nothing, whoever the actor is and whichever port carries the change.
 
 #### Scenario: Last holder deactivated
 - **WHEN** roles are switchable, `root` is the only super-role holder, and `ann`, who switched her session to a super role she holds only through a non-primary assignment, deactivates him
