@@ -678,6 +678,7 @@ var sentinelRegistry = map[string]map[string]error{
 		"httpsec.ErrAdminBodyTooLarge":               httpsec.ErrAdminBodyTooLarge,
 		"httpsec.ErrAdminMediaType":                  httpsec.ErrAdminMediaType,
 		"httpsec.ErrAdminListThrottled":              httpsec.ErrAdminListThrottled,
+		"httpsec.ErrAdminListUnavailable":            httpsec.ErrAdminListUnavailable,
 		"httpsec.ErrRoleSwitchingDisabled":           httpsec.ErrRoleSwitchingDisabled,
 		"httpsec.ErrRoleNotHeld":                     httpsec.ErrRoleNotHeld,
 	},

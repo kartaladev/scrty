@@ -71,6 +71,35 @@ type AdminDeps struct {
 // carry personal data. A consumer route of its own under the prefix is marked
 // too.
 //
+// Only these callers are served, each refused otherwise before anything of
+// the request is read:
+//   - a cookie session, on a chain that authenticates by a cookie: the
+//     session the built-in cookie session (EnableSessionCookie) published,
+//     or the one a consumer's CookieAuthenticator passed to CheckCSRFToken
+//     and that call accepted, while it is still the request's session. A
+//     session any other interceptor published, a header authenticator's
+//     among them, is no cookie session, and is refused with 401;
+//   - an access token a resource server accepted from a FromProvider source,
+//     carrying the administration scope (WithAdminTokenScope), else 403 with
+//     an insufficient_scope challenge. Its active role is the user's primary
+//     grant: the token path cannot use a switched role. Who may obtain the
+//     scope is the provider's client registration: register it on
+//     first-party administration clients only. A token of a FromIssuer or
+//     FromIntrospection source is refused with 401, whatever principal its
+//     claims map to;
+//   - a session reference or signed session bearer, only with
+//     WithAdminSessionBearer, and never on a chain that confines session
+//     references (WithSessionBearerRequests);
+//
+// and anything else, an API key, HTTP Basic or no credential, gets 401. The
+// caller's active role must then be a super role whose name is not blank,
+// else 403 with admin.EscalationError{Rule: admin.RuleSuperActor} and an
+// event.AdminAccessDenied; a consumer's added requirements are judged next
+// (WithAdminOperation). A write needs a sign-in, or a token auth_time, within
+// the recency window (WithAdminRecency): a stale session gets
+// *ReauthenticationRequiredError (403), a stale token or one without auth_time
+// *InsufficientUserAuthenticationError (401, with max_age).
+//
 // The routes run inside every gate the chain enables, so a session that owes a
 // second factor, a password change, an enrolment or a recovery gets that
 // gate's refusal, and before the authorization stage: the consumer's
@@ -122,10 +151,18 @@ func EnableAdminEndpoints(deps AdminDeps, opts ...AdminOption) Option {
 			return err
 		}
 
-		c.enable(optionAdmin, func() error { return a.check(c) })
+		c.enable(optionAdmin, func() error {
+			if err := a.check(c); err != nil {
+				return err
+			}
+
+			return a.settleGate(c)
+		})
 		c.register(a, OrderAdminEndpoints)
 		c.register(adminNoStore{a: a}, OrderAdminEndpointsNoStore)
 		c.wire(func(ch *Chain) {
+			a.gate.chain = ch
+
 			// The client-resolution and path refusals run no interceptor, so
 			// the no-store step is applied to them here as well.
 			ch.refusalSteps = append(ch.refusalSteps, a.markNoStore)
@@ -153,8 +190,9 @@ func EnableAdminEndpoints(deps AdminDeps, opts ...AdminOption) Option {
 //  6. the list budget on list routes;
 //
 // and only then hands the request to the operation's handler, which reads the
-// body and If-Match and calls the service. Steps 2 to 6 plug in at serve;
-// until they do, every handler is a stub answering 501.
+// body and If-Match and calls the service. Steps 2 to 5 are judge's
+// (admin_gate.go); step 6 is the listing handlers' own. Until a route is
+// written, its handler is a stub answering 501.
 type adminFeature struct {
 	deps AdminDeps
 	cfg  adminConfig
@@ -172,6 +210,10 @@ type adminFeature struct {
 	// the default in-memory limiter, or nil when WithoutAdminListLimit turned
 	// it off.
 	list ratelimit.Charger
+
+	// gate is what judge reads of the chain, settled once the construction
+	// checks pass (settleGate) and wired with the chain.
+	gate adminGate
 }
 
 // adminOperation is one administration operation: its identifier, the method
@@ -423,10 +465,14 @@ func (a *adminFeature) Intercept(ex *Exchange, next Next) error {
 	return a.serve(ex, adminCall{op: op, params: params})
 }
 
-// serve judges the request in D4's order and hands it to the operation's
-// handler. The caller gate, the super-role check, the added requirements,
-// recency and the list budget plug in here, before the handler, in that
-// order (see adminFeature).
+// serve judges the request in D4's order (judge: the caller and its scope,
+// the super role, the added requirements, recency on writes) and only then
+// hands it to the operation's handler. Nothing of the request's body has been
+// read by then.
 func (a *adminFeature) serve(ex *Exchange, call adminCall) error {
+	if err := a.judge(ex, call); err != nil {
+		return err
+	}
+
 	return a.handlers[call.op.id](ex, call)
 }

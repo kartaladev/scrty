@@ -44,6 +44,13 @@ var (
 	// answers 401 elsewhere: this row stands first, so a spent budget is never
 	// an authentication refusal.
 	ErrAdminListThrottled = errors.New("httpsec: the administrator's list budget is spent")
+
+	// ErrAdminListUnavailable reports a list budget the limiter could not
+	// decide: the charger returned an error. The listing fails closed and
+	// answers 503, and the charger's own error, which may name a host or a
+	// key, is logged and never carried. It is the administration's own
+	// sentinel: it matches no other feature's.
+	ErrAdminListUnavailable = errors.New("httpsec: the administrator's list budget could not be decided")
 )
 
 // adminListThrottledError is a spent list budget together with the window

@@ -83,7 +83,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 4. Authentication, the super check and the check order
 
-- [ ] 4.1 Add the caller gate (D3).
+- [x] 4.1 Add the caller gate (D3).
   - Red: `TestAdminCallerGate` (table):
     - cookie session served; provider token (`factor.AccessToken`) served;
     - `FromIssuer` token with a claims mapper setting a super role: 401; `FromIntrospection` with linked users: 401;
@@ -91,10 +91,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
     - a confining chain with the opt-in rejected at `New` (3.2); a reference on a confining chain without the opt-in: 401;
     - API key, Basic, none: 401.
   - Verified by `go test -run TestAdminCallerGate ./httpsec/`.
-- [ ] 4.2 Add the token scope and the recency checks.
+- [x] 4.2 Add the token scope and the recency checks.
   - Red: `TestAdminTokenScope` and `TestAdminRecency` (tables): stale cookie write gives 403 `reauthentication-required`; stale token write gives 401 with `max_age`; token without `auth_time` on a write gives 401; reads not judged for recency; consumer window honoured.
   - Verified by `go test -run 'TestAdminTokenScope|TestAdminRecency' ./httpsec/`.
-- [ ] 4.3 Add the super-role check (D5) on every operation, then the consumer's added requirement with the chain's authorizer published to the context first.
+- [x] 4.3 Add the super-role check (D5) on every operation, then the consumer's added requirement with the chain's authorizer published to the context first.
   - Red: `TestAdminSuperOnly` (table):
     - for every operation id, a non-super caller, a caller with no active role and one with a blank role name get 403 `admin-escalation` with rule `super-actor` and emit `AdminAccessDenied`;
     - a dormant super role gets 403; a switched super role is served;
@@ -102,7 +102,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
     - an added `HasPrivilege` requirement on a chain with `EnableAuthorization` is judged by the chain's authorizer (served for a super role); without `EnableAuthorization` it refuses;
     - an added requirement returning an outage error answers 500 with no event; one returning `ErrAuthenticationRequired` answers 401.
   - Verified by `go test -run TestAdminSuperOnly ./httpsec/`.
-- [ ] 4.4 Add the shared request helpers:
+- [x] 4.4 Add the shared request helpers:
   - `If-Match` parsing and strong comparison: 428 for missing or `*`; 400 for malformed or overflowing; a list matches any strong tag; a weak tag never matches;
   - the strict JSON decoder: 422 for unknown, forbidden, duplicated or mistyped fields; 400 for a byte-order mark, a non-object or trailing data; 415 for another media type;
   - the body limit: 413;

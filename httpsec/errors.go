@@ -443,6 +443,8 @@ var statusTable = []statusRow{
 	{admin.ErrSessionsNotRevoked, http.StatusInternalServerError},
 	{ErrAdminBodyTooLarge, http.StatusRequestEntityTooLarge},
 	{ErrAdminMediaType, http.StatusUnsupportedMediaType},
+	// The list limiter could not decide; the listing fails closed.
+	{ErrAdminListUnavailable, http.StatusServiceUnavailable},
 
 	// A browser endpoint of the OpenID Provider that will not hear its source. It wraps
 	// ratelimit.ErrThrottled, so its row must stand ahead of the one below.

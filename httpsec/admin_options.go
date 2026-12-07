@@ -114,6 +114,11 @@ func WithAdminPrefix(prefix string) AdminOption {
 // authorization stage; without it such a requirement refuses every caller.
 // A denial (authorize.ErrAccessDenied) answers 403, and
 // ErrAuthenticationRequired 401; any other error is an outage, answered 500.
+// A denial that also wraps another sentinel StatusForError answers ahead of
+// authorize.ErrAccessDenied (session.ErrRenewalConflict, for example) is still
+// reported as a denial, and answers that sentinel's status, as it would at
+// the authorization stage: the requirement is the consumer's code, and so is
+// what it wraps.
 //
 // Default: no added requirement; every super administrator is served. An
 // unknown operation identifier, or a nil requirement, is refused with a
@@ -262,6 +267,15 @@ func WithoutAdminListLimit() AdminOption {
 // endpoints: a session reference (EnableSessionBearer) or a signed session
 // bearer (EnableBearerToken), judged as a cookie session is, by the super-role
 // check and the session's recency.
+//
+// Only the built-in bearers count. A consumer's own bearer interceptor is
+// outside the option, though it records its credential with
+// Exchange.RecordPresentedToken: a session it publishes is refused with 401,
+// and so is a request that presented its credential beside a cookie session.
+// The caller served is the very session the built-in bearer published; one a
+// later interceptor put in its place is refused with 401 too. The mark is one
+// per request, so in composed chains an inner chain admits the session an
+// outer chain's built-in bearer authenticated.
 //
 // Default: off; a session bearer is refused with 401 on every administration
 // endpoint. The option is refused with a configuration error on a chain with

@@ -174,11 +174,18 @@ func (b *sessionBearer) Intercept(ex *Exchange, next Next) error {
 		}, nil
 	}
 
+	// The renewal mark is noted first, so one an enclosing chain set for its
+	// own late credential is not taken for this resolution's (markBearerSession).
+	renewalBefore := ex.renewal
 	if _, err := b.ref.resolve(ex, presented, transportHeader, check); err != nil {
 		return err
 	}
 
 	ex.RecordPresentedToken(presented)
+	// The administration endpoints' mark of a session-bearer caller: the
+	// session just published for the credential, and nothing a consumer's
+	// bearer could set.
+	ex.markBearerSession(renewalBefore)
 
 	return next(ex)
 }

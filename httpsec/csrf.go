@@ -604,8 +604,13 @@ func WithoutCSRFProtection() Option {
 // elsewhere, give WithoutSecurityHeaders. The CSRF rule is checked first.
 //
 // Such an interceptor calls CheckCSRFToken with the session the cookie
-// resolved, and refuses the request with its error, before handing the session
-// on. It must run after the CSRF layer: New fails with ErrConfig when one is
+// resolved, and refuses the request with its error, before handing that same
+// session on. The administration endpoints (EnableAdminEndpoints) take a
+// consumer's cookie session as their cookie caller only when it is, by
+// identity, the session a CheckCSRFToken call accepted: one handed on without
+// the call, or a copy of the checked session, is refused there with 401.
+//
+// It must run after the CSRF layer: New fails with ErrConfig when one is
 // registered at or before OrderCSRF while EnableCSRFProtection is given. There
 // is no override, because an authenticator running ahead of the check would
 // make the token optional. An interceptor that does not authenticate by a cookie, a bearer token's
@@ -678,6 +683,15 @@ var errCSRFNotJudged = newConfigError("CheckCSRFToken was called on a request CS
 // reported once to the chain's logger. No error names the token. When it
 // passes, sess is the sign-in CSRFToken reads the token of.
 //
+// Whenever it returns nil, on a safe method, an exempt route and a chain
+// built with WithoutCSRFProtection included, it also records sess as the
+// session the request's cookie authentication checked. The administration
+// endpoints admit a consumer's cookie session only while the request's
+// session is that very session, so hand on the session passed here, not a
+// copy. An error records nothing. Only a CookieAuthenticator calls it: a
+// non-cookie authenticator that calls it makes its session count as a cookie
+// caller on the administration endpoints.
+//
 // It fails closed, with an error wrapping ErrConfig (answered 500), when the
 // CSRF layer has not judged the request: the authenticator runs outside the
 // chain, or ahead of the layer. The one exception is a chain built with
@@ -686,6 +700,8 @@ func CheckCSRFToken(ex *Exchange, sess *session.Session) error {
 	r := csrfRequestFrom(ex.Context())
 	if r == nil {
 		if ex.csrfOptOut {
+			ex.csrfChecked = sess
+
 			return nil
 		}
 
@@ -714,6 +730,7 @@ func CheckCSRFToken(ex *Exchange, sess *session.Session) error {
 	checked := *r
 	checked.signIn = sess
 	ex.SetContext(context.WithValue(ex.Context(), csrfKey{}, &checked))
+	ex.csrfChecked = sess
 
 	return nil
 }

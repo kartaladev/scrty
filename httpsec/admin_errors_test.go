@@ -50,6 +50,8 @@ func TestStatusForAdminErrors(t *testing.T) {
 		{name: "body too large", err: ErrAdminBodyTooLarge, assert: is(http.StatusRequestEntityTooLarge)},
 		{name: "media type", err: ErrAdminMediaType, assert: is(http.StatusUnsupportedMediaType)},
 		{name: "list budget bare sentinel", err: ErrAdminListThrottled, assert: is(http.StatusTooManyRequests)},
+		{name: "list limiter unavailable", err: ErrAdminListUnavailable, assert: is(http.StatusServiceUnavailable)},
+		{name: "list limiter unavailable, wrapped", err: fmt.Errorf("list: %w", ErrAdminListUnavailable), assert: is(http.StatusServiceUnavailable)},
 		{name: "list budget with its window", err: newAdminListThrottled(time.Minute), assert: is(http.StatusTooManyRequests)},
 		{
 			name:   "list budget also wrapping the general throttle is 429, not 401",

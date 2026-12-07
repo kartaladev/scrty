@@ -19,6 +19,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/factor"
 	"github.com/kartaladev/scrty/authenticate/mfa"
 	"github.com/kartaladev/scrty/authenticate/passkey"
+	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
@@ -74,11 +75,6 @@ var reportedElsewhere = map[string]string{
 	event.OrganizationCreated:         administrationEventsPinned,
 	event.OrganizationUpdated:         administrationEventsPinned,
 	event.OrganizationDeleted:         administrationEventsPinned,
-
-	// Nothing emits this yet: the administration endpoints that refuse on who may administer
-	// arrive with task 7.1 of the admin-endpoints change, which replaces this entry with a row
-	// that provokes the refusal and asserts the event.
-	event.AdminAccessDenied: "task 7.1 of admin-endpoints, which adds the emitting row",
 }
 
 // administrationEventsPinned is where the administration services' events are pinned.
@@ -673,6 +669,69 @@ func TestSecurityEvents_Emitted(t *testing.T) {
 			assert: emitted(event.ExcessRateLimitExceeded, event.OutcomeFailure),
 		},
 	}
+
+	cases = append(cases, testCase{
+		// The endpoints' own refusals of who may administer: the super-role check and a consumer's
+		// added requirement, one request each. The store's refusals (super-actor, self) are the
+		// handlers' to report.
+		name: event.AdminAccessDenied,
+		run: func(t *testing.T) emittedRun {
+			ops := &identity.AssignedRole{ID: "g-ops", Name: "ops", Primary: true}
+			nonSuper := &identity.Principal{ID: "u-ops", Username: "ops@example.com", Roles: []*identity.AssignedRole{ops}, ActiveRole: ops}
+
+			refused := newAdminCookieWorld(t, adminCookieSetup{principal: nonSuper})
+			require.Error(t, refused.send(t, http.MethodPost, "/admin/users/42/deactivate").err)
+
+			narrowed := newAdminCookieWorld(t, adminCookieSetup{
+				principal: adminSuperPrincipal(),
+				admin: []httpsec.AdminOption{httpsec.WithAdminOperation(httpsec.OperationAdminRolesDelete,
+					authorize.HasAnyRole("owner"))},
+			})
+			require.Error(t, narrowed.send(t, http.MethodDelete, "/admin/roles/ops").err)
+
+			return emittedRun{
+				events:   append(refused.events.all(), narrowed.events.all()...),
+				clientIP: "203.0.113.7", factor: factor.Password,
+				session: adminSessionOf(nonSuper, time.Time{}).ID,
+				secrets: []string{"ops@example.com", "root@example.com"},
+			}
+		},
+		assert: func(t *testing.T, run emittedRun) {
+			t.Helper()
+
+			type want struct {
+				user                     identity.UserID
+				target, cause, operation string
+			}
+
+			for _, w := range []want{
+				{"u-ops", "42", "super-actor", httpsec.OperationAdminUsersDeactivate},
+				{"u-admin", "ops", "requirement", httpsec.OperationAdminRolesDelete},
+			} {
+				sub := run
+				sub.events = nil
+				sub.user = w.user
+
+				for _, e := range run.events {
+					if e.Actor == string(w.user) {
+						sub.events = append(sub.events, e)
+					}
+				}
+
+				emitted(event.AdminAccessDenied, event.OutcomeFailure)(t, sub)
+
+				for _, e := range sub.events {
+					if e.Name != event.AdminAccessDenied {
+						continue
+					}
+
+					assert.Equal(t, w.target, e.Target)
+					assert.Equal(t, w.cause, e.Cause, "the rule, a fixed word")
+					assert.Equal(t, w.operation, e.Operation)
+				}
+			}
+		},
+	})
 
 	covered := make([]string, 0, len(cases)+len(reportedElsewhere))
 	for _, tc := range cases {
