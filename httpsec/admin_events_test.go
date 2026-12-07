@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -481,6 +482,225 @@ func TestAdminAuditRequired(t *testing.T) {
 				logs:     logs,
 				sinkRuns: runs,
 			})
+		})
+	}
+}
+
+// TestAdminAuditFailOpen pins the default of the audit port: without
+// WithAdminAuditRequired (and without admin.WithAuditRequired on the service)
+// a failing audit sink does not undo the change. The write answers 200 with
+// the new ETag, the change's event is emitted, and the failure is logged once
+// with the action and the target, never the sink's error text.
+func TestAdminAuditFailOpen(t *testing.T) {
+	t.Parallel()
+
+	// route is the write a row makes: the request, the wiring of the one
+	// service it reaches (its audit sink given), and the event it emits, which
+	// is also the audit record's action, with its target.
+	type route struct {
+		method, path, body, ifMatch string
+		event, target               string
+
+		wire func(t *testing.T, ctrl *gomock.Controller, sink admin.AuditSink, deps *httpsec.AdminDeps)
+	}
+
+	type testCase struct {
+		name   string
+		route  route
+		sink   func(ctx context.Context, c admin.Change) error
+		assert func(t *testing.T, r route, out adminSimple, events *eventRecorder, logs *capturingHandler, sinkRuns int)
+	}
+
+	const leak = "audit store at 10.9.8.7 refused password=hunter2"
+
+	roleUpdate := route{
+		method: http.MethodPatch, path: "/admin/roles/ops", body: `{"display_name":"Operations"}`, ifMatch: `"3"`,
+		event: event.AuthzAdmin, target: "ops",
+		wire: func(t *testing.T, ctrl *gomock.Controller, sink admin.AuditSink, deps *httpsec.AdminDeps) {
+			t.Helper()
+
+			// Not required: the write is not wrapped in the audited
+			// transaction, so the store sees plain contexts.
+			roles := NewMockAdminRoleStore(ctrl)
+			roles.EXPECT().GetRole(gomock.Any(), "ops").Return(admin.Role{Name: "ops", Version: 3}, nil).AnyTimes()
+			roles.EXPECT().UpdateRole(gomock.Any(), "ops", int64(3), gomock.Any()).
+				Return(admin.Role{Name: "ops", DisplayName: "Operations", Version: 4}, nil).Times(1)
+
+			targets := NewMockAdminTargetChecker(ctrl)
+			targets.EXPECT().CheckActor(gomock.Any()).Return(nil).AnyTimes()
+
+			var err error
+
+			deps.Roles, err = admin.NewRoles(adminRoleStore{
+				RoleStore: roles, GuardReporter: adminReporter(t, true), TargetChecker: targets, AuditInTx: NewMockAdminAuditInTx(ctrl),
+			}, admin.WithAudit(sink))
+			require.NoError(t, err)
+		},
+	}
+
+	userDeactivate := route{
+		method: http.MethodPost, path: adminAdaPath + "/deactivate", ifMatch: `"3"`,
+		event: event.UserArchived, target: string(adminAda),
+		wire: func(t *testing.T, ctrl *gomock.Controller, sink admin.AuditSink, deps *httpsec.AdminDeps) {
+			t.Helper()
+
+			users := NewMockAdminUserStore(ctrl)
+			users.EXPECT().GetUser(gomock.Any(), adminAda).Return(adminAdaAt(3, true), nil).AnyTimes()
+			users.EXPECT().SetActive(gomock.Any(), adminAda, int64(3), false).
+				Return(adminAdaAt(4, false), true, nil).Times(1)
+
+			targets := NewMockAdminTargetChecker(ctrl)
+			targets.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(nil).AnyTimes()
+
+			revoker, err := session.New()
+			require.NoError(t, err)
+
+			deps.Users, err = admin.NewUsers(adminUserStore{
+				UserStore: users, GuardReporter: adminReporter(t, true), TargetChecker: targets, AuditInTx: NewMockAdminAuditInTx(ctrl),
+			}, admin.WithAudit(sink), admin.WithSessionRevocation(revoker))
+			require.NoError(t, err)
+		},
+	}
+
+	committed := func(t *testing.T, r route, out adminSimple, events *eventRecorder, sinkRuns int) {
+		t.Helper()
+
+		require.NoError(t, out.err)
+		assert.Equal(t, http.StatusOK, out.status)
+		assert.Equal(t, `"4"`, out.header.Get("ETag"), "the change was made, so it has its new tag")
+		assert.Equal(t, 1, sinkRuns)
+
+		emitted := events.all()
+		require.Len(t, emitted, 1, "the change's own event is emitted, once")
+		assert.Equal(t, r.event, emitted[0].Name)
+		assert.Equal(t, r.target, emitted[0].Target)
+	}
+
+	// failedOpen asserts the sink's failure was logged exactly once, with the
+	// action and the target, without the sink's text, and not shown to the
+	// caller.
+	failedOpen := func(t *testing.T, r route, out adminSimple, events *eventRecorder, logs *capturingHandler, sinkRuns int) {
+		t.Helper()
+
+		committed(t, r, out, events, sinkRuns)
+
+		recs := logs.records()
+		require.Len(t, recs, 1, "the failure is logged exactly once")
+		assert.Equal(t, slog.LevelError, recs[0].Level)
+		assert.Contains(t, recs[0].Message, "audit sink failed")
+
+		action, found := attrValue(recs[0], "action")
+		require.True(t, found, "the record carries the action")
+		assert.Equal(t, r.event, action.String())
+
+		target, found := attrValue(recs[0], "target")
+		require.True(t, found, "the record carries the target")
+		assert.Equal(t, r.target, target.String())
+
+		texts := []string{out.body, recordText(recs[0])}
+		for _, text := range texts {
+			assert.NotContains(t, text, "hunter2", "the sink's error text reaches neither the answer nor the log")
+			assert.NotContains(t, text, "10.9.8.7")
+		}
+	}
+
+	cases := []testCase{
+		{
+			name:   "a sink that returns an error",
+			route:  roleUpdate,
+			sink:   func(context.Context, admin.Change) error { return errors.New(leak) },
+			assert: failedOpen,
+		},
+		{
+			name:   "a sink that panics",
+			route:  roleUpdate,
+			sink:   func(context.Context, admin.Change) error { panic(leak) },
+			assert: failedOpen,
+		},
+		{
+			name:  "a sink that succeeds",
+			route: roleUpdate,
+			sink:  func(context.Context, admin.Change) error { return nil },
+			assert: func(t *testing.T, r route, out adminSimple, events *eventRecorder, logs *capturingHandler, sinkRuns int) {
+				committed(t, r, out, events, sinkRuns)
+				assert.Empty(t, logs.records(), "nothing failed, so nothing is logged")
+			},
+		},
+		{
+			name:   "a committed deactivation under a sink that returns an error",
+			route:  userDeactivate,
+			sink:   func(context.Context, admin.Change) error { return errors.New(leak) },
+			assert: failedOpen,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu       sync.Mutex
+				sinkRuns int
+			)
+
+			sink := func(ctx context.Context, c admin.Change) error {
+				mu.Lock()
+				sinkRuns++
+				mu.Unlock()
+
+				return tc.sink(ctx, c)
+			}
+
+			events := &eventRecorder{}
+			logs := &capturingHandler{}
+
+			ctrl := gomock.NewController(t)
+
+			deps := adminDepsFor(t, adminSetup{})
+			tc.route.wire(t, ctrl, sink, &deps)
+
+			principal := adminSuperPrincipal()
+			clk := clockwork.NewFakeClockAt(adminSignedIn)
+
+			opts := []httpsec.Option{
+				httpsec.WithClock(clk),
+				httpsec.WithLogger(slog.New(logs)),
+				httpsec.EnableSecurityEvents(events.sink),
+				httpsec.RegisterInterceptor(adminSessionCarrier{s: adminSessionOf(principal, clk.Now()), principal: principal}, httpsec.OrderBearerToken),
+			}
+			opts = append(opts, adminCookieChain()...)
+			opts = append(opts, httpsec.EnableAdminEndpoints(deps))
+
+			chain, err := httpsec.New(opts...)
+			require.NoError(t, err)
+
+			var body io.Reader = http.NoBody
+			if tc.route.body != "" {
+				body = strings.NewReader(tc.route.body)
+			}
+
+			req := httptest.NewRequestWithContext(t.Context(), tc.route.method, tc.route.path, body)
+			req.RemoteAddr = "203.0.113.7:51000"
+			req.Header.Set(httpsec.DefaultCSRFTokenHeader, adminCSRFToken)
+
+			if tc.route.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+
+			req.Header.Set("If-Match", tc.route.ifMatch)
+
+			served := serve(t, chain, req)
+
+			status := served.rec.Code
+			if served.err != nil {
+				status = httpsec.StatusForError(served.err)
+			}
+
+			mu.Lock()
+			runs := sinkRuns
+			mu.Unlock()
+
+			tc.assert(t, tc.route, adminSimple{err: served.err, status: status, header: served.rec.Header(), body: served.rec.Body.String()}, events, logs, runs)
 		})
 	}
 }

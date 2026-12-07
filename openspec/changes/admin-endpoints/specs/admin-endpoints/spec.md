@@ -37,7 +37,7 @@ An administration endpoint SHALL serve only a caller authenticated by the chain'
 - **THEN** the request is served
 
 #### Scenario: Confined reference
-- **WHEN** session references are confined, session bearers are admitted on administration endpoints, and a super administrator's live reference calls `GET /admin/users`
+- **WHEN** session references are confined, the session-bearer opt-in is not given, and a super administrator's live reference calls `GET /admin/users`
 - **THEN** the response is 401
 
 ### Requirement: Sessions owing a gate and other issuers' tokens never reach administration
