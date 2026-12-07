@@ -45,10 +45,10 @@ func (auditTxAssignments) InAuditedTx(ctx context.Context, fn func(context.Conte
 	return fn(ctx)
 }
 
-// stubFixture is a fixture whose ports are whatever its fields hold, nil
+// auditStubFixture is a fixture whose ports are whatever its fields hold, nil
 // included, and which offers no hook. The preflight only asks for the ports,
 // so no case runs and no method of one is called.
-type stubFixture struct {
+type auditStubFixture struct {
 	admintest.Fixture
 
 	users       admin.UserStore
@@ -57,21 +57,21 @@ type stubFixture struct {
 	loader      identity.UserLoader
 }
 
-func (f stubFixture) Users() admin.UserStore             { return f.users }
-func (f stubFixture) Roles() admin.RoleStore             { return f.roles }
-func (f stubFixture) Assignments() admin.AssignmentStore { return f.assignments }
-func (f stubFixture) Loader() identity.UserLoader        { return f.loader }
+func (f auditStubFixture) Users() admin.UserStore             { return f.users }
+func (f auditStubFixture) Roles() admin.RoleStore             { return f.roles }
+func (f auditStubFixture) Assignments() admin.AssignmentStore { return f.assignments }
+func (f auditStubFixture) Loader() identity.UserLoader        { return f.loader }
 
 // txFixture is a stubFixture whose every port carries admin.AuditInTx.
-func txFixture() stubFixture {
-	return stubFixture{
+func txFixture() auditStubFixture {
+	return auditStubFixture{
 		users: auditTxUsers{}, roles: auditTxRoles{}, assignments: auditTxAssignments{}, loader: loaderStub{},
 	}
 }
 
 // guardsOnly adds a write-guard hook and no protection hook.
 type guardsOnly struct {
-	stubFixture
+	auditStubFixture
 
 	guards func() (admintest.Fixture, error)
 }
@@ -95,7 +95,7 @@ var errHookBroke = errors.New("the hook broke")
 // ports all carry admin.AuditInTx, adjusted by the given functions.
 func hooked(adjust ...func(*hooksFixture)) admintest.Fixture {
 	ok := func() (admintest.Fixture, error) { return txFixture(), nil }
-	f := hooksFixture{guardsOnly: guardsOnly{stubFixture: txFixture(), guards: ok}, protect: ok}
+	f := hooksFixture{guardsOnly: guardsOnly{auditStubFixture: txFixture(), guards: ok}, protect: ok}
 
 	for _, a := range adjust {
 		a(&f)
@@ -168,8 +168,8 @@ var auditPreflightFixtures = map[string]admintest.Factory{
 	},
 	"no-protection-fixture": func(*testing.T) admintest.Fixture {
 		return guardsOnly{
-			stubFixture: txFixture(),
-			guards:      func() (admintest.Fixture, error) { return txFixture(), nil },
+			auditStubFixture: txFixture(),
+			guards:           func() (admintest.Fixture, error) { return txFixture(), nil },
 		}
 	},
 	"protection-unsupported": func(*testing.T) admintest.Fixture {
