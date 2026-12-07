@@ -531,6 +531,19 @@ type Exchange struct {
 	// DPoP proof beside it carries ath over it.
 	bearerCredential string
 
+	// bearerSession is the session a built-in bearer (EnableSessionBearer,
+	// EnableBearerToken) published for the credential it authenticated on
+	// this request, and nil when none did. It is the mark of a session-bearer
+	// caller: the administration endpoints admit a request that presented a
+	// bearer credential only while Session is still this session
+	// (adminFeature.admitCaller). Only the built-in bearers set it
+	// (markBearerSession), and nothing in the public API can, so a session a
+	// consumer's own bearer published, even one that recorded its credential
+	// with RecordPresentedToken, never matches. Like csrfChecked it is one
+	// mark for the request, and a run puts back the mark it found as it
+	// returns (restoreScope).
+	bearerSession *session.Session
+
 	// cookieSession is the session the built-in cookie session
 	// (EnableSessionCookie) last published on this request, and nil when none
 	// published one. cookieMarks is the mark each chain's cookie session set:
@@ -550,6 +563,20 @@ type Exchange struct {
 	// or assigned to Session in its place, never matches.
 	cookieSession *session.Session
 	cookieMarks   map[*Chain]string
+
+	// csrfChecked is the session the last CheckCSRFToken that passed on this
+	// request was handed, and nil when none has passed. It is the mark a
+	// consumer's CookieAuthenticator leaves by keeping its contract: the
+	// administration endpoints take a session on a cookie chain for the
+	// cookie caller only while Session is still this session or
+	// cookieSession (adminFeature.admitCaller). Only CheckCSRFToken sets it,
+	// and only when it returns nil, so a session a consumer's interceptor
+	// published without that check, or put in place of the checked one,
+	// never matches. It is one mark for the request, not one per chain: a
+	// chain composed inside another sees the session the outer chain's
+	// cookie authenticator checked, as it sees cookieSession, and a run puts
+	// back the mark it found as it returns (restoreScope).
+	csrfChecked *session.Session
 
 	// accessTokenClaimed records that the resource server accepted the
 	// request's Authorization credential as an access token, so the bearer
@@ -827,8 +854,10 @@ type runScope struct {
 	loadedSession    *session.Session
 	authentication   *authenticate.Authentication
 	bearerCredential string
+	bearerSession    *session.Session
 	cookieSession    *session.Session
 	cookieMarks      map[*Chain]string
+	csrfChecked      *session.Session
 	accessToken      bool
 	renewal          string
 	chargeRenewal    func(context.Context)
@@ -846,8 +875,10 @@ func (e *Exchange) saveScope() runScope {
 		loadedSession:    e.loadedSession,
 		authentication:   e.Authentication,
 		bearerCredential: e.bearerCredential,
+		bearerSession:    e.bearerSession,
 		cookieSession:    e.cookieSession,
 		cookieMarks:      e.cookieMarks,
+		csrfChecked:      e.csrfChecked,
 		accessToken:      e.accessTokenClaimed,
 		renewal:          e.renewal,
 		chargeRenewal:    e.chargeRenewal,
@@ -871,6 +902,25 @@ func (e *Exchange) markCookieSession(chain *Chain, sess *session.Session) {
 	e.cookieMarks = marks
 }
 
+// markBearerSession records Session as the session the built-in bearer that
+// is running published for the credential it just authenticated
+// (bearerSession). Only the built-in bearers call it, once their resolution
+// returned nil. renewalBefore is the renewal mark (Exchange.renewal) noted
+// before that resolution, so a mark an enclosing run set for its own late
+// credential is not taken for this bearer's. A resolution that handed a late
+// credential on to the renewal endpoint set the mark and published no session,
+// so then nothing is marked, and a mark left earlier on the request is cleared
+// rather than left to name a session this bearer did not authenticate.
+func (e *Exchange) markBearerSession(renewalBefore string) {
+	if e.renewal != "" && e.renewal != renewalBefore {
+		e.bearerSession = nil
+
+		return
+	}
+
+	e.bearerSession = e.Session
+}
+
 // restoreScope puts back on e what saveScope recorded.
 func (e *Exchange) restoreScope(s runScope) {
 	e.ctx = s.ctx
@@ -878,8 +928,10 @@ func (e *Exchange) restoreScope(s runScope) {
 	e.loadedSession = s.loadedSession
 	e.Authentication = s.authentication
 	e.bearerCredential = s.bearerCredential
+	e.bearerSession = s.bearerSession
 	e.cookieSession = s.cookieSession
 	e.cookieMarks = s.cookieMarks
+	e.csrfChecked = s.csrfChecked
 	e.accessTokenClaimed = s.accessToken
 	e.renewal = s.renewal
 	e.chargeRenewal = s.chargeRenewal
@@ -1240,6 +1292,11 @@ func (e *Exchange) EvaluatePerRequest(sess *session.Session, principal *identity
 // The built-in bearers (EnableBearerToken, EnableSessionBearer) call it for
 // the credential they authenticate. Call it only for a credential that was
 // verified: the proof is judged against it as given.
+//
+// Recording a credential identifies no caller: on the administration
+// endpoints a session-bearer caller must be a session a built-in bearer
+// published (WithAdminSessionBearer), whatever credential a consumer's bearer
+// recorded.
 //
 // The default is that nothing is recorded: the request is judged as presenting
 // no access token, so a proof with ath is refused and one without is accepted.

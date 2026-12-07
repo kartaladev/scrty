@@ -132,6 +132,20 @@ func TestChainEndpoints_Collect(t *testing.T) {
 			assert:   refused("requirement"),
 		},
 		{
+			name:     "a requirement past the last is refused",
+			register: broken(func(e *Endpoint) { e.Requires = RequiresSessionOrBearer + 1 }),
+			assert:   refused("requirement"),
+		},
+		{
+			name:     "the last requirement, a session or a bearer, is accepted",
+			register: broken(func(e *Endpoint) { e.Requires = RequiresSessionOrBearer }),
+			assert: func(t *testing.T, eps []Endpoint, err error) {
+				require.NoError(t, err)
+				require.Len(t, eps, 1)
+				assert.Equal(t, RequiresSessionOrBearer, eps[0].Requires)
+			},
+		},
+		{
 			name:     "no placing setting is refused",
 			register: broken(func(e *Endpoint) { e.PlacedBy = "" }),
 			assert:   refused("setting and feature"),
@@ -259,7 +273,9 @@ func TestEndpointEnums_String(t *testing.T) {
 		{"session", RequiresSession, is("RequiresSession")},
 		{"bearer", RequiresBearer, is("RequiresBearer")},
 		{"client authentication", RequiresClientAuthentication, is("RequiresClientAuthentication")},
+		{"session or bearer", RequiresSessionOrBearer, is("RequiresSessionOrBearer")},
 		{"no requirement", Requirement(0), is("Requirement(0)")},
+		{"past the last requirement", RequiresSessionOrBearer + 1, is("Requirement(9)")},
 	}
 
 	for _, tc := range cases {

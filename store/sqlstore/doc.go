@@ -67,6 +67,13 @@
 // aborts that transaction, as PostgreSQL defines, a read (for example one
 // cancelled by a statement timeout) as much as a write. Refusals never do.
 //
+// IdentityStore.InAuditedTx (admin.AuditInTx) runs a function in one READ
+// COMMITTED transaction every store call made with its context joins: it
+// commits when the function succeeds and rolls back when it fails or panics.
+// Inside a caller's transaction it joins it under a savepoint instead, and with
+// a TxResolver that reports none it refuses (ErrNoAuditTransaction) rather
+// than run outside a transaction.
+//
 // The identity store's writes differ: inside a caller's transaction,
 // IdentityStore.Provision, IdentityStore.Update and
 // IdentityStore.RetirePassword run under a savepoint of their own, and roll

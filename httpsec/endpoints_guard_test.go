@@ -86,8 +86,18 @@ func guardPrefix(e httpsec.Endpoint) string {
 // guardConcrete is a request path the entry answers: its path with the sample
 // where it reads a segment.
 func guardConcrete(e httpsec.Endpoint) string {
-	if e.Match == httpsec.MatchExact {
+	switch e.Match {
+	case httpsec.MatchExact:
 		return e.Path
+	case httpsec.MatchTemplate:
+		segs := strings.Split(e.Path, "/")
+		for i, seg := range segs {
+			if strings.HasPrefix(seg, "{") {
+				segs[i] = guardSegment
+			}
+		}
+
+		return strings.Join(segs, "/")
 	}
 
 	return guardPrefix(e) + "/" + guardSegment
@@ -106,9 +116,36 @@ func claims(e httpsec.Endpoint, p string) bool {
 		return ok && rest != "" && !strings.Contains(rest, "/")
 	case httpsec.MatchSubtree:
 		return p == pre || strings.HasPrefix(p, pre+"/")
+	case httpsec.MatchTemplate:
+		return templateClaims(e.Path, p)
 	default:
 		return false
 	}
+}
+
+// templateClaims reports whether a template path covers p: as many segments,
+// each literal equal, each {…} parameter non-empty.
+func templateClaims(tmpl, p string) bool {
+	ts, ps := strings.Split(tmpl, "/"), strings.Split(p, "/")
+	if len(ts) != len(ps) {
+		return false
+	}
+
+	for i, seg := range ts {
+		if strings.HasPrefix(seg, "{") {
+			if ps[i] == "" {
+				return false
+			}
+
+			continue
+		}
+
+		if seg != ps[i] {
+			return false
+		}
+	}
+
+	return true
 }
 
 // declaredAnswer is what the inventory says becomes of a request: answered when
@@ -198,6 +235,11 @@ func probesFor(e httpsec.Endpoint) []guardProbe {
 			guardProbe{"the prefix alone", first, pre},
 			guardProbe{"deeper beneath", first, concrete + "/deeper"},
 		)
+	case httpsec.MatchTemplate:
+		probes = append(probes,
+			guardProbe{"path with a segment beneath", first, concrete + "/extra"},
+			guardProbe{"path with a trailing slash", first, concrete + "/"},
+		)
 	}
 
 	return probes
@@ -249,6 +291,9 @@ func TestChainEndpoints_EveryEntryIsAnswered(t *testing.T) {
 		}},
 		chainRow{"provider with the device grant", func(t *testing.T) (*httpsec.Chain, error) {
 			return bpDeviceChain(t, newOPFixture(t), true)
+		}},
+		chainRow{"administration", func(t *testing.T) (*httpsec.Chain, error) {
+			return httpsec.New(underBase(append(adminCookieChain(), httpsec.EnableAdminEndpoints(adminDeps(t))))...)
 		}},
 		chainRow{"every built-in enabled", func(t *testing.T) (*httpsec.Chain, error) {
 			// The fixture's issuer does not carry the base path, which the

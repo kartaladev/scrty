@@ -172,7 +172,10 @@ func (b *bearerToken) Intercept(ex *Exchange, next Next) error {
 	}
 
 	// The session identifier is the token's jti, which is how a token issued at
-	// login finds the session it was issued for.
+	// login finds the session it was issued for. The renewal mark is noted
+	// first, so one an enclosing chain set for its own late credential is not
+	// taken for this resolution's (markBearerSession).
+	renewalBefore := ex.renewal
 	if err := resolver.resolve(ex, claims.ID()); err != nil {
 		ex.recordThrottledBearer(err, presented)
 
@@ -180,6 +183,10 @@ func (b *bearerToken) Intercept(ex *Exchange, next Next) error {
 	}
 
 	ex.RecordPresentedToken(presented)
+	// The administration endpoints' mark of a session-bearer caller: the
+	// session just published for the credential, and nothing a consumer's
+	// bearer could set.
+	ex.markBearerSession(renewalBefore)
 
 	return next(ex)
 }

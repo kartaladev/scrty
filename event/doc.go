@@ -192,6 +192,10 @@
 //     the session cookie more than once, a sign that a second party wrote a
 //     cookie of the session's name; it names the client address, never a
 //     cookie value, user or session, and is reported once per refusal.
+//   - scrty_admin_access_denied: a request to an administration endpoint
+//     refused for who may administer, naming the actor, the target when the
+//     operation names one, the refusing rule and the operation; nothing was
+//     written.
 //
 // # What an event carries
 //
@@ -206,7 +210,10 @@
 // scrty_access_token_refused, whose
 // target is the resource server's identifier (empty when the token was
 // refused off every covered path) and whose cause is the refusing source as
-// configured. It never carries the session's identifier, a
+// configured. scrty_admin_access_denied also carries the operation identifier
+// of the refused administration request (Operation), and its cause is the
+// refusing rule; every other event leaves Operation empty. It never carries
+// the session's identifier, a
 // password, a token, a one-time code, an authorization code, a client secret
 // or assertion, a link secret, a key, a DPoP proof, a certificate, a CSRF
 // token or a stored hash.

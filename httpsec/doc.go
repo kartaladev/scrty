@@ -415,6 +415,19 @@
 // provider's IssuerResponse to oidc.IssuerResponseIgnored, which also gives up
 // the mix-up defence it provides.
 //
+// # Administration endpoints
+//
+// EnableAdminEndpoints serves user, role and assignment administration from
+// the chain, under /admin by default. Only super administrators are served:
+// installations are run by one governance team, and a caller without a super
+// role would be refused by the store's write guards anyway. A later change will
+// add delegated administration. The callers admitted are the chain's own cookie
+// session, a provider access token carrying the administration scope, and, with
+// WithAdminSessionBearer, a session a built-in bearer authenticated; every other
+// credential is refused. See EnableAdminEndpoints for the order a request is
+// judged in, and ExampleEnableAdminEndpoints_isolated for serving them from a
+// chain of their own.
+//
 // # Sweeping expired state
 //
 // Some built-ins keep one-time state in managers the chain builds itself: the

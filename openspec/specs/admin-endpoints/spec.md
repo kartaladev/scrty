@@ -1,6 +1,9 @@
-# Spec Delta
+# admin-endpoints Specification
 
-## ADDED Requirements
+## Purpose
+The HTTP endpoints through which a consumer, when it opts in, lets super administrators manage users, roles and role assignments from the chain: who may call them, the order a request is judged in, conditional writes and strict bodies, the listing budget, refusal events and the optional required audit, with the same answers on every supported framework.
+
+## Requirements
 
 ### Requirement: Administration endpoints are served only when the consumer enables them
 The chain SHALL serve administration endpoints only when the consumer enables them with the user, role and assignment services, under the base path and an administration prefix of `/admin` by default, replaceable by the consumer. Every administration operation SHALL be listed by the chain's endpoint inventory with a stable operation identifier.
@@ -37,7 +40,7 @@ An administration endpoint SHALL serve only a caller authenticated by the chain'
 - **THEN** the request is served
 
 #### Scenario: Confined reference
-- **WHEN** session references are confined, session bearers are admitted on administration endpoints, and a super administrator's live reference calls `GET /admin/users`
+- **WHEN** session references are confined, the session-bearer opt-in is not given, and a super administrator's live reference calls `GET /admin/users`
 - **THEN** the response is 401
 
 ### Requirement: Sessions owing a gate and other issuers' tokens never reach administration
@@ -120,7 +123,11 @@ The consumer SHALL be able to add a requirement to one operation, judged after t
 - **THEN** construction fails with a configuration error
 
 ### Requirement: An administration request is judged in one fixed order
-An administration request SHALL be judged in this order: path canonicalisation, method, authentication and token scope, the chain's gates, super role, the consumer's added requirement, CSRF on cookie writes, recency on writes, the list budget, the body, presence and form of `If-Match`, the guarded store's rules, existence and version, last-holder protection. The body SHALL NOT be read before the super-role check.
+The chain's own layers (path canonicalisation, authentication, gates, CSRF on cookie writes) SHALL judge an administration request first. The endpoints SHALL then judge, in order: method, caller and token scope, super role, added requirement, recency on writes, list budget, body, `If-Match` presence and form, the store's rules, existence and version, last-holder protection. The body SHALL NOT be read before the super-role check.
+
+#### Scenario: CSRF before super role
+- **WHEN** a cookie caller without a super role sends `POST /admin/users/42/deactivate` without a CSRF token
+- **THEN** the response is 403 from CSRF protection, and the administration endpoints judge nothing
 
 #### Scenario: Super role before body
 - **WHEN** a caller without a super role sends a 1 MiB body to `PATCH /admin/users/42`

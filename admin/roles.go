@@ -42,6 +42,8 @@ type RolesOption interface {
 type Roles struct {
 	store RoleStore
 	cfg   common
+	// tx carries a required audit delivery; nil unless WithAuditRequired.
+	tx AuditInTx
 }
 
 // NewRoles returns a Roles over store. With only a store it works: no event
@@ -76,7 +78,12 @@ func NewRoles(store RoleStore, opts ...RolesOption) (*Roles, error) {
 		return nil, err
 	}
 
-	return &Roles{store: store, cfg: cfg}, nil
+	tx, err := cfg.auditTx(store)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Roles{store: store, cfg: cfg, tx: tx}, nil
 }
 
 // List returns every role, with the number of live users assigned to each,
@@ -125,17 +132,25 @@ func (r *Roles) Create(ctx context.Context, role Role) (Role, error) {
 		return Role{}, err
 	}
 
-	created, err := r.store.CreateRole(ctx, role)
-	if err != nil {
-		return Role{}, fmt.Errorf("admin: create role: %w", err)
-	}
+	var created Role
 
-	report := changeReport{actor: actor, name: event.AuthzAdmin, target: role.Name, changed: createdRoleFields(role)}
-	if r.cfg.auditing() {
-		report.after = cloneRole(created)
-	}
+	if err := r.cfg.commit(ctx, r.tx, func(ctx context.Context) (changeReport, bool, error) {
+		got, err := r.store.CreateRole(ctx, role)
+		if err != nil {
+			return changeReport{}, false, fmt.Errorf("admin: create role: %w", err)
+		}
 
-	r.cfg.report(ctx, report)
+		created = got
+
+		report := changeReport{actor: actor, name: event.AuthzAdmin, target: role.Name, changed: createdRoleFields(role)}
+		if r.cfg.auditing() {
+			report.after = cloneRole(got)
+		}
+
+		return report, true, nil
+	}); err != nil {
+		return Role{}, err
+	}
 
 	return created, nil
 }
@@ -164,38 +179,30 @@ func (r *Roles) Update(ctx context.Context, name string, version int64, change R
 		return Role{}, err
 	}
 
-	var before *Role
+	var updated Role
 
-	if r.cfg.auditing() {
-		// Under the write guards the store judges the actor before the read,
-		// which would otherwise answer not-found or stale-update first.
-		if err := checkActorFirst(ctx, r.store); err != nil {
-			return Role{}, fmt.Errorf("admin: update role: %w", err)
-		}
-
-		got, err := r.store.GetRole(ctx, name)
+	if err := r.cfg.commit(ctx, r.tx, func(ctx context.Context) (changeReport, bool, error) {
+		before, err := r.auditBefore(ctx, name, version)
 		if err != nil {
-			return Role{}, fmt.Errorf("admin: update role: %w", err)
+			return changeReport{}, false, fmt.Errorf("admin: update role: %w", err)
 		}
 
-		if got.Version != version {
-			return Role{}, fmt.Errorf("admin: update role: %w", ErrStaleUpdate)
+		got, err := r.store.UpdateRole(ctx, name, version, change)
+		if err != nil {
+			return changeReport{}, false, fmt.Errorf("admin: update role: %w", err)
 		}
 
-		before = &got
-	}
+		updated = got
 
-	updated, err := r.store.UpdateRole(ctx, name, version, change)
-	if err != nil {
-		return Role{}, fmt.Errorf("admin: update role: %w", err)
-	}
+		report := changeReport{actor: actor, name: event.AuthzAdmin, target: name, changed: changed}
+		if before != nil {
+			report.before, report.after = cloneRole(*before), cloneRole(got)
+		}
 
-	report := changeReport{actor: actor, name: event.AuthzAdmin, target: name, changed: changed}
-	if before != nil {
-		report.before, report.after = cloneRole(*before), cloneRole(updated)
+		return report, true, nil
+	}); err != nil {
+		return Role{}, err
 	}
-
-	r.cfg.report(ctx, report)
 
 	return updated, nil
 }
@@ -214,39 +221,51 @@ func (r *Roles) Delete(ctx context.Context, name string, version int64, force bo
 		return err
 	}
 
-	var before *Role
-
-	if r.cfg.auditing() {
-		// Under the write guards the store judges the actor before the read,
-		// which would otherwise answer not-found or stale-update first.
-		if err := checkActorFirst(ctx, r.store); err != nil {
-			return fmt.Errorf("admin: delete role: %w", err)
-		}
-
-		got, err := r.store.GetRole(ctx, name)
+	err = r.cfg.commit(ctx, r.tx, func(ctx context.Context) (changeReport, bool, error) {
+		before, err := r.auditBefore(ctx, name, version)
 		if err != nil {
-			return fmt.Errorf("admin: delete role: %w", err)
+			return changeReport{}, false, fmt.Errorf("admin: delete role: %w", err)
 		}
 
-		if got.Version != version {
-			return fmt.Errorf("admin: delete role: %w", ErrStaleUpdate)
+		if err := r.store.DeleteRole(ctx, name, version, force); err != nil {
+			return changeReport{}, false, fmt.Errorf("admin: delete role: %w", err)
 		}
 
-		before = &got
+		report := changeReport{actor: actor, name: event.AuthzAdmin, target: name}
+		if before != nil {
+			report.before = cloneRole(*before)
+		}
+
+		return report, true, nil
+	})
+
+	return err
+}
+
+// auditBefore reads the role before a write when an audit sink will receive
+// the change, and nothing otherwise. A role at a version other than the one
+// named is ErrStaleUpdate, before anything is written. Under the write guards
+// the store judges the actor before the read, which would otherwise answer
+// not-found or stale-update first.
+func (r *Roles) auditBefore(ctx context.Context, name string, version int64) (*Role, error) {
+	if !r.cfg.auditing() {
+		return nil, nil //nolint:nilnil // no audit sink: no before record and no error
 	}
 
-	if err := r.store.DeleteRole(ctx, name, version, force); err != nil {
-		return fmt.Errorf("admin: delete role: %w", err)
+	if err := checkActorFirst(ctx, r.store); err != nil {
+		return nil, err
 	}
 
-	report := changeReport{actor: actor, name: event.AuthzAdmin, target: name}
-	if before != nil {
-		report.before = cloneRole(*before)
+	got, err := r.store.GetRole(ctx, name)
+	if err != nil {
+		return nil, err
 	}
 
-	r.cfg.report(ctx, report)
+	if got.Version != version {
+		return nil, ErrStaleUpdate
+	}
 
-	return nil
+	return &got, nil
 }
 
 // roleName checks a role name: a store matches it exactly, so it has no
@@ -367,3 +386,15 @@ func cloneRole(r Role) Role {
 // off, when the store does not implement GuardReporter, which is the default.
 // Protected is a copy: changing it changes nothing.
 func (r *Roles) Guards() GuardReport { return reportGuards(r.store) }
+
+// AuditRequired reports whether WithAuditRequired was given: every write then
+// delivers its audit record inside its own transaction and fails when the
+// delivery fails. Default: false, audit is fail-open.
+func (r *Roles) AuditRequired() bool { return r.cfg.auditRequired }
+
+// CanOpenAuditedTx reports whether the store behind Roles opens a transaction
+// of its own for a write under WithAuditRequired when the caller has none
+// (AuditTxOpener). A store that finds its transactions only through a
+// consumer's transaction manager cannot, and every such write would fail.
+// Default: true, for a store that does not implement AuditTxOpener.
+func (r *Roles) CanOpenAuditedTx() bool { return opensAuditedTx(r.store) }

@@ -4586,8 +4586,9 @@ h := prblm.NewHandler(prblm.WithNamespace("/probs"), prblm.WithMappers(lockPage)
 ## Administration
 
 The `admin` package offers the administration of users, roles, grants, role assignments, groups and organizations as
-services your application calls. scrty serves no administration endpoint: you decide which of your
-routes reach a service, and you guard them with the requirements in [Per-route
+services your application calls. scrty serves no administration endpoint without
+`httpsec.EnableAdminEndpoints` ([below](#administration-endpoints)): until you enable it, you decide
+which of your routes reach a service, and you guard them with the requirements in [Per-route
 guards](#per-route-guards).
 
 | Service | What it does | Built from |
@@ -4640,6 +4641,43 @@ ada, err = users.Update(ctx, ada.ID, ada.Version, admin.UserChange{Name: &name})
 - **A list cursor is opaque, not signed.** `UserPage` hands back a cursor to pass to the next
   `List`. A caller who edits one only moves where a list starts, in a list it may already read in
   full, so a cursor needs no protection; it is not an access token and grants nothing.
+
+### Administration endpoints
+
+`httpsec.EnableAdminEndpoints(httpsec.AdminDeps{Users: users, Roles: roles, Assignments: assignments})`
+serves the users, roles and role assignments as REST routes under `/admin` (under the base path), on
+the chain it is given to. It is off until you call it.
+
+- **Only super administrators are served.** Installations are run by one governance team, and a
+  caller whose active role is not a super role would be refused by the identity store's write guard
+  anyway, so no option admits one. `httpsec.WithAdminOperation` narrows who is served and never
+  widens it. A later change, `admin-delegation`, will add other administrators.
+- **Callers.** A cookie session (on a chain that authenticates by a cookie, CSRF protection and
+  framing-forbidding headers are checked at `New`), or an access token from a `FromProvider`
+  resource server that covers the admin prefix and carries the scope `scrty:admin`. That token has no switched role. Register the scope on
+  first-party administration clients only. Session bearers need `httpsec.WithAdminSessionBearer`.
+- **Wiring is checked at `New`.** The three services need the identity store's write guards, `Users`
+  needs session revocation (and grant revocation beside the OpenID Provider); an unsafe or
+  contradictory configuration is `ErrConfig`.
+- **Writes** need a recent sign-in and an `If-Match` carrying the record's `ETag`; every response is
+  `Cache-Control: no-store`.
+- **Audit.** By default an audit sink failure is logged and the write stands. `httpsec.WithAdminAuditRequired`
+  with `admin.WithAuditRequired` on the services makes it fail the write with 500, bounded by
+  `admin.WithAuditTimeout`.
+- **Isolation.** To keep the routes off the public listener, run them on a second chain with its own
+  cookie name, TLS, security headers and its own rate-limiter factory (a factory over shared storage
+  would merge the two chains' counters). See `httpsec.ExampleEnableAdminEndpoints_isolated`.
+
+| Behaviour | Default | Override |
+|---|---|---|
+| Path prefix | `/admin` | `httpsec.WithAdminPrefix` |
+| Token scope | `scrty:admin` | `httpsec.WithAdminTokenScope` |
+| Recency window for writes | 15 minutes | `httpsec.WithAdminRecency` |
+| Request body limit | 64 KiB | `httpsec.WithAdminBodyLimit` |
+| List budget | 60 per minute per administrator, per process | `httpsec.WithAdminListLimiter`, `httpsec.WithoutAdminListLimit` |
+| Session bearers | refused | `httpsec.WithAdminSessionBearer` |
+| Audit failure | logged, the write stands | `httpsec.WithAdminAuditRequired` |
+| Audit delivery timeout (with required audit) | 5 s | `admin.WithAuditTimeout` |
 
 ### Groups and organizations
 

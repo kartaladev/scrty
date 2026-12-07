@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authenticate/apikey"
 	"github.com/kartaladev/scrty/authenticate/factor"
@@ -419,6 +420,30 @@ var statusTable = []statusRow{
 	{policy.ErrInsufficientUserAuthentication, http.StatusUnauthorized},
 	{authenticate.ErrAuthenticationFailed, http.StatusUnauthorized},
 	{policy.ErrSessionIdle, http.StatusUnauthorized},
+
+	// The administration endpoints' refusals. They stand ahead of the general
+	// rows: the list budget's error also matches ratelimit.ErrThrottled, whose
+	// row below answers 401, and a spent budget must never read as an
+	// authentication refusal.
+	{ErrAdminListThrottled, http.StatusTooManyRequests},
+	{admin.ErrNotFound, http.StatusNotFound},
+	{admin.ErrEscalation, http.StatusForbidden},
+	{admin.ErrLastHolder, http.StatusConflict},
+	{admin.ErrStillAssigned, http.StatusConflict},
+	{admin.ErrAlreadyExists, http.StatusConflict},
+	// 412 here, where identity.ErrNotUpdated keeps 409: the administration
+	// write carries the caller's If-Match, and RFC 9110 names 412 for a failed
+	// precondition.
+	{admin.ErrStaleUpdate, http.StatusPreconditionFailed},
+	{ErrAdminPreconditionRequired, http.StatusPreconditionRequired},
+	{admin.ErrInvalidInput, http.StatusUnprocessableEntity},
+	{ErrAdminFieldRefused, http.StatusUnprocessableEntity},
+	{ErrAdminMalformed, http.StatusBadRequest},
+	{admin.ErrNoActor, http.StatusUnauthorized},
+	{ErrAdminBodyTooLarge, http.StatusRequestEntityTooLarge},
+	{ErrAdminMediaType, http.StatusUnsupportedMediaType},
+	// The list limiter could not decide; the listing fails closed.
+	{ErrAdminListUnavailable, http.StatusServiceUnavailable},
 
 	// A browser endpoint of the OpenID Provider that will not hear its source. It wraps
 	// ratelimit.ErrThrottled, so its row must stand ahead of the one below.
@@ -890,11 +915,19 @@ func lookup(err error) (status int, ok bool, abort error) {
 	return unrecognised(nil)
 }
 
-// unavailableSentinels are the dependency failures answered 500 before a
-// challenge or the status table is read, whatever their own errors wrap: a
-// challenge verifier that could not answer, and a failed dependency of the
-// OpenID Provider or of a recovery.
-var unavailableSentinels = []error{ErrChallengeUnavailable, oidcprovider.ErrDependency, recovery.ErrDependency}
+// unavailableSentinels are the failures answered 500 before a challenge or the
+// status table is read, whatever their own errors wrap: a challenge verifier
+// that could not answer, a failed dependency of the OpenID Provider or of a
+// recovery, and an administration change that committed but whose sign-ins
+// could not be ended (admin.ErrSessionsNotRevoked). The last wraps the
+// revoker's own error, which may match a refusal the table answers (404, 412,
+// 403); that refusal describes the revoker, not the change, which took effect.
+var unavailableSentinels = []error{
+	ErrChallengeUnavailable,
+	oidcprovider.ErrDependency,
+	recovery.ErrDependency,
+	admin.ErrSessionsNotRevoked,
+}
 
 // unavailableTargets, statusTargets and dependencyTargets are the sentinel
 // lists lookup matches, prepared once for errwalk.Index in their tables' own

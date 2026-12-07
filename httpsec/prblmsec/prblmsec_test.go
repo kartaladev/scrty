@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authenticate/mfa"
 	"github.com/kartaladev/scrty/authenticate/password"
@@ -110,6 +111,20 @@ var specTypes = []struct {
 	{"password-rejected", 422},
 	{"account-locked", 429},
 	{"limit-reached", 429},
+	{"admin-not-found", 404},
+	{"admin-escalation", 403},
+	{"admin-last-holder", 409},
+	{"admin-still-assigned", 409},
+	{"admin-conflict", 409},
+	{"admin-stale", 412},
+	{"admin-precondition-required", 428},
+	{"admin-invalid", 422},
+	{"admin-malformed", 400},
+	{"admin-no-actor", 401},
+	{"admin-sessions-not-revoked", 500},
+	{"admin-body-too-large", 413},
+	{"admin-unsupported-media-type", 415},
+	{"admin-list-limited", 429},
 }
 
 type notes struct {
@@ -165,6 +180,20 @@ var representative = map[string]error{
 	"password-rejected":                password.ErrReused,
 	"account-locked":                   lockout.ErrAccountLocked,
 	"limit-reached":                    policy.ErrTooManySessions,
+	"admin-not-found":                  admin.ErrNotFound,
+	"admin-escalation":                 admin.ErrEscalation,
+	"admin-last-holder":                admin.ErrLastHolder,
+	"admin-still-assigned":             admin.ErrStillAssigned,
+	"admin-conflict":                   admin.ErrAlreadyExists,
+	"admin-stale":                      admin.ErrStaleUpdate,
+	"admin-precondition-required":      httpsec.ErrAdminPreconditionRequired,
+	"admin-invalid":                    admin.ErrInvalidInput,
+	"admin-malformed":                  httpsec.ErrAdminMalformed,
+	"admin-no-actor":                   admin.ErrNoActor,
+	"admin-sessions-not-revoked":       admin.ErrSessionsNotRevoked,
+	"admin-body-too-large":             httpsec.ErrAdminBodyTooLarge,
+	"admin-unsupported-media-type":     httpsec.ErrAdminMediaType,
+	"admin-list-limited":               httpsec.ErrAdminListThrottled,
 }
 
 func TestTypes_DocumentEveryType(t *testing.T) {
