@@ -15,9 +15,9 @@ import (
 	"github.com/kartaladev/scrty/ratelimit"
 )
 
-// secretID stands for an identifier or value the refused request named. It
+// hiddenUserID stands for an identifier or value the refused request named. It
 // appears in the text of every error below, and must never reach a problem.
-const secretID = "9f1c-secret-user-id"
+const hiddenUserID = "9f1c-secret-user-id"
 
 func TestAdminProblemTypes(t *testing.T) {
 	t.Parallel()
@@ -35,9 +35,9 @@ func TestAdminProblemTypes(t *testing.T) {
 		assert.Empty(t, ext, "no extension member")
 	}
 
-	// named wraps err with text that carries secretID, as a store or handler
+	// named wraps err with text that carries hiddenUserID, as a store or handler
 	// would while building its own message.
-	named := func(err error) error { return fmt.Errorf("record %s: %w", secretID, err) }
+	named := func(err error) error { return fmt.Errorf("record %s: %w", hiddenUserID, err) }
 
 	cases := []testCase{
 		{name: "not found", err: named(admin.ErrNotFound), sub: "admin-not-found", status: http.StatusNotFound, assert: noMembers},
@@ -158,7 +158,7 @@ func TestAdminProblemTypes(t *testing.T) {
 			assert.ErrorIs(t, prob, tc.err, "the cause stays reachable")
 
 			raw, doc := document(t, prob)
-			assert.NotContains(t, raw, secretID, "no identifier or value reaches the problem")
+			assert.NotContains(t, raw, hiddenUserID, "no identifier or value reaches the problem")
 			assert.NotContains(t, strings.ToLower(raw), "username", "no field value reaches the problem")
 			tc.assert(t, extensions(doc))
 		})
