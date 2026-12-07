@@ -38,9 +38,10 @@ func TestExpiryTasks(t *testing.T) {
 		{
 			name: "one task per purpose, named, with no interval",
 			assert: func(t *testing.T, _ *fixture, tasks []expiry.Task) {
-				require.Len(t, tasks, 2)
+				require.Len(t, tasks, 3)
 				assert.Equal(t, "password-reset-tokens", tasks[0].Name)
 				assert.Equal(t, "password-invitation-tokens", tasks[1].Name)
+				assert.Equal(t, "password-reset-admin-tokens", tasks[2].Name)
 
 				for _, task := range tasks {
 					assert.Zero(t, task.Interval)
@@ -82,6 +83,19 @@ func TestExpiryTasks(t *testing.T) {
 					f.clock.Now().Add(-time.Hour))
 				require.NoError(t, err)
 				assert.Equal(t, 1, count, "the in-window issuance count is unchanged")
+			},
+		},
+		{
+			name: "expired administrator-triggered tokens are removed by their own task",
+			assert: func(t *testing.T, f *fixture, tasks []expiry.Task) {
+				f.issue(t, passwordreset.PurposeAdminReset, adaID)
+				f.issue(t, passwordreset.PurposeReset, adaID)
+				f.clock.Advance(2 * time.Hour)
+
+				removed, err := taskFor(t, tasks, "password-reset-admin-tokens").Run(t.Context())
+				require.NoError(t, err)
+				assert.Equal(t, 1, removed)
+				assert.Equal(t, 1, f.store.Len(), "the self-service reset token is left for its own task")
 			},
 		},
 		{

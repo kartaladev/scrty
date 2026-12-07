@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/kartaladev/scrty/pkg/clock"
+	"github.com/kartaladev/scrty/ratelimit"
 )
 
 // Option customises the Resets at construction. A nil option is ignored.
@@ -32,15 +33,34 @@ type config struct {
 	invitationRenderer LinkRenderer
 	noticeRenderer     NoticeRenderer
 
+	emailNoticeRenderer NoticeRenderer
+
 	logger      *slog.Logger
 	loggerGiven bool
 
 	clock      clock.Clock
 	clockGiven bool
+
+	cooldown      time.Duration
+	cooldownGiven bool
+	cooldownOff   bool
+
+	actorBudget  triggerBudget
+	actorGiven   bool
+	targetBudget triggerBudget
+	targetGiven  bool
 }
 
-// WithResetLifetime replaces how long a reset token stays redeemable. The
-// default is 30 minutes. Zero or less fails construction with ErrConfig.
+// triggerBudget is one of Trigger's budgets: the charger that counts it, and
+// the window it counts over, which a refusal reports as the time to wait.
+type triggerBudget struct {
+	charger ratelimit.Charger
+	window  time.Duration
+}
+
+// WithResetLifetime replaces how long a reset token stays redeemable, one the
+// user requested and one an administrator triggered alike. The default is 30
+// minutes. Zero or less fails construction with ErrConfig.
 func WithResetLifetime(lifetime time.Duration) Option {
 	return func(c *config) { c.resetLifetime = lifetime }
 }
@@ -59,7 +79,9 @@ func WithInvitationLifetime(lifetime time.Duration) Option {
 // The limit holds under concurrent requests, on one process or across
 // replicas: it is decided by one bounded insert in the token store
 // (onetime.Store.InsertWithin), not by a count followed by an issue.
-// Invitations are not limited by it.
+// Invitations are not limited by it, and neither are resets an administrator
+// triggered: those are issued under their own purpose (PurposeAdminReset),
+// which this count never sees.
 func WithIssuanceLimit(limit int) Option {
 	return func(c *config) { c.issuanceLimit = limit }
 }
@@ -181,6 +203,19 @@ func WithChangedNoticeRenderer(renderer NoticeRenderer) Option {
 	return func(c *config) { c.noticeRenderer = renderer }
 }
 
+// WithEmailChangeNoticeRenderer replaces the notice EmailChangeNotifier sends
+// to the address an account's email was changed from, given the instant of the
+// change. The default is a neutral plain-text message that carries no link and
+// no address and says what to do if the change was not the owner's. A nil
+// renderer fails construction with ErrConfig. It is independent of
+// WithChangedNoticeRenderer, which words the notice of a changed password.
+//
+// Whatever it returns, the recipient is forced to the previous address. Keep
+// the wording free of the new address: the notice goes to the old one.
+func WithEmailChangeNoticeRenderer(renderer NoticeRenderer) Option {
+	return func(c *config) { c.emailNoticeRenderer = renderer }
+}
+
 // WithLogger replaces the logger. The default is the logger of the chain
 // handling the request, else slog.Default() when the record is written.
 // A nil logger fails construction with ErrConfig.
@@ -192,13 +227,103 @@ func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) { c.logger, c.loggerGiven = logger, true }
 }
 
-// WithClock replaces the time source of the two token managers New builds.
-// The default is clock.System(). A nil clock fails construction with
-// ErrConfig.
+// WithClock replaces the time source of the three token managers New builds,
+// of the email-change cool-down's judgement (WithEmailChangeCooldown), and of
+// the default in-memory Trigger budgets. The default is clock.System(). A nil
+// clock fails construction with ErrConfig.
 //
 // The token store keeps its own clock: a consumer who gives one here gives the
 // store the same one. The time a password changed is the policy's clock
 // (password.WithClock).
 func WithClock(clk clock.Clock) Option {
 	return func(c *config) { c.clock, c.clockGiven = clk, true }
+}
+
+// WithEmailChangeCooldown replaces how long after a user's email changed
+// Trigger refuses them, with ReasonEmailRecentlyChanged. The default is 24
+// hours. Zero or less fails construction with ErrConfig, and so does giving it
+// together with WithoutEmailChangeCooldown.
+//
+// The cool-down stops an edit-then-reset takeover: an administrator, or
+// whoever holds an administrator's session, changes a user's email to their
+// own address and at once triggers a reset to it. While it runs, the notice
+// sent to the previous address (admin.WithEmailChangeNotice) can reach the
+// owner and be acted on.
+//
+// Trigger is refused while now - identity.Details.EmailChangedAt is less than
+// the cool-down, strictly: at exactly the cool-down it is allowed. A zero
+// EmailChangedAt, a change no store recorded, never refuses, so a consumer's
+// own user store should record when an email changes for the cool-down to
+// hold. A change time after now refuses.
+//
+// The time of the change is written by the user store's clock and judged by
+// this package's (WithClock). Both should read one time source: a skew between
+// them shortens or lengthens the cool-down by as much, and a skew longer than
+// the cool-down defeats it.
+func WithEmailChangeCooldown(cooldown time.Duration) Option {
+	return func(c *config) { c.cooldown, c.cooldownGiven = cooldown, true }
+}
+
+// WithoutEmailChangeCooldown turns the email-change cool-down off: Trigger
+// serves a user whose email changed a moment ago. The default is the 24-hour
+// cool-down of WithEmailChangeCooldown; giving both fails construction with
+// ErrConfig.
+//
+// This gives up the protection against an edit-then-reset takeover: whoever
+// can change a user's email can then reset their password to the new address
+// at once, before the owner, told at the previous address, can act.
+func WithoutEmailChangeCooldown() Option {
+	return func(c *config) { c.cooldownOff = true }
+}
+
+// WithTriggerActorLimit replaces Trigger's budget per administrator: charger
+// counts the triggers of each actor (admin.ActorFrom) under the key
+// "admin-trigger-actor:" and the actor's identifier, and window is the time a
+// refusal reports to wait (TriggerLimited.RetryAfter), the span charger counts
+// over. The default is an in-memory budget of 30 triggers per hour per
+// administrator, on WithClock's clock. A nil charger, typed nil included, or a
+// window below one second fails construction with ErrConfig, and so does a
+// charger that reports its own policy (a Policy() (limit int, window
+// time.Duration) method, as ratelimit.MemoryLimiter has) with a window other
+// than the one given: the retry time would then contradict the charger. Given
+// twice, the last one applies.
+//
+// The actor's budget is charged before the user's (WithTriggerTargetLimit),
+// and only once the user is not refused: an administrator past their own
+// budget spends no user's. A charge is never refunded, whatever the trigger
+// then does, so a burst cannot overshoot the budget, and the charger must
+// charge in one indivisible step (ratelimit.Charger). A charger that cannot
+// decide refuses the trigger with ErrTriggerUnavailable, and the failure is
+// logged.
+//
+// The in-memory default counts in this process only, and per Resets value: two
+// Resets values in one process, built with the default, count separately, and
+// each lets an administrator trigger the full budget. A deployment with several
+// replicas, or several Resets values that must share one budget, passes a
+// charger over a shared store. Because the keys are
+// prefixed, one charger may serve both budgets, and other budgets too, without
+// mixing their counts. Neither budget counts Request's issuance, nor does
+// Request's limit count triggers.
+func WithTriggerActorLimit(charger ratelimit.Charger, window time.Duration) Option {
+	return func(c *config) { c.actorBudget, c.actorGiven = triggerBudget{charger, window}, true }
+}
+
+// WithTriggerTargetLimit replaces Trigger's budget per user: charger counts
+// the triggers for each user under the key "admin-trigger-target:" and the
+// user's reference, and window is the time a refusal reports to wait. The
+// default is an in-memory budget of 3 triggers per hour per user, on
+// WithClock's clock, which also caps the invitations sent through Trigger. A
+// nil charger, typed nil included, a window below one second, or a charger
+// that reports its own policy (as in WithTriggerActorLimit) with a window
+// other than the one given fails construction with ErrConfig. Given twice, the
+// last one applies.
+//
+// It is charged after the administrator's budget (WithTriggerActorLimit), and
+// everything said there holds here: never refunded, an undecided charge is
+// ErrTriggerUnavailable, and the in-memory default counts in this process
+// only and per Resets value (two Resets values in one process count
+// separately), so a deployment with several replicas passes a charger over a
+// shared store.
+func WithTriggerTargetLimit(charger ratelimit.Charger, window time.Duration) Option {
+	return func(c *config) { c.targetBudget, c.targetGiven = triggerBudget{charger, window}, true }
 }

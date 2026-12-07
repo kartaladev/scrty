@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/kartaladev/scrty/authenticate/password"
@@ -147,6 +148,10 @@ func (u *Users) Guards() GuardReport { return reportGuards(u.store) }
 // RevokesSessions reports whether WithSessionRevocation gave a session
 // revoker. Default: false, no account change ends a session.
 func (u *Users) RevokesSessions() bool { return u.cfg.revoker != nil }
+
+// SendsEmailChangeNotice reports whether Update tells the previous address of
+// an email change (WithEmailChangeNotice).
+func (u *Users) SendsEmailChangeNotice() bool { return u.cfg.emailNotice != nil }
 
 // RevokesGrants reports whether WithGrantRevocation gave a grant revoker.
 // Default: false, no account change revokes a provider grant.
@@ -428,23 +433,25 @@ func (u *Users) validateNew(nu NewUser) error {
 // cleared address is unverified until the caller says otherwise. The store
 // makes that comparison under its row lock (see UserStore.UpdateUser). The
 // event lists the fields the change names, except a username that renamed
-// nothing, and email_verified_at also when a named email leaves the user with no verification time. A verification time
-// named for a user with no email, and an empty change, or a version below one,
-// are ErrInvalidInput; a version that differs from the stored one is
-// ErrStaleUpdate and changes nothing.
+// nothing, and email_verified_at also when a named email leaves the user with
+// no verification time. A verification time named for a user with no email,
+// and an empty change, or a version below one, are ErrInvalidInput; a version
+// that differs from the stored one is ErrStaleUpdate and changes nothing.
 //
 // A change naming a username renames the user (see UserChange.Username); the
 // store writes it under the rules of creation, so a username another user has,
 // ignoring letter case, is ErrAlreadyExists (a change of case to the user's own
 // username is allowed), and reports whether the stored username changed. When
-// the change names a username, Update first reads the user, one extra read: a
-// version other than the caller's is ErrStaleUpdate before anything else, and
-// a username that differs from the stored one byte for byte must pass the
-// username policy (WithUsernamePolicy; by default no Unicode format character
-// and NFC text), else ErrInvalidInput. A username equal to the stored one is
-// not checked again. The event lists username, first, only when the store
-// reports that change; re-sending the current username is still a write, and
-// its event lists the other fields named, or none.
+// the change names a username, or names an email and WithEmailChangeNotice is
+// set (the notice needs the stored address), Update first reads the user, one
+// extra read: a version other than the caller's is ErrStaleUpdate before
+// anything else, and a username that differs from the stored one byte for byte
+// must pass the username policy (WithUsernamePolicy; by default no Unicode
+// format character and NFC text), else ErrInvalidInput. A username equal to the
+// stored one is not checked again. The event lists username, first, only when
+// the store reports that change; re-sending the current username is still a
+// write, and its event lists the other fields named, or none.
+//
 // With WithSessionRevocation, a rename the store reports as a change of the
 // stored username then revokes the user's sessions; when that fails, Update
 // returns the renamed user together with an error matching
@@ -456,6 +463,15 @@ func (u *Users) validateNew(nu NewUser) error {
 // holding the caller. A revoker that ignores its context is not bounded by it:
 // the limit only works through the context. When the limit ended the
 // revocation, the error says so and still matches context.DeadlineExceeded.
+//
+// With WithEmailChangeNotice, a committed change of the email beyond letter
+// case then tells the previous address, after the revocation above, so a slow
+// notice never delays it, and whatever the revocation returned: the notice is
+// still sent when it failed. Addresses are compared lower-cased, as the stores
+// compare them. The notice runs on a detached context bounded to thirty
+// seconds, and its failure never fails Update; a notifier that ignores its
+// context is not cut by the bound, the same accepted limit as for a revoker,
+// and holds Update until it returns.
 func (u *Users) Update(ctx context.Context, userID identity.UserID, version int64, change UserChange) (User, error) {
 	actor, err := ActorFrom(ctx)
 	if err != nil {
@@ -473,15 +489,18 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 	}
 
 	var (
-		updated User
-		renamed bool
+		updated  User
+		renamed  bool
+		previous string
 	)
 
 	if err := u.cfg.commit(ctx, u.tx, func(ctx context.Context) (changeReport, bool, error) {
-		before, err := u.updateBefore(ctx, userID, version, change)
+		before, prior, err := u.updateBefore(ctx, userID, version, change)
 		if err != nil {
 			return changeReport{}, false, err
 		}
+
+		previous = prior
 
 		got, ren, err := u.store.UpdateUser(ctx, userID, version, change, u.releaseFor(change))
 		if err != nil {
@@ -508,17 +527,31 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 	// A store that reports a rename for a change naming no username is wrong,
 	// and ending sessions on its word alone would sign the user out of a
 	// profile edit, so the change must name a username too.
+	//
+	// The revocation runs first: a security action never waits on the notice,
+	// which may take up to its bound. Its error is held, not returned, so the
+	// notice is still attempted whatever the revocation did.
+	var revokeErr error
 	if change.Username != nil && renamed {
-		return updated, u.endSignIns(ctx, signOut{actor: actor, user: userID, sessions: true}) // a rename revokes no grant
+		revokeErr = u.endSignIns(ctx, signOut{actor: actor, user: userID, sessions: true}) // a rename revokes no grant
 	}
 
-	return updated, nil
+	// Tell the previous address. The notice cannot fail the call.
+	if change.Email != nil {
+		u.noticeEmailChange(ctx, userID, previous, updated)
+	}
+
+	return updated, revokeErr
 }
 
 // updateBefore reads the user before an update when the change names a
-// username or an audit sink will receive the change, and returns the before
-// record only for the audit sink. A read at a version other than the caller's
-// is ErrStaleUpdate, before anything is written.
+// username, an audit sink will receive the change, or the change names an email
+// and a notifier is configured (WithEmailChangeNotice). It returns the before
+// record for the audit sink (nil without one), and the stored email for the
+// notifier (empty when no notifier is set, the change names no email, or the
+// user has no email; it is returned whenever the record was read, whatever
+// the reason). A read at a version other
+// than the caller's is ErrStaleUpdate, before anything is written.
 //
 // A named username that differs from the stored one byte for byte is checked
 // against the username policy; one equal to it is not checked again. The
@@ -529,44 +562,145 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 // returns its refusal wrapped, so errors.Is and errors.As still match, and an
 // actor the rules refuse learns only that, never whether the user exists or
 // what its version is.
-func (u *Users) updateBefore(ctx context.Context, userID identity.UserID, version int64, change UserChange) (*User, error) {
+func (u *Users) updateBefore(
+	ctx context.Context, userID identity.UserID, version int64, change UserChange,
+) (before *User, previous string, err error) {
 	if change.Username == nil {
-		before, err := u.auditBefore(ctx, userID, version)
-		if err != nil {
-			return nil, fmt.Errorf("admin: update user: %w", err)
+		if change.Email == nil || u.cfg.emailNotice == nil {
+			b, err := u.auditBefore(ctx, userID, version)
+			if err != nil {
+				return nil, "", fmt.Errorf("admin: update user: %w", err)
+			}
+
+			return b, "", nil
 		}
 
-		return before, nil
+		// The notifier needs the stored email: read the record, as an audit
+		// sink's before record is read.
+		current, err := u.readAt(ctx, userID, version)
+		if err != nil {
+			return nil, "", fmt.Errorf("admin: update user: %w", err)
+		}
+
+		return u.beforeFor(current), current.Email, nil
 	}
 
-	// Under the write guards the store judges first: the read below would
-	// otherwise answer not-found or stale-update before the rules do.
-	if err := checkTargetFirst(ctx, u.store, userID); err != nil {
-		return nil, fmt.Errorf("admin: update user: %w", err)
-	}
-
-	current, err := u.store.GetUser(ctx, userID)
+	current, err := u.readAt(ctx, userID, version)
 	if err != nil {
-		return nil, fmt.Errorf("admin: update user: %w", err)
-	}
-
-	if current.Version != version {
-		return nil, fmt.Errorf("admin: update user: %w", ErrStaleUpdate)
+		return nil, "", fmt.Errorf("admin: update user: %w", err)
 	}
 
 	if *change.Username != current.Username {
 		if err := u.checkUsername(ctx, *change.Username); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 
+	return u.beforeFor(current), current.Email, nil
+}
+
+// readAt reads the user and refuses a version other than version with
+// ErrStaleUpdate. Under the write guards the store judges first: the read would
+// otherwise answer not-found or stale-update before the rules do.
+func (u *Users) readAt(ctx context.Context, userID identity.UserID, version int64) (User, error) {
+	if err := checkTargetFirst(ctx, u.store, userID); err != nil {
+		return User{}, err
+	}
+
+	current, err := u.store.GetUser(ctx, userID)
+	if err != nil {
+		return User{}, err
+	}
+
+	if current.Version != version {
+		return User{}, ErrStaleUpdate
+	}
+
+	return current, nil
+}
+
+// beforeFor returns the before record for the audit sink, a copy, or nil when
+// no audit sink is configured.
+func (u *Users) beforeFor(current User) *User {
 	if !u.cfg.auditing() {
-		return nil, nil //nolint:nilnil // no audit sink: no before record and no error
+		return nil
 	}
 
 	before := cloneUser(current)
 
-	return &before, nil
+	return &before
+}
+
+// emailNoticeTimeout bounds the email-change notice, which is sent detached
+// from the caller's cancellation, as the changed-password notice is.
+const emailNoticeTimeout = 30 * time.Second
+
+// Logged when the email-change notice fails after the change committed. The
+// record names the failure's type and the user, never an address or the
+// error's text.
+const msgEmailNoticeFailed = "admin: the email-change notice could not be sent; the change is committed"
+
+// noticeEmailChange tells the previous address of a committed email change
+// when a notifier is configured and the address changed beyond letter case.
+// The addresses are compared lower-cased (strings.ToLower), the rule the stores
+// apply in SQL (lower(email)), so the store's stamp and the notice agree on
+// what changed; Unicode case folding is not used, since it would call
+// "u\u017fer" and "user" one address where the stores call them two.
+// It runs the notifier on a context detached from ctx's cancellation and
+// bounded to emailNoticeTimeout; a failure, timeout or panic is logged and
+// changes nothing. updated is the record the store returned: the committed
+// email is read from it, and its update time, or else the Users clock, is the
+// time of the change.
+func (u *Users) noticeEmailChange(ctx context.Context, userID identity.UserID, previous string, updated User) {
+	//nolint:staticcheck // SA6005: EqualFold folds more than the stores do; see the godoc above.
+	if u.cfg.emailNotice == nil || previous == "" || strings.ToLower(previous) == strings.ToLower(updated.Email) {
+		return
+	}
+
+	at := updated.UpdatedAt
+	if at.IsZero() {
+		at = u.cfg.clock.Now()
+	}
+
+	nctx, cancel := detach.Bounded(ctx, emailNoticeTimeout)
+	defer cancel()
+
+	err := u.callEmailNotice(nctx, userID, previous, at)
+	if err == nil {
+		return
+	}
+
+	reason := "email-change-notifier"
+
+	switch {
+	case errors.Is(err, errEmailNoticePanicked):
+		reason = "email-change-notifier-panicked"
+	case detach.BoundReached(nctx):
+		// The bound is what ended the call, so a hang reads differently from
+		// the notifier's own error.
+		reason = "email-change-notifier-timeout"
+	}
+
+	attrs := append(diag.Failure(reason, err), slog.String("user", string(userID)))
+	u.cfg.logger.LogAttrs(ctx, slog.LevelError, msgEmailNoticeFailed, attrs...)
+}
+
+// errEmailNoticePanicked stands for a notifier that panicked; the panic's value
+// is never kept, since it may quote an address.
+var errEmailNoticePanicked = errors.New("admin: the email-change notifier panicked")
+
+// callEmailNotice calls the notifier and turns a panic into
+// errEmailNoticePanicked, so the failure is logged once, as a panic; the
+// panic's value, type and frames are dropped, since the value may quote an
+// address.
+func (u *Users) callEmailNotice(ctx context.Context, userID identity.UserID, previous string, at time.Time) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = errEmailNoticePanicked
+		}
+	}()
+
+	return u.cfg.emailNotice(ctx, userID, previous, at)
 }
 
 // signOut is what endSignIns ends after a committed change.

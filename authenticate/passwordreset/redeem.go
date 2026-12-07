@@ -66,7 +66,8 @@ func (e SpentError) Unwrap() error { return e.Err }
 // The order is fixed, and every step before the consume leaves the token
 // redeemable:
 //
-//  1. the token is checked, as a reset token and then as an invitation token;
+//  1. the token is checked, as a reset token, then as a reset token an
+//     administrator triggered, then as an invitation token;
 //  2. its user is loaded by reference, and must exist and be active;
 //  3. a token issued at or before the user's last password change or email
 //     verification, or for a user whose email is not verified, is refused;
@@ -236,10 +237,13 @@ func (r *Resets) busy(ctx context.Context, err error) error {
 }
 
 // route finds the manager that issued token. Check writes nothing, so asking
-// both costs nothing but a read.
+// each costs nothing but a read. A reset an administrator triggered is
+// redeemed exactly as one the user requested.
 func (r *Resets) route(ctx context.Context, token string) (*onetime.Tokens, bool, bool) {
-	if _, err := r.resets.Check(ctx, token, ""); err == nil {
-		return r.resets, false, true
+	for _, resets := range []*onetime.Tokens{r.resets, r.adminResets} {
+		if _, err := resets.Check(ctx, token, ""); err == nil {
+			return resets, false, true
+		}
 	}
 
 	if _, err := r.invitations.Check(ctx, token, ""); err == nil {

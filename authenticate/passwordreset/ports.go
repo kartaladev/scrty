@@ -3,6 +3,7 @@ package passwordreset
 //go:generate mockgen -source=ports.go -destination=ports_mock_test.go -package=passwordreset_test -typed
 //go:generate mockgen -destination=sender_mock_test.go -package=passwordreset_test -typed github.com/kartaladev/scrty/notify Sender,NonBlocking
 //go:generate mockgen -destination=tokenstore_mock_test.go -package=passwordreset_test -typed -mock_names=Store=MockTokenStore github.com/kartaladev/scrty/token/onetime Store
+//go:generate mockgen -destination=charger_mock_test.go -package=passwordreset_test -typed github.com/kartaladev/scrty/ratelimit Charger
 //go:generate mockgen -destination=history_mock_test.go -package=passwordreset_test -typed github.com/kartaladev/scrty/authenticate/password History
 
 import (

@@ -77,6 +77,17 @@ The trigger SHALL hand the message to the reset manager's sender before returnin
 - **WHEN** the sender's queue is full while `ada`'s reset is triggered
 - **THEN** the trigger fails as unavailable and the issued token is refused at redemption
 
+### Requirement: Password reset provides a ready email-change notice
+The password reset service SHALL provide an email-change notifier for the user administration service that renders a notice and sends it through the reset service's sender to the previous address, whatever recipient the renderer sets. The default notice SHALL name the time of the change and SHALL carry neither a link nor the new address. A consumer MAY replace the renderer.
+
+#### Scenario: Default notice
+- **WHEN** an administrator changes `ada`'s email from `ada@old.example` and the notifier is wired
+- **THEN** one message is sent to `ada@old.example`, naming the time of the change, with no link and without the new address
+
+#### Scenario: Consumer renderer
+- **WHEN** the consumer supplies a renderer that addresses the message elsewhere
+- **THEN** the consumer's content is sent, to the previous address
+
 ## MODIFIED Requirements
 
 ### Requirement: Reset tokens are single-use, bound to their purpose and short-lived

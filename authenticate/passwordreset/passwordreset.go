@@ -16,22 +16,42 @@ import (
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/internal/origin"
 	"github.com/kartaladev/scrty/notify"
+	"github.com/kartaladev/scrty/pkg/clock"
+	"github.com/kartaladev/scrty/ratelimit"
 	"github.com/kartaladev/scrty/token/onetime"
 )
 
-// The purposes the two token managers issue under. A token of one is never
-// honoured as the other, nor by any other manager sharing the store.
+// The purposes the three token managers issue under. A token of one is never
+// honoured as another, nor by any other manager sharing the store.
+//
+// PurposeReset is a reset the user requested (Request), PurposeAdminReset a
+// reset an administrator triggered (Trigger), and PurposeInvitation an
+// invitation (Invite, or Trigger for a user with no password). Redeem accepts
+// all three alike. Keeping the two reset purposes apart is what keeps their
+// budgets apart: Request's per-user issuance count sees only PurposeReset, so
+// triggered resets never spend the user's own quota, nor the reverse.
 const (
 	PurposeReset      = "password-reset"
+	PurposeAdminReset = "password-reset-admin"
 	PurposeInvitation = "password-invitation"
 )
 
 const (
-	defaultResetLifetime      = 30 * time.Minute
-	defaultInvitationLifetime = 72 * time.Hour
-	defaultIssuanceLimit      = 3
-	defaultRequestTimeout     = 10 * time.Second
-	defaultPagePath           = "/password-reset/confirm"
+	defaultResetLifetime       = 30 * time.Minute
+	defaultInvitationLifetime  = 72 * time.Hour
+	defaultIssuanceLimit       = 3
+	defaultRequestTimeout      = 10 * time.Second
+	defaultPagePath            = "/password-reset/confirm"
+	defaultEmailChangeCooldown = 24 * time.Hour
+
+	// The default Trigger budgets: per administrator, then per user, each
+	// counted over defaultTriggerWindow.
+	defaultTriggerActorLimit  = 30
+	defaultTriggerTargetLimit = 3
+	defaultTriggerWindow      = time.Hour
+
+	// minTriggerWindow is the shortest window a Trigger budget may be given.
+	minTriggerWindow = time.Second
 
 	// issuanceWindow is the span the issuance limit counts over.
 	issuanceWindow = time.Hour
@@ -127,6 +147,7 @@ type Resets struct {
 	grants   GrantRevoker
 
 	resets      *onetime.Tokens
+	adminResets *onetime.Tokens
 	invitations *onetime.Tokens
 
 	linkOrigin     string
@@ -141,14 +162,30 @@ type Resets struct {
 	invitationRenderer LinkRenderer
 	noticeRenderer     NoticeRenderer
 
+	// emailNoticeRenderer words the notice to the previous address of an
+	// email change.
+	emailNoticeRenderer NoticeRenderer
+
+	// clock judges the email-change cool-down.
+	clock clock.Clock
+	// cooldown is how long after an email change Trigger refuses; zero is off.
+	cooldown time.Duration
+
+	// actorBudget and targetBudget are Trigger's budgets, charged in that
+	// order.
+	actorBudget  triggerBudget
+	targetBudget triggerBudget
+
 	logger *slog.Logger
 }
 
 // New builds a Resets over deps.
 //
-// It builds two token managers over deps.Tokens: one for reset tokens (purpose
-// PurposeReset, 30 minutes, WithResetLifetime) and one for invitation tokens
-// (purpose PurposeInvitation, 72 hours, WithInvitationLifetime).
+// It builds three token managers over deps.Tokens: one for reset tokens
+// (purpose PurposeReset), one for resets an administrator triggered (purpose
+// PurposeAdminReset), both 30 minutes unless WithResetLifetime says otherwise,
+// and one for invitation tokens (purpose PurposeInvitation, 72 hours,
+// WithInvitationLifetime).
 //
 // Every refusal wraps ErrConfig.
 func New(deps Deps, opts ...Option) (*Resets, error) {
@@ -161,7 +198,12 @@ func New(deps Deps, opts ...Option) (*Resets, error) {
 		resetRenderer:      defaultResetRenderer,
 		invitationRenderer: defaultInvitationRenderer,
 		noticeRenderer:     defaultNoticeRenderer,
-		logger:             ctxlog.Routing(),
+
+		emailNoticeRenderer: defaultEmailChangeNoticeRenderer,
+
+		logger:   ctxlog.Routing(),
+		clock:    clock.System(),
+		cooldown: defaultEmailChangeCooldown,
 	}
 
 	for _, opt := range opts {
@@ -196,7 +238,22 @@ func New(deps Deps, opts ...Option) (*Resets, error) {
 		resetRenderer:      c.resetRenderer,
 		invitationRenderer: c.invitationRenderer,
 		noticeRenderer:     c.noticeRenderer,
-		logger:             c.logger,
+
+		emailNoticeRenderer: c.emailNoticeRenderer,
+
+		clock:  c.clock,
+		logger: c.logger,
+	}
+
+	if !c.cooldownOff {
+		r.cooldown = c.cooldown
+	}
+
+	if r.actorBudget, err = budgetOf(c.actorBudget, c.actorGiven, defaultTriggerActorLimit, c); err != nil {
+		return nil, err
+	}
+	if r.targetBudget, err = budgetOf(c.targetBudget, c.targetGiven, defaultTriggerTargetLimit, c); err != nil {
+		return nil, err
 	}
 
 	if !c.keepSessions {
@@ -207,6 +264,9 @@ func New(deps Deps, opts ...Option) (*Resets, error) {
 	}
 
 	if r.resets, err = newTokens(PurposeReset, c.resetLifetime, deps.Tokens, c); err != nil {
+		return nil, err
+	}
+	if r.adminResets, err = newTokens(PurposeAdminReset, c.resetLifetime, deps.Tokens, c); err != nil {
 		return nil, err
 	}
 	if r.invitations, err = newTokens(PurposeInvitation, c.invitationLifetime, deps.Tokens, c); err != nil {
@@ -257,13 +317,84 @@ func validateConfig(c config) error {
 		return fmt.Errorf("%w: WithInvitationRenderer was given no renderer", ErrConfig)
 	case c.noticeRenderer == nil:
 		return fmt.Errorf("%w: WithChangedNoticeRenderer was given no renderer", ErrConfig)
+	case c.emailNoticeRenderer == nil:
+		return fmt.Errorf("%w: WithEmailChangeNoticeRenderer was given no renderer", ErrConfig)
 	case c.loggerGiven && c.logger == nil:
 		return fmt.Errorf("%w: WithLogger was given no logger", ErrConfig)
 	case c.clockGiven && nilcheck.IsNil(c.clock):
 		return fmt.Errorf("%w: WithClock was given no clock", ErrConfig)
+	case c.cooldownGiven && c.cooldownOff:
+		return fmt.Errorf("%w: WithEmailChangeCooldown and WithoutEmailChangeCooldown contradict each other",
+			ErrConfig)
+	case c.cooldown <= 0 && !c.cooldownOff:
+		return fmt.Errorf("%w: WithEmailChangeCooldown must be above zero; "+
+			"to turn the cool-down off, give WithoutEmailChangeCooldown", ErrConfig)
+	}
+
+	if c.actorGiven {
+		if err := validateBudget(c.actorBudget, "WithTriggerActorLimit"); err != nil {
+			return err
+		}
+	}
+	if c.targetGiven {
+		if err := validateBudget(c.targetBudget, "WithTriggerTargetLimit"); err != nil {
+			return err
+		}
 	}
 
 	return validatePagePath(c.pagePath)
+}
+
+// policyReporter is what a charger that knows its own policy also
+// implements, as ratelimit.Limiter and so ratelimit.MemoryLimiter do.
+type policyReporter interface {
+	Policy() (limit int, window time.Duration)
+}
+
+// validateBudget refuses a Trigger budget with no charger, typed nil
+// included, a window below minTriggerWindow, or a charger that reports a
+// window other than the one given: the refusal tells the caller to wait the
+// given window, which would then contradict what the charger counts over.
+func validateBudget(b triggerBudget, option string) error {
+	switch {
+	case nilcheck.IsNil(b.charger):
+		return fmt.Errorf("%w: %s was given no charger", ErrConfig, option)
+	case b.window < minTriggerWindow:
+		return fmt.Errorf("%w: %s needs a window of at least one second, got %s", ErrConfig, option, b.window)
+	}
+
+	if p, ok := b.charger.(policyReporter); ok {
+		if _, window := p.Policy(); window != b.window {
+			return fmt.Errorf("%w: %s was given a window of %s, but its charger counts over %s; "+
+				"the retry time would contradict the charger", ErrConfig, option, b.window, window)
+		}
+	}
+
+	return nil
+}
+
+// budgetOf returns the budget given, or, when none was, an in-memory one of
+// limit per defaultTriggerWindow on the configured clock and logger.
+func budgetOf(given triggerBudget, isGiven bool, limit int, c config) (triggerBudget, error) {
+	if isGiven {
+		return given, nil
+	}
+
+	var opts []ratelimit.MemoryOption
+	if c.clockGiven {
+		opts = append(opts, ratelimit.WithMemoryLimiterClock(c.clock))
+	}
+	if c.loggerGiven {
+		opts = append(opts, ratelimit.WithMemoryLimiterLogger(c.logger))
+	}
+
+	limiter, err := ratelimit.NewMemoryLimiter(limit, defaultTriggerWindow, opts...)
+	if err != nil {
+		// Both ErrConfig and the limiter's own error stay matchable.
+		return triggerBudget{}, fmt.Errorf("%w: the default trigger budget could not be built: %w", ErrConfig, err)
+	}
+
+	return triggerBudget{charger: limiter, window: defaultTriggerWindow}, nil
 }
 
 // newTokens builds the token manager of one purpose over store.

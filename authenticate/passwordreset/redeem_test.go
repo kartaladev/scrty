@@ -214,6 +214,17 @@ func TestRedeem(t *testing.T) {
 			},
 		},
 		{
+			name:  "administrator-triggered purpose redeems like a reset",
+			token: issued(passwordreset.PurposeAdminReset),
+			assert: func(t *testing.T, e *redeemEnv, res passwordreset.Result, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, passwordreset.Result{User: adaID, Username: adaName}, res)
+				assert.True(t, e.consumed(t, e.token), "the triggered token is spent")
+				assert.Equal(t, 1, e.row.writes, "the password was written")
+				assert.Equal(t, []byte("$old-hash"), e.row.expected, "written only over the hash loaded")
+			},
+		},
+		{
 			name:  "magic-link purpose in the same store",
 			token: issued("magic-link"),
 			assert: func(t *testing.T, e *redeemEnv, _ passwordreset.Result, err error) {
