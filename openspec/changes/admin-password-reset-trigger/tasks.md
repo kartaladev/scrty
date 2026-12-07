@@ -43,19 +43,19 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 2. The email-change notice
 
-- [ ] 2.1 Add `admin.EmailChangeNotifier`, `admin.WithEmailChangeNotice` (nil is `ErrConfig`) and `Users.SendsEmailChangeNotice()`. Call the notifier after a committed `Users.Update` change beyond letter case, with the previous address from the record read at the caller's version, detached and bounded like the changed-password notice. On failure, timeout or panic, log it without either address and keep the change. Import and the identity port never call it.
+- [x] 2.1 Add `admin.EmailChangeNotifier`, `admin.WithEmailChangeNotice` (nil is `ErrConfig`) and `Users.SendsEmailChangeNotice()`. Call the notifier after a committed `Users.Update` change beyond letter case, with the previous address from the record read at the caller's version, detached and bounded like the changed-password notice. On failure, timeout or panic, log it without either address and keep the change. Import and the identity port never call it.
   - Red: `TestUsersEmailChangeNotice` (table): changed; case only; from no email; notifier fails; notifier hangs past the bound; notifier panics; caller cancels after commit (still called); import changes the email (not called); no notifier.
   - Verified by `go test -run TestUsersEmailChangeNotice ./admin/`.
-- [ ] 2.2 Add `passwordreset.Resets.EmailChangeNotifier()`, rendered by a replaceable renderer (`WithEmailChangeNoticeRenderer`) and sent through the sender to the previous address, forced as the recipient.
+- [x] 2.2 Add `passwordreset.Resets.EmailChangeNotifier()`, rendered by a replaceable renderer (`WithEmailChangeNoticeRenderer`) and sent through the sender to the previous address, forced as the recipient.
   - Red: `TestEmailChangeNotifierRendersAndSends`.
   - Verified by `go test -run TestEmailChangeNotifier ./authenticate/passwordreset/`.
 
 ## 3. `Trigger`
 
-- [ ] 3.1 Add the purpose `password-reset-admin` (D6): a third token set with the reset lifetime, accepted by redemption, and a third expiry task `password-reset-admin-tokens`.
+- [x] 3.1 Add the purpose `password-reset-admin` (D6): a third token set with the reset lifetime, accepted by redemption, and a third expiry task `password-reset-admin-tokens`.
   - Red, as rows of the existing tables (`table-test`): a `TestRedeem` row (a triggered token redeems; a magic-link token still refused), `TestExpiryTasks` rows (three tasks; expired admin-purpose tokens removed by their own task), and a `TestRequest` row that issues three admin-purpose tokens for a user and asserts a public `Request` still issues.
   - Verified by `go test -run 'TestRedeem$|TestExpiryTasks|TestRequest$' ./authenticate/passwordreset/`.
-- [ ] 3.2 Add `Trigger`, `TriggerOutcome`, `ErrTriggerNotAllowed` with reason constants, `ErrTriggerLimited` (carrying the retry time) and `ErrTriggerUnavailable`. Implement the D1 order: actor, load, refuse in the stated order, charge, issue, queue, revoke on a refused queue.
+- [x] 3.2 Add `Trigger`, `TriggerOutcome`, `ErrTriggerNotAllowed` with reason constants, `ErrTriggerLimited` (carrying the retry time) and `ErrTriggerUnavailable`. Implement the D1 order: actor, load, refuse in the stated order, charge, issue, queue, revoke on a refused queue.
   - Red: `TestTrigger` (table) covers:
     - reset (purpose `password-reset-admin`); invitation;
     - no actor (nothing loaded);
@@ -64,10 +64,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
     - queue full, and a synchronous sender failing under `WithSynchronousDelivery`: `ErrTriggerUnavailable`, and the token is refused at redeem afterwards;
     - revocation after the queue refusal also fails (logged).
   - Verified by `go test -run 'TestTrigger$' ./authenticate/passwordreset/`.
-- [ ] 3.3 Add the cool-down: `WithEmailChangeCooldown` (zero or negative is `ErrConfig`) and `WithoutEmailChangeCooldown` (both given is `ErrConfig`), judged with the `Resets` clock, before the verification check.
+- [x] 3.3 Add the cool-down: `WithEmailChangeCooldown` (zero or negative is `ErrConfig`) and `WithoutEmailChangeCooldown` (both given is `ErrConfig`), judged with the `Resets` clock, before the verification check.
   - Red: `TestTriggerCooldown` (table): an hour ago, verified; an hour ago, unverified (cool-down reason wins); exactly at the boundary; one minute past; unknown; the consumer's 72 h; off.
   - Verified by `go test -run TestTriggerCooldown ./authenticate/passwordreset/`.
-- [ ] 3.4 Add the budgets: `WithTriggerActorLimit(charger, window)` and `WithTriggerTargetLimit(charger, window)` (nil charger or window below one second is `ErrConfig`), Charge only, actor first, keys prefixed `admin-trigger-actor:` and `admin-trigger-target:`. A charger error is `ErrTriggerUnavailable`.
+- [x] 3.4 Add the budgets: `WithTriggerActorLimit(charger, window)` and `WithTriggerTargetLimit(charger, window)` (nil charger or window below one second is `ErrConfig`), Charge only, actor first, keys prefixed `admin-trigger-actor:` and `admin-trigger-target:`. A charger error is `ErrTriggerUnavailable`.
   - Red: `TestTriggerBudgets` (table):
     - target spent; actor spent (target not charged);
     - the public form flooded first;
