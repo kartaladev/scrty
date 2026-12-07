@@ -53,7 +53,8 @@ type Event struct {
 	// SignInEnded for the other sign-ins a password change ended, or
 	// CauseGrantsNotRevoked on a
 	// RecoveryCompleted whose grants could not be revoked, or the refusing
-	// source of an AccessTokenRefused, named as the consumer configured it. It is never the text
+	// source of an AccessTokenRefused, named as the consumer configured it, or
+	// the rule that refused an AdminAccessDenied. It is never the text
 	// of an error, and never a value a request supplied. The one exception to the
 	// fixed word is a cause a consumer named when it revoked a user's grants:
 	// that is the consumer's own, and is carried unchanged.
@@ -61,13 +62,15 @@ type Event struct {
 
 	// Actor is who made an administration change: the identifier of the
 	// authenticated principal, or "system:" and the name of the system actor
-	// a job attached. It is empty on the events of every other component,
+	// a job attached; on AdminAccessDenied, the refused caller's identifier.
+	// It is empty on the events of every other component,
 	// except ActiveRoleSwitched, whose Actor is the user, who changes their
 	// own session.
 	Actor string
 
 	// Target is what an administration change concerns: a user's, a group's
-	// or an organization's identifier, or a role's name; on AccessTokenRefused, the resource server's
+	// or an organization's identifier, or a role's name, on an AdminAccessDenied
+	// too when the refused operation names one; on AccessTokenRefused, the resource server's
 	// identifier, or empty when the token was refused off every covered path.
 	// It is empty on the events of every other component, except ActiveRoleSwitched, whose Target is the role now active: the
 	// role switched to, or, when the selection is cleared, the primary
@@ -82,6 +85,12 @@ type Event struct {
 	// "active_role", and where the name says it all: a user's creation, an
 	// import and a deletion. The slice is the sink's own.
 	Changed []string
+
+	// Operation is the identifier of the administration operation an
+	// AdminAccessDenied refused, such as "scrty.admin.users.update", as the
+	// endpoint names it. It is a fixed identifier, never a value a request
+	// supplied. It is empty on every other event.
+	Operation string
 }
 
 // CauseGrantsNotRevoked is the Cause of a RecoveryCompleted a chain reports for a
@@ -551,6 +560,16 @@ const (
 	// names the client address only, never a cookie's value, and no user or
 	// session, since neither cookie was judged.
 	SessionCookieConflict = "scrty_session_cookie_conflict"
+
+	// AdminAccessDenied is a request to an administration endpoint refused
+	// for who may administer: the caller is not a super administrator, acts
+	// on their own record, or a requirement the consumer added denied it.
+	// Nothing was written. Actor is the caller's identifier; Target is the
+	// user's identifier or the role's name when the operation names one, and
+	// empty otherwise; Cause is the rule that refused it, a fixed word
+	// ("super-actor", "self" or "requirement"); Operation is the operation's
+	// identifier. It never carries a username, an email or a value.
+	AdminAccessDenied = "scrty_admin_access_denied"
 )
 
 // Names returns every event name the library reports: the OWASP Logging
@@ -574,6 +593,6 @@ func Names() []string {
 		DeviceAuthorizationApproved, DeviceAuthorizationDenied, DeviceCodeExchanged, DeviceCodeReplayed,
 		UserCodeEntryThrottled, UserReactivated, UserImported, IdentifierConflict, ActiveRoleSwitched,
 		GroupCreated, GroupUpdated, GroupDeleted, OrganizationCreated, OrganizationUpdated, OrganizationDeleted,
-		SessionCookieConflict,
+		SessionCookieConflict, AdminAccessDenied,
 	}
 }

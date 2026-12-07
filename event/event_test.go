@@ -1,10 +1,14 @@
 package event_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/kartaladev/scrty/event"
 )
@@ -77,8 +81,8 @@ func TestSecurityEvents_Names(t *testing.T) {
 						scrty++
 					}
 				}
-				assert.Equal(t, 47, scrty, "the outcomes the vocabulary does not name")
-				assert.Len(t, names, 25+47)
+				assert.Equal(t, 48, scrty, "the outcomes the vocabulary does not name")
+				assert.Len(t, names, 25+48)
 			},
 		},
 		{
@@ -138,7 +142,8 @@ func TestNames_IncludesAdministration(t *testing.T) {
 			name: "scrty_ names",
 			assert: contains("scrty_user_reactivated", "scrty_user_imported", "scrty_identifier_conflict",
 				"scrty_active_role_switched", "scrty_group_created", "scrty_group_updated", "scrty_group_deleted",
-				"scrty_organization_created", "scrty_organization_updated", "scrty_organization_deleted"),
+				"scrty_organization_created", "scrty_organization_updated", "scrty_organization_deleted",
+				"scrty_admin_access_denied"),
 		},
 		{
 			name: "the constants carry the names",
@@ -149,6 +154,7 @@ func TestNames_IncludesAdministration(t *testing.T) {
 					event.UserReactivated, event.UserImported, event.IdentifierConflict, event.ActiveRoleSwitched,
 					event.GroupCreated, event.GroupUpdated, event.GroupDeleted,
 					event.OrganizationCreated, event.OrganizationUpdated, event.OrganizationDeleted,
+					event.AdminAccessDenied,
 				} {
 					assert.Contains(t, names, c)
 				}
@@ -161,6 +167,79 @@ func TestNames_IncludesAdministration(t *testing.T) {
 			t.Parallel()
 
 			tc.assert(t, event.Names())
+		})
+	}
+}
+
+// eventFieldDoc returns the doc comment of the Event field name, as declared
+// in event.go.
+func eventFieldDoc(t *testing.T, name string) string {
+	t.Helper()
+
+	f, err := parser.ParseFile(token.NewFileSet(), "event.go", nil, parser.ParseComments)
+	require.NoError(t, err)
+
+	var doc string
+
+	ast.Inspect(f, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok || ts.Name.Name != "Event" {
+			return true
+		}
+
+		st, ok := ts.Type.(*ast.StructType)
+		require.True(t, ok, "Event is a struct")
+
+		for _, field := range st.Fields.List {
+			for _, id := range field.Names {
+				if id.Name == name && field.Doc != nil {
+					doc = field.Doc.Text()
+				}
+			}
+		}
+
+		return false
+	})
+
+	return doc
+}
+
+// TestEventOperationField pins the documented contract of Event.Operation:
+// the field's doc names the one event that carries it and says it is empty on
+// every other, and the package's account of what an event carries says an
+// administration refusal carries its operation. That the field is set on that
+// event and left empty on every other is enforced where events are emitted.
+func TestEventOperationField(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		assert func(t *testing.T)
+	}
+
+	cases := []testCase{
+		{
+			name: "the field's doc names its event and says it is empty on every other",
+			assert: func(t *testing.T) {
+				doc := eventFieldDoc(t, "Operation")
+				assert.Contains(t, doc, "AdminAccessDenied")
+				assert.Contains(t, doc, "empty on every other event")
+				assert.Contains(t, doc, "never a value")
+			},
+		},
+		{
+			name: "the package doc says an admin refusal carries its operation",
+			assert: func(t *testing.T) {
+				assert.Contains(t, packageDoc(t), "scrty_admin_access_denied also carries the operation identifier")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t)
 		})
 	}
 }

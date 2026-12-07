@@ -25,9 +25,20 @@ type changeReport struct {
 	before, after any
 }
 
+// change is the audit record of the reported change.
+func (r changeReport) change() Change {
+	return Change{Actor: r.actor, Action: r.name, Target: r.target, Before: r.before, After: r.after}
+}
+
 // report emits the event of a committed change, then delivers its audit
 // record. Neither can fail the call: the change is committed.
 func (c *common) report(ctx context.Context, r changeReport) {
+	c.emit(ctx, r)
+	c.deliverAudit(ctx, r)
+}
+
+// emit reports the event of a committed change.
+func (c *common) emit(ctx context.Context, r changeReport) {
 	var changed []string
 	if len(r.changed) > 0 {
 		changed = append([]string(nil), r.changed...)
@@ -42,8 +53,6 @@ func (c *common) report(ctx context.Context, r changeReport) {
 		Target:  r.target,
 		Changed: changed,
 	}, c.logger)
-
-	c.deliverAudit(ctx, r)
 }
 
 // deliverAudit hands the change to the audit sink, when one is configured. A
@@ -53,7 +62,7 @@ func (c *common) deliverAudit(ctx context.Context, r changeReport) {
 		return
 	}
 
-	change := Change{Actor: r.actor, Action: r.name, Target: r.target, Before: r.before, After: r.after}
+	change := r.change()
 
 	if !c.callAudit(ctx, change) {
 		c.logger.LogAttrs(ctx, slog.LevelError, msgAuditFailed,

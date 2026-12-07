@@ -183,18 +183,6 @@ func TestUsers_DeactivateRevocation(t *testing.T) {
 			},
 		},
 		{
-			name: "repeat deactivation writes nothing and revokes nothing",
-			setup: func(_ *testing.T, s *MockUserStore, r *MockSessionRevoker, _ *eventRecorder) {
-				s.EXPECT().SetActive(gomock.Any(), ada, int64(4), false).Return(adaInactive, false, nil)
-				notRevoked(r)
-			},
-			assert: func(t *testing.T, u admin.User, err error, events []event.Event) {
-				require.NoError(t, err)
-				assert.Equal(t, adaInactive, u)
-				assertEvents(t, events)
-			},
-		},
-		{
 			name: "stale deactivation revokes nothing",
 			setup: func(_ *testing.T, s *MockUserStore, r *MockSessionRevoker, _ *eventRecorder) {
 				s.EXPECT().SetActive(gomock.Any(), ada, int64(4), false).Return(admin.User{}, false, admin.ErrStaleUpdate)
@@ -301,6 +289,140 @@ func TestUsers_DeactivateRevocation(t *testing.T) {
 			}
 
 			tc.assert(t, u, err, events.all())
+		})
+	}
+}
+
+// TestUsersDeactivateRepeatRevokes pins that a deactivation of a user already
+// inactive writes nothing and reports no event, but runs the configured
+// revocations again and returns their outcome with the stored record, so
+// repeating a deactivation whose revocation failed retries it.
+func TestUsersDeactivateRepeatRevokes(t *testing.T) {
+	t.Parallel()
+
+	type revokers struct {
+		sessions, grants bool
+	}
+
+	type testCase struct {
+		name     string
+		revokers revokers
+		setup    func(s *MockUserStore, r *MockSessionRevoker, g *MockGrantRevoker)
+		// calls is how many deactivations the case makes, in order; assert
+		// receives the outcome of each.
+		calls  int
+		assert func(t *testing.T, users []admin.User, errs []error, events []event.Event)
+	}
+
+	// adaStored is ada as the store holds her: inactive, at version 7.
+	adaStored := admin.User{ID: ada, Username: "ada", Active: false, Version: 7}
+
+	unchanged := func(s *MockUserStore, times int) {
+		s.EXPECT().SetActive(gomock.Any(), ada, int64(7), false).Return(adaStored, false, nil).Times(times)
+	}
+
+	cases := []testCase{
+		{
+			name:  "no revoker: succeeds, writes nothing, reports nothing",
+			calls: 1,
+			setup: func(s *MockUserStore, _ *MockSessionRevoker, _ *MockGrantRevoker) { unchanged(s, 1) },
+			assert: func(t *testing.T, users []admin.User, errs []error, events []event.Event) {
+				require.NoError(t, errs[0])
+				assert.Equal(t, adaStored, users[0])
+				assertEvents(t, events)
+			},
+		},
+		{
+			name: "session revoker that succeeds is called once", revokers: revokers{sessions: true},
+			calls: 1,
+			setup: func(s *MockUserStore, r *MockSessionRevoker, _ *MockGrantRevoker) {
+				unchanged(s, 1)
+				r.EXPECT().DeleteByUser(gomock.Any(), ada).Return(nil).Times(1)
+			},
+			assert: func(t *testing.T, users []admin.User, errs []error, events []event.Event) {
+				require.NoError(t, errs[0])
+				assert.Equal(t, adaStored, users[0])
+				assertEvents(t, events)
+			},
+		},
+		{
+			name: "session revoker that fails, then succeeds on the repeat", revokers: revokers{sessions: true},
+			calls: 2,
+			setup: func(s *MockUserStore, r *MockSessionRevoker, _ *MockGrantRevoker) {
+				gomock.InOrder(
+					s.EXPECT().SetActive(gomock.Any(), ada, int64(7), false).Return(adaStored, true, nil),
+					r.EXPECT().DeleteByUser(gomock.Any(), ada).Return(errBoom),
+					s.EXPECT().SetActive(gomock.Any(), ada, int64(7), false).Return(adaStored, false, nil),
+					r.EXPECT().DeleteByUser(gomock.Any(), ada).Return(nil),
+				)
+			},
+			assert: func(t *testing.T, users []admin.User, errs []error, events []event.Event) {
+				assertNotRevoked(t, errs[0], errBoom)
+				require.NoError(t, errs[1])
+				assert.Equal(t, adaStored, users[1])
+				// Only the committed deactivation is reported.
+				assertEvents(t, events, event.UserArchived)
+			},
+		},
+		{
+			name: "repeat that fails again reports the failure", revokers: revokers{sessions: true},
+			calls: 1,
+			setup: func(s *MockUserStore, r *MockSessionRevoker, _ *MockGrantRevoker) {
+				unchanged(s, 1)
+				r.EXPECT().DeleteByUser(gomock.Any(), ada).Return(errBoom).Times(1)
+			},
+			assert: func(t *testing.T, users []admin.User, errs []error, events []event.Event) {
+				assertNotRevoked(t, errs[0], errBoom)
+				assert.Equal(t, adaStored, users[0])
+				assertEvents(t, events)
+			},
+		},
+		{
+			name: "grant revoker only is called with the deactivation cause", revokers: revokers{grants: true},
+			calls: 1,
+			setup: func(s *MockUserStore, _ *MockSessionRevoker, g *MockGrantRevoker) {
+				unchanged(s, 1)
+				g.EXPECT().RevokeUserGrants(gomock.Any(), ada, "admin_deactivation").Return(nil).Times(1)
+			},
+			assert: func(t *testing.T, users []admin.User, errs []error, events []event.Event) {
+				require.NoError(t, errs[0])
+				assert.Equal(t, adaStored, users[0])
+				assertEvents(t, events)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			store := NewMockUserStore(ctrl)
+			sessions := NewMockSessionRevoker(ctrl)
+			grants := NewMockGrantRevoker(ctrl)
+			events := &eventRecorder{}
+
+			tc.setup(store, sessions, grants)
+
+			opts := []admin.UsersOption{admin.WithEventSink(events.sink), admin.WithLogger(discardLogger())}
+			if tc.revokers.sessions {
+				opts = append(opts, admin.WithSessionRevocation(sessions))
+			}
+
+			if tc.revokers.grants {
+				opts = append(opts, admin.WithGrantRevocation(grants))
+			}
+
+			users := newUsers(t, store, opts...)
+
+			got := make([]admin.User, tc.calls)
+			errs := make([]error, tc.calls)
+
+			for i := range tc.calls {
+				got[i], errs[i] = users.Deactivate(principalCtx(t, root), ada, 7)
+			}
+
+			tc.assert(t, got, errs, events.all())
 		})
 	}
 }

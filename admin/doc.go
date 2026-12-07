@@ -197,6 +197,13 @@
 // crash between the commit and the delivery loses them. A consumer that needs
 // them transactionally puts an outbox behind the audit sink.
 //
+// WithAuditRequired changes that for Users, Roles and Assignments: over a
+// store implementing AuditInTx, each write and its audit delivery run in one
+// transaction, the delivery bounded by WithAuditTimeout (DefaultAuditTimeout
+// by default), and a sink that fails, panics or times out rolls the write
+// back with ErrAuditFailed and no event. The event of a committed write
+// follows the commit.
+//
 // # Paging
 //
 // Users.List pages by cursor: each full page carries Next, which continues the

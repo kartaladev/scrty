@@ -62,10 +62,29 @@ var (
 	// only the revocation needs retrying. Users.Update, Users.Deactivate and
 	// Users.SetPassword return the updated user with the error; Users.Delete
 	// returns only the error, so a match means "deleted, revocation pending".
-	// Calling the same method again revokes nothing: a repeated deactivation
-	// writes nothing and a second deletion is ErrNotFound. Retry by calling
-	// SessionRevoker.DeleteByUser and GrantRevoker.RevokeUserGrants directly.
+	// Users.Deactivate retries: repeated for a user already inactive, it writes
+	// nothing and emits no event, but runs the revocations again and returns
+	// their outcome. The other methods do not: a second deletion is
+	// ErrNotFound, and a repeated rename or password set is a new change.
+	// Retry those by calling SessionRevoker.DeleteByUser and
+	// GrantRevoker.RevokeUserGrants directly.
 	ErrSessionsNotRevoked = errors.New("admin: the user's sign-ins were not ended")
+
+	// ErrAuditFailed reports a write refused because its required audit
+	// delivery failed (WithAuditRequired): the audit sink returned an error,
+	// panicked, had not returned when the audit timeout passed, or had not
+	// returned when the caller's context ended. The write was rolled back and
+	// no event was reported.
+	//
+	// The error carries a fixed cause only: it never wraps or repeats the
+	// sink's error or a panic's value, which may repeat the change's values,
+	// so a sink error matching another sentinel of this package never makes
+	// the returned error match it. It also matches context.DeadlineExceeded
+	// when the audit timeout passed, and the caller's context error when that
+	// ended first. It is a server-side failure, not the caller's: map it to
+	// 500. Without WithAuditRequired, which is the default, no call returns
+	// it.
+	ErrAuditFailed = errors.New("admin: the audit sink failed; the change was not made")
 )
 
 // The fields an AlreadyExistsError names.

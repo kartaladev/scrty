@@ -33,6 +33,8 @@ type AssignmentsOption interface {
 type Assignments struct {
 	store AssignmentStore
 	cfg   common
+	// tx carries a required audit delivery; nil unless WithAuditRequired.
+	tx AuditInTx
 }
 
 // NewAssignments returns an Assignments over store. With only a store it
@@ -68,7 +70,12 @@ func NewAssignments(store AssignmentStore, opts ...AssignmentsOption) (*Assignme
 		return nil, err
 	}
 
-	return &Assignments{store: store, cfg: cfg}, nil
+	tx, err := cfg.auditTx(store)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Assignments{store: store, cfg: cfg, tx: tx}, nil
 }
 
 // List returns the user's role grants, with their dates and primary mark, and
@@ -157,6 +164,38 @@ func (a *Assignments) write(ctx context.Context, userID identity.UserID, version
 		return 0, err
 	}
 
+	var next int64
+
+	if err := a.cfg.commit(ctx, a.tx, func(ctx context.Context) (changeReport, bool, error) {
+		r, err := a.change(ctx, actor, userID, version, field, change)
+		if err != nil {
+			return changeReport{}, false, err
+		}
+
+		next = r.version
+
+		return r.report, true, nil
+	}); err != nil {
+		return 0, err
+	}
+
+	return next, nil
+}
+
+// assignmentChange is a committed assignment write: the user's new version
+// and the change to report.
+type assignmentChange struct {
+	version int64
+	report  changeReport
+}
+
+// change reads the before record when an audit sink will receive it, makes
+// the change and reads the after record, every store call with ctx. A before
+// record at a version other than the one named is ErrStaleUpdate, and nothing
+// is written.
+func (a *Assignments) change(ctx context.Context, actor string, userID identity.UserID, version int64, field string,
+	change func(ctx context.Context) (int64, error),
+) (assignmentChange, error) {
 	var before []identity.AssignedRole
 
 	if a.cfg.auditing() {
@@ -164,16 +203,16 @@ func (a *Assignments) write(ctx context.Context, userID identity.UserID, version
 		// before the read, which would otherwise answer not-found or
 		// stale-update first.
 		if err := checkTargetFirst(ctx, a.store, userID); err != nil {
-			return 0, fmt.Errorf("admin: assignment: %w", err)
+			return assignmentChange{}, fmt.Errorf("admin: assignment: %w", err)
 		}
 
 		roles, v, err := a.store.ListAssignments(ctx, userID)
 		if err != nil {
-			return 0, fmt.Errorf("admin: assignment: %w", err)
+			return assignmentChange{}, fmt.Errorf("admin: assignment: %w", err)
 		}
 
 		if v != version {
-			return 0, fmt.Errorf("admin: assignment: %w", ErrStaleUpdate)
+			return assignmentChange{}, fmt.Errorf("admin: assignment: %w", ErrStaleUpdate)
 		}
 
 		before = assignedValues(roles)
@@ -181,7 +220,7 @@ func (a *Assignments) write(ctx context.Context, userID identity.UserID, version
 
 	next, err := change(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("admin: assignment: %w", err)
+		return assignmentChange{}, fmt.Errorf("admin: assignment: %w", err)
 	}
 
 	report := changeReport{
@@ -200,9 +239,7 @@ func (a *Assignments) write(ctx context.Context, userID identity.UserID, version
 		}
 	}
 
-	a.cfg.report(ctx, report)
-
-	return next, nil
+	return assignmentChange{version: next, report: report}, nil
 }
 
 // assignedValues copies role grants into values an audit sink may keep.
@@ -223,3 +260,8 @@ func assignedValues(roles []*identity.AssignedRole) []identity.AssignedRole {
 // off, when the store does not implement GuardReporter, which is the default.
 // Protected is a copy: changing it changes nothing.
 func (a *Assignments) Guards() GuardReport { return reportGuards(a.store) }
+
+// AuditRequired reports whether WithAuditRequired was given: every write then
+// delivers its audit record inside its own transaction and fails when the
+// delivery fails. Default: false, audit is fail-open.
+func (a *Assignments) AuditRequired() bool { return a.cfg.auditRequired }

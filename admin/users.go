@@ -47,11 +47,14 @@ const (
 // sink and the audit sink, when given: event.UserCreated, event.UserUpdated,
 // event.UserArchived, event.UserReactivated, event.UserDeleted and
 // event.AuthnPasswordChange. Deactivating an inactive user, or reactivating an
-// active one, writes and reports nothing. A Users is safe for concurrent use
+// active one, writes and reports nothing; the deactivation still runs the
+// configured revocations again (Deactivate). A Users is safe for concurrent use
 // when its store is.
 type Users struct {
 	store UserStore
 	cfg   usersConfig
+	// tx carries a required audit delivery; nil unless WithAuditRequired.
+	tx AuditInTx
 }
 
 // NewUsers returns a Users over store. With only a store it works: pages of 50
@@ -128,7 +131,12 @@ func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 		return nil, err
 	}
 
-	return &Users{store: store, cfg: cfg}, nil
+	tx, err := cfg.auditTx(store)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Users{store: store, cfg: cfg, tx: tx}, nil
 }
 
 // Guards reports whether the user store judges writes by the write guards
@@ -370,17 +378,25 @@ func (u *Users) Create(ctx context.Context, nu NewUser) (User, error) {
 
 	nu.ID = identity.UserID(uid.String())
 
-	created, err := u.store.CreateUser(ctx, nu)
-	if err != nil {
-		return User{}, fmt.Errorf("admin: create user: %w", err)
-	}
+	var created User
 
-	report := changeReport{actor: actor, name: event.UserCreated, user: nu.ID, target: string(nu.ID)}
-	if u.cfg.auditing() {
-		report.after = cloneUser(created)
-	}
+	if err := u.cfg.commit(ctx, u.tx, func(ctx context.Context) (changeReport, bool, error) {
+		got, err := u.store.CreateUser(ctx, nu)
+		if err != nil {
+			return changeReport{}, false, fmt.Errorf("admin: create user: %w", err)
+		}
 
-	u.cfg.report(ctx, report)
+		created = got
+
+		report := changeReport{actor: actor, name: event.UserCreated, user: nu.ID, target: string(nu.ID)}
+		if u.cfg.auditing() {
+			report.after = cloneUser(got)
+		}
+
+		return report, true, nil
+	}); err != nil {
+		return User{}, err
+	}
 
 	return created, nil
 }
@@ -456,25 +472,36 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 		return User{}, err
 	}
 
-	before, err := u.updateBefore(ctx, userID, version, change)
-	if err != nil {
+	var (
+		updated User
+		renamed bool
+	)
+
+	if err := u.cfg.commit(ctx, u.tx, func(ctx context.Context) (changeReport, bool, error) {
+		before, err := u.updateBefore(ctx, userID, version, change)
+		if err != nil {
+			return changeReport{}, false, err
+		}
+
+		got, ren, err := u.store.UpdateUser(ctx, userID, version, change, u.releaseFor(change))
+		if err != nil {
+			return changeReport{}, false, fmt.Errorf("admin: update user: %w", err)
+		}
+
+		updated, renamed = got, ren
+
+		report := changeReport{
+			actor: actor, name: event.UserUpdated, user: userID, target: string(userID),
+			changed: changedUserFields(change, ren, got),
+		}
+		if before != nil {
+			report.before, report.after = *before, cloneUser(got)
+		}
+
+		return report, true, nil
+	}); err != nil {
 		return User{}, err
 	}
-
-	updated, renamed, err := u.store.UpdateUser(ctx, userID, version, change, u.releaseFor(change))
-	if err != nil {
-		return User{}, fmt.Errorf("admin: update user: %w", err)
-	}
-
-	report := changeReport{
-		actor: actor, name: event.UserUpdated, user: userID, target: string(userID),
-		changed: changedUserFields(change, renamed, updated),
-	}
-	if before != nil {
-		report.before, report.after = *before, cloneUser(updated)
-	}
-
-	u.cfg.report(ctx, report)
 
 	// The update has committed and been reported; a failed revocation cannot
 	// undo it, so the caller gets the renamed user and an error to retry on.
@@ -682,14 +709,19 @@ func (u *Users) validateChange(c UserChange) error {
 	return nil
 }
 
-// Deactivate clears the active flag, conditional on version. A user already
-// inactive succeeds without a write and revokes nothing.
+// Deactivate clears the active flag, conditional on version.
 //
 // After the commit and its event, Deactivate ends the user's sign-ins through
 // the revokers WithSessionRevocation and WithGrantRevocation configure (cause
 // "admin_deactivation"), on a detached, bounded context. When that fails it
 // returns the inactive user with an error matching ErrSessionsNotRevoked; the
-// deactivation stands, and the caller calls the revokers directly to retry.
+// deactivation stands.
+//
+// A user already inactive is not written and no event is reported, but the
+// configured revocations run again and their outcome is returned with the
+// user as stored, at its current version. Repeating a deactivation whose
+// revocation failed therefore retries the revocation. With no revoker
+// configured it simply succeeds.
 func (u *Users) Deactivate(ctx context.Context, userID identity.UserID, version int64) (User, error) {
 	return u.setActive(ctx, userID, version, false)
 }
@@ -710,39 +742,50 @@ func (u *Users) setActive(ctx context.Context, userID identity.UserID, version i
 		return User{}, err
 	}
 
-	before, err := u.auditBefore(ctx, userID, version)
-	if err != nil {
-		return User{}, fmt.Errorf("admin: set active: %w", err)
-	}
+	var got User
 
-	got, changed, err := u.store.SetActive(ctx, userID, version, active)
-	if err != nil {
-		return User{}, fmt.Errorf("admin: set active: %w", err)
-	}
+	if err := u.cfg.commit(ctx, u.tx, func(ctx context.Context) (changeReport, bool, error) {
+		before, err := u.auditBefore(ctx, userID, version)
+		if err != nil {
+			return changeReport{}, false, fmt.Errorf("admin: set active: %w", err)
+		}
 
-	// A flag already at the requested value is a success with nothing to
-	// report: nothing was written.
-	if !changed {
-		return got, nil
-	}
+		stored, changed, err := u.store.SetActive(ctx, userID, version, active)
+		if err != nil {
+			return changeReport{}, false, fmt.Errorf("admin: set active: %w", err)
+		}
 
-	name := event.UserArchived
-	if active {
-		name = event.UserReactivated
-	}
+		got = stored
 
-	report := changeReport{
-		actor: actor, name: name, user: userID, target: string(userID), changed: []string{userFieldActive},
-	}
-	if before != nil {
-		report.before, report.after = *before, cloneUser(got)
-	}
+		// A flag already at the requested value is a success with nothing to
+		// report: nothing was written. The store returned the current record,
+		// at its current version.
+		if !changed {
+			return changeReport{}, false, nil
+		}
 
-	u.cfg.report(ctx, report)
+		name := event.UserArchived
+		if active {
+			name = event.UserReactivated
+		}
+
+		report := changeReport{
+			actor: actor, name: name, user: userID, target: string(userID), changed: []string{userFieldActive},
+		}
+		if before != nil {
+			report.before, report.after = *before, cloneUser(stored)
+		}
+
+		return report, true, nil
+	}); err != nil {
+		return User{}, err
+	}
 
 	// The deactivation has committed and been reported; a failed revocation
 	// cannot undo it, so the caller gets the inactive user and an error to
-	// retry on. A reactivation ends nothing.
+	// retry on. A deactivation of a user already inactive wrote nothing but
+	// ends the sign-ins again, so repeating one whose revocation failed
+	// retries it. A reactivation ends nothing.
 	if !active {
 		return got, u.endSignIns(ctx, signOut{actor: actor, user: userID, sessions: true, grants: true, cause: causeDeactivation})
 	}
@@ -770,21 +813,25 @@ func (u *Users) Delete(ctx context.Context, userID identity.UserID, version int6
 		return err
 	}
 
-	before, err := u.auditBefore(ctx, userID, version)
-	if err != nil {
-		return fmt.Errorf("admin: delete user: %w", err)
-	}
+	if err := u.cfg.commit(ctx, u.tx, func(ctx context.Context) (changeReport, bool, error) {
+		before, err := u.auditBefore(ctx, userID, version)
+		if err != nil {
+			return changeReport{}, false, fmt.Errorf("admin: delete user: %w", err)
+		}
 
-	if err := u.store.DeleteUser(ctx, userID, version); err != nil {
-		return fmt.Errorf("admin: delete user: %w", err)
-	}
+		if err := u.store.DeleteUser(ctx, userID, version); err != nil {
+			return changeReport{}, false, fmt.Errorf("admin: delete user: %w", err)
+		}
 
-	report := changeReport{actor: actor, name: event.UserDeleted, user: userID, target: string(userID)}
-	if before != nil {
-		report.before = *before
-	}
+		report := changeReport{actor: actor, name: event.UserDeleted, user: userID, target: string(userID)}
+		if before != nil {
+			report.before = *before
+		}
 
-	u.cfg.report(ctx, report)
+		return report, true, nil
+	}); err != nil {
+		return err
+	}
 
 	// The deletion has committed and been reported; a failed revocation
 	// cannot undo it, so only ErrSessionsNotRevoked comes back.
@@ -834,24 +881,61 @@ func (u *Users) SetPassword(ctx context.Context, userID identity.UserID, version
 		return User{}, password.RejectedError{Rule: password.RuleTooLong}
 	}
 
+	var updated User
+
+	if err := u.cfg.commit(ctx, u.tx, func(ctx context.Context) (changeReport, bool, error) {
+		got, before, err := u.setPassword(ctx, userID, version, plain)
+		if err != nil {
+			return changeReport{}, false, err
+		}
+
+		updated = got
+
+		report := changeReport{
+			actor: actor, name: event.AuthnPasswordChange, user: userID, target: string(userID),
+			changed: []string{userFieldPassword},
+		}
+		if u.cfg.auditing() {
+			report.before, report.after = cloneUser(before), cloneUser(got)
+		}
+
+		return report, true, nil
+	}); err != nil {
+		return User{}, err
+	}
+
+	// The password set has committed and been reported. Ending the user's
+	// sessions would end a self-service caller's own; only that caller knows
+	// which session is current, so it ends the others itself. Grants carry no
+	// such ambiguity, and an offline grant outlives every session, so they are
+	// revoked whoever set the password.
+	return updated, u.endSignIns(ctx, signOut{
+		actor: actor, user: userID, sessions: !selfService(ctx, userID), grants: true, cause: causePasswordSet,
+	})
+}
+
+// setPassword judges the target, reads the user and the current hash, and
+// changes the password through the policy, every store call with ctx. It
+// returns the updated user and the user as read before the change.
+func (u *Users) setPassword(ctx context.Context, userID identity.UserID, version int64, plain []byte) (User, User, error) {
 	// Under the write guards, judge the target before anything is read, hashed
 	// or retired: a refused call writes no history row and spends no hashing.
 	// The store judges again inside the write.
 	// CheckTarget is a no-op with the guards off.
 	if err := u.CheckTarget(ctx, userID); err != nil {
-		return User{}, fmt.Errorf("admin: set password: %w", err)
+		return User{}, User{}, fmt.Errorf("admin: set password: %w", err)
 	}
 
 	current, err := u.store.GetUser(ctx, userID)
 	if err != nil {
-		return User{}, fmt.Errorf("admin: set password: %w", err)
+		return User{}, User{}, fmt.Errorf("admin: set password: %w", err)
 	}
 
 	// A user already changed since the caller read it would be refused by the
 	// store's conditional write anyway; refuse it before the policy and the
 	// encoder spend their work.
 	if current.Version != version {
-		return User{}, fmt.Errorf("admin: set password: %w", ErrStaleUpdate)
+		return User{}, User{}, fmt.Errorf("admin: set password: %w", ErrStaleUpdate)
 	}
 
 	// The current hash feeds the reuse rule only, as Details.Password, where the
@@ -860,7 +944,7 @@ func (u *Users) SetPassword(ctx context.Context, userID identity.UserID, version
 	// the new hash.
 	currentHash, err := u.store.CurrentPasswordHash(ctx, userID)
 	if err != nil {
-		return User{}, fmt.Errorf("admin: set password: %w", err)
+		return User{}, User{}, fmt.Errorf("admin: set password: %w", err)
 	}
 
 	details := &identity.Details{
@@ -886,34 +970,17 @@ func (u *Users) SetPassword(ctx context.Context, userID identity.UserID, version
 	if err := u.cfg.policy.Change(ctx, details, string(plain), write); err != nil {
 		switch {
 		case writeErr != nil && errors.Is(err, writeErr):
-			return User{}, fmt.Errorf("admin: set password: %w", err)
+			return User{}, User{}, fmt.Errorf("admin: set password: %w", err)
 		case errors.Is(err, password.ErrTooLong):
 			// The policy already answers an encoder's ErrTooLong as a
 			// rejection; this keeps the outcome if a policy ever does not.
-			return User{}, password.RejectedError{Rule: password.RuleTooLong}
+			return User{}, User{}, password.RejectedError{Rule: password.RuleTooLong}
 		default:
-			return User{}, err
+			return User{}, User{}, err
 		}
 	}
 
-	report := changeReport{
-		actor: actor, name: event.AuthnPasswordChange, user: userID, target: string(userID),
-		changed: []string{userFieldPassword},
-	}
-	if u.cfg.auditing() {
-		report.before, report.after = cloneUser(current), cloneUser(updated)
-	}
-
-	u.cfg.report(ctx, report)
-
-	// The password set has committed and been reported. Ending the user's
-	// sessions would end a self-service caller's own; only that caller knows
-	// which session is current, so it ends the others itself. Grants carry no
-	// such ambiguity, and an offline grant outlives every session, so they are
-	// revoked whoever set the password.
-	return updated, u.endSignIns(ctx, signOut{
-		actor: actor, user: userID, sessions: !selfService(ctx, userID), grants: true, cause: causePasswordSet,
-	})
+	return updated, current, nil
 }
 
 // selfService reports whether the caller's principal is the user, compared
@@ -1089,3 +1156,8 @@ func userWrite(userID identity.UserID, version int64) error {
 
 	return nil
 }
+
+// AuditRequired reports whether WithAuditRequired was given: every write then
+// delivers its audit record inside its own transaction and fails when the
+// delivery fails. Default: false, audit is fail-open.
+func (u *Users) AuditRequired() bool { return u.cfg.auditRequired }

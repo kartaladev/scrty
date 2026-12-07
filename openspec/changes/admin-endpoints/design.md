@@ -11,7 +11,7 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`), plus the
   - Authorization rules (slot 900, `chain.go:1180`) run after built-ins have answered, so `appRules` never judge a built-in (unreproduced until the test in task 3.3 pins it).
 - **Credentials on the chain.**
   - The cookie session.
-  - `EnableResourceServer` with `FromProvider(op, ...SourceOption)`. Tokens must be bound by default, and `WithUnboundTokens()` opts out.
+  - `EnableResourceServer` with `FromProvider(op, ...SourceOption)`. Its tokens are always key-bound: `FromProvider` refuses `WithUnboundTokens()`, which only `FromIssuer` and `FromIntrospection` sources accept (corrected 2026-12-07 from the code).
   - `EnableSessionBearer`, with `WithSessionBearerRequests` confinement. A confined reference outside the accepted set is refused with `ErrSessionReferenceNotAccepted`, 401 (`session_bearer.go:153`).
   - API keys and Basic publish a caller with no session and no marker.
 - **Recency.** `Guards.RequireRecentAuthentication` uses the Guards value's window, 15 minutes by default (`guards.go:70`, `:475`). Re-authentication is opt-in at `/reauth/*`.
@@ -57,7 +57,7 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`), plus the
 - The routes run on whichever chain carries the option, and that chain's credentials decide authentication (D3).
 - By default they share the application's chain, frontend and sign-in (decided 2026-12-03). A second chain on an internal listener stays a documented pattern (D12).
 - **Slot:** the admin interceptor runs at the session-management slot (`OrderSessionRenewal - 1`), inside the bearer modes and inside every gate: the second-factor gate (600), the password-change gate (650), and the enrolment and recovery gates. A session that still owes a second factor, a password change, an enrolment or a recovery gets that gate's refusal and never reaches an admin route. The authorization stage at slot 900 never runs for admin routes, because built-ins answer before it, so the gates are the only backstop and the slot is pinned by a test.
-- **Caching:** every admin response, refusals included, carries `Cache-Control: no-store`, through the same marker session management registers (`session_management.go:38-42`). Admin responses carry personal data.
+- **Caching:** every response under the admin prefix, refusals and any consumer route mounted there included, carries `Cache-Control: no-store`, through the same marker session management registers (`session_management.go:38-42`). Admin responses carry personal data.
 
 **Default:** off. Nothing is served.
 
@@ -112,7 +112,7 @@ Supporting rules:
 
 **Token-path wiring.**
 - A provider token reaches admin routes only where a resource server with a `FromProvider` source covers the admin prefix. Elsewhere it is refused as today (`resource_server.go:731-745`). Without such coverage the token path is simply unavailable; the godoc says so.
-- The `WithUnboundTokens` refusal applies to a `FromProvider` source covering the admin prefix, not to a consumer's other sources.
+- The `WithUnboundTokens` refusal for a `FromProvider` source is the resource server's own, existing check; the admin construction test pins it so a change there cannot silently admit unbound provider tokens. A consumer's issuer or introspection sources may stay unbound, since they never reach admin routes.
 - Who may obtain `scrty:admin` is the provider's client registration: only a client whose registered scopes include it can request it (`oidcprovider/client.go:183`). The godoc tells consumers to register it on first-party administration clients only. This is not checked at `New`, because consent and registration live outside the chain.
 - The token path cannot use a switched role: its principal's active role is the user's primary grant. The godoc says so.
 
@@ -137,7 +137,7 @@ Every request is judged in this order. The body is not read before step 9.
 14. last-holder and last-super protection (409);
 15. write.
 
-Where steps are not judged by the admin interceptor itself (1, 3, 4, 7), the order is the chain's; a test pins each adjacent pair the interceptor can observe.
+Where steps are not judged by the admin interceptor itself (1, 3, 4, 7), the order is the chain's; a test pins each adjacent pair the interceptor can observe. The method check (2) is the admin interceptor's own, so in practice the chain's authentication, gates and CSRF answer a wrong-method request first (clarified 2026-12-07); 405 is answered only to a caller those layers admit.
 
 **Departure from the earlier draft's order, recorded.** The draft put `If-Match` (428 and 412) before escalation. Here the 428 presence check stays at the HTTP layer, before any store call, and the stale-version check happens inside the store's write, after the guard's rules. A self-edit with a stale version therefore answers 403, not 412 ("Order", decided 2026-12-06). Moving the version check ahead of the guard would mean a second read outside the transaction.
 
@@ -205,16 +205,17 @@ The add-on routes (`admin-password-reset-trigger`, `admin-session-view`) state t
 | `admin.ErrStillAssigned` | 409 | `admin-still-assigned` |
 | `admin.ErrAlreadyExists` | 409 | `admin-conflict` |
 | `admin.ErrStaleUpdate` | 412 | `admin-stale` |
-| `errAdminPreconditionRequired` | 428 | `admin-precondition-required` |
-| `admin.ErrInvalidInput` and `errAdminFieldRefused` | 422 | `admin-invalid` |
-| `errAdminMalformed` (BOM, non-object, trailing data, malformed `If-Match`) | 400 | `admin-malformed` |
+| `ErrAdminPreconditionRequired` | 428 | `admin-precondition-required` |
+| `admin.ErrInvalidInput` and `ErrAdminFieldRefused` | 422 | `admin-invalid` |
+| `ErrAdminMalformed` (BOM, non-object, trailing data, malformed `If-Match`) | 400 | `admin-malformed` |
 | `admin.ErrNoActor` | 401 | `admin-no-actor` |
 | `admin.ErrSessionsNotRevoked` | 500 | `admin-sessions-not-revoked` |
-| `errAdminBodyTooLarge` | 413 | `admin-body-too-large` |
-| `errAdminMediaType` | 415 | `admin-unsupported-media-type` |
-| `errAdminListThrottled` | 429 with `Retry-After` | `admin-list-limited` |
+| `ErrAdminBodyTooLarge` | 413 | `admin-body-too-large` |
+| `ErrAdminMediaType` | 415 | `admin-unsupported-media-type` |
+| `ErrAdminListThrottled` | 429 with `Retry-After` | `admin-list-limited` |
 
-- `errAdminListThrottled` sits before `ratelimit.ErrThrottled`, which maps to 401 (`errors.go:427`), so a spent admin budget never answers 401.
+- The six request errors are exported `httpsec` sentinels (decided 2026-12-07): `prblmsec` lives in its own module and must recognise them, and so must a consumer's error handler.
+- `ErrAdminListThrottled` sits before `ratelimit.ErrThrottled`, which maps to 401 (`errors.go:427`), so a spent admin budget never answers 401.
 - `admin.ErrUnknownPrivilege` gets no row: it is reachable only through `Grants`, which no admin route uses.
 - Types never name a user or a value. httpsec importing admin creates no import cycle (checked during the re-audit).
 
@@ -295,11 +296,13 @@ Authorization runs either way. There is no trusted-network bypass (ASVS 5.0 8.4.
 - `Users` without session revocation, or without grant revocation beside the provider (D10).
 - Any of the three services over a store that does not report write guards on (`Guards().Enabled`, `admin-write-guards` D6). `admin.NewUsers` already refuses a guarded store that cannot check a target.
 - `WithAdminOperation` naming an unknown operation id, or with a nil requirement (D5).
-- A `FromProvider` source covering the admin prefix with `WithUnboundTokens` (D3).
-- `WithAdminSessionBearer()` without `EnableSessionBearer` or `EnableBearerToken`, or on a chain that confines session references (it could never admit anything, decision C).
+- A `FromProvider` source covering the admin prefix with `WithUnboundTokens` (D3); already refused by `FromProvider` itself, and pinned here.
+- A resource server whose `FromProvider` source covers only part of the admin prefix does not count as an admissible credential (decided 2026-12-07).
+- `WithAdminSessionBearer()` without `EnableSessionBearer` or `EnableBearerToken`, or on a chain that confines session references (decision C). A chain cannot carry both bearer modes (the chain refuses `EnableSessionBearer` beside `EnableBearerToken`), so a confining chain never has a signed bearer the opt-in could admit; such a chain uses cookies or provider tokens for administration (corrected 2026-12-07).
+- A `WithCSRFExemption` whose path, once percent-decoded segment by segment, meets an admin route: the admin routes match the decoded path, so an exemption spelled with escapes (`/admin/%75sers`) is refused like the plain spelling (decided 2026-12-07, after a reproduced bypass).
 - A chain with no admissible admin credential: neither a cookie session nor a `FromProvider` resource server covering the prefix, nor an admitted session bearer.
 - `WithAdminAuditRequired()` over services built without `admin.WithAuditRequired()`.
-- `WithAdminTokenScope("")`, a recency or list window below one second, a non-positive body limit, a nil option value, or both `WithAdminListLimiter` and `WithoutAdminListLimit`.
+- `WithAdminTokenScope("")` or a value that is not a single RFC 6749 scope token, a recency or list window below one second, a non-positive body limit, a nil value given to an option (a nil charger or requirement; a nil `AdminOption` itself is skipped, as every option list of the package does), or both `WithAdminListLimiter` and `WithoutAdminListLimit`.
 - An admin path colliding with another of the chain's endpoints. Consumer routes are not seen by this check.
 
 ## Decided
@@ -326,6 +329,14 @@ Decided while folding the adversarial audit (2026-12-06), each the safe default,
 - The audit sink under `WithAdminAuditRequired` is bounded by a 5 s default timeout (D11).
 - `DELETE` always deactivates first (D10).
 - A list limiter that cannot decide fails closed with 503 (D9).
+
+Decided during implementation (2026-12-07), each the safe default:
+- **The admin request errors are exported** (D8): `ErrAdminPreconditionRequired`, `ErrAdminFieldRefused`, `ErrAdminMalformed`, `ErrAdminBodyTooLarge`, `ErrAdminMediaType` and `ErrAdminListThrottled`, not unexported as first drafted. `prblmsec` is a separate module and must recognise them to pick a problem type. A consumer's `WithErrorHandler` needs `errors.Is` on them too.
+- **Audit names** (D11): the option type is `admin.RequiredAuditOption`, the failure is `admin.ErrAuditFailed` (500), and the event name is `scrty_admin_access_denied`.
+- **The audit timeout is a hard bound** (D11): the sink runs on its own goroutine and the call stops waiting at the timeout, so a sink that ignores its context cannot hold the transaction's locks. Waiting for it instead would hold the request, its connection and its locks for as long as the sink hangs, which is the outcome D11's bound exists to prevent. The cost is one goroutine per hung delivery (Go's context guidance: a callee that ignores cancellation can only be abandoned, not stopped; [pkg.go.dev/context](https://pkg.go.dev/context)).
+- **`AuditInTx` inside a caller's transaction** (D11): the shipped stores join the caller's transaction and run `fn` under a savepoint, as their other writes do, so an audit failure undoes the write while the caller keeps the commit. A store configured with a consumer transaction resolver that reports no transaction refuses with a store error (`sqlstore.ErrNoAuditTransaction` and its pgx and gorm equivalents) and runs nothing: a transaction the store began itself would be invisible to that store's resolver, so the write would run outside it.
+- **`admin.ErrAuditFailed` never wraps the sink's error** (D11): the fail-open path already keeps the sink's text out of logs, because it may repeat the change's values.
+- **`admin.WithAuditTimeout` without `admin.WithAuditRequired`** is `ErrConfig`, as a meaningless wiring (library-design rule 6). So is giving the timeout twice, or `WithAuditRequired` without an `AuditSink`.
 
 Decided earlier:
 - **Decision 2 (2026-12-03):** same chain by default; the isolation pattern stays documented.
@@ -376,6 +387,12 @@ Decided earlier:
 | Revocation fails after the delete commits, although the deactivate step revoked | Accepted, documented | 500; the problem says sessions may live |
 | Audit sink fails | Accepted by default (logged); handled under `WithAdminAuditRequired`, inside the transaction | 2xx and a log record; or 500 and nothing written |
 | Audit sink slow or hanging under `WithAdminAuditRequired` | Handled, tested: `admin.WithAuditTimeout`, 5 s default (D11) | 500 at the timeout; nothing written |
+| Audit sink ignores its context and does not return, under `WithAdminAuditRequired` | Handled, tested (decided 2026-12-07): the sink runs on its own goroutine; at the timeout the call stops waiting, the transaction rolls back and its locks are released. The sink goroutine lives on, with a cancelled context, until it returns; its panic is recovered | 500 at the timeout; nothing written. Accepted: one goroutine per hung delivery while the sink stays hung, and a late sink may record a change that was rolled back |
+| A late audit sink that detaches its context (`context.WithoutCancel`) and writes through the store, when the admin call ran inside a caller's transaction | Accepted, documented (`admin.WithAuditRequired` godoc): the store rolled back only the savepoint, and the caller's transaction is still open; a sink that discards the cancellation it was given is outside the bound's guarantee | Its record may commit with the caller's transaction although the change was undone |
+| Under required audit: the request context already ended before delivery; a sink that calls `runtime.Goexit`; a log handler that panics or is slow while a sink panic is logged | Handled, tested: the sink is not started on an ended context; a Goexit is answered at once with a fixed cause; the answer is sent before the panic is logged, and a panicking log handler is recovered there (the one deliberate swallow: nobody is left to hand it to) | 500 and nothing written; a handler panic during that log goes unrecorded (accepted). Accepted too: a sink calling `panic(nil)` in a program that sets `GODEBUG=panicnil=1` is reported as having exited, not panicked, and is not logged; the call is still refused |
+| Audit sink's error text | Handled, tested (decided 2026-12-07): `admin.ErrAuditFailed` carries a fixed cause (failed, timed out, panicked), never the sink's error text, which may repeat the change's values; a sink error matching another admin sentinel therefore never changes the status | 500 |
+| Expensive steps inside the audited transaction (`SetPassword` hashing; a failed after-read on assignments) | Accepted: under the option the whole service call is one transaction, so a connection is held during hashing; a failed after-read inside PostgreSQL usually fails the commit | Slower writes under the option; or 500 and nothing written |
+| Rollback of the audited transaction fails after `fn` failed | Accepted, as the stores' other transactions do: the caller gets `fn`'s own error, and the driver discards a connection whose rollback failed, so the server rolls back when it closes | 500 for the original cause; nothing written |
 | Event sink panics | Handled (existing recovery) | 2xx; logged |
 | Store outage | Handled, tested | 500; nothing written |
 | Unsafe or contradictory wiring (D13) | Handled, tested, one case per refusal | `ErrConfig` at `New` |
@@ -430,7 +447,12 @@ Deferrable. None of them changes the specs or tasks:
 - **D5 (administrative functions restricted to an administrative role, deny by default):** [OWASP API Security Top 10 2023, API5 Broken Function Level Authorization](https://api-security.owasp.org/editions/2023/en/0xa5-broken-function-level-authorization). Super-only meets it; the least-privilege refinement is deferred to `admin-delegation`.
 - **D2 (how products shape admin user, session and password endpoints):** [Keycloak REST API](https://www.keycloak.org/docs-api/latest/rest-api/openapi.json); [Ory Kratos API](https://raw.githubusercontent.com/ory/kratos/master/spec/api.json).
 
+### Researched (accessed 2026-12-07)
+
+- **D11 (the audit timeout as a hard bound):** [Go `context` package](https://pkg.go.dev/context): cancellation is advisory, so a callee that ignores its context can only be stopped waiting for, not stopped.
+
 ### Primary documentation
 
+- **D13 (scope token syntax):** [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749.html) 3.3, `scope-token`.
 - **D7:** [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html): ETag 8.8.3, If-Match 13.1.1, 412 at 15.5.13. [RFC 6585](https://www.rfc-editor.org/rfc/rfc6585.html): 428, section 3.
 - **D4, D5, D13:** reasoned from scrty's own settled specs (`http-security-chain`, `http-error-propagation`, `authorization`, `resource-server`, `reauthentication`) and the re-audit's code reading. The established design had no admin endpoints, so every decision here is new design, not a departure.

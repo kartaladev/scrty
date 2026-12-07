@@ -59,13 +59,13 @@
 
 ### Task 2 (tasks 2.1, 2.2): status rows and problem types
 
-**Files:** `httpsec/errors.go`, `httpsec/admin_errors.go` (new, unexported sentinels), `httpsec/prblmsec` types and tests.
+**Files:** `httpsec/errors.go`, `httpsec/admin_errors.go` (new, exported sentinels, decided 2026-12-07), `httpsec/prblmsec` types and tests.
 
-**Interfaces (produces):** `errAdminPreconditionRequired`, `errAdminFieldRefused`, `errAdminMalformed`, `errAdminBodyTooLarge`, `errAdminMediaType`, `errAdminListThrottled`; prblmsec sub-types per both problem-details requirements.
+**Interfaces (produces):** `ErrAdminPreconditionRequired`, `ErrAdminFieldRefused`, `ErrAdminMalformed`, `ErrAdminBodyTooLarge`, `ErrAdminMediaType`, `ErrAdminListThrottled`; prblmsec sub-types per both problem-details requirements.
 
 - [ ] **Step 1: Write** `TestStatusForAdminErrors` and `TestAdminProblemTypes` per 2.1 and 2.2.
 - [ ] **Step 2: Run** `go test -run TestStatusForAdminErrors ./httpsec/` and `(cd httpsec/prblmsec && go test -run TestAdminProblemTypes ./...)`. Expect FAIL.
-- [ ] **Step 3: Implement**, with `errAdminListThrottled` placed before `ratelimit.ErrThrottled`.
+- [ ] **Step 3: Implement**, with `ErrAdminListThrottled` placed before `ratelimit.ErrThrottled`.
 - [ ] **Step 4: Run** the same. Expect PASS.
 - [ ] **Step 5: Hand back to commit:** `feat(httpsec): admin status rows and problem types`.
 
@@ -88,7 +88,7 @@
 **Files:** `httpsec/admin_gate.go`, `httpsec/admin_request.go` (`If-Match`, decoder, body limit, budget, `force`), tests.
 
 **Interfaces (produces):**
-- `func parseIfMatch(header string, current int64) error` → nil, `errAdminPreconditionRequired`, `errAdminMalformed`, or `admin.ErrStaleUpdate`.
+- `func parseIfMatch(header string, current int64) error` → nil, `ErrAdminPreconditionRequired`, `ErrAdminMalformed`, or `admin.ErrStaleUpdate`.
 - `func decodeAdminBody(ex *Exchange, limit int64, dst any, allowed []string) error`
 - `func (a *adminFeature) chargeList(ex *Exchange) error`
 

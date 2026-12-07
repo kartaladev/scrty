@@ -263,7 +263,9 @@ func WithIDGenerator(generator id.Generator) ListOption {
 //	SetPassword  the password was written and the caller is not the user
 //
 // Reactivate, Importer.Import and any other update revoke nothing. A
-// deactivation of a user already inactive writes nothing and revokes nothing.
+// deactivation of a user already inactive writes nothing and reports no event,
+// but revokes again and returns the outcome, so repeating it retries a failed
+// revocation.
 //
 // A password set is the user's own, and ends no session, when the principal in
 // the context has the user's identifier (compared exactly): the revoker would
@@ -298,8 +300,9 @@ func WithIDGenerator(generator id.Generator) ListOption {
 // ErrSessionsNotRevoked that wraps the cause (the revoker's error, or the
 // deadline's when the bound passed, which the error's text then states). Update,
 // Deactivate and SetPassword return the updated user with it; Delete returns
-// only the error. Calling the same method again revokes nothing, so retry by
-// calling the revoker directly.
+// only the error. Repeating Deactivate retries the revocation (see above);
+// for the other changes, calling the same method again revokes nothing, so
+// retry by calling the revoker directly.
 //
 // Provider grants, offline ones included, outlive a session's end; see
 // WithGrantRevocation.
@@ -361,8 +364,9 @@ func WithSessionRevocation(revoker SessionRevoker) UsersOption {
 // When the revocation fails, the change stays committed and its event is
 // delivered; the failure is logged at error level and reported as
 // event.GrantRevokeFailed, naming the user and the actor, and the call returns
-// an error matching ErrSessionsNotRevoked that wraps every cause. Calling the same method again revokes nothing, so retry
-// by calling RevokeUserGrants directly. Like the session revoker, it runs when
+// an error matching ErrSessionsNotRevoked that wraps every cause. Repeating Deactivate retries the revocation, as
+// WithSessionRevocation describes; for the other changes, retry by calling
+// RevokeUserGrants directly. Like the session revoker, it runs when
 // the store returns, not when a transaction the caller holds commits; a
 // caller with its own transaction leaves the option out and revokes after its
 // own commit.

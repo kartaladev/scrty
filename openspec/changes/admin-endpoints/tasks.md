@@ -28,27 +28,27 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 1. Service and event changes
 
-- [ ] 1.1 Decision E: `Users.Deactivate` of an already inactive user re-runs the configured session and grant revocations and returns their outcome. It writes nothing and emits no event.
+- [x] 1.1 Decision E: `Users.Deactivate` of an already inactive user re-runs the configured session and grant revocations and returns their outcome. It writes nothing and emits no event.
   - Red: `TestUsersDeactivateRepeatRevokes` (table): no revoker; a revoker that succeeds; a revoker that fails, then succeeds; a grant revoker only. The existing "Repeat deactivation revokes nothing" case is updated to the no-revoker row.
   - Verified by `go test -run 'TestUsersDeactivate' ./admin/`.
-- [ ] 1.2 Add `admin.WithAuditRequired()`, `admin.WithAuditTimeout(d)` (default 5 s; below one second `ErrConfig`) and the optional `AuditInTx` store port with the D11 signature, on `Users`, `Roles` and `Assignments`. Under the option, before-read, write, after-read and the sink run inside `InAuditedTx`; events are emitted after commit only.
+- [x] 1.2 Add `admin.WithAuditRequired()`, `admin.WithAuditTimeout(d)` (default 5 s; below one second `ErrConfig`) and the optional `AuditInTx` store port with the D11 signature, on `Users`, `Roles` and `Assignments`. Under the option, before-read, write, after-read and the sink run inside `InAuditedTx`; events are emitted after commit only.
   - Red: `TestAuditRequired` (table, per service): no sink; store without the port; sink fails (rolled back, no event); sink exceeds the timeout (rolled back); sink succeeds (committed, event); sink panics (rolled back, logged); option absent keeps the fail-open rule.
   - Verified by `go test -run TestAuditRequired ./admin/`.
-- [ ] 1.3 Implement `AuditInTx` in sqlstore through its caller-transaction support, so the guards and last-holder protection run inside the same transaction.
+- [x] 1.3 Implement `AuditInTx` in sqlstore through its caller-transaction support, so the guards and last-holder protection run inside the same transaction.
   - Red: conformance cases in `test/admin`, "audit failure undoes the write" and "audit timeout undoes the write", for a user, a role and an assignment write, run through `test/sqlstore`.
   - Verified by `(cd test && go test -race -count=1 -run TestAdminConformance ./sqlstore/...)`.
 - [ ] 1.4 Carry 1.3 over to pgxstore and gormstore. These are two lanes that can run in parallel.
   - Verified by the same run in `./pgxstore/...` and `./gormstore/...`.
-- [ ] 1.5 Add `event.Event.Operation` (empty on every other event) and the `AdminAccessDenied` name.
+- [x] 1.5 Add `event.Event.Operation` (empty on every other event) and the `AdminAccessDenied` name.
   - Red: `TestEventOperationField` and the `Names` listing test updated.
   - Verified by `go test -run 'TestEventOperationField|TestNames' ./event/`.
 
 ## 2. Status rows and problem types
 
-- [ ] 2.1 Add the D8 rows to `statusTable`, before the generic rows, with `errAdminListThrottled` before `ratelimit.ErrThrottled`. Add the unexported `errAdminPreconditionRequired`, `errAdminFieldRefused`, `errAdminMalformed`, `errAdminBodyTooLarge`, `errAdminMediaType` and `errAdminListThrottled`.
+- [x] 2.1 Add the D8 rows to `statusTable`, before the generic rows, with `ErrAdminListThrottled` before `ratelimit.ErrThrottled`. Add the exported `ErrAdminPreconditionRequired`, `ErrAdminFieldRefused`, `ErrAdminMalformed`, `ErrAdminBodyTooLarge`, `ErrAdminMediaType` and `ErrAdminListThrottled`.
   - Red: `TestStatusForAdminErrors` (table), one row per error through `LookupStatus`, including the list budget at 429, not 401.
   - Verified by `go test -run TestStatusForAdminErrors ./httpsec/`.
-- [ ] 2.2 Add the prblmsec sub-types from both problem-details requirements. `admin-escalation` carries a `rule` member. No type carries an identifier or value.
+- [x] 2.2 Add the prblmsec sub-types from both problem-details requirements. `admin-escalation` carries a `rule` member. No type carries an identifier or value.
   - Red: `TestAdminProblemTypes` (table), one row per type, including the `rule` member and the not-found problem without the identifier.
   - Verified by `(cd httpsec/prblmsec && go test -run TestAdminProblemTypes ./...)`.
 
