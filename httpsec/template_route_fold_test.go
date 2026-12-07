@@ -26,7 +26,7 @@ func serveTemplateFolded(t *testing.T, f *templateTestFeature, eps []Endpoint, o
 ) templateOutcome {
 	t.Helper()
 
-	c, err := New(append([]Option{withTestFeature(f, eps...)}, opts...)...)
+	c, err := New(append([]Option{withTestFeature(OrderFormLogin, f, eps...)}, opts...)...)
 	require.NoError(t, err)
 
 	var out templateOutcome

@@ -27,18 +27,9 @@ func AcceptedBuiltInEscaped(eps []Endpoint, method, path, escaped string) bool {
 // session reference is presented to do, so a confined reference is judged
 // before the endpoint answers.
 func WithTemplateTestEndpoint(id, path string, methods ...string) Option {
-	hook := withTestFeature(&templateTestFeature{}, declare("EnableTemplateTest", "WithTemplateTestPath", id, path,
-		MatchTemplate, OtherMethodsPassThrough, RequiresNothing, methods...))
-
-	return func(c *config) error {
-		if err := hook(c); err != nil {
-			return err
-		}
-
-		c.registrations[len(c.registrations)-1].order = OrderSessionRenewal
-
-		return nil
-	}
+	return withTestFeature(OrderSessionRenewal, &templateTestFeature{},
+		declare("EnableTemplateTest", "WithTemplateTestPath", id, path,
+			MatchTemplate, OtherMethodsPassThrough, RequiresNothing, methods...))
 }
 
 // AcceptedBuiltInMatcher is AcceptedBuiltIn with the set built once, as the

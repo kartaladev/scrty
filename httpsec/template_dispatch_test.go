@@ -23,7 +23,7 @@ type templateOutcome struct {
 func serveTemplate(t *testing.T, f *templateTestFeature, eps []Endpoint, opts []Option, method, target string) templateOutcome {
 	t.Helper()
 
-	c, err := New(append([]Option{withTestFeature(f, eps...)}, opts...)...)
+	c, err := New(append([]Option{withTestFeature(OrderFormLogin, f, eps...)}, opts...)...)
 	require.NoError(t, err)
 
 	var out templateOutcome

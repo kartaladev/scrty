@@ -121,12 +121,12 @@ func templateEndpoint(id, path string) Endpoint {
 // slot of the form login. Each entry's path is a declared path, resolved
 // under the base path like a built-in's.
 func withTestEndpoints(eps ...Endpoint) Option {
-	return withTestFeature(&templateTestFeature{}, eps...)
+	return withTestFeature(OrderFormLogin, &templateTestFeature{}, eps...)
 }
 
-// withTestFeature registers f declaring eps, so a test keeps the feature to
-// read what it recorded.
-func withTestFeature(f *templateTestFeature, eps ...Endpoint) Option {
+// withTestFeature registers f at order, declaring eps, so a test keeps the
+// feature to read what it recorded.
+func withTestFeature(order Order, f *templateTestFeature, eps ...Endpoint) Option {
 	return func(c *config) error {
 		f.eps = append(f.eps, eps...)
 		for _, e := range eps {
@@ -139,7 +139,7 @@ func withTestFeature(f *templateTestFeature, eps ...Endpoint) Option {
 		// so the test built-in counts itself as one that answers a path, under
 		// an Enable name endpointAnswering already classifies as such.
 		c.enable("EnableFormLogin", func() error { return nil })
-		c.register(f, OrderFormLogin)
+		c.register(f, order)
 
 		return nil
 	}

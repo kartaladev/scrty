@@ -102,9 +102,9 @@ const (
 	// in a value is read as the letter, and an encoded "/" never becomes a
 	// segment boundary.
 	//
-	// A value that decodes to "/" is refused as malformed (400), whatever the
-	// method. Ids containing "/" therefore cannot be addressed by template
-	// endpoints.
+	// A value whose decoded form holds "/" (such as a%2Fb) is refused as
+	// malformed (400), whatever the method. Ids containing "/" therefore
+	// cannot be addressed by template endpoints.
 	//
 	// An encoded request whose decoded path has a template's shape, which the
 	// path as sent does not match ("/things/x%2Farchive" against
@@ -113,9 +113,10 @@ const (
 	// decoded path mistakes it for the built-in's operation. A consumer route
 	// of the same shape whose parameter carries "%2F" is refused too, in every
 	// method; place such a route at a different shape, or move the built-in
-	// with WithBasePath. For a request that declares RouteFolding with Case,
-	// as fiber's does by default, this refusal compares the template's
-	// literals ignoring the case of the ASCII letters A to Z, as its router
+	// with [WithBasePath]. One trailing slash is dropped before the backstop
+	// compares, so "/things/x%2Farchive/" is refused too. For a request that
+	// declares [RouteFolding] with Case, as fiber's does by default, this
+	// refusal compares the template's literals ignoring the case of the ASCII letters A to Z, as its router
 	// routes, so "/THINGS/x%2Farchive" is refused too, while the endpoint
 	// itself still answers only its own spelling.
 	MatchTemplate

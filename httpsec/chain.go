@@ -443,8 +443,8 @@ func (c *Chain) Assemble(terminal Next) Next {
 		// interceptor, so it is answered as malformed before its method or its
 		// credentials are judged, and nothing that reads the decoded path
 		// takes it for the built-in's operation. The same step refuses, for
-		// every method, a template-shaped path whose parameter decodes to "/",
-		// and compares both forms with one trailing slash dropped. When the
+		// every method, a template-shaped path whose parameter
+		// holds "/" once decoded (such as a%2Fb), and compares both forms with one trailing slash dropped. When the
 		// request declares RouteFolding with Case, read here from the resolved
 		// request, which forwards it, the template's literals are compared
 		// ignoring ASCII case, as its router routes. A path with no "%" skips
