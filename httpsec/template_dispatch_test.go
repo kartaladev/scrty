@@ -116,14 +116,20 @@ func TestTemplateEndpointDispatch(t *testing.T) {
 		{name: "encoded percent decoded once", eps: archive, method: http.MethodPost, target: "/things/%2525/archive",
 			assert: answeredWith(id, "%25")},
 		{
-			// Under different first segments: siblings under one prefix are
-			// judged by the collision check, which task 3 extends to templates.
 			name: "the matching operation of several answers",
 			eps: []Endpoint{
 				templateEndpoint(id, archiveTemplate),
-				templateEndpoint("scrty.test.restore", "/items/{id}/restore"),
+				templateEndpoint("scrty.test.restore", "/things/{id}/restore"),
 			},
-			method: http.MethodPost, target: "/items/7/restore", assert: answeredWith("scrty.test.restore", "7"),
+			method: http.MethodPost, target: "/things/7/restore", assert: answeredWith("scrty.test.restore", "7"),
+		},
+		{
+			name: "the first of several answers",
+			eps: []Endpoint{
+				templateEndpoint(id, archiveTemplate),
+				templateEndpoint("scrty.test.restore", "/things/{id}/restore"),
+			},
+			method: http.MethodPost, target: "/things/7/archive", assert: answeredWith(id, "7"),
 		},
 		{
 			name: "the handler is handed the values and answers",

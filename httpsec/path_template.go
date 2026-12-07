@@ -60,21 +60,33 @@ func templateMatches(tmpl, escapedPath string) bool {
 	return ok
 }
 
-// refuseTemplateLookalike refuses an encoded request path that, once decoded,
-// has the shape of one of templates, the chain's resolved template paths,
-// while the path as sent does not match that template: "/things/x%2Farchive"
-// or "/things/42/%61rchive" against "/things/{id}/archive". Anything judging
-// the decoded path, a consumer's handler or router among them, would take
-// such a request for the built-in's operation, which never answers it. The
-// error wraps ErrMalformedRequest.
+// refuseTemplateLookalike refuses an encoded request path that could be taken
+// for one of templates, the chain's resolved template paths, in either of two
+// ways. The error wraps ErrMalformedRequest.
+//
+// First, the path as sent has the template's shape and one of its parameters
+// decodes to a value holding "/" ("/things/a%2Fb/archive" against
+// "/things/{id}/archive"). That is refused whatever the method, so a template
+// that passes other methods through never hands such a path to the consumer.
+//
+// Second, the path once decoded has the template's shape while the path as
+// sent does not match it: "/things/x%2Farchive" or "/things/42/%61rchive".
+// Anything judging the decoded path, a consumer's handler or router among
+// them, would take such a request for the built-in's operation, which never
+// answers it.
+//
+// Both forms are compared with one trailing slash dropped, so a router that
+// ignores a trailing slash cannot read "/things/x%2Farchive/" as the
+// template's shape either.
 //
 // A path with no "%" is the same decoded, so it is accepted at once, without
-// allocating; so is any path when templates is empty. The decoded path is
-// compared by shape only (walkTemplate with escaped false): its parameter
-// segments are never decoded a second time, so "%25%2F" decodes to "%/" once
-// and the "%" is plain text. A path that does not decode is refused too,
-// though refuseDotSegments refuses it first in the chain. Segment endpoints are not among
-// templates: no literal follows their segment for an encoded slash to reach.
+// allocating; so is any path when templates is empty. An encoded path
+// allocates its decoded copy only. The decoded path is compared by shape only
+// (walkTemplate with escaped false): its parameter segments are never decoded
+// a second time, so "%25%2F" decodes to "%/" once and the "%" is plain text.
+// A path that does not decode is refused too, though refuseDotSegments
+// refuses it first in the chain. Segment endpoints are not among templates:
+// no literal follows their segment for an encoded slash to reach.
 func refuseTemplateLookalike(templates []string, escapedPath string) error {
 	if len(templates) == 0 || strings.IndexByte(escapedPath, '%') < 0 {
 		return nil
@@ -87,8 +99,16 @@ func refuseTemplateLookalike(templates []string, escapedPath string) error {
 		return fmt.Errorf("%w: the path does not decode", ErrMalformedRequest)
 	}
 
+	escapedPath = strings.TrimSuffix(escapedPath, "/")
+	decoded = strings.TrimSuffix(decoded, "/")
+
 	for _, tmpl := range templates {
-		if shape, _ := walkTemplate(tmpl, decoded, false, nil); shape && !templateMatches(tmpl, escapedPath) {
+		matches, slash := walkTemplate(tmpl, escapedPath, true, nil)
+		if slash {
+			return fmt.Errorf("%w: a path parameter decodes to a value holding a slash", ErrMalformedRequest)
+		}
+
+		if shape, _ := walkTemplate(tmpl, decoded, false, nil); shape && !matches {
 			return fmt.Errorf("%w: the decoded path has the shape of a built-in endpoint the path as sent does not match",
 				ErrMalformedRequest)
 		}
@@ -113,7 +133,8 @@ func refuseTemplateLookalike(templates []string, escapedPath string) error {
 //
 // visit, when non-nil, is called with each parameter's raw segment in path
 // order, once the segment has passed those checks and while no encoded slash
-// has been seen; returning false stops the walk as a mismatch. With visit nil the walk allocates nothing.
+// has been seen; returning false stops the walk as a mismatch. With visit nil
+// the walk allocates nothing.
 func walkTemplate(tmpl, path string, escaped bool, visit func(raw string) bool) (ok, slash bool) {
 	t, tok := strings.CutPrefix(tmpl, "/")
 	p, pok := strings.CutPrefix(path, "/")

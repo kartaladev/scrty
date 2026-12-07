@@ -35,9 +35,9 @@
 
 1. **A template whose first segment equals another feature's exact path,** for example `/things` exact versus `/things/{id}/archive`. Expected: no collision, because the counts differ. Row in 3.2.
 2. **`%2f` (lower case) inside a value.** Expected: refused like `%2F`. Row in 2.1.
-3. **A request with a trailing slash, `/things/42/archive/`.** Expected: no match. A trailing slash is an extra empty segment, which the chain already refuses before dispatch, and the matcher must not accept it either. Row in 2.1.
+3. **A request with a trailing slash, `/things/42/archive/`.** Expected: no match. The chain allows one trailing slash, so the matcher must refuse it itself; with no `%` the request passes through. Its encoded lookalike, `/things/x%2Farchive/`, is refused by the backstop. Rows in 2.1 and 2.4.
 4. **A template under the base path, where the base path itself contains a literal equal to a template literal.** Expected: matched after the base is resolved, with no double counting. Row in 2.3.
-5. **`HEAD` on a GET template endpoint under confinement.** Expected: accepted, as for other GET endpoints. Row in 4.1.
+5. **`HEAD` on a GET template endpoint under confinement.** Expected: accepted only where HEAD is listed, as the settled confinement rule has it for other endpoints; refused when the template passes other methods through. Row in 4.1.
 6. **`%2F` in a path that also has a template prefix but a different count, `/things/a%2Fb%2Fc/archive`.** Expected: 400 from the value check, or from the backstop; never served. Row in 2.4.
 
 ---
@@ -78,8 +78,8 @@
 **Interfaces (produces):**
 - `func templateMatch(tmpl, escapedPath string) (values []string, ok bool, err error)`
 - `func templateMatches(tmpl, escapedPath string) bool`. It is false whenever `templateMatch` would return `!ok` or an error.
-- Both wrap one walker: `walkTemplate(tmpl, escapedPath string, visit func(i int, raw string) bool) (ok bool, slash bool)`.
-- `func refuseTemplateLookalike(templates []string, escapedPath, decodedPath string) error`: nil when the escaped path holds no `%`; `ErrMalformedRequest` when `decodedPath` has some template's shape (`templateMatches` on the decoded path) and `escapedPath` does not match that template.
+- Both wrap one walker, `walkTemplate`, which visits each raw parameter segment and can compare shape only, without decoding, for an already-decoded path.
+- `func refuseTemplateLookalike(templates []string, escapedPath string) error`: nil when the escaped path holds no `%`; it decodes the path itself, as `refuseDotSegments` does, and returns `ErrMalformedRequest` when the decoded path has some template's shape (compared by shape only) that `escapedPath` does not match, or when `escapedPath` has a template's shape with a parameter that decodes to `/`. One trailing slash is dropped from both before comparing.
 
 - [ ] **Step 1: Write the tests.**
   - `TestTemplateMatch` (table), with `tmpl` `/things/{id}/archive` unless stated:
@@ -139,7 +139,7 @@
   - A template endpoint added to `TestSessionBearerAcceptedRequests_MatchAllocatesNothing`.
   - Rows in `TestCheckStaleRoutes` for the cool-down (lower-cased) and for CSRF overlaps: wildcard over a parameter, literal mismatch, deeper, shallower.
 - [ ] **Step 2: Run** `go test -run 'TestSessionBearerAcceptedRequests|TestSessionBearerConfinement|TestCheckStaleRoutes|TestBasePathRouteCheck' -count=1 ./httpsec/`. Expect FAIL.
-- [ ] **Step 3: Implement.** Confinement and the cool-down use `templateMatches` (the cool-down on `strings.ToLower` operands). `overlaps` handles `MatchTemplate` as equal counts with `*` or a parameter agreeing with any non-empty segment.
+- [ ] **Step 3: Implement.** Confinement uses `templateMatches` on the escaped path; the cool-down compares by shape only on `strings.ToLower` operands, since its routes are decoded. `overlaps` handles `MatchTemplate` as equal counts with `*` or a parameter agreeing with any non-empty segment.
 - [ ] **Step 4: Run** the same command. Expect PASS, at 0 allocations.
 - [ ] **Step 5: Hand back to commit:** `feat(httpsec): confinement and stale checks over template paths`.
 

@@ -82,6 +82,7 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 - if it matches a template whose escaped comparison does not match the request, the request is refused with `ErrMalformedRequest` (400).
 - the decoded path is compared **by shape only**, with no second decode: decoding it again would let `POST /things/%25%2Farchive` (decoded once to `/things/%/archive`) fail the comparison on a stray `%` and reach the consumer;
 - a request whose **escaped** path has a template's shape and one of whose parameters decodes to a value containing `/` is refused there too, whatever its method. A template that passes other methods through would otherwise hand `GET /things/a%2Fb/archive` to the consumer's handler, and the requirement refuses such a value without regard to method (N1).
+- both forms are compared with one trailing slash dropped, so `POST /things/x%2Farchive/` is refused like `POST /things/x%2Farchive`: a router that ignores a trailing slash would read it as the template's shape. A plain `/things/42/archive/` holds no `%` and passes through as it does today.
 
 Because it runs at the entry, the 400 comes before the method check (405) and before authentication (401): an encoded request aimed at a template is malformed whatever else is wrong with it. Requests with no `%` pay nothing.
 
@@ -130,7 +131,7 @@ The same walker backs dispatch, confinement and the stale checks. The collision 
 
 **Choice.**
 - **Confinement.** `newAcceptedRequests` keeps template endpoints in a third list. `match` calls `templateMatches` on the escaped request path, as dispatch does. A refused value does not count as accepted: the request is refused as outside the accepted requests. Exact, segment and subtree entries keep comparing the form they compare today.
-- **Recovery cool-down.** `coversNormalised` handles `MatchTemplate` through `templateMatch` on lower-cased operands.
+- **Recovery cool-down.** `coversNormalised` handles `MatchTemplate` by shape only (the walker with decoding off) on lower-cased operands. The cool-down marks decoded request paths, so a marked route is already decoded: decoding it again would miss `/things/100%/archive`, which the endpoint answered as `/things/100%25/archive`.
 - **CSRF exemptions.** `overlaps` handles `MatchTemplate`. The counts must be equal. A `*` agrees with a non-empty literal or a parameter, and a parameter agrees with any non-empty segment of the pattern.
 
 Each reader gets a table row per relationship: equal, deeper, shallower, wildcard over a parameter, and literal mismatch.
@@ -165,6 +166,8 @@ Decided while folding the audit (2026-12-06), open to the user's override:
 | A declared template with a duplicate parameter name, a mixed segment, or a trailing slash | Handled, tested | Internal declaration error at construction (`checkDeclared`) |
 | `POST /admin/users/x%2Fdeactivate` | Handled, tested (D2 backstop); each adapter tested to hand over the escaped path | 400, before 405 and 401 |
 | `POST /admin/users/42/%61ctivate` (encoded literal) | Handled, tested (D2 backstop) | 400 |
+| `GET /admin/users/a%2Fb/deactivate` on a template that passes other methods through | Handled, tested (D2 backstop: a value decoding to `/` is refused whatever the method) | 400, consumer handler not called |
+| `POST /admin/users/x%2Fdeactivate/` (lookalike with a trailing slash) | Handled, tested (D2 backstop drops one trailing slash from both forms) | 400 |
 | A pinned non-template collision verdict changes | Handled, tested: `onePath` kept for non-template pairs; every existing case stays green | Unchanged verdicts |
 | Parameter that percent-decodes to an empty string, or does not decode | Handled: the empty or undecodable segment is already refused by `refuseDotSegments` before the chain runs; `templateMatch` refuses an empty value as a backstop | 400 |
 | Gin or fiber present the escaped path differently from net/http | Handled, tested: the per-adapter test sends the same encoded request through each adapter and asserts the same operation or refusal | Same answer on every adapter |
@@ -172,7 +175,8 @@ Decided while folding the audit (2026-12-06), open to the user's override:
 | A stale-route or CSRF-exemption check misses a moved template endpoint | Handled, tested (D4) | `ErrConfig` naming the stale route |
 | A consumer switching over `PathMatch` meets an unknown value | Accepted, documented: the godoc says kinds can be added | Their default branch runs |
 | A consumer id containing `/` | Accepted, documented (D2) | Cannot be addressed by a template endpoint; 400 |
-| Matching cost on every request | Handled, tested: the walker compares in place without splitting into a slice; `templateMatches` and the backstop allocate nothing (asserted with `testing.AllocsPerRun`); `templateMatch` allocates at most its values slice; the benchmark records time, not gated | Negligible; requests with no `%` skip the backstop |
+| A consumer route of the same shape as a template, whose parameter carries `%2F` (a file path, say) | Accepted: the backstop cannot tell such a route from a probe of the built-in, and refusing is the safe default (N1) | 400 for every method on that shape; a consumer needing such values places its route at a different shape or moves the built-in with `WithBasePath` |
+| Matching cost on every request | Handled, tested: the walker compares in place without splitting into a slice; `templateMatches`, and the backstop on a path with no `%`, allocate nothing (asserted with `testing.AllocsPerRun`); on a path holding `%` the backstop allocates at most the decoded copy; `templateMatch` allocates at most its values slice and decoded values; the benchmark records time, not gated | Negligible; requests with no `%` skip the backstop |
 
 ## Risks / Trade-offs
 

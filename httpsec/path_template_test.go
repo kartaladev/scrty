@@ -161,7 +161,8 @@ func TestTemplateDecodedShapeBackstop(t *testing.T) {
 
 	const id = "scrty.test.archive"
 
-	// open answers POST at the template with no requirement; guarded answers
+	// open answers POST at the template with no requirement and passes every
+	// other method through to the consumer; guarded answers
 	// only POST, refuses other methods and requires authentication; segment is
 	// a segment endpoint beside nothing else, which the backstop never judges.
 	open := []Endpoint{templateEndpoint(id, archiveTemplate)}
@@ -193,6 +194,13 @@ func TestTemplateDecodedShapeBackstop(t *testing.T) {
 		{"lower-case encoded slash reaching a literal", open, nil, http.MethodPost, "/things/x%2farchive", refusedBadRequest},
 		{"encoded letter in the last literal", open, nil, http.MethodPost, "/things/42/%61rchive", refusedBadRequest},
 		{"encoded letter in the first literal", open, nil, http.MethodPost, "/%74hings/42/archive", refusedBadRequest},
+		{"encoded slash in a value is refused for a method passed through", open, nil, http.MethodGet,
+			"/things/a%2Fb/archive", refusedBadRequest},
+		{"lookalike with a trailing slash", open, nil, http.MethodPost, "/things/x%2Farchive/", refusedBadRequest},
+		{"encoded value with a trailing slash passes through", open, nil, http.MethodPost,
+			"/things/a%20b/archive/", passedThrough},
+		{"plain path with a trailing slash passes through", open, nil, http.MethodPost, "/things/42/archive/",
+			passedThrough},
 		{"encoded slash and letter together", open, nil, http.MethodPost, "/things/x%2F%61rchive", refusedBadRequest},
 		{"encoded percent before an encoded slash is not decoded twice", open, nil, http.MethodPost,
 			"/things/%25%2Farchive", refusedBadRequest},
@@ -262,7 +270,11 @@ func TestRefuseTemplateLookalike(t *testing.T) {
 		{"encoded letter in a literal", templates, "/things/42/%61rchive", refused},
 		{"lookalike of the second template", templates, "/u/1/r/2%2Fp", refused},
 		{"encoded value matching the template", templates, "/things/a%20b/archive", accepted},
-		{"encoded slash inside a value, another shape decoded", templates, "/things/a%2Fb/archive", accepted},
+		{"encoded slash inside a value, whatever the method", templates, "/things/a%2Fb/archive", refused},
+		{"escaped trailing slash is dropped, lookalike", templates, "/things/x%2Farchive/", refused},
+		{"escaped trailing slash is dropped, value served", templates, "/things/a%20b/archive/", accepted},
+		{"trailing slash after an encoded slash in a value", templates, "/things/a%2Fb/archive/", refused},
+		{"only one trailing slash is dropped", templates, "/things/x%2Farchive//", accepted},
 		{"encoded percent before an encoded slash", templates, "/things/%25%2Farchive", refused},
 		{"undecodable path", templates, "/things/%zz/archive", refused},
 		{"another shape", templates, "/other/x%2Farchive", accepted},
@@ -287,5 +299,18 @@ func TestTemplateDecodedShapeBackstopAllocatesNothing(t *testing.T) {
 			_ = refuseTemplateLookalike(templates, p)
 		})
 		assert.Zero(t, allocs, "the backstop allocated on %q", p)
+	}
+}
+
+// TestTemplateDecodedShapeBackstopAllocatesOnce pins that an encoded path
+// pays one allocation at most, the decoded copy of the path.
+func TestTemplateDecodedShapeBackstopAllocatesOnce(t *testing.T) {
+	templates := []string{archiveTemplate, "/u/{a}/r/{b}/p"}
+
+	for _, p := range []string{"/things/a%20b/archive", "/things/a%20b/archive/"} {
+		allocs := testing.AllocsPerRun(100, func() {
+			_ = refuseTemplateLookalike(templates, p)
+		})
+		assert.LessOrEqual(t, allocs, 1.0, "the backstop allocated more than once on %q", p)
 	}
 }

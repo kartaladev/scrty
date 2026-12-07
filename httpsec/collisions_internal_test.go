@@ -496,6 +496,14 @@ func TestCollisionsTemplate(t *testing.T) {
 			assert: built,
 		},
 		{
+			name: "a template against its own feature's segment, sharing the path, different methods",
+			eps: []Endpoint{
+				shared(mine("scrty.test.get", "/things/{id}", MatchTemplate, get), testFeature, "/things/{id}"),
+				shared(mine("scrty.test.one", "/things/{x}", MatchSegment, post), testFeature, "/things/{id}"),
+			},
+			assert: built,
+		},
+		{
 			name: "a template against another feature's segment, different methods",
 			eps: []Endpoint{
 				mine("scrty.test.get", "/things/{id}", MatchTemplate, get),
