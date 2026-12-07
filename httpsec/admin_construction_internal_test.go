@@ -6,6 +6,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kartaladev/scrty/pkg/clock"
+	"github.com/kartaladev/scrty/ratelimit"
 )
 
 // TestExemptionMeetsTemplate pins how a CSRF exemption is judged against an
@@ -88,6 +91,53 @@ func TestExemptionMeetsTemplate(t *testing.T) {
 
 			got, err := exemptionMeetsTemplate(tc.e, tc.path)
 			tc.assert(t, got, err)
+		})
+	}
+}
+
+// TestCheckListBudget_WrapsLimiterError pins that the default listing budget's
+// construction error stays matchable: the refusal is ErrConfig, and the
+// limiter's own error is still in the chain. The default limiter fails only on
+// a clock WithClock already refuses, so the config is built here directly.
+func TestCheckListBudget_WrapsLimiterError(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		clock  clock.Clock
+		assert func(t *testing.T, a *adminFeature, err error)
+	}
+
+	cases := []testCase{
+		{
+			name:  "a clock settles the default limiter",
+			clock: clock.System(),
+			assert: func(t *testing.T, a *adminFeature, err error) {
+				t.Helper()
+
+				require.NoError(t, err)
+				assert.NotNil(t, a.list)
+			},
+		},
+		{
+			name: "a limiter that cannot be built is ErrConfig wrapping its cause",
+			assert: func(t *testing.T, a *adminFeature, err error) {
+				t.Helper()
+
+				require.ErrorIs(t, err, ErrConfig)
+				require.ErrorIs(t, err, ratelimit.ErrConfig)
+				assert.Nil(t, a.list)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			a := &adminFeature{cfg: newAdminConfig()}
+			err := a.checkListBudget(&config{clock: tc.clock})
+			tc.assert(t, a, err)
 		})
 	}
 }

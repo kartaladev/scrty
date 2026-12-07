@@ -15,8 +15,8 @@ import (
 // ETag, and the list answers the user's current one. What they share with
 // the other routes is in admin_handlers.go.
 
-// assignmentAddFields are the top-level fields POST users/{id}/roles accepts
-// (D6).
+// assignmentAddFields are the top-level fields POST users/{id}/roles accepts:
+// the field allowlist of the grant route.
 var assignmentAddFields = []string{"role", "primary", "start", "end"}
 
 // assignmentAddBody is what POST users/{id}/roles accepts. A start or end
@@ -48,9 +48,13 @@ func (a *adminFeature) assignmentsList(ex *Exchange, call adminCall) error {
 		return a.storeRefusal(ex, call, err)
 	}
 
-	return answerAdmin(ex, http.StatusOK, &version, struct {
-		Roles []adminGrantDocument `json:"roles"`
-	}{newAdminGrantDocuments(grants)})
+	return answerAdmin(ex, http.StatusOK, &version, adminGrantListDocument{Roles: newAdminGrantDocuments(grants)})
+}
+
+// adminGrantListDocument is a user's grants as the assignment list answers
+// them.
+type adminGrantListDocument struct {
+	Roles []adminGrantDocument `json:"roles"`
 }
 
 // assignmentsAdd grants the role to the user, conditional on the user's
@@ -64,7 +68,7 @@ func (a *adminFeature) assignmentsAdd(ex *Exchange, call adminCall) error {
 
 	userID := adminUserID(call)
 
-	version, err := writeVersion(a, ex, call, a.grantsRecord(userID))
+	version, err := a.writeVersion(ex, call, a.grantsRecord(userID))
 	if err != nil {
 		return err
 	}
@@ -87,7 +91,7 @@ func (a *adminFeature) assignmentsAdd(ex *Exchange, call adminCall) error {
 func (a *adminFeature) assignmentsRemove(ex *Exchange, call adminCall) error {
 	userID := adminUserID(call)
 
-	version, err := writeVersion(a, ex, call, a.grantsRecord(userID))
+	version, err := a.writeVersion(ex, call, a.grantsRecord(userID))
 	if err != nil {
 		return err
 	}
@@ -105,7 +109,7 @@ func (a *adminFeature) assignmentsRemove(ex *Exchange, call adminCall) error {
 func (a *adminFeature) assignmentsPrimary(ex *Exchange, call adminCall) error {
 	userID := adminUserID(call)
 
-	version, err := writeVersion(a, ex, call, a.grantsRecord(userID))
+	version, err := a.writeVersion(ex, call, a.grantsRecord(userID))
 	if err != nil {
 		return err
 	}

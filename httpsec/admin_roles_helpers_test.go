@@ -1,7 +1,6 @@
 package httpsec_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -228,10 +227,13 @@ func roleItems(t *testing.T, a roleAnswer, key string) []map[string]any {
 }
 
 // roleChargerDown is a list budget that cannot be decided.
-type roleChargerDown struct{}
+func roleChargerDown(t *testing.T) *httpsec.MockCharger {
+	t.Helper()
 
-func (roleChargerDown) Charge(context.Context, string) (ratelimit.Receipt, bool, error) {
-	return ratelimit.Receipt{}, true, errors.New("budget store down")
+	c := httpsec.NewMockCharger(gomock.NewController(t))
+	c.EXPECT().Charge(gomock.Any(), gomock.Any()).
+		Return(ratelimit.Receipt{}, true, errors.New("budget store down")).AnyTimes()
+	c.EXPECT().Refund(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+	return c
 }
-
-func (roleChargerDown) Refund(context.Context, ratelimit.Receipt) error { return nil }

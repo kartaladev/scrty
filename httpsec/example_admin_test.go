@@ -1,6 +1,7 @@
 package httpsec_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -66,7 +67,7 @@ func exampleAdminDeps(sessions *session.Sessions) httpsec.AdminDeps {
 // which every administration route gives a caller with no credential.
 func exampleAdminProbe(h http.Handler, label, target string) {
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil))
 
 	fmt.Println(label, rec.Code, rec.Header().Get("Cache-Control"))
 }
@@ -144,7 +145,8 @@ func ExampleEnableAdminEndpoints_isolated() {
 	// A browser holding the main application's cookie is no administrator
 	// here: the cookie has another name.
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "https://admin.internal.example.com/admin/users", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet,
+		"https://admin.internal.example.com/admin/users", nil)
 	req.AddCookie(&http.Cookie{Name: httpsec.DefaultSessionCookieName, Value: "main-session"}) //nolint:gosec // G124: a request cookie
 	handler.ServeHTTP(rec, req)
 

@@ -5,23 +5,29 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 
+	"github.com/kartaladev/scrty/internal/errwalk"
 	"github.com/kartaladev/scrty/internal/nilcheck"
+	"github.com/kartaladev/scrty/internal/porterr"
 )
 
 // Change is one committed administration change, as WithAudit delivers it.
 //
-// Before and After are values of User, Role, []Grant,
-// []identity.AssignedRole, Group or Organization: the administration records, none of which has a
+// Before and After are values of User, Role, []Grant, []identity.AssignedRole,
+// Group or Organization: the administration records, none of which has a
 // password hash field, so a hash cannot reach an audit sink. Before is nil for
 // a creation and After is nil for a deletion. An import is delivered with no
 // Before, since the import store does not return the record it replaced, and
-// with the imported values as After, as a User without the hash. After is nil
-// too when the record after a grant or assignment change could not be read,
-// or was read at a later version than the change wrote; under
+// with the imported values as After, as a User without the hash.
+//
+// After is nil too when the record after a grant or assignment change could
+// not be read, or was read at a later version than the change wrote. Under
 // WithAuditRequired such an assignment change is refused and rolled back
-// instead, so a required delivery always carries the after record. They are copies: an audit sink
-// may keep or change them without touching what the caller received.
+// instead, so a required delivery always carries the after record.
+//
+// Before and After are copies: an audit sink may keep or change them without
+// touching what the caller received.
 type Change struct {
 	// Actor is who made the change, as ActorFrom reads it.
 	Actor string
@@ -156,6 +162,8 @@ func (c *common) commit(ctx context.Context, tx AuditInTx, w writeFn) error {
 	})
 
 	switch {
+	case fnErr != nil && err != nil:
+		return c.failedAuditedWrite(ctx, fnErr, err)
 	case fnErr != nil:
 		// The change's own error, which InAuditedTx rolled back on. Should a
 		// store break its contract and swallow it, the call is still
@@ -176,6 +184,96 @@ func (c *common) commit(ctx context.Context, tx AuditInTx, w writeFn) error {
 
 	return nil
 }
+
+// failedAuditedWrite is what a write that failed returns when the store's
+// InAuditedTx failed as well: fnErr, the change's own error, and err, the
+// store's. A store that fails to roll back after fn failed returns fn's error
+// joined with the rollback's, or its own error beside it; either way the
+// caller must see both causes, so neither is dropped.
+//
+// err comes from the store, which the consumer may have written, so it is
+// inspected only through the bounded, recovering walk the services use for
+// consumer errors (errwalk), never by errors.Is, which a cycle in its Unwrap
+// chain would send into a loop and a panicking Unwrap would crash. An err
+// whose walk aborts is not followed and not returned: the abort is logged once
+// and fnErr is joined with a sanitised stand-in that matches
+// porterr.ErrUnwalkable, so the caller still sees the change's own cause.
+//
+// err carries fnErr only when it is fnErr or its walked chain holds fnErr
+// itself, by ==; then err is returned as it is, so fnErr is not repeated and a
+// store's plain pass-through of fn's error stays identical to it. An Is
+// method's answer never counts: it is consumer code, and one that answers true
+// for fnErr alone would drop fnErr's sentinels from the result. Otherwise the
+// two are joined, fnErr first, with err given the context of the audited
+// write. A fnErr that cannot be compared (a non-comparable error type) is
+// never held, so it is joined and may appear twice rather than be lost.
+//
+// An err the walk yields nothing for, a typed nil pointer, is as unwalkable as
+// one whose walk aborts: joined raw, the caller's later errors.Is would call
+// its methods on a nil receiver.
+func (c *common) failedAuditedWrite(ctx context.Context, fnErr, err error) error {
+	var buf [16]error
+
+	chain, abort := errwalk.FlattenInto(buf[:], err)
+
+	switch {
+	case abort != nil:
+	case len(chain) == 0:
+		// err is not nil, so an empty chain is a typed nil.
+		abort = errAuditTxTypedNil
+	case holdsIdentity(chain, fnErr):
+		return err
+	}
+
+	if abort != nil {
+		// The walk is hostile or too large, or err is a typed nil: report it
+		// once, and never hand the store's error on.
+		var detail []slog.Attr
+		if abort == errAuditTxTypedNil { //nolint:errorlint // this package's own sentinel, never wrapped
+			// The reason of a walk abort names it; a typed nil has none.
+			detail = append(detail, slog.String("detail", "the store's error is a typed nil"))
+		}
+
+		porterr.ReportAbort(ctx, c.logger, abort, detail...)
+
+		err = fmt.Errorf("%w: %w", porterr.ErrUnwalkable, errAuditTxUnwalkable)
+	}
+
+	return errors.Join(fnErr, fmt.Errorf("admin: audited write: %w", err))
+}
+
+// holdsIdentity reports whether a node of chain is target itself, by ==. It
+// calls no method of a node. A == that panics, as it does between two values
+// of one type that hold something non-comparable, answers false, so the
+// caller joins rather than loses target; the recovered value is dropped, as
+// it may repeat what the consumer's error holds.
+func holdsIdentity(chain errwalk.Chain, target error) (held bool) {
+	if target == nil || !reflect.TypeOf(target).Comparable() {
+		return false
+	}
+
+	defer func() {
+		if recover() != nil {
+			held = false
+		}
+	}()
+
+	for _, node := range chain {
+		if node == target { //nolint:errorlint // identity is the point: an Is method's answer must not count
+			return true
+		}
+	}
+
+	return false
+}
+
+// errAuditTxTypedNil is the abort reported for a store error that is a typed
+// nil pointer: it has no chain to walk.
+var errAuditTxTypedNil = errors.New("the store's error is a typed nil")
+
+// errAuditTxUnwalkable stands in for a store error that could not be
+// inspected, which is never repeated.
+var errAuditTxUnwalkable = errors.New("the store's error could not be inspected")
 
 // errTxNotRun refuses a write whose store's InAuditedTx returned without
 // running it.

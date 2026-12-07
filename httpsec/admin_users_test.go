@@ -180,7 +180,7 @@ func TestAdminUsersList(t *testing.T) {
 			assert: func(t *testing.T, _ *adminUsersWorld, out adminUsersOutcome) {
 				require.ErrorIs(t, out.err, httpsec.ErrAdminFieldRefused)
 				assert.Equal(t, http.StatusUnprocessableEntity, out.status)
-				assert.Contains(t, out.err.Error(), `"page_size"`)
+				assert.ErrorContains(t, out.err, `"page_size"`)
 				assert.NotContains(t, out.err.Error(), "ten", "the value is never named")
 			},
 		},
@@ -189,7 +189,7 @@ func TestAdminUsersList(t *testing.T) {
 			query: "?offset=99999999999999999999999",
 			assert: func(t *testing.T, _ *adminUsersWorld, out adminUsersOutcome) {
 				require.ErrorIs(t, out.err, httpsec.ErrAdminFieldRefused)
-				assert.Contains(t, out.err.Error(), `"offset"`)
+				assert.ErrorContains(t, out.err, `"offset"`)
 			},
 		},
 		{
@@ -197,7 +197,7 @@ func TestAdminUsersList(t *testing.T) {
 			query: "?search=a&search=b",
 			assert: func(t *testing.T, _ *adminUsersWorld, out adminUsersOutcome) {
 				require.ErrorIs(t, out.err, httpsec.ErrAdminFieldRefused)
-				assert.Contains(t, out.err.Error(), `"search"`)
+				assert.ErrorContains(t, out.err, `"search"`)
 			},
 		},
 		{
@@ -205,7 +205,7 @@ func TestAdminUsersList(t *testing.T) {
 			query: "?active=yes",
 			assert: func(t *testing.T, _ *adminUsersWorld, out adminUsersOutcome) {
 				require.ErrorIs(t, out.err, httpsec.ErrAdminFieldRefused)
-				assert.Contains(t, out.err.Error(), `"active"`)
+				assert.ErrorContains(t, out.err, `"active"`)
 			},
 		},
 		{
@@ -213,7 +213,7 @@ func TestAdminUsersList(t *testing.T) {
 			query: "?attribute_name=team",
 			assert: func(t *testing.T, _ *adminUsersWorld, out adminUsersOutcome) {
 				require.ErrorIs(t, out.err, httpsec.ErrAdminFieldRefused)
-				assert.Contains(t, out.err.Error(), `"attribute_value"`)
+				assert.ErrorContains(t, out.err, `"attribute_value"`)
 			},
 		},
 		{
@@ -221,7 +221,7 @@ func TestAdminUsersList(t *testing.T) {
 			query: "?attribute_value=engines",
 			assert: func(t *testing.T, _ *adminUsersWorld, out adminUsersOutcome) {
 				require.ErrorIs(t, out.err, httpsec.ErrAdminFieldRefused)
-				assert.Contains(t, out.err.Error(), `"attribute_name"`)
+				assert.ErrorContains(t, out.err, `"attribute_name"`)
 			},
 		},
 		{
@@ -337,7 +337,7 @@ func TestAdminUsersCreate(t *testing.T) {
 
 			require.ErrorIs(t, out.err, httpsec.ErrAdminFieldRefused)
 			assert.Equal(t, http.StatusUnprocessableEntity, out.status)
-			assert.Contains(t, out.err.Error(), `"`+field+`"`)
+			assert.ErrorContains(t, out.err, `"`+field+`"`)
 			assert.Empty(t, out.header.Get("ETag"))
 		}
 	}
@@ -998,7 +998,7 @@ func TestAdminUsersUpdate(t *testing.T) {
 			ifMatch: []string{`"3"`},
 			assert: func(t *testing.T, w *adminUsersWorld, out adminUsersOutcome) {
 				unchanged(http.StatusUnprocessableEntity, httpsec.ErrAdminFieldRefused)(t, w, out)
-				assert.Contains(t, out.err.Error(), `"email_verified_at"`)
+				assert.ErrorContains(t, out.err, `"email_verified_at"`)
 			},
 		},
 		{

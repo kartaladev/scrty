@@ -9,12 +9,12 @@ import (
 	"github.com/kartaladev/scrty/admin"
 )
 
-// The role routes (D2). What they share with the other routes is in
+// The role routes. What they share with the other routes is in
 // admin_handlers.go.
 
 // roleCreateFields and roleChangeFields are the top-level fields the role
-// bodies accept (D6). The name is the role's immutable key: it is given at
-// creation and never patched.
+// bodies accept: the field allowlist of the role routes. The name is the role's
+// immutable key: it is given at creation and never patched.
 var (
 	roleCreateFields = []string{"name", "display_name", "description", "labels", "super_role"}
 	roleChangeFields = []string{"display_name", "description", "labels", "super_role"}
@@ -108,9 +108,12 @@ func (a *adminFeature) rolesList(ex *Exchange, call adminCall) error {
 		docs[i] = newRoleDocument(r)
 	}
 
-	return answerAdmin(ex, http.StatusOK, nil, struct {
-		Roles []roleDocument `json:"roles"`
-	}{docs})
+	return answerAdmin(ex, http.StatusOK, nil, roleListDocument{Roles: docs})
+}
+
+// roleListDocument is the role list as rolesList answers it.
+type roleListDocument struct {
+	Roles []roleDocument `json:"roles"`
 }
 
 // rolesCreate creates a role from the body and answers 201 with it and its
@@ -177,11 +180,11 @@ func (a *adminFeature) rolesUpdate(ex *Exchange, call adminCall) error {
 
 	if body.empty() {
 		header := adminIfMatch(ex)
-		if err := ifMatchGiven(header); err != nil {
+		if err := requireIfMatch(header); err != nil {
 			return err
 		}
 
-		current, version, err := currentMatching(a, ex, call, header, a.roleRecord(name))
+		current, version, err := a.currentMatching(ex, call, header, a.roleRecord(name))
 		if err != nil {
 			return err
 		}
@@ -189,7 +192,7 @@ func (a *adminFeature) rolesUpdate(ex *Exchange, call adminCall) error {
 		return answerAdmin(ex, http.StatusOK, &version, newRoleDocument(current))
 	}
 
-	version, err := writeVersion(a, ex, call, a.roleRecord(name))
+	version, err := a.writeVersion(ex, call, a.roleRecord(name))
 	if err != nil {
 		return err
 	}
@@ -218,7 +221,7 @@ func (a *adminFeature) rolesDelete(ex *Exchange, call adminCall) error {
 
 	name := adminParam(call, 0)
 
-	version, err := writeVersion(a, ex, call, a.roleRecord(name))
+	version, err := a.writeVersion(ex, call, a.roleRecord(name))
 	if err != nil {
 		return err
 	}

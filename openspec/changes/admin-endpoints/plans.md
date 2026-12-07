@@ -51,7 +51,7 @@
 - `func WithAuditRequired() UsersOption` (and the `Roles`/`Assignments` equivalents); `func WithAuditTimeout(d time.Duration) …Option`; `(*Users).AuditRequired() bool` and the same on `Roles`, `Assignments`, for D13.
 - `event.Event.Operation string`; `event.AdminAccessDenied`.
 
-- [ ] **Step 1 (1.1): Write** `TestUsersDeactivateRepeatRevokes`; **run** `go test -run TestUsersDeactivate ./admin/` (FAIL); **implement**; **run** (PASS).
+- [ ] **Step 1 (1.1): Write** `TestUsers_DeactivateRepeatRevokes`; **run** `go test -run TestUsers_Deactivate ./admin/` (FAIL); **implement**; **run** (PASS).
 - [ ] **Step 2 (1.2): Write** `TestAuditRequired` per 1.2; **run** `go test -run TestAuditRequired ./admin/` (FAIL); **implement** with `context.WithTimeout` around the sink and a recovered panic counted as a failure; **run** (PASS).
 - [ ] **Step 3 (1.3–1.4): Write** the two conformance cases; **run** `(cd test && go test -race -count=1 -run TestAdminConformance ./sqlstore/...)` (FAIL); **implement** `InAuditedTx` through the store's caller-transaction support; **run** (PASS); dispatch the pgxstore and gormstore lanes.
 - [ ] **Step 4 (1.5): Write** `TestEventOperationField`, extend `TestNames`; **run** (FAIL); **implement**; **run** (PASS).

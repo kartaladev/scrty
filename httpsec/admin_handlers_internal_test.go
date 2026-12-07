@@ -127,7 +127,7 @@ func TestAdminIfMatchManyTags(t *testing.T) {
 	header := distinctTags(manyTags)
 
 	start := time.Now()
-	given := ifMatchGiven(header)
+	given := requireIfMatch(header)
 	matched := parseIfMatch(header, manyTags)
 	missed := parseIfMatch(header, manyTags+1)
 	elapsed := time.Since(start)

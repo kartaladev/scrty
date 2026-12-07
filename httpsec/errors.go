@@ -922,7 +922,12 @@ func lookup(err error) (status int, ok bool, abort error) {
 // could not be ended (admin.ErrSessionsNotRevoked). The last wraps the
 // revoker's own error, which may match a refusal the table answers (404, 412,
 // 403); that refusal describes the revoker, not the change, which took effect.
-var unavailableSentinels = []error{ErrChallengeUnavailable, oidcprovider.ErrDependency, recovery.ErrDependency, admin.ErrSessionsNotRevoked}
+var unavailableSentinels = []error{
+	ErrChallengeUnavailable,
+	oidcprovider.ErrDependency,
+	recovery.ErrDependency,
+	admin.ErrSessionsNotRevoked,
+}
 
 // unavailableTargets, statusTargets and dependencyTargets are the sentinel
 // lists lookup matches, prepared once for errwalk.Index in their tables' own

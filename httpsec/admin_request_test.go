@@ -286,7 +286,7 @@ func TestAdminRequestHelpers(t *testing.T) {
 			return func(t *testing.T, _ *adminBodyDst, err error) {
 				t.Helper()
 				require.ErrorIs(t, err, ErrAdminFieldRefused)
-				assert.Contains(t, err.Error(), field)
+				assert.ErrorContains(t, err, field)
 
 				if secret != "" {
 					assert.NotContains(t, err.Error(), secret)
@@ -490,7 +490,7 @@ func TestAdminRequestHelpers(t *testing.T) {
 				assert: func(t *testing.T, _ *adminBodyDst, err error) {
 					t.Helper()
 					require.ErrorIs(t, err, ErrAdminFieldRefused)
-					assert.Contains(t, err.Error(), `"Name"`)
+					assert.ErrorContains(t, err, `"Name"`)
 					assert.NotContains(t, err.Error(), `"name"`)
 				},
 			},
@@ -838,7 +838,7 @@ func TestAdminRequestHelpers(t *testing.T) {
 		refused := func(t *testing.T, force bool, err error) {
 			t.Helper()
 			require.ErrorIs(t, err, ErrAdminFieldRefused)
-			assert.Contains(t, err.Error(), "force")
+			assert.ErrorContains(t, err, "force")
 			assert.False(t, force, "a refused value never forces")
 		}
 

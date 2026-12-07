@@ -1,7 +1,6 @@
 package httpsec
 
 import (
-	"slices"
 	"strings"
 	"time"
 
@@ -29,10 +28,13 @@ const (
 	// in bytes (WithAdminBodyLimit).
 	DefaultAdminBodyLimit int64 = 64 << 10
 
-	// DefaultAdminListLimit and DefaultAdminListWindow are the default
-	// per-administrator list budget: this many user and role listings within
-	// the window, counted in this process (WithAdminListLimiter).
-	DefaultAdminListLimit  = 60
+	// DefaultAdminListLimit is how many user and role listings one
+	// administrator may make within DefaultAdminListWindow under the default
+	// list budget, counted in this process (WithAdminListLimiter).
+	DefaultAdminListLimit = 60
+
+	// DefaultAdminListWindow is the window of the default list budget, and what
+	// a spent budget's Retry-After states (WithAdminListLimiter).
 	DefaultAdminListWindow = time.Minute
 )
 
@@ -125,7 +127,7 @@ func WithAdminPrefix(prefix string) AdminOption {
 // configuration error.
 func WithAdminOperation(operationID string, requirement authorize.Requirement) AdminOption {
 	return func(c *adminConfig) error {
-		if !slices.ContainsFunc(adminOperations[:], func(op adminOperation) bool { return op.id == operationID }) {
+		if !isAdminOperation(operationID) {
 			return newConfigError("WithAdminOperation was given %q, which is not an administration operation; "+
 				"name one of the OperationAdmin identifiers", operationID)
 		}
@@ -143,6 +145,18 @@ func WithAdminOperation(operationID string, requirement authorize.Requirement) A
 
 		return nil
 	}
+}
+
+// isAdminOperation reports whether id is the identifier of an administration
+// operation.
+func isAdminOperation(id string) bool {
+	for i := range adminOperations {
+		if adminOperations[i].id == id {
+			return true
+		}
+	}
+
+	return false
 }
 
 // WithAdminTokenScope replaces the scope an access token must carry to reach
@@ -213,7 +227,10 @@ func WithAdminRecency(window time.Duration) AdminOption {
 // bytes. A larger body answers 413.
 //
 // Default: DefaultAdminBodyLimit, 64 KiB. A limit of zero or below is refused
-// with a configuration error. Given twice, the last one applies.
+// with a configuration error. Given twice, the last one applies. A body is
+// read whole and then scanned a few times over (validated, its keys judged,
+// then decoded), each pass linear in its size, so a large limit costs that
+// much memory and those few scans on every write that sends a large body.
 func WithAdminBodyLimit(limit int64) AdminOption {
 	return func(c *adminConfig) error {
 		if limit <= 0 {

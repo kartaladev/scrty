@@ -1,7 +1,6 @@
 package httpsec_test
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -285,13 +284,13 @@ func TestAdminCheckOrder(t *testing.T) {
 		{
 			name: "the added requirement before the list budget",
 			run: users(adminUsersSetup{admin: append(denyOn(httpsec.OperationAdminUsersList),
-				httpsec.WithAdminListLimiter(roleChargerDown{}, time.Minute))}, nil,
+				httpsec.WithAdminListLimiter(roleChargerDown(t), time.Minute))}, nil,
 				adminUsersRequest{method: http.MethodGet, path: "/admin/users"}),
 			assert: requirementDenied,
 		},
 		{
 			name: "the list budget before the query",
-			run: users(adminUsersSetup{admin: []httpsec.AdminOption{httpsec.WithAdminListLimiter(roleChargerDown{}, time.Minute)}}, nil,
+			run: users(adminUsersSetup{admin: []httpsec.AdminOption{httpsec.WithAdminListLimiter(roleChargerDown(t), time.Minute)}}, nil,
 				adminUsersRequest{method: http.MethodGet, path: "/admin/users?active=maybe"}),
 			assert: refused(http.StatusServiceUnavailable, httpsec.ErrAdminListUnavailable),
 		},
@@ -393,7 +392,7 @@ func TestAdminCheckOrder(t *testing.T) {
 			},
 			assert: func(t *testing.T, out orderOutcome) {
 				refused(http.StatusPreconditionFailed, admin.ErrStaleUpdate)(t, out)
-				assert.False(t, errors.Is(out.err, admin.ErrLastHolder))
+				assert.NotErrorIs(t, out.err, admin.ErrLastHolder)
 			},
 		},
 	}

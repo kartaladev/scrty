@@ -139,16 +139,17 @@ func requireTurnFree(t *testing.T, g *guardedTx) {
 	require.NoError(t, err, "the turn must have been given back")
 }
 
-// blockedQuery runs a Query on g on a goroutine of its own, iterates and
-// closes its rows, and returns once the scripted statement signalled started.
+// blockedQuery runs a Query on g with ctx on a goroutine of its own, iterates
+// and closes its rows, and returns once the scripted statement signalled
+// started.
 // The error the Query, or else its rows, ended with arrives on the channel.
-func blockedQuery(t *testing.T, g *guardedTx, started <-chan struct{}) <-chan error {
+func blockedQuery(ctx context.Context, t *testing.T, g *guardedTx, started <-chan struct{}) <-chan error {
 	t.Helper()
 
 	result := make(chan error, 1)
 
 	go func() {
-		rows, err := g.Query(t.Context(), "SELECT 1")
+		rows, err := g.Query(ctx, "SELECT 1")
 		if err != nil {
 			result <- err
 
@@ -193,6 +194,8 @@ func startBlocked(ctx context.Context, t *testing.T, g *guardedTx, started <-cha
 	return result
 }
 
+// TestGuardedTx's `run` is a stateful script of in-flight statements, the
+// table-test exception to a uniform call shape.
 func TestGuardedTx(t *testing.T) {
 	t.Parallel()
 
@@ -300,7 +303,7 @@ func TestGuardedTx(t *testing.T) {
 					return &scriptedRows{err: ctx.Err()}, ctx.Err()
 				}
 
-				result := blockedQuery(t, g, started)
+				result := blockedQuery(t.Context(), t, g, started)
 
 				require.NoError(t, g.Rollback(context.WithoutCancel(t.Context())))
 
@@ -322,7 +325,7 @@ func TestGuardedTx(t *testing.T) {
 					return nil, ctx.Err()
 				}
 
-				result := blockedQuery(t, g, started)
+				result := blockedQuery(t.Context(), t, g, started)
 
 				require.NoError(t, g.Rollback(context.WithoutCancel(t.Context())))
 
@@ -349,7 +352,7 @@ func TestGuardedTx(t *testing.T) {
 					return rows, nil
 				}
 
-				result := blockedQuery(t, g, started)
+				result := blockedQuery(t.Context(), t, g, started)
 
 				require.NoError(t, g.Rollback(context.WithoutCancel(t.Context())))
 
@@ -701,7 +704,7 @@ func TestGuardedTx_EndedTranslation(t *testing.T) {
 			return nil, fail
 		}
 
-		return blockedQuery(t, g, started)
+		return blockedQuery(ctx, t, g, started)
 	}
 	rowsStatement := func(ctx context.Context, t *testing.T, g *guardedTx, s *scriptedTx, fail error) <-chan error {
 		started := make(chan struct{})
@@ -718,7 +721,7 @@ func TestGuardedTx_EndedTranslation(t *testing.T) {
 			return rows, nil
 		}
 
-		return blockedQuery(t, g, started)
+		return blockedQuery(ctx, t, g, started)
 	}
 	rowStatement := func(ctx context.Context, t *testing.T, g *guardedTx, s *scriptedTx, fail error) <-chan error {
 		started := make(chan struct{})

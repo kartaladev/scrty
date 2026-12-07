@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"mime"
 	"reflect"
 	"slices"
@@ -41,6 +40,18 @@ const adminFieldNameMax = 64
 // msgAdminListUndecided is the record for a listing budget the charger could
 // not decide.
 const msgAdminListUndecided = "httpsec: the administration list budget could not be decided; the listing is refused"
+
+// adminListUndecidedKey is the sampling key of the undecided-budget record: one
+// outage is one key, whatever administrator it hit.
+const adminListUndecidedKey = "admin-list-undecided"
+
+// msgAdminBodyUnread is the text of a body the transport could not read; the
+// transport's own words are not the library's.
+const msgAdminBodyUnread = "httpsec: the administration request body could not be read"
+
+// utf8BOM is the UTF-8 byte-order mark, which an administration body may not
+// start with. It is never written.
+var utf8BOM = []byte("\xef\xbb\xbf")
 
 // truncateUTF8 cuts v to at most limit bytes without splitting a character.
 func truncateUTF8(v string, limit int) string {
@@ -101,7 +112,7 @@ func parseIfMatch(header string, current int64) error {
 	var seen, matched bool
 
 	for i := 0; ; {
-		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == ',') {
+		for i < len(s) && isListSeparator(s[i]) {
 			i++
 		}
 
@@ -161,6 +172,12 @@ func parseIfMatch(header string, current int64) error {
 	}
 }
 
+// isListSeparator reports whether b separates the elements of an If-Match
+// list: optional whitespace or the comma.
+func isListSeparator(b byte) bool {
+	return b == ' ' || b == '\t' || b == ','
+}
+
 // isETagChar reports whether b may stand inside an entity tag's quotes
 // (RFC 9110 8.8.3: etagc): any visible byte but the quote, and the
 // non-ASCII bytes.
@@ -173,11 +190,13 @@ func isETagChar(b byte) bool {
 func parseETagVersion(s string) (int64, bool) {
 	const maxDigits = 19 // len("9223372036854775807")
 
-	if s == "" || len(s) > maxDigits || (len(s) > 1 && s[0] == '0') {
+	tooLong := len(s) > maxDigits
+	leadingZero := len(s) > 1 && s[0] == '0'
+	if s == "" || tooLong || leadingZero {
 		return 0, false
 	}
 
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] < '0' || s[i] > '9' {
 			return 0, false
 		}
@@ -268,7 +287,7 @@ func decodeAdminBody(ex *Exchange, limit int64, dst any, allowed []string) error
 		return ErrAdminBodyTooLarge
 	}
 
-	if bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) || !utf8.Valid(body) {
+	if bytes.HasPrefix(body, utf8BOM) || !utf8.Valid(body) {
 		return ErrAdminMalformed
 	}
 
@@ -286,10 +305,6 @@ func decodeAdminBody(ex *Exchange, limit int64, dst any, allowed []string) error
 
 	return decodeAdminFields(body, dst)
 }
-
-// msgAdminBodyUnread is the text of a body the transport could not read; the
-// transport's own words are not the library's.
-const msgAdminBodyUnread = "httpsec: the administration request body could not be read"
 
 // adminTagsOf caches, per struct type, the set of names its exported fields
 // carry as JSON tags.
@@ -322,7 +337,7 @@ func adminTags(t reflect.Type) map[string]struct{} {
 
 	actual, _ := adminTagsOf.LoadOrStore(t, names)
 
-	return actual.(map[string]struct{}) //nolint:forcetypeassert // see above
+	return actual.(map[string]struct{}) //nolint:forcetypeassert // names, or one stored here: same type
 }
 
 // checkAdminDst refuses a dst or an allowed list the decoding cannot honour:
@@ -359,6 +374,8 @@ func checkAdminDst(dst any, allowed []string) error {
 func decodeAdminFields(body []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 
+	// The decoder's errors are replaced, never wrapped: their text may quote
+	// the body, and body was validated already, so they cannot occur.
 	if _, err := dec.Token(); err != nil {
 		return ErrAdminMalformed
 	}
@@ -366,17 +383,21 @@ func decodeAdminFields(body []byte, dst any) error {
 	for dec.More() {
 		keyToken, err := dec.Token()
 		if err != nil {
-			return ErrAdminMalformed
+			return ErrAdminMalformed // replaced: see above
 		}
 
+		// Invariant: in an object the token before each value is its name, a
+		// string, so the assertion cannot fail.
 		key, _ := keyToken.(string)
 
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			return ErrAdminMalformed
+			return ErrAdminMalformed // replaced: see above
 		}
 
 		if err := decodeAdminField(key, raw, dst); err != nil {
+			// Replaced on purpose: the field's own error may carry the value,
+			// and the refusal names only the top-level key.
 			return adminFieldRefused(key)
 		}
 	}
@@ -451,6 +472,7 @@ func checkAdminKeys(body []byte, allowed []string) error {
 		}
 
 		if err != nil {
+			// Replaced, not wrapped: the decoder's text may quote the body.
 			return ErrAdminMalformed
 		}
 
@@ -463,6 +485,8 @@ func checkAdminKeys(body []byte, allowed []string) error {
 
 				stack = append(stack, frame{object: delim == '{', key: delim == '{'})
 			default:
+				// Invariant: body is valid JSON, so a closing delimiter
+				// always has its opening frame on the stack.
 				stack = stack[:len(stack)-1]
 				if n := len(stack); n > 0 && stack[n-1].object {
 					stack[n-1].key = true
@@ -472,6 +496,8 @@ func checkAdminKeys(body []byte, allowed []string) error {
 			continue
 		}
 
+		// Invariant: body is one JSON object, so every token that is not a
+		// delimiter stands inside at least one frame.
 		top := &stack[len(stack)-1]
 		if !top.object {
 			continue
@@ -489,6 +515,8 @@ func checkAdminKeys(body []byte, allowed []string) error {
 			continue
 		}
 
+		// Invariant: a token in a name position is a string, so the
+		// assertion cannot fail.
 		name, _ := tok.(string)
 		if _, dup := seen[name]; dup || !slices.Contains(allowed, name) {
 			return adminFieldRefused(name)
@@ -534,10 +562,6 @@ func (a *adminFeature) chargeList(ex *Exchange, actorID string) error {
 	return nil
 }
 
-// adminListUndecidedKey is the sampling key of the undecided-budget record: one
-// outage is one key, whatever administrator it hit.
-const adminListUndecidedKey = "admin-list-undecided"
-
 // logAdminListUndecided records, through the chain running the request, that
 // the listing budget could not be decided. The record names the failure's
 // type and no administrator, and is sampled with the chain's refusal samplers
@@ -550,13 +574,8 @@ func logAdminListUndecided(ex *Exchange, err error) {
 		return
 	}
 
-	c := ex.terminalAt(n - 1).chain
-	if c == nil || c.logger == nil || c.perRequest == nil {
-		return
-	}
-
-	logSampled(ex.Context(), c.sampler, c.logger, slog.LevelError, c.perRequest.now(),
-		adminListUndecidedKey, msgAdminListUndecided, diag.Failure("list-limiter", err)...)
+	ex.terminalAt(n-1).chain.logSampledError(ex.Context(), adminListUndecidedKey, msgAdminListUndecided,
+		diag.Failure("list-limiter", err)...)
 }
 
 // parseForce reads the force query parameter from its values (the request's

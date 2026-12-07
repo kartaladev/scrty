@@ -233,8 +233,8 @@ func EnableAdminEndpoints(deps AdminDeps, opts ...AdminOption) Option {
 // adminFeature answers the administration endpoints and passes every other
 // request through.
 //
-// A request on an administration path is judged in D4's order. The chain has
-// already judged the steps that are not the feature's own: path
+// A request on an administration path is judged in the check order. The
+// chain has already judged the steps that are not the feature's own: path
 // canonicalisation (the chain's entry), authentication (the bearers), the
 // gates and CSRF (their slots). Intercept then judges, in order:
 //
@@ -300,25 +300,114 @@ const (
 	adminSharedAssignments = "scrty.admin.assignments"
 )
 
-// adminOperations is every administration operation, in the order the
-// inventory lists them (D2).
+// adminOperations is every administration operation, in the order of the
+// operation inventory: users, then roles, then assignments.
 var adminOperations = [...]adminOperation{
-	{id: OperationAdminUsersList, method: http.MethodGet, segments: []string{"users"}, shares: adminSharedUsers, listing: true},
-	{id: OperationAdminUsersCreate, method: http.MethodPost, segments: []string{"users"}, shares: adminSharedUsers, write: true},
-	{id: OperationAdminUsersGet, method: http.MethodGet, segments: []string{"users", "{id}"}, shares: adminSharedUser},
-	{id: OperationAdminUsersUpdate, method: http.MethodPatch, segments: []string{"users", "{id}"}, shares: adminSharedUser, write: true},
-	{id: OperationAdminUsersDeactivate, method: http.MethodPost, segments: []string{"users", "{id}", "deactivate"}, write: true},
-	{id: OperationAdminUsersReactivate, method: http.MethodPost, segments: []string{"users", "{id}", "reactivate"}, write: true},
-	{id: OperationAdminUsersDelete, method: http.MethodDelete, segments: []string{"users", "{id}"}, shares: adminSharedUser, write: true},
-	{id: OperationAdminRolesList, method: http.MethodGet, segments: []string{"roles"}, shares: adminSharedRoles, listing: true},
-	{id: OperationAdminRolesCreate, method: http.MethodPost, segments: []string{"roles"}, shares: adminSharedRoles, write: true},
-	{id: OperationAdminRolesGet, method: http.MethodGet, segments: []string{"roles", "{name}"}, shares: adminSharedRole},
-	{id: OperationAdminRolesUpdate, method: http.MethodPatch, segments: []string{"roles", "{name}"}, shares: adminSharedRole, write: true},
-	{id: OperationAdminRolesDelete, method: http.MethodDelete, segments: []string{"roles", "{name}"}, shares: adminSharedRole, write: true},
-	{id: OperationAdminAssignmentsList, method: http.MethodGet, segments: []string{"users", "{id}", "roles"}, shares: adminSharedAssignments},
-	{id: OperationAdminAssignmentsAdd, method: http.MethodPost, segments: []string{"users", "{id}", "roles"}, shares: adminSharedAssignments, write: true},
-	{id: OperationAdminAssignmentsRemove, method: http.MethodDelete, segments: []string{"users", "{id}", "roles", "{grantID}"}, write: true},
-	{id: OperationAdminAssignmentsPrimary, method: http.MethodPost, segments: []string{"users", "{id}", "roles", "{grantID}", "primary"}, write: true},
+	{
+		id:       OperationAdminUsersList,
+		method:   http.MethodGet,
+		segments: []string{"users"},
+		shares:   adminSharedUsers,
+		listing:  true,
+	},
+	{
+		id:       OperationAdminUsersCreate,
+		method:   http.MethodPost,
+		segments: []string{"users"},
+		shares:   adminSharedUsers,
+		write:    true,
+	},
+	{
+		id:       OperationAdminUsersGet,
+		method:   http.MethodGet,
+		segments: []string{"users", "{id}"},
+		shares:   adminSharedUser,
+	},
+	{
+		id:       OperationAdminUsersUpdate,
+		method:   http.MethodPatch,
+		segments: []string{"users", "{id}"},
+		shares:   adminSharedUser,
+		write:    true,
+	},
+	{
+		id:       OperationAdminUsersDeactivate,
+		method:   http.MethodPost,
+		segments: []string{"users", "{id}", "deactivate"},
+		write:    true,
+	},
+	{
+		id:       OperationAdminUsersReactivate,
+		method:   http.MethodPost,
+		segments: []string{"users", "{id}", "reactivate"},
+		write:    true,
+	},
+	{
+		id:       OperationAdminUsersDelete,
+		method:   http.MethodDelete,
+		segments: []string{"users", "{id}"},
+		shares:   adminSharedUser,
+		write:    true,
+	},
+	{
+		id:       OperationAdminRolesList,
+		method:   http.MethodGet,
+		segments: []string{"roles"},
+		shares:   adminSharedRoles,
+		listing:  true,
+	},
+	{
+		id:       OperationAdminRolesCreate,
+		method:   http.MethodPost,
+		segments: []string{"roles"},
+		shares:   adminSharedRoles,
+		write:    true,
+	},
+	{
+		id:       OperationAdminRolesGet,
+		method:   http.MethodGet,
+		segments: []string{"roles", "{name}"},
+		shares:   adminSharedRole,
+	},
+	{
+		id:       OperationAdminRolesUpdate,
+		method:   http.MethodPatch,
+		segments: []string{"roles", "{name}"},
+		shares:   adminSharedRole,
+		write:    true,
+	},
+	{
+		id:       OperationAdminRolesDelete,
+		method:   http.MethodDelete,
+		segments: []string{"roles", "{name}"},
+		shares:   adminSharedRole,
+		write:    true,
+	},
+	{
+		id:       OperationAdminAssignmentsList,
+		method:   http.MethodGet,
+		segments: []string{"users", "{id}", "roles"},
+		shares:   adminSharedAssignments,
+	},
+	{
+		id:       OperationAdminAssignmentsAdd,
+		method:   http.MethodPost,
+		segments: []string{"users", "{id}", "roles"},
+		shares:   adminSharedAssignments,
+		write:    true,
+	},
+	{
+		id:       OperationAdminAssignmentsRemove,
+		method:   http.MethodDelete,
+		segments: []string{"users", "{id}", "roles", "{grantID}"},
+		write:    true,
+	},
+	{
+		id:       OperationAdminAssignmentsPrimary,
+		method:   http.MethodPost,
+		segments: []string{"users", "{id}", "roles", "{grantID}", "primary"},
+		write:    true,
+	},
 }
 
 // match is how the operation's path is matched: exactly when it reads no
@@ -377,8 +466,8 @@ type adminHandler func(ex *Exchange, call adminCall) error
 
 // operationHandlers is the handler of every operation, by operation id: the
 // user, role and assignment handlers together. That they cover every id of
-// adminOperations, once each, is pinned by TestAdminHandlersCoverEveryOperation;
-// an operation without a handler is a programming error, not a runtime case.
+// adminOperations, once each, is pinned by a test; an operation without a
+// handler is a programming error, not a runtime case.
 func (a *adminFeature) operationHandlers() map[string]adminHandler {
 	handlers := make(map[string]adminHandler, len(adminOperations))
 
@@ -517,7 +606,7 @@ func (a *adminFeature) Intercept(ex *Exchange, next Next) error {
 	return a.serve(ex, adminCall{op: op, params: params})
 }
 
-// serve judges the request in D4's order (judge: the caller and its scope,
+// serve judges the request in the check order (judge: the caller and its scope,
 // the super role, the added requirements, recency on writes) and only then
 // hands it to the operation's handler. Nothing of the request's body has been
 // read by then.

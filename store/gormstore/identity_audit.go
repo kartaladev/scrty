@@ -33,37 +33,41 @@ var ErrNoAuditTransaction = errors.New("gormstore: InAuditedTx needs a transacti
 //
 // Without a caller's transaction on ctx, it begins one READ COMMITTED
 // transaction of the store's own on its *gorm.DB, attaches it to the context fn
-// receives (WithTx), and commits it when fn returns nil. A store call made
-// with that context joins the transaction, so the write guards' advisory and
-// row locks and the last-holder protection run inside it. When fn returns an
-// error, the transaction is rolled back and fn's error is returned as it is,
-// so errors.Is and errors.As see it. When fn panics, the transaction is rolled
-// back and the panic goes on. A failure to begin, or to commit, is returned
-// wrapped, with the driver's error cut from its chain as for any identity
-// store failure.
+// receives (WithTx), and commits it when fn returns nil. A store call made with
+// that context joins the transaction, so the write guards' advisory and row
+// locks and the last-holder protection run inside it. When fn returns an error,
+// the transaction is rolled back and fn's error is returned as it is, so
+// errors.Is and errors.As see it; a failure of that rollback is not reported,
+// since fn's error is the cause the caller needs. When fn panics, the
+// transaction is rolled back and the panic goes on. A failure to begin, or to
+// commit, is returned wrapped, with the driver's error cut from its chain as
+// for any identity store failure.
 //
 // With a caller's transaction on ctx, attached with WithTx or reported by the
 // store's TxResolver, it joins that transaction and opens no second one: fn
-// runs under a savepoint of its own, as the identity store's writes do, and
-// the commit stays the caller's. When fn returns an error, or panics, the
-// savepoint is rolled back, which undoes what fn wrote while leaving the
-// caller's transaction usable with its earlier work intact; fn's error is
-// returned as it is. A nested call joins the same way. The audited write is
-// then as durable as the caller's transaction: a caller who commits it
-// commits the write together with the audit delivery fn made.
+// runs under a savepoint of its own, as the identity store's writes do, and the
+// commit stays the caller's. When fn returns an error, or panics, the savepoint
+// is rolled back, which undoes what fn wrote while leaving the caller's
+// transaction usable with its earlier work intact; fn's error is returned as it
+// is, unless the statement that rolls the savepoint back, or releases it,
+// fails: that failure, its driver error cut from its chain, is then returned
+// joined with fn's error, so errors.Is and errors.As see both, and the caller's
+// transaction is the caller's to end. A nested call joins the same way. The
+// audited write is then as durable as the caller's transaction: a caller who
+// commits it commits the write together with the audit delivery fn made.
 //
 // With a TxResolver configured, the context's transaction is whatever the
-// resolver reports. When it reports one, InAuditedTx joins it as above. When
-// it reports none, InAuditedTx refuses with an error wrapping
+// resolver reports. When it reports one, InAuditedTx joins it as above. When it
+// reports none, InAuditedTx refuses with an error wrapping
 // ErrNoAuditTransaction and runs nothing: a transaction the store began could
 // not be seen by the resolver, so fn's writes would run outside it. It never
 // runs fn outside a transaction. A resolver that reports a transaction with a
 // nil handle gives an error wrapping ErrNilTransaction, as for any operation.
 //
-// A nil fn is refused with an error and begins nothing. Only the isolation of
-// a transaction the store begins is READ COMMITTED; a caller's stronger
-// isolation is refused by the guarded writes that depend on it
-// (ErrIsolationTooStrong), as for any caller transaction.
+// A nil fn is refused with an error and begins nothing. Only the isolation of a
+// transaction the store begins is READ COMMITTED; a caller's stronger isolation
+// is refused by the guarded writes that depend on it (ErrIsolationTooStrong),
+// as for any caller transaction.
 //
 // Limit, stated: a statement runs on a transaction's one connection, and the
 // driver refuses a second while rows of the first are open. Inside a caller's

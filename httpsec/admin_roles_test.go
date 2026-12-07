@@ -37,7 +37,7 @@ func roleFieldRefused(field, secret string) func(t *testing.T, w *roleWorld, a r
 
 		require.ErrorIs(t, a.err, httpsec.ErrAdminFieldRefused)
 		assert.Equal(t, http.StatusUnprocessableEntity, a.status)
-		assert.Contains(t, a.err.Error(), fmt.Sprintf("%q", field))
+		assert.ErrorContains(t, a.err, fmt.Sprintf("%q", field))
 
 		if secret != "" {
 			assert.NotContains(t, a.err.Error(), secret, "the refusal never repeats a value")
@@ -163,7 +163,7 @@ func TestAdminRoles(t *testing.T) {
 		{
 			name: "a budget that cannot be decided refuses the listing with 503",
 			setup: roleWorldSetup{admin: []httpsec.AdminOption{
-				httpsec.WithAdminListLimiter(roleChargerDown{}, time.Minute),
+				httpsec.WithAdminListLimiter(roleChargerDown(t), time.Minute),
 			}},
 			req: roleReq{method: http.MethodGet, path: "/admin/roles"},
 			assert: func(t *testing.T, w *roleWorld, a roleAnswer) {

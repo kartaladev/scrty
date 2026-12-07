@@ -1,6 +1,7 @@
 package httpsec
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
@@ -83,13 +84,19 @@ func (a *authorization) logOwing(ex *Exchange) {
 // logOwingRecord writes one sampled owing-session record under key, or nothing
 // when the stage has no chain, or the chain no logger or clock.
 func (a *authorization) logOwingRecord(ex *Exchange, key, msg string) {
-	c := a.chain
-	if c == nil || c.logger == nil || c.perRequest == nil {
+	a.chain.logSampledError(ex.Context(), key, msg, slog.String("hint", owingAtAuthorizationHint))
+}
+
+// logSampledError writes one error record under key, sampled by c's refusal
+// sampler and stamped by c's clock, or nothing when c is nil (a stage not yet
+// wired) or has no logger or clock.
+func (c *Chain) logSampledError(ctx context.Context, key, msg string, attrs ...slog.Attr) {
+	unwired := c == nil || c.logger == nil || c.perRequest == nil
+	if unwired {
 		return
 	}
 
-	logSampled(ex.Context(), c.sampler, c.logger, slog.LevelError, c.perRequest.now(),
-		key, msg, slog.String("hint", owingAtAuthorizationHint))
+	logSampled(ctx, c.sampler, c.logger, slog.LevelError, c.perRequest.now(), key, msg, attrs...)
 }
 
 // gateOrder is the built-in challenges in the order their gates run:

@@ -265,11 +265,20 @@ func (g *guardedTx) Rollback(ctx context.Context) error {
 	return g.Tx.Rollback(ctx)
 }
 
+var (
+	_ pgx.Tx   = (*guardedTx)(nil)
+	_ pgx.Rows = (*guardedRows)(nil)
+	_ pgx.Row  = (*guardedRow)(nil)
+)
+
 // guardedRows gives back the transaction's turn when the rows are closed.
 type guardedRows struct {
 	pgx.Rows
 
-	g          *guardedTx
+	g *guardedTx
+	// ctx and opCtx belong to the one statement that made the rows, not to a
+	// call chain: Err reads them later, after the statement's call returned,
+	// to tell its own failure from the transaction ending under it.
 	ctx, opCtx context.Context
 	once       sync.Once
 }
@@ -305,7 +314,10 @@ func (r *guardedRows) Close() {
 type guardedRow struct {
 	pgx.Row
 
-	g          *guardedTx
+	g *guardedTx
+	// ctx and opCtx belong to the one statement that made the row, not to a
+	// call chain: Scan reads them after the statement's call returned,
+	// to tell its own failure from the transaction ending under it.
 	ctx, opCtx context.Context
 	once       sync.Once
 }

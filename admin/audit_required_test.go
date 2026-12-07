@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -19,6 +20,8 @@ import (
 	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/errwalk"
+	"github.com/kartaladev/scrty/internal/porterr"
 	"github.com/kartaladev/scrty/pkg/id"
 )
 
@@ -236,10 +239,22 @@ func withPort(store any, tx *MockAuditInTx) any {
 // fakeTx makes tx run fn in a marked context, roll back on fn's error, and
 // otherwise commit and answer commitErr.
 func fakeTx(tx *MockAuditInTx, run *auditTxRun, commitErr error) {
+	fakeTxAnswering(tx, run, commitErr, nil)
+}
+
+// fakeTxAnswering is fakeTx with the answer to an fn that failed chosen by
+// the store: answer receives fn's error and returns what InAuditedTx
+// returns, as a store whose rollback also failed does. A nil answer returns
+// fn's error as it is.
+func fakeTxAnswering(tx *MockAuditInTx, run *auditTxRun, commitErr error, answer func(fnErr error) error) {
 	tx.EXPECT().InAuditedTx(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
 			if err := fn(context.WithValue(ctx, auditTxKey{}, "tx")); err != nil {
 				run.end(false)
+
+				if answer != nil {
+					return answer(err)
+				}
 
 				return err
 			}
@@ -253,6 +268,96 @@ func fakeTx(tx *MockAuditInTx, run *auditTxRun, commitErr error) {
 // skippingTx makes tx break its contract: it returns nil without running fn.
 func skippingTx(tx *MockAuditInTx) {
 	tx.EXPECT().InAuditedTx(gomock.Any(), gomock.Any()).Return(nil).Times(1)
+}
+
+// hostileText is in the text of the hostile errors; it must not reach a caller.
+const hostileText = "hostile store error"
+
+// cyclingErr is a store error whose Unwrap returns itself.
+type cyclingErr struct{}
+
+func (e *cyclingErr) Error() string { return hostileText }
+func (e *cyclingErr) Unwrap() error { return e }
+
+// panickingUnwrapErr is a store error whose Unwrap panics.
+type panickingUnwrapErr struct{}
+
+func (*panickingUnwrapErr) Error() string { return hostileText }
+func (*panickingUnwrapErr) Unwrap() error { panic("unwrap boom") }
+
+// The values the hostile errors panic with; none may reach a caller or a log.
+const (
+	panicValueIs    = "is boom"
+	panicValueNilIs = "nil is boom"
+)
+
+// hostilePanicValues are every text a hostile store error panics with, or
+// carries in its message.
+var hostilePanicValues = []string{hostileText, "unwrap boom", panicValueIs, panicValueNilIs}
+
+// claimingErr is a store error whose Is answers true for one target only,
+// the error it was built to claim, and whose chain holds nothing.
+type claimingErr struct{ claims error }
+
+func (*claimingErr) Error() string          { return "the store's own failure" }
+func (e *claimingErr) Is(target error) bool { return target == e.claims }
+
+// panickingIsOnTargetErr is a store error whose Is panics only when asked
+// about one target, and answers false for any other.
+type panickingIsOnTargetErr struct{ target error }
+
+func (*panickingIsOnTargetErr) Error() string { return hostileText }
+func (e *panickingIsOnTargetErr) Is(target error) bool {
+	if target == e.target {
+		panic(panicValueIs)
+	}
+
+	return false
+}
+
+// nilIsErr is a store error whose Is panics. A typed nil of it has an empty
+// walked chain, yet a later errors.Is that reached it would panic.
+type nilIsErr struct{}
+
+func (*nilIsErr) Error() string { return hostileText }
+func (*nilIsErr) Is(error) bool { panic(panicValueNilIs) }
+
+// boundedWrite makes the write on its own goroutine, so a regression that
+// loops or panics fails the test instead of hanging or crashing the binary.
+func boundedWrite(ctx context.Context, t *testing.T, svc service) error {
+	t.Helper()
+
+	type answer struct {
+		err      error
+		panicked any
+	}
+
+	done := make(chan answer, 1)
+
+	go func() {
+		var a answer
+
+		defer func() {
+			if a.panicked == nil {
+				a.panicked = recover()
+			}
+
+			done <- a
+		}()
+
+		a.err = auditWrite(ctx, svc)
+	}()
+
+	select {
+	case a := <-done:
+		require.Nil(t, a.panicked, "the write panicked")
+
+		return a.err
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the write did not return: a store error was followed without bound")
+
+		return nil
+	}
 }
 
 // auditOutcome is what one case observed.
@@ -285,7 +390,11 @@ func TestAuditRequired(t *testing.T) {
 	t.Parallel()
 
 	errSink := errors.New("audit store unavailable")
+	// errProbe is a target the answer does not match; asking for it walks the
+	// whole answer.
+	errProbe := errors.New("probe")
 	errCommit := errors.New("commit failed")
+	errRollback := errors.New("rollback to savepoint failed")
 	// errSinkStale repeats a change's value and matches other admin
 	// sentinels: neither may reach the caller.
 	errSinkStale := fmt.Errorf("rejected %s: %w %w", "ada", admin.ErrStaleUpdate, admin.ErrNotFound)
@@ -320,10 +429,17 @@ func TestAuditRequired(t *testing.T) {
 		writes   bool
 		writeErr error
 		// txSkips makes InAuditedTx return nil without running the change.
-		txSkips   bool
+		txSkips bool
+		// txAnswers is what the store returns when the change failed, given
+		// the change's error; nil returns the change's error as it is.
+		txAnswers func(fnErr error) error
 		sink      sinkKind
 		commitErr error
-		opts      []requiredAuditOption
+		// realTime runs the case outside the synctest bubble, whose clock
+		// stands still while a goroutine spins: a store error that sends
+		// the code into a loop is only bounded by the real clock.
+		realTime bool
+		opts     []requiredAuditOption
 		// logHandler replaces the handler of the service's logger; nil
 		// writes text to the outcome's logs.
 		logHandler slog.Handler
@@ -336,6 +452,33 @@ func TestAuditRequired(t *testing.T) {
 	}
 
 	required := []requiredAuditOption{admin.WithAuditRequired()}
+
+	// hostileStoreError checks the answer to a store error that cannot be
+	// walked: the write's own cause stays, the hostile error does not reach
+	// the caller, and one abort record is logged.
+	hostileStoreError := func(cause error) func(t *testing.T, o auditOutcome) {
+		return func(t *testing.T, o auditOutcome) {
+			t.Helper()
+
+			require.NoError(t, o.buildErr)
+			require.Error(t, o.err)
+			// The caller's own later inspection of the answer must be safe.
+			require.NotPanics(t, func() {
+				_ = errors.Is(o.err, errProbe)
+				_ = errors.Is(o.err, cause)
+			})
+			require.ErrorIs(t, o.err, cause)
+			assert.ErrorIs(t, o.err, porterr.ErrUnwalkable)
+			assert.NotContains(t, o.err.Error(), hostileText)
+			for _, v := range hostilePanicValues {
+				assert.NotContains(t, o.logs, v, "the logs repeat the hostile error's text or panic value")
+			}
+
+			assert.Equal(t, 1, strings.Count(o.logs, porterr.MsgClassificationAborted), "one abort record")
+			assert.True(t, o.run.rolledBack)
+			assert.Empty(t, o.events)
+		}
+	}
 
 	rolledBack := func(t *testing.T, o auditOutcome, cause error) {
 		t.Helper()
@@ -455,7 +598,7 @@ func TestAuditRequired(t *testing.T) {
 			assert: func(t *testing.T, o auditOutcome) {
 				rolledBack(t, o, context.DeadlineExceeded)
 				assert.Equal(t, time.Second, o.elapsed, "the call stops waiting at the timeout")
-				assert.Contains(t, o.err.Error(), "did not return within 1s")
+				assert.ErrorContains(t, o.err, "did not return within 1s")
 				assert.Equal(t, 1, o.audits)
 			},
 		},
@@ -529,7 +672,7 @@ func TestAuditRequired(t *testing.T) {
 			assert: func(t *testing.T, o auditOutcome) {
 				rolledBack(t, o, nil)
 				assert.NotErrorIs(t, o.err, context.DeadlineExceeded)
-				assert.Contains(t, o.err.Error(), "exited without returning")
+				assert.ErrorContains(t, o.err, "exited without returning")
 				assert.Zero(t, o.elapsed, "the call does not wait for the timeout")
 				assert.Equal(t, 1, o.audits)
 			},
@@ -539,7 +682,7 @@ func TestAuditRequired(t *testing.T) {
 			writes: true, sink: sinkPanics, opts: required, logHandler: panickingHandler{},
 			assert: func(t *testing.T, o auditOutcome) {
 				rolledBack(t, o, nil)
-				assert.Contains(t, o.err.Error(), "audit sink panicked")
+				assert.ErrorContains(t, o.err, "audit sink panicked")
 			},
 		},
 		{
@@ -547,7 +690,7 @@ func TestAuditRequired(t *testing.T) {
 			tx: true, writes: true, sink: sinkPanics, opts: required, logHandler: slowHandler{},
 			assert: func(t *testing.T, o auditOutcome) {
 				rolledBack(t, o, nil)
-				assert.Contains(t, o.err.Error(), "audit sink panicked")
+				assert.ErrorContains(t, o.err, "audit sink panicked")
 				assert.NotErrorIs(t, o.err, context.DeadlineExceeded)
 				assert.Zero(t, o.elapsed, "the caller does not wait for the log")
 			},
@@ -589,12 +732,137 @@ func TestAuditRequired(t *testing.T) {
 			assert: func(t *testing.T, o auditOutcome) { storeRefused(t, o, admin.ErrLastHolder) },
 		},
 		{
+			name: "rollback fails beside the store's refusal: both causes reach the caller", port: true, tx: true,
+			writes: true, writeErr: admin.ErrStaleUpdate, sink: sinkOK, opts: required,
+			txAnswers: func(fnErr error) error { return errors.Join(fnErr, errRollback) },
+			assert: func(t *testing.T, o auditOutcome) {
+				require.NoError(t, o.buildErr)
+				require.ErrorIs(t, o.err, admin.ErrStaleUpdate)
+				require.ErrorIs(t, o.err, errRollback)
+				assert.NotErrorIs(t, o.err, admin.ErrAuditFailed)
+				assert.Equal(t, 1, strings.Count(o.err.Error(), admin.ErrStaleUpdate.Error()),
+					"the change's error is not repeated when the store's already carries it")
+				assert.Empty(t, o.events)
+			},
+		},
+		{
+			name: "rollback fails beside a failed audit: ErrAuditFailed and the rollback failure", port: true,
+			tx: true, writes: true, sink: sinkFails, opts: required,
+			txAnswers: func(fnErr error) error { return errors.Join(fnErr, errRollback) },
+			assert: func(t *testing.T, o auditOutcome) {
+				require.NoError(t, o.buildErr)
+				require.ErrorIs(t, o.err, admin.ErrAuditFailed)
+				require.ErrorIs(t, o.err, errRollback)
+				assert.NotContains(t, o.err.Error(), errSink.Error())
+				assert.Empty(t, o.events)
+			},
+		},
+		{
+			name: "store answers with its own failure, not wrapping the change's error: both causes reach the caller",
+			port: true, tx: true, writes: true, writeErr: admin.ErrLastHolder, sink: sinkOK, opts: required,
+			txAnswers: func(error) error { return errRollback },
+			assert: func(t *testing.T, o auditOutcome) {
+				require.NoError(t, o.buildErr)
+				require.ErrorIs(t, o.err, admin.ErrLastHolder)
+				require.ErrorIs(t, o.err, errRollback)
+				assert.Empty(t, o.events)
+			},
+		},
+		{
+			name: "store wraps the change's error: it is not repeated", port: true, tx: true, writes: true,
+			writeErr: admin.ErrLastHolder, sink: sinkOK, opts: required,
+			txAnswers: func(fnErr error) error { return fmt.Errorf("store: %w", fnErr) },
+			assert: func(t *testing.T, o auditOutcome) {
+				require.ErrorIs(t, o.err, admin.ErrLastHolder)
+				assert.Equal(t, 1, strings.Count(o.err.Error(), admin.ErrLastHolder.Error()))
+			},
+		},
+		{
+			name: "store's error unwraps to itself beside a failed audit: bounded, sanitised, ErrAuditFailed kept",
+			port: true, tx: true, writes: true, sink: sinkFails, opts: required, realTime: true,
+			txAnswers: func(error) error { return &cyclingErr{} },
+			assert:    hostileStoreError(admin.ErrAuditFailed),
+		},
+		{
+			name: "store's error unwraps to itself beside a store refusal: bounded, sanitised, the refusal kept",
+			port: true, tx: true, writes: true, writeErr: admin.ErrLastHolder, sink: sinkOK, opts: required,
+			realTime:  true,
+			txAnswers: func(error) error { return &cyclingErr{} },
+			assert:    hostileStoreError(admin.ErrLastHolder),
+		},
+		{
+			name: "store's error panics in Unwrap beside a failed audit: no panic, sanitised, ErrAuditFailed kept",
+			port: true, tx: true, writes: true, sink: sinkFails, opts: required, realTime: true,
+			txAnswers: func(error) error { return &panickingUnwrapErr{} },
+			assert:    hostileStoreError(admin.ErrAuditFailed),
+		},
+		{
+			name: "store's error panics in Unwrap beside a store refusal: no panic, sanitised, the refusal kept",
+			port: true, tx: true, writes: true, writeErr: admin.ErrLastHolder, sink: sinkOK, opts: required,
+			realTime:  true,
+			txAnswers: func(error) error { return &panickingUnwrapErr{} },
+			assert:    hostileStoreError(admin.ErrLastHolder),
+		},
+		{
+			name: "store's error claims the change's error through Is alone: the change's cause is kept",
+			port: true, tx: true, writes: true, writeErr: fmt.Errorf("wrapped: %w", admin.ErrLastHolder),
+			sink: sinkOK, opts: required, realTime: true,
+			txAnswers: func(fnErr error) error { return &claimingErr{claims: fnErr} },
+			assert: func(t *testing.T, o auditOutcome) {
+				require.NoError(t, o.buildErr)
+				require.Error(t, o.err)
+				assert.ErrorIs(t, o.err, admin.ErrLastHolder, "a store error's Is must not stand in for fn's error")
+				assert.NotErrorIs(t, o.err, porterr.ErrUnwalkable)
+				assert.Zero(t, strings.Count(o.logs, porterr.MsgClassificationAborted))
+				assert.True(t, o.run.rolledBack)
+				assert.Empty(t, o.events)
+			},
+		},
+		{
+			name: "store's error panics in Is only when asked about the change's error: the cause is kept, the answer is safe to inspect",
+			port: true, tx: true, writes: true, writeErr: admin.ErrLastHolder, sink: sinkOK, opts: required,
+			realTime:  true,
+			txAnswers: func(fnErr error) error { return &panickingIsOnTargetErr{target: fnErr} },
+			assert: func(t *testing.T, o auditOutcome) {
+				require.NoError(t, o.buildErr)
+				require.Error(t, o.err)
+				assert.NotPanics(t, func() {
+					assert.ErrorIs(t, o.err, admin.ErrLastHolder)
+					assert.NotErrorIs(t, o.err, errProbe)
+				})
+				assert.NotContains(t, o.logs, panicValueIs)
+				assert.True(t, o.run.rolledBack)
+				assert.Empty(t, o.events)
+			},
+		},
+		{
+			name: "store's typed nil error beside a store refusal: sanitised, the refusal kept, safe to inspect",
+			port: true, tx: true, writes: true, writeErr: admin.ErrLastHolder, sink: sinkOK, opts: required,
+			realTime:  true,
+			txAnswers: func(error) error { return (*nilIsErr)(nil) },
+			assert:    hostileStoreError(admin.ErrLastHolder),
+		},
+		{
+			name: "store's error fans out past the walk budget beside a store refusal: sanitised, the refusal kept",
+			port: true, tx: true, writes: true, writeErr: admin.ErrLastHolder, sink: sinkOK, opts: required,
+			realTime: true,
+			txAnswers: func(error) error {
+				kids := make([]error, errwalk.Budget+1)
+				for i := range kids {
+					kids[i] = errors.New(hostileText)
+				}
+
+				return errors.Join(kids...)
+			},
+			assert: hostileStoreError(admin.ErrLastHolder),
+		},
+		{
 			name: "store returns without running the change: refused, nothing delivered", port: true, tx: true,
 			txSkips: true, sink: sinkOK, opts: required,
 			assert: func(t *testing.T, o auditOutcome) {
 				require.NoError(t, o.buildErr)
 				require.Error(t, o.err)
-				assert.Contains(t, o.err.Error(), "returned without running the change")
+				assert.ErrorContains(t, o.err, "returned without running the change")
 				assert.NotErrorIs(t, o.err, admin.ErrAuditFailed)
 				assert.Zero(t, o.audits)
 				assert.Empty(t, o.events)
@@ -629,7 +897,7 @@ func TestAuditRequired(t *testing.T) {
 				t.Parallel()
 
 				// The bubble's clock is virtual, so the timeouts pass at once.
-				synctest.Test(t, func(t *testing.T) {
+				body := func(t *testing.T) {
 					ctrl := gomock.NewController(t)
 					run := &auditTxRun{}
 
@@ -651,7 +919,7 @@ func TestAuditRequired(t *testing.T) {
 						case tc.txSkips:
 							skippingTx(tx)
 						case tc.tx:
-							fakeTx(tx, run, tc.commitErr)
+							fakeTxAnswering(tx, run, tc.commitErr, tc.txAnswers)
 						}
 
 						store = withPort(store, tx)
@@ -744,14 +1012,17 @@ func TestAuditRequired(t *testing.T) {
 						}
 
 						start := time.Now()
-						o.err = auditWrite(ctx, svc)
+						o.err = boundedWrite(ctx, t, svc)
 						o.elapsed = time.Since(start)
 
-						// A sink the call abandoned returns later on its own
-						// goroutine: let it, so what it does then is seen and
-						// the bubble does not report the goroutine as leaked.
-						time.Sleep(2 * time.Hour)
-						synctest.Wait()
+						if !tc.realTime {
+							// A sink the call abandoned returns later on its
+							// own goroutine: let it, so what it does then is
+							// seen and the bubble does not report the
+							// goroutine as leaked.
+							time.Sleep(2 * time.Hour)
+							synctest.Wait()
+						}
 					}
 
 					mu.Lock()
@@ -763,8 +1034,15 @@ func TestAuditRequired(t *testing.T) {
 					o.logs = logs.String()
 
 					tc.assert(t, o)
+				}
 
-				})
+				if tc.realTime {
+					body(t)
+
+					return
+				}
+
+				synctest.Test(t, body)
 			})
 		}
 	}
@@ -783,11 +1061,12 @@ func (h panickingHandler) WithGroup(string) slog.Handler           { return h }
 type dropsEndedCtxHandler struct{ slog.Handler }
 
 func (h dropsEndedCtxHandler) Handle(ctx context.Context, r slog.Record) error {
-	if ctx.Err() != nil {
-		return nil
+	if ctx.Err() == nil {
+		return h.Handler.Handle(ctx, r)
 	}
 
-	return h.Handler.Handle(ctx, r)
+	// The context has ended: the record is dropped, as the type's doc says.
+	return nil
 }
 
 func (h dropsEndedCtxHandler) WithAttrs(as []slog.Attr) slog.Handler {

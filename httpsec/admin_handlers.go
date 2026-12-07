@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +19,8 @@ import (
 // grant's shape, and the report of a store's refusal of the actor.
 //
 // A handler runs once the caller, the super role, the added requirements and
-// recency have been judged (adminFeature.judge), and judges the rest of D4
-// itself, in order: the list budget, the body, the presence and form of
+// recency have been judged (adminFeature.judge), and judges the rest of the
+// check order itself: the list budget, the body, the presence and form of
 // If-Match, and then the service call, inside whose store write the guards'
 // rules (403), existence (404), the version (412) and last-holder protection
 // (409) are judged. The service's error is returned for the chain's status
@@ -73,12 +74,12 @@ const escalationCause = "escalation"
 func (a *adminFeature) storeRefusal(ex *Exchange, call adminCall, err error) error {
 	var buf [walkBuffer]error
 
-	chain, abort := errwalk.FlattenInto(buf[:], err)
-	if abort != nil {
+	chain, flattenAbort := errwalk.FlattenInto(buf[:], err)
+	if flattenAbort != nil {
 		return err
 	}
 
-	if committed, abort := errwalk.Is(chain, admin.ErrSessionsNotRevoked); abort != nil || committed {
+	if committed, matchAbort := errwalk.Is(chain, admin.ErrSessionsNotRevoked); matchAbort != nil || committed {
 		return err
 	}
 
@@ -101,20 +102,23 @@ func (a *adminFeature) storeRefusal(ex *Exchange, call adminCall, err error) err
 func (a *adminFeature) committedRefusal(ex *Exchange, call adminCall, u *admin.User, err error) error {
 	var buf [walkBuffer]error
 
-	if chain, abort := errwalk.FlattenInto(buf[:], err); abort == nil {
-		if revoked, abort := errwalk.Is(chain, admin.ErrSessionsNotRevoked); abort == nil && revoked {
-			// The change committed: the tag is set, and the answer is the 500
-			// as it came, with no access denial whatever the revoker's error
-			// wraps.
-			if checkVersion(u.Version) == nil {
-				ex.Writer.SetHeader("ETag", adminETag(u.Version))
-			}
-
-			return err
-		}
+	chain, flattenAbort := errwalk.FlattenInto(buf[:], err)
+	if flattenAbort != nil {
+		return a.storeRefusal(ex, call, err)
 	}
 
-	return a.storeRefusal(ex, call, err)
+	revoked, matchAbort := errwalk.Is(chain, admin.ErrSessionsNotRevoked)
+	if matchAbort != nil || !revoked {
+		return a.storeRefusal(ex, call, err)
+	}
+
+	// The change committed: the tag is set, and the answer is the 500 as it
+	// came, with no access denial whatever the revoker's error wraps.
+	if checkVersion(u.Version) == nil {
+		ex.Writer.SetHeader("ETag", adminETag(u.Version))
+	}
+
+	return err
 }
 
 // escalationOf is the cause of the escalation chain holds, and whether it
@@ -154,11 +158,11 @@ func escalationOf(chain errwalk.Chain) (cause string, refused bool) {
 // one without matching anything.
 const noVersion int64 = -1
 
-// ifMatchGiven judges the presence and form of an If-Match header before
+// requireIfMatch judges the presence and form of an If-Match header before
 // anything of the record is read: missing or "*" is
 // ErrAdminPreconditionRequired (428), and a list that is not one of canonical
 // version tags ErrAdminMalformed (400).
-func ifMatchGiven(header string) error {
+func requireIfMatch(header string) error {
 	if err := parseIfMatch(header, noVersion); !errors.Is(err, admin.ErrStaleUpdate) {
 		return err
 	}
@@ -167,14 +171,14 @@ func ifMatchGiven(header string) error {
 }
 
 // strongVersions is the first two distinct versions of the strong tags of
-// header, which ifMatchGiven has accepted, in order, leaving out weak tags
+// header, which requireIfMatch has accepted, in order, leaving out weak tags
 // and any version below one: versions start at one, so such a tag can never
 // match. A write needs only none, one, or more than one, so the scan stops
 // at the second distinct version, and it is linear in the header however
 // many distinct tags it holds. A well-formed tag holds no comma, so the list
 // splits on commas; an element that is not a quoted version is
 // ErrAdminMalformed rather than skipped (up to where the scan stops: the
-// whole header was judged by ifMatchGiven first).
+// whole header was judged by requireIfMatch first).
 func strongVersions(header string) ([]int64, error) {
 	var versions []int64
 
@@ -231,8 +235,8 @@ func (r adminRecord[T]) judge(ctx context.Context) error {
 }
 
 // writeVersion is the version the request's If-Match names for a write to
-// rec, the store judging the guard's rules before the version (D4 steps 11
-// to 13):
+// rec, the store judging the guard's rules before the version, as the check
+// order has it:
 //
 //   - a missing or "*" precondition is ErrAdminPreconditionRequired, and one
 //     that is no list of version tags ErrAdminMalformed, before anything is
@@ -249,9 +253,9 @@ func (r adminRecord[T]) judge(ctx context.Context) error {
 //
 // A refusal by the store's rules is reported (storeRefusal); any error is
 // returned as it came.
-func writeVersion[T any](a *adminFeature, ex *Exchange, call adminCall, rec adminRecord[T]) (int64, error) {
+func (a *adminFeature) writeVersion[T any](ex *Exchange, call adminCall, rec adminRecord[T]) (int64, error) {
 	header := adminIfMatch(ex)
-	if err := ifMatchGiven(header); err != nil {
+	if err := requireIfMatch(header); err != nil {
 		return 0, err
 	}
 
@@ -271,16 +275,21 @@ func writeVersion[T any](a *adminFeature, ex *Exchange, call adminCall, rec admi
 		return 0, admin.ErrStaleUpdate
 	}
 
-	_, version, err := currentMatching(a, ex, call, header, rec)
+	_, version, err := a.currentMatching(ex, call, header, rec)
 
 	return version, err
 }
 
 // currentMatching is rec as it is now, with its version, once the store's
 // rules allow the caller to act on it (rec.check), when header, an If-Match
-// ifMatchGiven accepts, matches that version; admin.ErrStaleUpdate otherwise.
+// requireIfMatch accepts, matches that version; admin.ErrStaleUpdate otherwise.
 // A refusal by the store's rules is reported (storeRefusal).
-func currentMatching[T any](a *adminFeature, ex *Exchange, call adminCall, header string, rec adminRecord[T]) (T, int64, error) {
+func (a *adminFeature) currentMatching[T any](
+	ex *Exchange,
+	call adminCall,
+	header string,
+	rec adminRecord[T],
+) (T, int64, error) {
 	var zero T
 
 	if rec.check != nil {
@@ -301,7 +310,7 @@ func currentMatching[T any](a *adminFeature, ex *Exchange, call adminCall, heade
 	return current, version, nil
 }
 
-// adminETag is the strong entity tag of version (D7).
+// adminETag is the strong entity tag of version: the decimal version, quoted.
 func adminETag(version int64) string {
 	return `"` + strconv.FormatInt(version, 10) + `"`
 }
@@ -343,7 +352,7 @@ func answerAdmin(ex *Exchange, status int, version *int64, doc any) error {
 
 		encoded, err = json.Marshal(doc)
 		if err != nil {
-			return err
+			return fmt.Errorf("httpsec: encoding the administration answer: %w", err)
 		}
 	}
 
@@ -363,9 +372,11 @@ func answerAdmin(ex *Exchange, status int, version *int64, doc any) error {
 		return nil
 	}
 
-	_, err := ex.Writer.Write(encoded)
+	if _, err := ex.Writer.Write(encoded); err != nil {
+		return fmt.Errorf("httpsec: writing the administration answer: %w", err)
+	}
 
-	return err
+	return nil
 }
 
 // adminTime is t in UTC, the one zone every time is answered in, or nil when

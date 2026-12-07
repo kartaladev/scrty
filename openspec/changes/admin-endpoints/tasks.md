@@ -29,8 +29,8 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 ## 1. Service and event changes
 
 - [x] 1.1 Decision E: `Users.Deactivate` of an already inactive user re-runs the configured session and grant revocations and returns their outcome. It writes nothing and emits no event.
-  - Red: `TestUsersDeactivateRepeatRevokes` (table): no revoker; a revoker that succeeds; a revoker that fails, then succeeds; a grant revoker only. The existing "Repeat deactivation revokes nothing" case is updated to the no-revoker row.
-  - Verified by `go test -run 'TestUsersDeactivate' ./admin/`.
+  - Red: `TestUsers_DeactivateRepeatRevokes` (table): no revoker; a revoker that succeeds; a revoker that fails, then succeeds; a grant revoker only. The existing "Repeat deactivation revokes nothing" case is updated to the no-revoker row.
+  - Verified by `go test -run 'TestUsers_Deactivate' ./admin/`.
 - [x] 1.2 Add `admin.WithAuditRequired()`, `admin.WithAuditTimeout(d)` (default 5 s; below one second `ErrConfig`) and the optional `AuditInTx` store port with the D11 signature, on `Users`, `Roles` and `Assignments`. Under the option, before-read, write, after-read and the sink run inside `InAuditedTx`; events are emitted after commit only.
   - Red: `TestAuditRequired` (table, per service): no sink; store without the port; sink fails (rolled back, no event); sink exceeds the timeout (rolled back); sink succeeds (committed, event); sink panics (rolled back, logged); option absent keeps the fail-open rule.
   - Verified by `go test -run TestAuditRequired ./admin/`.

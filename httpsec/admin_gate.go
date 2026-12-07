@@ -1,7 +1,6 @@
 package httpsec
 
 import (
-	"log/slog"
 	"slices"
 	"strings"
 	"unicode"
@@ -20,16 +19,20 @@ import (
 // (admin.RuleSuperActor, admin.RuleSelf): a consumer requirement's denial.
 const adminCauseRequirement = "requirement"
 
-// msgAdminRequirementOutage is the record an added requirement that could not
-// judge leaves. It names no caller and repeats nothing of the requirement's
-// error text.
+// msgAdminRequirementOutage is the message of the log record an added
+// requirement that could not judge leaves. It names no caller and repeats
+// nothing of the requirement's error text. It is the operator's text, grouped
+// by log tooling, and is kept apart from textAdminRequirementOutage, the
+// returned error's text, so either may change without the other; they read
+// the same today.
 const msgAdminRequirementOutage = "httpsec: an administration requirement could not be judged"
 
 // adminRequirementOutageKey is that record's sampling key.
 const adminRequirementOutageKey = "admin-requirement-outage"
 
-// textAdminRequirementOutage is the fixed text of an added requirement's
-// outage, answered 500.
+// textAdminRequirementOutage is the fixed text of the error an added
+// requirement's outage returns, answered 500 (dependencyOf). It is the
+// caller-facing text, kept apart from the log record's message.
 const textAdminRequirementOutage = "httpsec: an administration requirement could not be judged"
 
 // adminGate is what the administration endpoints settle from the assembled
@@ -43,7 +46,8 @@ type adminGate struct {
 
 	// confining says the chain confines session references
 	// (WithSessionBearerRequests): every session bearer is then refused on
-	// the endpoints, whatever the options say (decision C).
+	// the endpoints, whatever the options say: a chain that confines
+	// references keeps them off the administration endpoints too.
 	confining bool
 
 	// recency judges a write's caller against the window
@@ -80,11 +84,11 @@ func (a *adminFeature) settleGate(c *config) error {
 	return nil
 }
 
-// judge runs the checks of D4 that are the endpoints' own and come before the
-// handler, in order: the caller and the token's scope, the super role, the
-// consumer's added requirements, and recency on writes. The chain's own steps
-// (canonicalisation, authentication, the gates, CSRF) have already run. The
-// list budget and the body follow, in the handler's helpers.
+// judge runs the checks of the check order that are the endpoints' own and
+// come before the handler, in order: the caller and the token's scope, the
+// super role, the consumer's added requirements, and recency on writes. The
+// chain's own steps (canonicalisation, authentication, the gates, CSRF) have
+// already run. The list budget and the body follow, in the handler's helpers.
 func (a *adminFeature) judge(ex *Exchange, call adminCall) error {
 	principal, err := a.admitCaller(ex)
 	if err != nil {
@@ -97,22 +101,20 @@ func (a *adminFeature) judge(ex *Exchange, call adminCall) error {
 		return admin.EscalationError{Rule: admin.RuleSuperActor}
 	}
 
-	if err := a.judgeRequirements(ex, call); err != nil {
+	if err = a.judgeRequirements(ex, call); err != nil {
 		return err
 	}
 
-	if call.op.write {
-		// The window is the gate's own (WithAdminRecency), never the guards'.
-		if err := a.gate.recency.Refuse(ex.Context(), 0); err != nil {
-			return err
-		}
+	if !call.op.write {
+		return nil
 	}
 
-	return nil
+	// The window is the gate's own (WithAdminRecency), never the guards'.
+	return a.gate.recency.Refuse(ex.Context(), 0)
 }
 
-// admitCaller returns the request's caller when it is one the endpoints admit
-// (D3), and the refusal otherwise:
+// admitCaller returns the request's caller when it is one the endpoints admit,
+// and the refusal otherwise:
 //
 //   - an access token a resource server accepted from a FromProvider source
 //     (factor.AccessToken), carrying the administration scope; one without it
@@ -167,14 +169,22 @@ func (a *adminFeature) admitCaller(ex *Exchange) (*identity.Principal, error) {
 				return nil, authenticationRequired(nil)
 			}
 
-			return principal, a.admitToken(ex, tok)
+			if err := a.admitToken(ex, tok); err != nil {
+				return nil, err
+			}
+
+			return principal, nil
 		}
 	}
 
 	// A credential a resource server claimed as an access token, yet the
 	// caller is not published as one, is never taken for one; and a session
 	// caller must be the identified session of the request's context.
-	if ex.accessTokenClaimed || ex.Session == nil || !identifiedSessionCaller(ex, principal) {
+	// The session check is last: it reads the context, and only when the
+	// cheaper checks have passed.
+	claimedToken := ex.accessTokenClaimed
+	hasSession := ex.Session != nil
+	if claimedToken || !hasSession || !identifiedSessionCaller(ex, principal) {
 		return nil, authenticationRequired(nil)
 	}
 
@@ -186,12 +196,14 @@ func (a *adminFeature) admitCaller(ex *Exchange) (*identity.Principal, error) {
 		// built-in bearer published for its credential is one. A session a
 		// consumer's own bearer published, though it recorded its credential
 		// (RecordPresentedToken), is not, nor one that replaced the bearer's.
-		if !a.cfg.sessionBearer || a.gate.confining || ex.bearerSession == nil || ex.Session != ex.bearerSession {
+		bearerAdmitted := a.cfg.sessionBearer && !a.gate.confining
+		isBearerSession := ex.bearerSession != nil && ex.Session == ex.bearerSession
+		if !bearerAdmitted || !isBearerSession {
 			return nil, authenticationRequired(nil)
 		}
 
 		return principal, nil
-	case a.gate.cookieChain && (ex.Session == ex.cookieSession || ex.Session == ex.csrfChecked):
+	case a.gate.cookieChain && isCookieSession(ex):
 		// Pointer identity: only the very session the cookie authentication
 		// handed on is the cookie caller. A copy, a successor or a session
 		// another interceptor published is not, whatever it holds.
@@ -199,6 +211,13 @@ func (a *adminFeature) admitCaller(ex *Exchange) (*identity.Principal, error) {
 	default:
 		return nil, authenticationRequired(nil)
 	}
+}
+
+// isCookieSession reports whether ex.Session is, by pointer, the session the
+// chain's cookie authentication handed on: the one the built-in cookie
+// session published, or the one CheckCSRFToken accepted.
+func isCookieSession(ex *Exchange) bool {
+	return ex.Session == ex.cookieSession || ex.Session == ex.csrfChecked
 }
 
 // identifiedSessionCaller reports whether the context of ex names the
@@ -281,6 +300,9 @@ func (a *adminFeature) requirementRefusal(ex *Exchange, call adminCall, err erro
 
 	switch {
 	case walk.abort != nil:
+		// Intended: the walk's abort is recorded, and the requirement's own
+		// error is returned as it came, unclassified, so the dispatch answers
+		// it 500 and no refusal is read from a chain that could not be walked.
 		ex.answeringChain().reportQuietly(ctx, err, walk.abort)
 
 		return err
@@ -304,13 +326,8 @@ func (a *adminFeature) requirementRefusal(ex *Exchange, call adminCall, err erro
 // logRequirementOutage writes one sampled record of an added requirement's
 // outage, or nothing before the chain is wired.
 func (a *adminFeature) logRequirementOutage(ex *Exchange, err error) {
-	c := a.gate.chain
-	if c == nil || c.logger == nil || c.perRequest == nil {
-		return
-	}
-
-	logSampled(ex.Context(), c.sampler, c.logger, slog.LevelError, c.perRequest.now(),
-		adminRequirementOutageKey, msgAdminRequirementOutage, diag.Failure("requirement", err)...)
+	a.gate.chain.logSampledError(ex.Context(), adminRequirementOutageKey, msgAdminRequirementOutage,
+		diag.Failure("requirement", err)...)
 }
 
 // adminEventTargetMax is how many bytes of a path value an AdminAccessDenied

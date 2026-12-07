@@ -202,6 +202,14 @@ func (o RequiredAuditOption) apply(c *common) error {
 	return o(c)
 }
 
+// RequiredAuditOption is accepted by each service that supports required
+// audit.
+var (
+	_ UsersOption       = RequiredAuditOption(nil)
+	_ RolesOption       = RequiredAuditOption(nil)
+	_ AssignmentsOption = RequiredAuditOption(nil)
+)
+
 func (o RequiredAuditOption) applyUsers(c *usersConfig) error  { return o.apply(&c.common) }
 func (o RequiredAuditOption) applyRoles(c *common) error       { return o.apply(c) }
 func (o RequiredAuditOption) applyAssignments(c *common) error { return o.apply(c) }

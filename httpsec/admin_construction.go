@@ -1,6 +1,7 @@
 package httpsec
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -9,7 +10,7 @@ import (
 )
 
 // check refuses every wiring the administration endpoints cannot serve
-// safely (D13), then settles what they need from the assembled chain: the
+// safely, then settles what they need from the assembled chain: the
 // handlers and the listing budget. It runs once every option has been applied
 // and the paths resolved, so where the option stands among the others changes
 // nothing. Route collisions are judged over the whole inventory by the chain's
@@ -33,10 +34,10 @@ func (a *adminFeature) check(c *config) error {
 
 	a.handlers = a.operationHandlers()
 
-	for _, op := range adminOperations {
-		if a.handlers[op.id] == nil {
+	for i := range adminOperations {
+		if id := adminOperations[i].id; a.handlers[id] == nil {
 			// The library's own invariant, not a consumer's mistake.
-			return newConfigError("%s: internal: the operation %s has no handler", optionAdmin, op.id)
+			return newConfigError("%s: internal: the operation %s has no handler", optionAdmin, id)
 		}
 	}
 
@@ -59,21 +60,25 @@ type adminNamedService struct {
 // services is each service of deps, by field. A missing one is a nil
 // interface, never one holding a nil pointer, so it is seen as missing.
 func (a *adminFeature) services() []adminNamedService {
-	out := []adminNamedService{{name: "Users"}, {name: "Roles"}, {name: "Assignments"}}
+	return []adminNamedService{
+		namedService("Users", a.deps.Users),
+		namedService("Roles", a.deps.Roles),
+		namedService("Assignments", a.deps.Assignments),
+	}
+}
 
-	if a.deps.Users != nil {
-		out[0].service = a.deps.Users
+// namedService is the service s under the field name. A nil s is held as a
+// nil interface, not as an interface holding a nil pointer, so the checks see
+// it as missing.
+func namedService[S any, P interface {
+	*S
+	adminService
+}](name string, s P) adminNamedService {
+	if s == nil {
+		return adminNamedService{name: name}
 	}
 
-	if a.deps.Roles != nil {
-		out[1].service = a.deps.Roles
-	}
-
-	if a.deps.Assignments != nil {
-		out[2].service = a.deps.Assignments
-	}
-
-	return out
+	return adminNamedService{name: name, service: s}
 }
 
 // checkServices refuses a missing service, and one whose store does not
@@ -355,7 +360,8 @@ func (a *adminFeature) checkListBudget(c *config) error {
 	limiter, err := ratelimit.NewMemoryLimiter(DefaultAdminListLimit, DefaultAdminListWindow,
 		ratelimit.WithMemoryLimiterClock(c.clock))
 	if err != nil {
-		return newConfigError("%s could not build its default list budget: %s", optionAdmin, err)
+		// Both ErrConfig and the limiter's own error stay matchable.
+		return fmt.Errorf("%w: %s could not build its default list budget: %w", ErrConfig, optionAdmin, err)
 	}
 
 	a.list = limiter

@@ -293,11 +293,11 @@ func TestUsers_DeactivateRevocation(t *testing.T) {
 	}
 }
 
-// TestUsersDeactivateRepeatRevokes pins that a deactivation of a user already
+// TestUsers_DeactivateRepeatRevokes pins that a deactivation of a user already
 // inactive writes nothing and reports no event, but runs the configured
 // revocations again and returns their outcome with the stored record, so
 // repeating a deactivation whose revocation failed retries it.
-func TestUsersDeactivateRepeatRevokes(t *testing.T) {
+func TestUsers_DeactivateRepeatRevokes(t *testing.T) {
 	t.Parallel()
 
 	type revokers struct {

@@ -2,6 +2,7 @@ package httpsec
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strconv"
 	"time"
@@ -10,13 +11,13 @@ import (
 	"github.com/kartaladev/scrty/identity"
 )
 
-// The user routes (D2). A write is made at the version If-Match names
+// The user routes. A write is made at the version If-Match names
 // (writeVersion), the store's rules for a user being Users.CheckTarget. What
 // they share with the other routes is in admin_handlers.go.
 
-// adminUserFields are the fields a user create or update body may name (D6).
-// Anything else, email_verified_at, password, active, version and id
-// included, is refused with 422.
+// adminUserFields are the fields a user create or update body may name: the
+// field allowlist of the user routes. Anything else, email_verified_at,
+// password, active, version and id included, is refused with 422.
 var adminUserFields = []string{"username", "name", "email", "organization", "attributes"}
 
 // adminUserBody is a user create or update body. A field absent or null is not
@@ -56,7 +57,7 @@ func (b *adminUserBody) newUser() admin.NewUser {
 }
 
 // change is the body as an update, naming what the body named and never the
-// verification time, which the store then clears on an email change (D6).
+// verification time, which the store then clears on an email change.
 func (b *adminUserBody) change() admin.UserChange {
 	c := admin.UserChange{Username: b.Username, Name: b.Name, Email: b.Email, Attributes: b.Attributes}
 
@@ -175,6 +176,8 @@ func adminUserFilter(r Request) (admin.UserFilter, error) {
 
 		n, convErr := strconv.Atoi(v)
 		if convErr != nil {
+			// The parse error quotes the value; the refusal names only the
+			// parameter, so the cause is deliberately not kept.
 			err = adminFieldRefused(name)
 		}
 
@@ -262,11 +265,11 @@ func (a *adminFeature) updateUser(ex *Exchange, call adminCall) error {
 
 	if body.empty() {
 		header := adminIfMatch(ex)
-		if err := ifMatchGiven(header); err != nil {
+		if err := requireIfMatch(header); err != nil {
 			return err
 		}
 
-		current, _, err := currentMatching(a, ex, call, header, a.userRecord(id))
+		current, _, err := a.currentMatching(ex, call, header, a.userRecord(id))
 		if err != nil {
 			return err
 		}
@@ -274,7 +277,7 @@ func (a *adminFeature) updateUser(ex *Exchange, call adminCall) error {
 		return answerUser(ex, http.StatusOK, &current)
 	}
 
-	version, err := writeVersion(a, ex, call, a.userRecord(id))
+	version, err := a.writeVersion(ex, call, a.userRecord(id))
 	if err != nil {
 		return err
 	}
@@ -301,8 +304,15 @@ func (a *adminFeature) reactivateUser(ex *Exchange, call adminCall) error {
 	return a.setUserActive(ex, call, true)
 }
 
+// setUserActive sets the user's active flag to active, at the version If-Match
+// names, through Users.Reactivate or Users.Deactivate; the deactivation also
+// ends the user's sign-ins, even for a user already inactive. A change that
+// committed but whose sign-ins could not be ended answers 500 with the
+// record's ETag (committedRefusal).
 func (a *adminFeature) setUserActive(ex *Exchange, call adminCall, active bool) error {
-	version, err := writeVersion(a, ex, call, a.userRecord(adminUserID(call)))
+	id := adminUserID(call)
+
+	version, err := a.writeVersion(ex, call, a.userRecord(id))
 	if err != nil {
 		return err
 	}
@@ -312,7 +322,7 @@ func (a *adminFeature) setUserActive(ex *Exchange, call adminCall, active bool) 
 		set = a.deps.Users.Reactivate
 	}
 
-	u, err := set(ex.Context(), adminUserID(call), version)
+	u, err := set(ex.Context(), id, version)
 	if err != nil {
 		return a.committedRefusal(ex, call, &u, err)
 	}
@@ -320,7 +330,7 @@ func (a *adminFeature) setUserActive(ex *Exchange, call adminCall, active bool) 
 	return answerUser(ex, http.StatusOK, &u)
 }
 
-// deleteUser deletes the user, always deactivating first (D10): the
+// deleteUser deletes the user, always deactivating first: the
 // deactivation is made at the version If-Match names, whether the user is
 // active or not, and ends the user's sign-ins (again, for a user already
 // inactive); the deletion is then made at the version the deactivation
@@ -340,12 +350,12 @@ func (a *adminFeature) setUserActive(ex *Exchange, call adminCall, active bool) 
 //     deactivated and revoked, nothing is deleted, and the answer is 500
 //     (checkVersion), since no record can have that version to delete at.
 func (a *adminFeature) deleteUser(ex *Exchange, call adminCall) error {
-	version, err := writeVersion(a, ex, call, a.userRecord(adminUserID(call)))
+	id := adminUserID(call)
+
+	version, err := a.writeVersion(ex, call, a.userRecord(id))
 	if err != nil {
 		return err
 	}
-
-	id := adminUserID(call)
 
 	inactive, err := a.deps.Users.Deactivate(ex.Context(), id, version)
 	if err != nil {
@@ -408,6 +418,10 @@ type adminUserPageDocument struct {
 	Next  string              `json:"next,omitempty"`
 }
 
+// newAdminUserDocument is u as the user routes answer it: times in UTC, an
+// attribute set that is never null and is a copy of u's, so the answer shares
+// no map with the record, the organization only when u has one, and the grants
+// as every route answers them (newAdminGrantDocuments).
 func newAdminUserDocument(u *admin.User) adminUserDocument {
 	doc := adminUserDocument{
 		ID:              string(u.ID),
@@ -416,7 +430,7 @@ func newAdminUserDocument(u *admin.User) adminUserDocument {
 		Email:           u.Email,
 		EmailVerifiedAt: adminTime(u.EmailVerifiedAt),
 		Active:          u.Active,
-		Attributes:      u.Attributes,
+		Attributes:      maps.Clone(u.Attributes),
 		Roles:           newAdminGrantDocuments(u.Roles),
 		Version:         u.Version,
 		CreatedAt:       u.CreatedAt.UTC(),

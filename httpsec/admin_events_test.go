@@ -251,32 +251,40 @@ func deniedRequirement(forbidden []string) func(t *testing.T, w *adminUsersWorld
 // auditTxKey marks the context the fake transaction hands the write.
 type auditTxKey struct{}
 
-// auditTxFake is a store's audited transaction: it runs the write with a
-// context marked as the transaction's, commits when the write returns nil
-// and rolls back otherwise, counting both.
-type auditTxFake struct {
+// auditTxCounter counts the commits and rollbacks of the audited transaction
+// its mock stands in for.
+type auditTxCounter struct {
 	mu                    sync.Mutex
 	committed, rolledBack int
 }
 
-func (f *auditTxFake) InAuditedTx(ctx context.Context, fn func(ctx context.Context) error) error {
-	err := fn(context.WithValue(ctx, auditTxKey{}, "tx"))
+// mock returns a store's audited transaction: it runs the write with a
+// context marked as the transaction's, commits when the write returns nil
+// and rolls back otherwise, counting both.
+func (f *auditTxCounter) mock(ctrl *gomock.Controller) *MockAdminAuditInTx {
+	m := NewMockAdminAuditInTx(ctrl)
+	m.EXPECT().InAuditedTx(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, fn func(ctx context.Context) error) error {
+			err := fn(context.WithValue(ctx, auditTxKey{}, "tx"))
 
-	f.mu.Lock()
-	defer f.mu.Unlock()
+			f.mu.Lock()
+			defer f.mu.Unlock()
 
-	if err != nil {
-		f.rolledBack++
+			if err != nil {
+				f.rolledBack++
 
-		return err
-	}
+				return err
+			}
 
-	f.committed++
+			f.committed++
 
-	return nil
+			return nil
+		}).AnyTimes()
+
+	return m
 }
 
-func (f *auditTxFake) counts() (committed, rolledBack int) {
+func (f *auditTxCounter) counts() (committed, rolledBack int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -298,7 +306,7 @@ func TestAdminAuditRequired(t *testing.T) {
 
 	type outcome struct {
 		out      adminSimple
-		tx       *auditTxFake
+		tx       *auditTxCounter
 		events   *eventRecorder
 		logs     *capturingHandler
 		sinkRuns int
@@ -419,7 +427,7 @@ func TestAdminAuditRequired(t *testing.T) {
 				return tc.sink(ctx, c)
 			}
 
-			tx := &auditTxFake{}
+			tx := &auditTxCounter{}
 			events := &eventRecorder{}
 			logs := &capturingHandler{}
 
@@ -499,7 +507,7 @@ type auditWiring struct {
 type auditRoute struct {
 	method, path, body, ifMatch string
 
-	wire func(t *testing.T, ctrl *gomock.Controller, tx *auditTxFake, a auditWiring, deps *httpsec.AdminDeps)
+	wire func(t *testing.T, ctrl *gomock.Controller, tx *auditTxCounter, a auditWiring, deps *httpsec.AdminDeps)
 }
 
 // options is the audit options every service of the test gets: the sink, and
@@ -515,7 +523,7 @@ func (a auditWiring) options() (sink admin.Option, required []admin.RequiredAudi
 
 // wireAuditRoles serves the update of the role ops at version 3, which would
 // answer version 4.
-func wireAuditRoles(t *testing.T, ctrl *gomock.Controller, tx *auditTxFake, a auditWiring, deps *httpsec.AdminDeps) {
+func wireAuditRoles(t *testing.T, ctrl *gomock.Controller, tx *auditTxCounter, a auditWiring, deps *httpsec.AdminDeps) {
 	t.Helper()
 
 	roles := NewMockAdminRoleStore(ctrl)
@@ -536,7 +544,7 @@ func wireAuditRoles(t *testing.T, ctrl *gomock.Controller, tx *auditTxFake, a au
 	var err error
 
 	deps.Roles, err = admin.NewRoles(adminRoleStore{
-		RoleStore: roles, GuardReporter: adminReporter(t, true), TargetChecker: targets, AuditInTx: tx,
+		RoleStore: roles, GuardReporter: adminReporter(t, true), TargetChecker: targets, AuditInTx: tx.mock(ctrl),
 	}, opts...)
 	require.NoError(t, err)
 }
@@ -544,7 +552,7 @@ func wireAuditRoles(t *testing.T, ctrl *gomock.Controller, tx *auditTxFake, a au
 // wireAuditUsers serves the deactivation of the active user u-ada at version
 // 3. The write runs inside the transaction and would make her inactive at
 // version 4; the transaction decides whether it stays.
-func wireAuditUsers(t *testing.T, ctrl *gomock.Controller, tx *auditTxFake, a auditWiring, deps *httpsec.AdminDeps) {
+func wireAuditUsers(t *testing.T, ctrl *gomock.Controller, tx *auditTxCounter, a auditWiring, deps *httpsec.AdminDeps) {
 	t.Helper()
 
 	users := NewMockAdminUserStore(ctrl)
@@ -566,14 +574,14 @@ func wireAuditUsers(t *testing.T, ctrl *gomock.Controller, tx *auditTxFake, a au
 	}
 
 	deps.Users, err = admin.NewUsers(adminUserStore{
-		UserStore: users, GuardReporter: adminReporter(t, true), TargetChecker: targets, AuditInTx: tx,
+		UserStore: users, GuardReporter: adminReporter(t, true), TargetChecker: targets, AuditInTx: tx.mock(ctrl),
 	}, opts...)
 	require.NoError(t, err)
 }
 
 // wireAuditAssignments serves the grant of the role ops to u-ada at version 3,
 // which would make her version 4.
-func wireAuditAssignments(t *testing.T, ctrl *gomock.Controller, tx *auditTxFake, a auditWiring, deps *httpsec.AdminDeps) {
+func wireAuditAssignments(t *testing.T, ctrl *gomock.Controller, tx *auditTxCounter, a auditWiring, deps *httpsec.AdminDeps) {
 	t.Helper()
 
 	store := NewMockAdminAssignmentStore(ctrl)
@@ -597,7 +605,7 @@ func wireAuditAssignments(t *testing.T, ctrl *gomock.Controller, tx *auditTxFake
 	var err error
 
 	deps.Assignments, err = admin.NewAssignments(adminAssignmentStore{
-		AssignmentStore: store, GuardReporter: adminReporter(t, true), TargetChecker: targets, AuditInTx: tx,
+		AssignmentStore: store, GuardReporter: adminReporter(t, true), TargetChecker: targets, AuditInTx: tx.mock(ctrl),
 	}, opts...)
 	require.NoError(t, err)
 }
