@@ -281,13 +281,13 @@ func (s *IdentityStore) CreateUser(ctx context.Context, in admin.NewUser) (admin
 
 	uid, ok := storekit.ParseUserID(in.ID)
 	if !ok {
-		return admin.User{}, s.refuse(ctx, op, "", invalidInput(op, "the identifier is not a UUID in canonical lowercase text"))
+		return admin.User{}, s.refuseInput(ctx, op, "", "the identifier is not a UUID in canonical lowercase text")
 	}
 	if in.Username == "" {
-		return admin.User{}, s.refuse(ctx, op, "", invalidInput(op, "the username is empty"))
+		return admin.User{}, s.refuseInput(ctx, op, "", "the username is empty")
 	}
 	if !storekit.Storable(in.Username, in.Name, in.Email) {
-		return admin.User{}, s.refuse(ctx, op, "", invalidInput(op, "a field holds text that cannot be stored"))
+		return admin.User{}, s.refuseInput(ctx, op, "", "a field holds text that cannot be stored")
 	}
 	if err := checkAttributes(op, in.Attributes); err != nil {
 		return admin.User{}, s.refuse(ctx, op, "", err)
@@ -365,10 +365,10 @@ func (s *IdentityStore) UpdateUser(
 		return admin.User{}, false, s.refuse(ctx, op, ref, notFound(op))
 	}
 	if change.Username != nil && *change.Username == "" {
-		return admin.User{}, false, s.refuse(ctx, op, ref, invalidInput(op, "the change names an empty username"))
+		return admin.User{}, false, s.refuseInput(ctx, op, ref, "the change names an empty username")
 	}
 	if change.Username != nil && !storekit.Storable(*change.Username) {
-		return admin.User{}, false, s.refuse(ctx, op, ref, invalidInput(op, "the username holds text that cannot be stored"))
+		return admin.User{}, false, s.refuseInput(ctx, op, ref, "the username holds text that cannot be stored")
 	}
 
 	upd, err := prepareAdminUpdate(op, change)
@@ -689,7 +689,7 @@ func (s *IdentityStore) SetPassword(
 		return admin.User{}, s.refuse(ctx, op, ref, notFound(op))
 	}
 	if len(hash) == 0 {
-		return admin.User{}, s.refuse(ctx, op, ref, invalidInput(op, "the password hash is empty"))
+		return admin.User{}, s.refuseInput(ctx, op, ref, "the password hash is empty")
 	}
 
 	var out admin.User
@@ -746,13 +746,13 @@ func (s *IdentityStore) ImportUser(
 	// the nil UUID (design D14).
 	uid, ok := storekit.ParseUserID(in.ID)
 	if !ok || uid.IsZero() {
-		return 0, s.refuse(ctx, op, in.ID, invalidInput(op, "the identifier is not a non-nil UUID in canonical lowercase text"))
+		return 0, s.refuseInput(ctx, op, in.ID, "the identifier is not a non-nil UUID in canonical lowercase text")
 	}
 	if in.Username == "" {
-		return 0, s.refuse(ctx, op, in.ID, invalidInput(op, "the username is empty"))
+		return 0, s.refuseInput(ctx, op, in.ID, "the username is empty")
 	}
 	if !storekit.Storable(in.Username, in.Name, in.Email) || !storekit.Storable(in.Roles...) {
-		return 0, s.refuse(ctx, op, in.ID, invalidInput(op, "a field holds text that cannot be stored"))
+		return 0, s.refuseInput(ctx, op, in.ID, "a field holds text that cannot be stored")
 	}
 	if err := checkAttributes(op, in.Attributes); err != nil {
 		return 0, s.refuse(ctx, op, in.ID, err)
@@ -773,7 +773,7 @@ func (s *IdentityStore) ImportUser(
 	// An import can deactivate a user or rebuild their grants: judged.
 	w := judgedWrite{
 		op: op, administrative: true, holder: true, super: true, target: in.ID, importID: uid.String(),
-		roles: grantedRoles(roles), presence: newRolePresence(),
+		roles: grantedRoles(roles), presence: &rolePresence{},
 	}
 	err := s.judged(ctx, w, func(q DBTX) error {
 		// Queue behind any other import of this identifier before taking

@@ -46,7 +46,7 @@
 **Files:** `admin/errors.go`, `admin/actor.go`, `admin/guards.go` (new), `admin/users.go`, `admin/roles.go`, `admin/assignments.go`, their `_test.go` files; mockgen doubles for `GuardReporter`, `TargetChecker`, the password policy.
 
 **Interfaces (produces):**
-- `var ErrEscalation`; `type EscalationError struct{ Rule string }` with `Error()` and `Unwrap() error` (→ `ErrEscalation`); `RuleSuperActor`, `RuleSelf`; `func LastSuperHolderError() error`
+- `var ErrEscalation`; `type EscalationRule string`; `type EscalationError struct{ Rule EscalationRule }` with `Error()` and `Unwrap() error` (→ `ErrEscalation`); `RuleSuperActor`, `RuleSelf`; `func LastSuperHolderError() error`
 - `func IsSystemActor(ctx context.Context) bool`
 - `type GuardReport struct{ Enabled bool; Protected []ProtectedPrivilege }`; `type GuardReporter interface{ WriteGuards() GuardReport }` (store port, design D6); `type TargetChecker interface{ CheckTarget(ctx context.Context, user identity.UserID) error }`
 - `Guards() GuardReport` on every service (Users, Roles, Assignments, Grants, Groups, Organizations, Importer); `(*Users).RevokesSessions() bool`, `(*Users).RevokesGrants() bool`; `(*Users).CheckTarget(ctx, user) error`

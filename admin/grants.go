@@ -322,4 +322,4 @@ func foldName(s string) string {
 // which privileges it protects (GuardReport). It reports the zero value, guards
 // off, when the store does not implement GuardReporter, which is the default.
 // Protected is a copy: changing it changes nothing.
-func (s *Grants) Guards() GuardReport { return reportGuards(s.store) }
+func (g *Grants) Guards() GuardReport { return reportGuards(g.store) }

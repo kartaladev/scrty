@@ -86,7 +86,8 @@ func requireGuards(t *testing.T, f Fixture) bool {
 	case err != nil:
 		require.FailNowf(t, "admintest: required hook GuardFixture failed on the preflight probe", "%v", err)
 	case got == nil:
-		require.FailNow(t, "admintest: required hook GuardFixture failed on the preflight probe: it returned no fixture")
+		require.FailNow(t,
+			"admintest: required hook GuardFixture failed on the preflight probe: it returned no fixture")
 	}
 
 	gd, ok := got.(GuardedFixture)
@@ -97,18 +98,18 @@ func requireGuards(t *testing.T, f Fixture) bool {
 	for _, fx := range []struct {
 		label string
 		f     Fixture
-	}{{"fixture", f}, {"guarded fixture", gd}} {
+	}{{label: "fixture", f: f}, {label: "guarded fixture", f: gd}} {
 		ports := []struct {
 			name  string
 			isNil bool
 		}{
-			{"Users", fx.f.Users() == nil},
-			{"Importer", fx.f.Importer() == nil},
-			{"Roles", fx.f.Roles() == nil},
-			{"Grants", fx.f.Grants() == nil},
-			{"Assignments", fx.f.Assignments() == nil},
-			{"Loader", fx.f.Loader() == nil},
-			{"Provisioner", fx.f.Provisioner() == nil},
+			{name: "Users", isNil: fx.f.Users() == nil},
+			{name: "Importer", isNil: fx.f.Importer() == nil},
+			{name: "Roles", isNil: fx.f.Roles() == nil},
+			{name: "Grants", isNil: fx.f.Grants() == nil},
+			{name: "Assignments", isNil: fx.f.Assignments() == nil},
+			{name: "Loader", isNil: fx.f.Loader() == nil},
+			{name: "Provisioner", isNil: fx.f.Provisioner() == nil},
 		}
 		for _, p := range ports {
 			if p.isNil {
@@ -151,8 +152,8 @@ func requireGuards(t *testing.T, f Fixture) bool {
 		name string
 		take func() (ProtectionHold, error)
 	}{
-		{"HoldRole", func() (ProtectionHold, error) { return gd.HoldRole(ctx, probe, RoleLockUpdate) }},
-		{"HoldLastSuper", func() (ProtectionHold, error) { return gd.HoldLastSuper(ctx) }},
+		{name: "HoldRole", take: func() (ProtectionHold, error) { return gd.HoldRole(ctx, probe, RoleLockUpdate) }},
+		{name: "HoldLastSuper", take: func() (ProtectionHold, error) { return gd.HoldLastSuper(ctx) }},
 	}
 
 	for _, h := range holds {
@@ -261,7 +262,8 @@ func (w *guardWorld) retire(ctx context.Context, t *testing.T) {
 			err = w.f.Users().DeleteUser(cctx, id, u.Version)
 		}
 
-		assert.NoError(t, err, "the case could not delete a user it seeded, so a later case may see a super-role holder")
+		assert.NoError(t, err,
+			"the case could not delete a user it seeded, so a later case may see a super-role holder")
 	}
 }
 
@@ -445,7 +447,7 @@ func asRole(ctx context.Context, u guardUser, role string, super bool) context.C
 
 // requireEscalation requires err to be the escalation refusal naming rule,
 // matching no other administration reason and naming none of users.
-func requireEscalation(t *testing.T, err error, rule string, users ...guardUser) {
+func requireEscalation(t *testing.T, err error, rule admin.EscalationRule, users ...guardUser) {
 	t.Helper()
 
 	var ee admin.EscalationError
@@ -557,11 +559,13 @@ type forgedWrite struct {
 type writeMethod struct {
 	name string
 	// groups marks a method of the group or organization ports.
-	groups bool
-	// prepare seeds what the write needs in w, carol being a user holding
-	// help as primary and extra after it, and returns the write.
-	prepare func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser, extra string) writeProbe
+	groups  bool
+	prepare writePrepare
 }
+
+// writePrepare seeds what a write needs in w, carol being a user holding help
+// as primary and extra after it, and returns the write.
+type writePrepare func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser, extra string) writeProbe
 
 // staleBy is how far ahead of the stored version a forged write's version
 // is.
@@ -574,18 +578,17 @@ const staleBy = 5
 func writeMethods() []writeMethod {
 	type userWriteFn func(ctx context.Context, t *testing.T, p Fixture, id identity.UserID, version int64) error
 
-	userWrite := func(write userWriteFn) func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser,
-		extra string) writeProbe {
+	userWrite := func(write userWriteFn) writePrepare {
 		return func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser, _ string) writeProbe {
 			return writeProbe{
 				call: func(ctx context.Context, p Fixture) error {
 					return write(ctx, t, p, carol.id, w.version(ctx, t, carol))
 				},
 				forged: []forgedWrite{
-					{"stale version", func(ctx context.Context, p Fixture) error {
+					{what: "stale version", call: func(ctx context.Context, p Fixture) error {
 						return write(ctx, t, p, carol.id, w.version(ctx, t, carol)+staleBy)
 					}},
-					{"unknown identifier", func(ctx context.Context, p Fixture) error {
+					{what: "unknown identifier", call: func(ctx context.Context, p Fixture) error {
 						return write(ctx, t, p, newUserID(t), 1)
 					}},
 				},
@@ -596,7 +599,7 @@ func writeMethods() []writeMethod {
 
 	roleWrite := func(name func(ctx context.Context, t *testing.T, w *guardWorld) string,
 		write func(ctx context.Context, p Fixture, role string, version int64) error,
-	) func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser, extra string) writeProbe {
+	) writePrepare {
 		return func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
 			role := name(ctx, t, w)
 
@@ -605,10 +608,10 @@ func writeMethods() []writeMethod {
 					return write(ctx, p, role, w.roleVersion(ctx, t, role))
 				},
 				forged: []forgedWrite{
-					{"stale version", func(ctx context.Context, p Fixture) error {
+					{what: "stale version", call: func(ctx context.Context, p Fixture) error {
 						return write(ctx, p, role, w.roleVersion(ctx, t, role)+staleBy)
 					}},
-					{"unknown role", func(ctx context.Context, p Fixture) error {
+					{what: "unknown role", call: func(ctx context.Context, p Fixture) error {
 						return write(ctx, p, role+"-ghost", 1)
 					}},
 				},
@@ -618,8 +621,9 @@ func writeMethods() []writeMethod {
 	}
 
 	// grantWrite is a write of one of carol's grants, by its identifier.
-	grantWrite := func(write func(ctx context.Context, p Fixture, id identity.UserID, version int64, grant string) error,
-	) func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser, extra string) writeProbe {
+	grantWrite := func(
+		write func(ctx context.Context, p Fixture, id identity.UserID, version int64, grant string) error,
+	) writePrepare {
 		return func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser, extra string) writeProbe {
 			grant := w.grantID(ctx, t, carol, extra)
 
@@ -628,13 +632,13 @@ func writeMethods() []writeMethod {
 					return write(ctx, p, carol.id, w.version(ctx, t, carol), grant)
 				},
 				forged: []forgedWrite{
-					{"stale version", func(ctx context.Context, p Fixture) error {
+					{what: "stale version", call: func(ctx context.Context, p Fixture) error {
 						return write(ctx, p, carol.id, w.version(ctx, t, carol)+staleBy, grant)
 					}},
-					{"unknown identifier", func(ctx context.Context, p Fixture) error {
+					{what: "unknown identifier", call: func(ctx context.Context, p Fixture) error {
 						return write(ctx, p, newUserID(t), 1, grant)
 					}},
-					{"unknown grant", func(ctx context.Context, p Fixture) error {
+					{what: "unknown grant", call: func(ctx context.Context, p Fixture) error {
 						return write(ctx, p, carol.id, w.version(ctx, t, carol), string(newUserID(t)))
 					}},
 				},
@@ -644,233 +648,307 @@ func writeMethods() []writeMethod {
 	}
 
 	return []writeMethod{
-		{name: "CreateUser", prepare: func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser, _ string) writeProbe {
-			id := newUserID(t)
-			w.claim(id)
+		{
+			name: "CreateUser",
+			prepare: func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser, _ string) writeProbe {
+				id := newUserID(t)
+				w.claim(id)
 
-			create := func(ctx context.Context, p Fixture, id identity.UserID, i int) error {
-				_, err := p.Users().CreateUser(ctx, admin.NewUser{ID: id, Username: username(t, i), Name: "Created"})
+				create := func(ctx context.Context, p Fixture, id identity.UserID, i int) error {
+					_, err := p.Users().CreateUser(ctx,
+						admin.NewUser{ID: id, Username: username(t, i), Name: "Created"})
 
-				return err
-			}
+					return err
+				}
 
-			return writeProbe{
-				call: func(ctx context.Context, p Fixture) error { return create(ctx, p, id, 90) },
-				forged: []forgedWrite{
-					{"existing identifier", func(ctx context.Context, p Fixture) error {
-						return create(ctx, p, carol.id, 92)
-					}},
-				},
-				state: func() string { return w.userState(ctx, t, id) + " | " + w.userState(ctx, t, carol.id) },
-			}
-		}},
-		{name: "UpdateUser", prepare: userWrite(func(ctx context.Context, _ *testing.T, p Fixture, id identity.UserID, v int64) error {
-			name := "Renamed display"
-			_, _, err := p.Users().UpdateUser(ctx, id, v, admin.UserChange{Name: &name}, admin.UsernameRelease{})
-
-			return err
-		})},
-		{name: "SetActive", prepare: userWrite(func(ctx context.Context, _ *testing.T, p Fixture, id identity.UserID, v int64) error {
-			_, _, err := p.Users().SetActive(ctx, id, v, false)
-
-			return err
-		})},
-		{name: "DeleteUser", prepare: userWrite(func(ctx context.Context, _ *testing.T, p Fixture, id identity.UserID, v int64) error {
-			return p.Users().DeleteUser(ctx, id, v)
-		})},
-		{name: "SetPassword", prepare: userWrite(func(ctx context.Context, t *testing.T, p Fixture, id identity.UserID, v int64) error {
-			_, err := p.Users().SetPassword(ctx, id, v, []byte("hash-"+tag(t)), passwordSetAt)
-
-			return err
-		})},
-		{name: "ImportUser", prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
-			// A new identifier: a super actor's import of it is neither
-			// self nor refused.
-			id := newUserID(t)
-			w.claim(id)
-
-			// A deleted user, whose import a super actor's store refuses.
-			gone := w.addUser(ctx, t, w.help)
-			require.NoError(t, w.f.Users().DeleteUser(ctx, gone.id, w.version(ctx, t, gone)),
-				"the case could not delete the user it needs")
-
-			imp := func(ctx context.Context, p Fixture, id identity.UserID, i int) error {
-				_, err := p.Importer().ImportUser(ctx, admin.ImportedUser{
-					ID: id, Username: username(t, i), Name: "Imported", Active: true, Roles: []string{w.help},
-				}, admin.UsernameRelease{})
-
-				return err
-			}
-
-			return writeProbe{
-				call: func(ctx context.Context, p Fixture) error { return imp(ctx, p, id, 91) },
-				forged: []forgedWrite{
-					{"deleted identifier", func(ctx context.Context, p Fixture) error { return imp(ctx, p, gone.id, 93) }},
-				},
-				state: func() string { return w.userState(ctx, t, id) + " | " + w.userState(ctx, t, gone.id) },
-			}
-		}},
-		{name: "CreateRole", prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
-			name := roleName(t, "created")
-
-			create := func(ctx context.Context, p Fixture, name string) error {
-				_, err := p.Roles().CreateRole(ctx, admin.Role{Name: name, DisplayName: "Created"})
-
-				return err
-			}
-
-			return writeProbe{
-				call: func(ctx context.Context, p Fixture) error { return create(ctx, p, name) },
-				forged: []forgedWrite{
-					{"existing name", func(ctx context.Context, p Fixture) error { return create(ctx, p, w.help) }},
-				},
-				state: func() string { return w.roleState(ctx, t, name) + " | " + w.roleState(ctx, t, w.help) },
-			}
-		}},
-		{name: "UpdateRole", prepare: roleWrite(
-			func(_ context.Context, _ *testing.T, w *guardWorld) string { return w.help },
-			func(ctx context.Context, p Fixture, role string, version int64) error {
-				d := "Described"
-				_, err := p.Roles().UpdateRole(ctx, role, version, admin.RoleChange{Description: &d})
-
-				return err
-			})},
-		{name: "DeleteRole", prepare: roleWrite(
-			func(ctx context.Context, t *testing.T, w *guardWorld) string {
-				name := roleName(t, "doomed")
-				w.role(ctx, t, name, false)
-
-				return name
+				return writeProbe{
+					call: func(ctx context.Context, p Fixture) error { return create(ctx, p, id, 90) },
+					forged: []forgedWrite{
+						{what: "existing identifier", call: func(ctx context.Context, p Fixture) error {
+							return create(ctx, p, carol.id, 92)
+						}},
+					},
+					state: func() string { return w.userState(ctx, t, id) + " | " + w.userState(ctx, t, carol.id) },
+				}
 			},
-			func(ctx context.Context, p Fixture, role string, version int64) error {
-				return p.Roles().DeleteRole(ctx, role, version, false)
-			})},
-		{name: "ReplaceGrants", prepare: roleWrite(
-			func(_ context.Context, _ *testing.T, w *guardWorld) string { return w.help },
-			func(ctx context.Context, p Fixture, role string, version int64) error {
-				_, err := p.Grants().ReplaceGrants(ctx, role, version, []admin.ResourceGrants{{
-					Group: "wg-" + role, Resource: "reports",
-					Grants: []admin.Grant{{Privilege: "read", Granted: true, Scope: identity.ScopeAll}},
-				}})
+		},
+		{
+			name: "UpdateUser",
+			prepare: userWrite(func(ctx context.Context, _ *testing.T, p Fixture, id identity.UserID, v int64) error {
+				name := "Renamed display"
+				_, _, err := p.Users().UpdateUser(ctx, id, v, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 
 				return err
-			})},
-		{name: "AddAssignment", prepare: func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser, _ string) writeProbe {
-			added := roleName(t, "added")
-			w.role(ctx, t, added, false)
-
-			add := func(ctx context.Context, p Fixture, id identity.UserID, v int64, role string) error {
-				_, err := p.Assignments().AddAssignment(ctx, id, v, admin.Assignment{Role: role})
+			}),
+		},
+		{
+			name: "SetActive",
+			prepare: userWrite(func(ctx context.Context, _ *testing.T, p Fixture, id identity.UserID, v int64) error {
+				_, _, err := p.Users().SetActive(ctx, id, v, false)
 
 				return err
-			}
+			}),
+		},
+		{
+			name: "DeleteUser",
+			prepare: userWrite(func(ctx context.Context, _ *testing.T, p Fixture, id identity.UserID, v int64) error {
+				return p.Users().DeleteUser(ctx, id, v)
+			}),
+		},
+		{
+			name: "SetPassword",
+			prepare: userWrite(func(ctx context.Context, t *testing.T, p Fixture, id identity.UserID, v int64) error {
+				_, err := p.Users().SetPassword(ctx, id, v, []byte("hash-"+tag(t)), passwordSetAt)
 
-			return writeProbe{
-				call: func(ctx context.Context, p Fixture) error {
-					return add(ctx, p, carol.id, w.version(ctx, t, carol), added)
+				return err
+			}),
+		},
+		{
+			name: "ImportUser",
+			prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
+				// A new identifier: a super actor's import of it is neither
+				// self nor refused.
+				id := newUserID(t)
+				w.claim(id)
+
+				// A deleted user, whose import a super actor's store refuses.
+				gone := w.addUser(ctx, t, w.help)
+				require.NoError(t, w.f.Users().DeleteUser(ctx, gone.id, w.version(ctx, t, gone)),
+					"the case could not delete the user it needs")
+
+				imp := func(ctx context.Context, p Fixture, id identity.UserID, i int) error {
+					_, err := p.Importer().ImportUser(ctx, admin.ImportedUser{
+						ID: id, Username: username(t, i), Name: "Imported", Active: true, Roles: []string{w.help},
+					}, admin.UsernameRelease{})
+
+					return err
+				}
+
+				return writeProbe{
+					call: func(ctx context.Context, p Fixture) error { return imp(ctx, p, id, 91) },
+					forged: []forgedWrite{
+						{what: "deleted identifier", call: func(ctx context.Context, p Fixture) error {
+							return imp(ctx, p, gone.id, 93)
+						}},
+					},
+					state: func() string { return w.userState(ctx, t, id) + " | " + w.userState(ctx, t, gone.id) },
+				}
+			},
+		},
+		{
+			name: "CreateRole",
+			prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
+				name := roleName(t, "created")
+
+				create := func(ctx context.Context, p Fixture, name string) error {
+					_, err := p.Roles().CreateRole(ctx, admin.Role{Name: name, DisplayName: "Created"})
+
+					return err
+				}
+
+				return writeProbe{
+					call: func(ctx context.Context, p Fixture) error { return create(ctx, p, name) },
+					forged: []forgedWrite{
+						{what: "existing name", call: func(ctx context.Context, p Fixture) error {
+							return create(ctx, p, w.help)
+						}},
+					},
+					state: func() string { return w.roleState(ctx, t, name) + " | " + w.roleState(ctx, t, w.help) },
+				}
+			},
+		},
+		{
+			name: "UpdateRole",
+			prepare: roleWrite(
+				func(_ context.Context, _ *testing.T, w *guardWorld) string { return w.help },
+				func(ctx context.Context, p Fixture, role string, version int64) error {
+					d := "Described"
+					_, err := p.Roles().UpdateRole(ctx, role, version, admin.RoleChange{Description: &d})
+
+					return err
+				}),
+		},
+		{
+			name: "DeleteRole",
+			prepare: roleWrite(
+				func(ctx context.Context, t *testing.T, w *guardWorld) string {
+					name := roleName(t, "doomed")
+					w.role(ctx, t, name, false)
+
+					return name
 				},
-				forged: []forgedWrite{
-					{"stale version", func(ctx context.Context, p Fixture) error {
-						return add(ctx, p, carol.id, w.version(ctx, t, carol)+staleBy, added)
-					}},
-					{"unknown identifier", func(ctx context.Context, p Fixture) error {
-						return add(ctx, p, newUserID(t), 1, added)
-					}},
-					{"unknown role", func(ctx context.Context, p Fixture) error {
-						return add(ctx, p, carol.id, w.version(ctx, t, carol), added+"-ghost")
-					}},
-				},
-				state: func() string { return w.userState(ctx, t, carol.id) },
-			}
-		}},
-		{name: "RemoveAssignment", prepare: grantWrite(
-			func(ctx context.Context, p Fixture, id identity.UserID, version int64, grant string) error {
-				_, err := p.Assignments().RemoveAssignment(ctx, id, version, grant)
+				func(ctx context.Context, p Fixture, role string, version int64) error {
+					return p.Roles().DeleteRole(ctx, role, version, false)
+				}),
+		},
+		{
+			name: "ReplaceGrants",
+			prepare: roleWrite(
+				func(_ context.Context, _ *testing.T, w *guardWorld) string { return w.help },
+				func(ctx context.Context, p Fixture, role string, version int64) error {
+					_, err := p.Grants().ReplaceGrants(ctx, role, version, []admin.ResourceGrants{{
+						Group: "wg-" + role, Resource: "reports",
+						Grants: []admin.Grant{{Privilege: "read", Granted: true, Scope: identity.ScopeAll}},
+					}})
 
-				return err
-			})},
-		{name: "SetPrimary", prepare: grantWrite(
-			func(ctx context.Context, p Fixture, id identity.UserID, version int64, grant string) error {
-				_, err := p.Assignments().SetPrimary(ctx, id, version, grant)
+					return err
+				}),
+		},
+		{
+			name: "AddAssignment",
+			prepare: func(ctx context.Context, t *testing.T, w *guardWorld, carol guardUser, _ string) writeProbe {
+				added := roleName(t, "added")
+				w.role(ctx, t, added, false)
 
-				return err
-			})},
-		{name: "CreateGroup", groups: true, prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
-			id := newRef(t)
-			existing := mustCreateGroup(ctx, t, w.f.(GroupFixture), "Existing "+tag(t)).ID
+				add := func(ctx context.Context, p Fixture, id identity.UserID, v int64, role string) error {
+					_, err := p.Assignments().AddAssignment(ctx, id, v, admin.Assignment{Role: role})
 
-			create := func(ctx context.Context, p Fixture, id string) error {
-				_, err := p.(GroupFixture).Groups().CreateGroup(ctx, admin.Group{ID: id, Name: "Created " + tag(t)})
+					return err
+				}
 
-				return err
-			}
+				return writeProbe{
+					call: func(ctx context.Context, p Fixture) error {
+						return add(ctx, p, carol.id, w.version(ctx, t, carol), added)
+					},
+					forged: []forgedWrite{
+						{what: "stale version", call: func(ctx context.Context, p Fixture) error {
+							return add(ctx, p, carol.id, w.version(ctx, t, carol)+staleBy, added)
+						}},
+						{what: "unknown identifier", call: func(ctx context.Context, p Fixture) error {
+							return add(ctx, p, newUserID(t), 1, added)
+						}},
+						{what: "unknown role", call: func(ctx context.Context, p Fixture) error {
+							return add(ctx, p, carol.id, w.version(ctx, t, carol), added+"-ghost")
+						}},
+					},
+					state: func() string { return w.userState(ctx, t, carol.id) },
+				}
+			},
+		},
+		{
+			name: "RemoveAssignment",
+			prepare: grantWrite(
+				func(ctx context.Context, p Fixture, id identity.UserID, version int64, grant string) error {
+					_, err := p.Assignments().RemoveAssignment(ctx, id, version, grant)
 
-			return writeProbe{
-				call: func(ctx context.Context, p Fixture) error { return create(ctx, p, id) },
-				forged: []forgedWrite{
-					{"existing identifier", func(ctx context.Context, p Fixture) error { return create(ctx, p, existing) }},
-				},
-				state: func() string { return groupState(ctx, t, w.f, id) + " | " + groupState(ctx, t, w.f, existing) },
-			}
-		}},
-		{name: "UpdateGroup", groups: true, prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
-			id := mustCreateGroup(ctx, t, w.f.(GroupFixture), "Group "+tag(t)).ID
+					return err
+				}),
+		},
+		{
+			name: "SetPrimary",
+			prepare: grantWrite(
+				func(ctx context.Context, p Fixture, id identity.UserID, version int64, grant string) error {
+					_, err := p.Assignments().SetPrimary(ctx, id, version, grant)
 
-			update := func(ctx context.Context, p Fixture, id string, v int64) error {
-				name := "Renamed " + tag(t)
-				_, _, err := p.(GroupFixture).Groups().UpdateGroup(ctx, id, v, admin.GroupChange{Name: &name})
+					return err
+				}),
+		},
+		{
+			name:   "CreateGroup",
+			groups: true,
+			prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
+				id := newRef(t)
+				existing := mustCreateGroup(ctx, t, w.f.(GroupFixture), "Existing "+tag(t)).ID
 
-				return err
-			}
+				create := func(ctx context.Context, p Fixture, id string) error {
+					_, err := p.(GroupFixture).Groups().CreateGroup(ctx, admin.Group{ID: id, Name: "Created " + tag(t)})
 
-			return groupProbe(ctx, t, w, id, update)
-		}},
-		{name: "DeleteGroup", groups: true, prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
-			id := mustCreateGroup(ctx, t, w.f.(GroupFixture), "Group "+tag(t)).ID
+					return err
+				}
 
-			return groupProbe(ctx, t, w, id, func(ctx context.Context, p Fixture, id string, v int64) error {
-				return p.(GroupFixture).Groups().DeleteGroup(ctx, id, v)
-			})
-		}},
-		{name: "CreateOrganization", groups: true, prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
-			id := newRef(t)
-			existing := mustCreateOrganization(ctx, t, w.f.(GroupFixture), "Existing "+tag(t), "").ID
+				return writeProbe{
+					call: func(ctx context.Context, p Fixture) error { return create(ctx, p, id) },
+					forged: []forgedWrite{
+						{what: "existing identifier", call: func(ctx context.Context, p Fixture) error {
+							return create(ctx, p, existing)
+						}},
+					},
+					state: func() string {
+						return groupState(ctx, t, w.f, id) + " | " + groupState(ctx, t, w.f, existing)
+					},
+				}
+			},
+		},
+		{
+			name:   "UpdateGroup",
+			groups: true,
+			prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
+				id := mustCreateGroup(ctx, t, w.f.(GroupFixture), "Group "+tag(t)).ID
 
-			create := func(ctx context.Context, p Fixture, id string) error {
-				_, err := p.(GroupFixture).Organizations().CreateOrganization(ctx,
-					admin.Organization{ID: id, Name: "Created " + tag(t)})
+				update := func(ctx context.Context, p Fixture, id string, v int64) error {
+					name := "Renamed " + tag(t)
+					_, _, err := p.(GroupFixture).Groups().UpdateGroup(ctx, id, v, admin.GroupChange{Name: &name})
 
-				return err
-			}
+					return err
+				}
 
-			return writeProbe{
-				call: func(ctx context.Context, p Fixture) error { return create(ctx, p, id) },
-				forged: []forgedWrite{
-					{"existing identifier", func(ctx context.Context, p Fixture) error { return create(ctx, p, existing) }},
-				},
-				state: func() string {
-					return organizationState(ctx, t, w.f, id) + " | " + organizationState(ctx, t, w.f, existing)
-				},
-			}
-		}},
-		{name: "UpdateOrganization", groups: true, prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
-			id := mustCreateOrganization(ctx, t, w.f.(GroupFixture), "Org "+tag(t), "").ID
+				return groupProbe(ctx, t, w, id, update)
+			},
+		},
+		{
+			name:   "DeleteGroup",
+			groups: true,
+			prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
+				id := mustCreateGroup(ctx, t, w.f.(GroupFixture), "Group "+tag(t)).ID
 
-			return organizationProbe(ctx, t, w, id, func(ctx context.Context, p Fixture, id string, v int64) error {
-				name := "Renamed " + tag(t)
-				_, _, err := p.(GroupFixture).Organizations().UpdateOrganization(ctx, id, v,
-					admin.OrganizationChange{Name: &name})
+				return groupProbe(ctx, t, w, id, func(ctx context.Context, p Fixture, id string, v int64) error {
+					return p.(GroupFixture).Groups().DeleteGroup(ctx, id, v)
+				})
+			},
+		},
+		{
+			name:   "CreateOrganization",
+			groups: true,
+			prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
+				id := newRef(t)
+				existing := mustCreateOrganization(ctx, t, w.f.(GroupFixture), "Existing "+tag(t), "").ID
 
-				return err
-			})
-		}},
-		{name: "DeleteOrganization", groups: true, prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
-			id := mustCreateOrganization(ctx, t, w.f.(GroupFixture), "Org "+tag(t), "").ID
+				create := func(ctx context.Context, p Fixture, id string) error {
+					_, err := p.(GroupFixture).Organizations().CreateOrganization(ctx,
+						admin.Organization{ID: id, Name: "Created " + tag(t)})
 
-			return organizationProbe(ctx, t, w, id, func(ctx context.Context, p Fixture, id string, v int64) error {
-				return p.(GroupFixture).Organizations().DeleteOrganization(ctx, id, v)
-			})
-		}},
+					return err
+				}
+
+				return writeProbe{
+					call: func(ctx context.Context, p Fixture) error { return create(ctx, p, id) },
+					forged: []forgedWrite{
+						{what: "existing identifier", call: func(ctx context.Context, p Fixture) error {
+							return create(ctx, p, existing)
+						}},
+					},
+					state: func() string {
+						return organizationState(ctx, t, w.f, id) + " | " + organizationState(ctx, t, w.f, existing)
+					},
+				}
+			},
+		},
+		{
+			name:   "UpdateOrganization",
+			groups: true,
+			prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
+				id := mustCreateOrganization(ctx, t, w.f.(GroupFixture), "Org "+tag(t), "").ID
+
+				return organizationProbe(ctx, t, w, id, func(ctx context.Context, p Fixture, id string, v int64) error {
+					name := "Renamed " + tag(t)
+					_, _, err := p.(GroupFixture).Organizations().UpdateOrganization(ctx, id, v,
+						admin.OrganizationChange{Name: &name})
+
+					return err
+				})
+			},
+		},
+		{
+			name:   "DeleteOrganization",
+			groups: true,
+			prepare: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser, _ string) writeProbe {
+				id := mustCreateOrganization(ctx, t, w.f.(GroupFixture), "Org "+tag(t), "").ID
+
+				return organizationProbe(ctx, t, w, id, func(ctx context.Context, p Fixture, id string, v int64) error {
+					return p.(GroupFixture).Organizations().DeleteOrganization(ctx, id, v)
+				})
+			},
+		},
 	}
 }
 
@@ -904,8 +982,12 @@ func versionedProbe(t *testing.T, id string,
 	return writeProbe{
 		call: func(ctx context.Context, p Fixture) error { return write(ctx, p, id, version(ctx)) },
 		forged: []forgedWrite{
-			{"stale version", func(ctx context.Context, p Fixture) error { return write(ctx, p, id, version(ctx)+staleBy) }},
-			{"unknown identifier", func(ctx context.Context, p Fixture) error { return write(ctx, p, newRef(t), 1) }},
+			{what: "stale version", call: func(ctx context.Context, p Fixture) error {
+				return write(ctx, p, id, version(ctx)+staleBy)
+			}},
+			{what: "unknown identifier", call: func(ctx context.Context, p Fixture) error {
+				return write(ctx, p, newRef(t), 1)
+			}},
 		},
 		state: state,
 	}
@@ -977,7 +1059,8 @@ func guardSuperActor(t *testing.T, f Fixture, groups bool) {
 		require.NoError(t, err, "a super actor's write must not be refused")
 		assert.False(t, w.active(t.Context(), t, carol), "the deactivation must be written")
 	}
-	named := func(name func(w *guardWorld) string, super bool) func(ctx context.Context, t *testing.T, w *guardWorld) context.Context {
+	named := func(name func(w *guardWorld) string, super bool,
+	) func(ctx context.Context, t *testing.T, w *guardWorld) context.Context {
 		return func(ctx context.Context, t *testing.T, w *guardWorld) context.Context {
 			return asRole(ctx, guardUser{id: newUserID(t)}, name(w), super)
 		}
@@ -1218,6 +1301,10 @@ func guardRoleReadFailure(t *testing.T, f Fixture) {
 	assert.True(t, w.active(ctx, t, carol), "a write failed by storage must change nothing")
 }
 
+// selfAssert judges the outcome of a self-rule write: the error, and whether
+// the state it started from, before, is unchanged.
+type selfAssert func(t *testing.T, w *guardWorld, me guardUser, before string, err error)
+
 // guardSelf checks rule self: no administrative write to the actor's own
 // record or assignments, judged after super-actor and before the version.
 func guardSelf(t *testing.T, f Fixture) {
@@ -1228,10 +1315,10 @@ func guardSelf(t *testing.T, f Fixture) {
 		// his.
 		alice  bool
 		act    func(ctx context.Context, t *testing.T, w *guardWorld, me guardUser) error
-		assert func(t *testing.T, w *guardWorld, me guardUser, before string, err error)
+		assert selfAssert
 	}
 
-	refused := func(rule string) func(t *testing.T, w *guardWorld, me guardUser, before string, err error) {
+	refused := func(rule admin.EscalationRule) selfAssert {
 		return func(t *testing.T, w *guardWorld, me guardUser, before string, err error) {
 			t.Helper()
 			requireEscalation(t, err, rule, me)
@@ -1255,7 +1342,8 @@ func guardSelf(t *testing.T, f Fixture) {
 		{
 			name: "password",
 			act: func(ctx context.Context, t *testing.T, w *guardWorld, me guardUser) error {
-				_, err := w.g.Users().SetPassword(ctx, me.id, w.version(ctx, t, me), []byte("self-"+tag(t)), passwordSetAt)
+				_, err := w.g.Users().SetPassword(ctx,
+					me.id, w.version(ctx, t, me), []byte("self-"+tag(t)), passwordSetAt)
 
 				return err
 			},
@@ -1278,7 +1366,8 @@ func guardSelf(t *testing.T, f Fixture) {
 		{
 			name: "assignment added",
 			act: func(ctx context.Context, t *testing.T, w *guardWorld, me guardUser) error {
-				_, err := w.g.Assignments().AddAssignment(ctx, me.id, w.version(ctx, t, me), admin.Assignment{Role: w.sec})
+				_, err := w.g.Assignments().AddAssignment(ctx,
+					me.id, w.version(ctx, t, me), admin.Assignment{Role: w.sec})
 
 				return err
 			},
@@ -1287,7 +1376,8 @@ func guardSelf(t *testing.T, f Fixture) {
 		{
 			name: "assignment removed",
 			act: func(ctx context.Context, t *testing.T, w *guardWorld, me guardUser) error {
-				_, err := w.g.Assignments().RemoveAssignment(ctx, me.id, w.version(ctx, t, me), w.grantID(ctx, t, me, w.help))
+				_, err := w.g.Assignments().RemoveAssignment(ctx,
+					me.id, w.version(ctx, t, me), w.grantID(ctx, t, me, w.help))
 
 				return err
 			},
@@ -1318,8 +1408,8 @@ func guardSelf(t *testing.T, f Fixture) {
 			name: "own record with a stale version",
 			act: func(ctx context.Context, t *testing.T, w *guardWorld, me guardUser) error {
 				name := "Stale self"
-				_, _, err := w.g.Users().UpdateUser(ctx, me.id, w.version(ctx, t, me)+staleBy, admin.UserChange{Name: &name},
-					admin.UsernameRelease{})
+				_, _, err := w.g.Users().UpdateUser(ctx,
+					me.id, w.version(ctx, t, me)+staleBy, admin.UserChange{Name: &name}, admin.UsernameRelease{})
 
 				return err
 			},
@@ -1365,7 +1455,8 @@ func guardSelf(t *testing.T, f Fixture) {
 			name: "own role",
 			act: func(ctx context.Context, t *testing.T, w *guardWorld, _ guardUser) error {
 				d := "Described by a holder"
-				_, err := w.g.Roles().UpdateRole(ctx, w.ops, w.roleVersion(ctx, t, w.ops), admin.RoleChange{Description: &d})
+				_, err := w.g.Roles().UpdateRole(ctx,
+					w.ops, w.roleVersion(ctx, t, w.ops), admin.RoleChange{Description: &d})
 
 				return err
 			},
@@ -1478,7 +1569,8 @@ func guardOutside(t *testing.T, f Fixture) {
 			},
 			assert: func(t *testing.T, w *guardWorld, alice, _ guardUser, err error) {
 				t.Helper()
-				require.NoError(t, err, "a sign-in write through the identity port is not judged by super-actor or self")
+				require.NoError(t, err,
+					"a sign-in write through the identity port is not judged by super-actor or self")
 
 				hash, herr := w.f.Users().CurrentPasswordHash(t.Context(), alice.id)
 				require.NoError(t, herr)
@@ -1488,7 +1580,13 @@ func guardOutside(t *testing.T, f Fixture) {
 		{
 			name: "identity-port provisioning not judged",
 			act: func(ctx context.Context, t *testing.T, w *guardWorld, alice, _ guardUser) error {
-				for i, pctx := range []context.Context{ctx, asRole(ctx, alice, w.help, false)} {
+				// Once with no actor, then as alice.
+				for i, asAlice := range []bool{false, true} {
+					pctx := ctx
+					if asAlice {
+						pctx = asRole(ctx, alice, w.help, false)
+					}
+
 					d, err := w.g.Provisioner().Provision(pctx, username(t, 70+i), identity.WithUserName("Provisioned"))
 					if err != nil {
 						return fmt.Errorf("provisioning %d: %w", i, err)
@@ -1555,63 +1653,188 @@ type lastSuperAct func(ctx context.Context, t *testing.T, w *guardWorld, ann con
 
 // lastSuperRemoval is a change that removes root as a super-role holder.
 type lastSuperRemoval struct {
-	name string
-	act  lastSuperAct
+	name    string
+	prepare lastSuperPrepare
 }
+
+// lastSuperPrepare seeds, on the test goroutine, what a removal needs in the
+// last-super world, reads the versions and grant identifiers it writes from,
+// and returns the write. The write takes no *testing.T and returns only the
+// port's error, so it may run on a goroutine of its own.
+type lastSuperPrepare func(
+	ctx context.Context,
+	t *testing.T,
+	w *guardWorld,
+	ann context.Context,
+	root guardUser,
+) lastSuperWrite
+
+// lastSuperWrite is a prepared removal: the write alone, under the context it
+// was prepared with.
+type lastSuperWrite func() error
 
 // lastSuperRemovals are the changes that can remove a super-role holder, one
 // per write that must take the last-super point.
 func lastSuperRemovals() []lastSuperRemoval {
 	return []lastSuperRemoval{
-		{"deactivate", func(_ context.Context, t *testing.T, w *guardWorld, ann context.Context, root guardUser) error {
-			return w.deactivate(ann, t, w.g, root)
-		}},
-		{"delete", func(_ context.Context, t *testing.T, w *guardWorld, ann context.Context, root guardUser) error {
-			return w.g.Users().DeleteUser(ann, root.id, w.version(ann, t, root))
-		}},
-		{"unassign", func(_ context.Context, t *testing.T, w *guardWorld, ann context.Context, root guardUser) error {
-			_, err := w.g.Assignments().RemoveAssignment(ann, root.id, w.version(ann, t, root), w.grantID(ann, t, root, w.ops))
+		{
+			name: "deactivate",
+			prepare: func(
+				_ context.Context,
+				t *testing.T,
+				w *guardWorld,
+				ann context.Context,
+				root guardUser,
+			) lastSuperWrite {
+				v := w.version(ann, t, root)
 
-			return err
-		}},
-		{"re-mark primary", func(_ context.Context, t *testing.T, w *guardWorld, ann context.Context, root guardUser) error {
-			_, err := w.g.Assignments().SetPrimary(ann, root.id, w.version(ann, t, root), w.grantID(ann, t, root, w.help))
+				return func() error {
+					_, _, err := w.g.Users().SetActive(ann, root.id, v, false)
 
-			return err
-		}},
-		{"add primary", func(ctx context.Context, t *testing.T, w *guardWorld, ann context.Context, root guardUser) error {
-			plain := roleName(t, "plain")
-			w.role(ctx, t, plain, false)
+					return err
+				}
+			},
+		},
+		{
+			name: "delete",
+			prepare: func(
+				_ context.Context,
+				t *testing.T,
+				w *guardWorld,
+				ann context.Context,
+				root guardUser,
+			) lastSuperWrite {
+				v := w.version(ann, t, root)
 
-			_, err := w.g.Assignments().AddAssignment(ann, root.id, w.version(ann, t, root),
-				admin.Assignment{Role: plain, Primary: true})
+				return func() error { return w.g.Users().DeleteUser(ann, root.id, v) }
+			},
+		},
+		{
+			name: "unassign",
+			prepare: func(
+				_ context.Context,
+				t *testing.T,
+				w *guardWorld,
+				ann context.Context,
+				root guardUser,
+			) lastSuperWrite {
+				v, grant := w.version(ann, t, root), w.grantID(ann, t, root, w.ops)
 
-			return err
-		}},
-		{"clear super flag", func(_ context.Context, t *testing.T, w *guardWorld, ann context.Context, _ guardUser) error {
-			return w.clearSuper(ann, w.ops, w.roleVersion(ann, t, w.ops))
-		}},
-		{"force delete", func(_ context.Context, t *testing.T, w *guardWorld, ann context.Context, _ guardUser) error {
-			return w.g.Roles().DeleteRole(ann, w.ops, w.roleVersion(ann, t, w.ops), true)
-		}},
-		{"import under a system actor", func(ctx context.Context, _ *testing.T, w *guardWorld, _ context.Context, root guardUser) error {
-			_, err := w.g.Importer().ImportUser(admin.WithSystemActor(ctx, "sync"), admin.ImportedUser{
-				ID: root.id, Username: root.username, Name: "Root", Active: true, Roles: []string{w.help},
-			}, admin.UsernameRelease{})
+				return func() error {
+					_, err := w.g.Assignments().RemoveAssignment(ann, root.id, v, grant)
 
-			return err
-		}},
-		{"identity-port role sync", func(ctx context.Context, _ *testing.T, w *guardWorld, _ context.Context, root guardUser) error {
-			_, err := w.g.Provisioner().Update(ctx, root.username, identity.WithUserRoles(w.help))
+					return err
+				}
+			},
+		},
+		{
+			name: "re-mark primary",
+			prepare: func(
+				_ context.Context,
+				t *testing.T,
+				w *guardWorld,
+				ann context.Context,
+				root guardUser,
+			) lastSuperWrite {
+				v, grant := w.version(ann, t, root), w.grantID(ann, t, root, w.help)
 
-			return err
-		}},
+				return func() error {
+					_, err := w.g.Assignments().SetPrimary(ann, root.id, v, grant)
+
+					return err
+				}
+			},
+		},
+		{
+			name: "add primary",
+			prepare: func(
+				ctx context.Context,
+				t *testing.T,
+				w *guardWorld,
+				ann context.Context,
+				root guardUser,
+			) lastSuperWrite {
+				plain := roleName(t, "plain")
+				w.role(ctx, t, plain, false)
+				v := w.version(ann, t, root)
+
+				return func() error {
+					_, err := w.g.Assignments().AddAssignment(ann,
+						root.id, v, admin.Assignment{Role: plain, Primary: true})
+
+					return err
+				}
+			},
+		},
+		{
+			name: "clear super flag",
+			prepare: func(
+				_ context.Context,
+				t *testing.T,
+				w *guardWorld,
+				ann context.Context,
+				_ guardUser,
+			) lastSuperWrite {
+				v := w.roleVersion(ann, t, w.ops)
+
+				return func() error { return w.clearSuper(ann, w.ops, v) }
+			},
+		},
+		{
+			name: "force delete",
+			prepare: func(
+				_ context.Context,
+				t *testing.T,
+				w *guardWorld,
+				ann context.Context,
+				_ guardUser,
+			) lastSuperWrite {
+				v := w.roleVersion(ann, t, w.ops)
+
+				return func() error { return w.g.Roles().DeleteRole(ann, w.ops, v, true) }
+			},
+		},
+		{
+			name: "import under a system actor",
+			prepare: func(
+				ctx context.Context,
+				_ *testing.T,
+				w *guardWorld,
+				_ context.Context,
+				root guardUser,
+			) lastSuperWrite {
+				return func() error {
+					_, err := w.g.Importer().ImportUser(admin.WithSystemActor(ctx, "sync"), admin.ImportedUser{
+						ID: root.id, Username: root.username, Name: "Root", Active: true, Roles: []string{w.help},
+					}, admin.UsernameRelease{})
+
+					return err
+				}
+			},
+		},
+		{
+			name: "identity-port role sync",
+			prepare: func(
+				ctx context.Context,
+				_ *testing.T,
+				w *guardWorld,
+				_ context.Context,
+				root guardUser,
+			) lastSuperWrite {
+				return func() error {
+					_, err := w.g.Provisioner().Update(ctx, root.username, identity.WithUserRoles(w.help))
+
+					return err
+				}
+			},
+		},
 	}
 }
 
 // newLastSuperWorld seeds the last-super world: root and ann as lastSuperAct
 // describes them.
-func newLastSuperWorld(ctx context.Context, t *testing.T, f Fixture) (w *guardWorld, ann context.Context, root guardUser) {
+func newLastSuperWorld(ctx context.Context, t *testing.T, f Fixture,
+) (w *guardWorld, ann context.Context, root guardUser) {
 	t.Helper()
 
 	w = newGuardWorld(ctx, t, f)
@@ -1641,7 +1864,10 @@ func guardLastSuper(t *testing.T, f Fixture) {
 
 	var cases []testCase
 	for _, r := range lastSuperRemovals() {
-		cases = append(cases, testCase{name: r.name, act: r.act, assert: refused})
+		act := func(ctx context.Context, t *testing.T, w *guardWorld, ann context.Context, root guardUser) error {
+			return r.prepare(ctx, t, w, ann, root)()
+		}
+		cases = append(cases, testCase{name: r.name, act: act, assert: refused})
 	}
 
 	cases = append(cases,
@@ -1700,15 +1926,17 @@ func guardLastSuperSerialised(t *testing.T, f Fixture) {
 			ctx := t.Context()
 			w, ann, root := newLastSuperWorld(ctx, t, f)
 			w.addUser(ctx, t, w.sec)
+			write := r.prepare(ctx, t, w, ann, root)
 
 			hold, err := w.g.HoldLastSuper(ctx)
 			require.NoError(t, err, "the case could not hold the last-super point")
 
-			errs := togetherHeld(ctx, t, hold, 1, func(ctx context.Context, _ int) error {
-				return r.act(ctx, t, w, ann, root)
-			})
+			errs := togetherHeld(ctx, t, hold, 1, func(context.Context, int) error { return write() })
 
-			require.NoError(t, errs[0], "a change that leaves a super-role holder must commit once the point is released")
+			// Every removal here leaves ben holding sec, so each must wait for
+			// the point, then commit and take ops from root.
+			require.NoError(t, errs[0],
+				"a change that leaves a super-role holder must commit once the point is released")
 			assert.False(t, w.holdsSuper(ctx, t, root, w.ops), "the change must be written")
 		})
 	}
@@ -1811,43 +2039,45 @@ func guardReads(t *testing.T, f Fixture, groups bool) {
 	alice := w.addUser(ctx, t, w.help)
 	carol := w.addUser(ctx, t, w.help)
 
-	reads := []struct {
+	type readCase struct {
 		name string
 		read func(ctx context.Context) error
-	}{
-		{"ListUsers", func(ctx context.Context) error {
+	}
+
+	reads := []readCase{
+		{name: "ListUsers", read: func(ctx context.Context) error {
 			_, err := w.g.Users().ListUsers(ctx, admin.UserQuery{Limit: 10})
 			return err
 		}},
-		{"CountUsers", func(ctx context.Context) error {
+		{name: "CountUsers", read: func(ctx context.Context) error {
 			_, err := w.g.Users().CountUsers(ctx, admin.UserQuery{})
 			return err
 		}},
-		{"GetUser", func(ctx context.Context) error {
+		{name: "GetUser", read: func(ctx context.Context) error {
 			_, err := w.g.Users().GetUser(ctx, carol.id)
 			return err
 		}},
-		{"CurrentPasswordHash", func(ctx context.Context) error {
+		{name: "CurrentPasswordHash", read: func(ctx context.Context) error {
 			_, err := w.g.Users().CurrentPasswordHash(ctx, carol.id)
 			return err
 		}},
-		{"ListRoles", func(ctx context.Context) error {
+		{name: "ListRoles", read: func(ctx context.Context) error {
 			_, err := w.g.Roles().ListRoles(ctx, "")
 			return err
 		}},
-		{"GetRole", func(ctx context.Context) error {
+		{name: "GetRole", read: func(ctx context.Context) error {
 			_, err := w.g.Roles().GetRole(ctx, w.help)
 			return err
 		}},
-		{"GetGrants", func(ctx context.Context) error {
+		{name: "GetGrants", read: func(ctx context.Context) error {
 			_, _, err := w.g.Grants().GetGrants(ctx, w.help)
 			return err
 		}},
-		{"ListAssignments", func(ctx context.Context) error {
+		{name: "ListAssignments", read: func(ctx context.Context) error {
 			_, _, err := w.g.Assignments().ListAssignments(ctx, carol.id)
 			return err
 		}},
-		{"LoadByUserID", func(ctx context.Context) error {
+		{name: "LoadByUserID", read: func(ctx context.Context) error {
 			_, err := w.g.Loader().LoadByUserID(ctx, carol.id)
 			return err
 		}},
@@ -1856,17 +2086,11 @@ func guardReads(t *testing.T, f Fixture, groups bool) {
 	if groups {
 		gf := w.g.(GroupFixture)
 		reads = append(reads,
-			struct {
-				name string
-				read func(ctx context.Context) error
-			}{"ListGroups", func(ctx context.Context) error {
+			readCase{name: "ListGroups", read: func(ctx context.Context) error {
 				_, err := gf.Groups().ListGroups(ctx, admin.GroupQuery{Limit: 10})
 				return err
 			}},
-			struct {
-				name string
-				read func(ctx context.Context) error
-			}{"ListOrganizations", func(ctx context.Context) error {
+			readCase{name: "ListOrganizations", read: func(ctx context.Context) error {
 				_, err := gf.Organizations().ListOrganizations(ctx, admin.OrganizationQuery{Limit: 10})
 				return err
 			}},
@@ -1874,8 +2098,15 @@ func guardReads(t *testing.T, f Fixture, groups bool) {
 	}
 
 	for _, r := range reads {
-		assert.NoError(t, r.read(asRole(ctx, alice, w.help, false)), "%s under a non-super actor is not judged", r.name)
-		assert.NoError(t, r.read(ctx), "%s with no actor is not judged", r.name)
+		t.Run(r.name, func(t *testing.T) {
+			ctx := t.Context()
+
+			// Every read must succeed under a non-super actor and with no
+			// actor: the guards judge writes only.
+			assert.NoError(t, r.read(asRole(ctx, alice, w.help, false)), "%s under a non-super actor is not judged",
+				r.name)
+			assert.NoError(t, r.read(ctx), "%s with no actor is not judged", r.name)
+		})
 	}
 }
 
@@ -1896,21 +2127,29 @@ func guardDefaultOff(t *testing.T, f Fixture) {
 	assert.False(t, w.active(ctx, t, carol))
 }
 
+// checkUsers are the users of a target-check case: root, whose active role is
+// super role ops, and alice and carol, who hold help.
+type checkUsers struct {
+	root, alice, carol guardUser
+}
+
+// targetCheck returns the context and the target a target-check case checks.
+type targetCheck func(ctx context.Context, t *testing.T, w *guardWorld, u checkUsers) (context.Context, identity.UserID)
+
 // guardCheckTarget checks the guarded store's target check: super-actor, then
 // existence, then self, writing nothing; existence only under a system
 // actor; admin.ErrNoActor with no actor.
 func guardCheckTarget(t *testing.T, f Fixture) {
 	type testCase struct {
-		name string
-		// check returns the context and the target to check.
-		check  func(ctx context.Context, t *testing.T, w *guardWorld, root, alice, carol guardUser) (context.Context, identity.UserID)
+		name   string
+		check  targetCheck
 		assert func(t *testing.T, err error, root, carol guardUser)
 	}
 
 	super := func(ctx context.Context, w *guardWorld, root guardUser) context.Context {
 		return asRole(ctx, root, w.ops, true)
 	}
-	escalation := func(rule string) func(t *testing.T, err error, root, carol guardUser) {
+	escalation := func(rule admin.EscalationRule) func(t *testing.T, err error, root, carol guardUser) {
 		return func(t *testing.T, err error, root, carol guardUser) {
 			t.Helper()
 			requireEscalation(t, err, rule, root, carol)
@@ -1928,15 +2167,25 @@ func guardCheckTarget(t *testing.T, f Fixture) {
 	cases := []testCase{
 		{
 			name: "allowed",
-			check: func(ctx context.Context, _ *testing.T, w *guardWorld, root, _, carol guardUser) (context.Context, identity.UserID) {
-				return super(ctx, w, root), carol.id
+			check: func(
+				ctx context.Context,
+				_ *testing.T,
+				w *guardWorld,
+				u checkUsers,
+			) (context.Context, identity.UserID) {
+				return super(ctx, w, u.root), u.carol.id
 			},
 			assert: allowed,
 		},
 		{
 			name: "no actor",
-			check: func(ctx context.Context, _ *testing.T, _ *guardWorld, _, _, carol guardUser) (context.Context, identity.UserID) {
-				return ctx, carol.id
+			check: func(
+				ctx context.Context,
+				_ *testing.T,
+				_ *guardWorld,
+				u checkUsers,
+			) (context.Context, identity.UserID) {
+				return ctx, u.carol.id
 			},
 			assert: func(t *testing.T, err error, _, _ guardUser) {
 				t.Helper()
@@ -1945,22 +2194,37 @@ func guardCheckTarget(t *testing.T, f Fixture) {
 		},
 		{
 			name: "non-super",
-			check: func(ctx context.Context, _ *testing.T, w *guardWorld, _, alice, carol guardUser) (context.Context, identity.UserID) {
-				return asRole(ctx, alice, w.help, false), carol.id
+			check: func(
+				ctx context.Context,
+				_ *testing.T,
+				w *guardWorld,
+				u checkUsers,
+			) (context.Context, identity.UserID) {
+				return asRole(ctx, u.alice, w.help, false), u.carol.id
 			},
 			assert: escalation(admin.RuleSuperActor),
 		},
 		{
 			name: "non-super on an unknown identifier",
-			check: func(ctx context.Context, t *testing.T, w *guardWorld, _, alice, _ guardUser) (context.Context, identity.UserID) {
-				return asRole(ctx, alice, w.help, false), newUserID(t)
+			check: func(
+				ctx context.Context,
+				t *testing.T,
+				w *guardWorld,
+				u checkUsers,
+			) (context.Context, identity.UserID) {
+				return asRole(ctx, u.alice, w.help, false), newUserID(t)
 			},
 			assert: escalation(admin.RuleSuperActor),
 		},
 		{
 			name: "self",
-			check: func(ctx context.Context, _ *testing.T, w *guardWorld, root, _, _ guardUser) (context.Context, identity.UserID) {
-				return super(ctx, w, root), root.id
+			check: func(
+				ctx context.Context,
+				_ *testing.T,
+				w *guardWorld,
+				u checkUsers,
+			) (context.Context, identity.UserID) {
+				return super(ctx, w, u.root), u.root.id
 			},
 			assert: escalation(admin.RuleSelf),
 		},
@@ -1969,8 +2233,13 @@ func guardCheckTarget(t *testing.T, f Fixture) {
 			// canonical form, so they may answer not found; what is never
 			// allowed is passing the check on oneself.
 			name: "self spelled in upper case",
-			check: func(ctx context.Context, _ *testing.T, w *guardWorld, root, _, _ guardUser) (context.Context, identity.UserID) {
-				return super(ctx, w, root), identity.UserID(strings.ToUpper(string(root.id)))
+			check: func(
+				ctx context.Context,
+				_ *testing.T,
+				w *guardWorld,
+				u checkUsers,
+			) (context.Context, identity.UserID) {
+				return super(ctx, w, u.root), identity.UserID(strings.ToUpper(string(u.root.id)))
 			},
 			assert: func(t *testing.T, err error, root, carol guardUser) {
 				t.Helper()
@@ -1984,31 +2253,51 @@ func guardCheckTarget(t *testing.T, f Fixture) {
 		},
 		{
 			name: "unknown",
-			check: func(ctx context.Context, t *testing.T, w *guardWorld, root, _, _ guardUser) (context.Context, identity.UserID) {
-				return super(ctx, w, root), newUserID(t)
+			check: func(
+				ctx context.Context,
+				t *testing.T,
+				w *guardWorld,
+				u checkUsers,
+			) (context.Context, identity.UserID) {
+				return super(ctx, w, u.root), newUserID(t)
 			},
 			assert: notFound,
 		},
 		{
 			name: "deleted",
-			check: func(ctx context.Context, t *testing.T, w *guardWorld, root, _, _ guardUser) (context.Context, identity.UserID) {
+			check: func(
+				ctx context.Context,
+				t *testing.T,
+				w *guardWorld,
+				u checkUsers,
+			) (context.Context, identity.UserID) {
 				gone := w.addUser(ctx, t, w.help)
 				require.NoError(t, w.f.Users().DeleteUser(ctx, gone.id, w.version(ctx, t, gone)))
 
-				return super(ctx, w, root), gone.id
+				return super(ctx, w, u.root), gone.id
 			},
 			assert: notFound,
 		},
 		{
 			name: "system actor checks existence only",
-			check: func(ctx context.Context, _ *testing.T, _ *guardWorld, _, _, carol guardUser) (context.Context, identity.UserID) {
-				return admin.WithSystemActor(ctx, "sync"), carol.id
+			check: func(
+				ctx context.Context,
+				_ *testing.T,
+				_ *guardWorld,
+				u checkUsers,
+			) (context.Context, identity.UserID) {
+				return admin.WithSystemActor(ctx, "sync"), u.carol.id
 			},
 			assert: allowed,
 		},
 		{
 			name: "system actor on an unknown identifier",
-			check: func(ctx context.Context, t *testing.T, _ *guardWorld, _, _, _ guardUser) (context.Context, identity.UserID) {
+			check: func(
+				ctx context.Context,
+				t *testing.T,
+				_ *guardWorld,
+				_ checkUsers,
+			) (context.Context, identity.UserID) {
 				return admin.WithSystemActor(ctx, "sync"), newUserID(t)
 			},
 			assert: notFound,
@@ -2027,8 +2316,10 @@ func guardCheckTarget(t *testing.T, f Fixture) {
 			checker, ok := w.g.Users().(admin.TargetChecker)
 			require.True(t, ok, "the preflight let a guarded store without the target check through")
 
-			cctx, target := tc.check(ctx, t, w, root, alice, carol)
+			cctx, target := tc.check(ctx, t, w, checkUsers{root: root, alice: alice, carol: carol})
 			tc.assert(t, checker.CheckTarget(cctx, target), root, carol)
+
+			// Whatever a case answers, the check writes nothing.
 			assert.Equal(t, before, w.userState(ctx, t, carol.id), "the target check must write nothing")
 		})
 	}
@@ -2120,6 +2411,8 @@ func guardCheckActor(t *testing.T, f Fixture) {
 			require.True(t, ok, "the preflight let a guarded store without the actor check through")
 
 			tc.assert(t, checker.CheckActor(tc.actor(ctx, t, w, root, alice)))
+
+			// Whatever a case answers, the check writes nothing.
 			assert.Equal(t, before, w.userState(ctx, t, alice.id), "the actor check must write nothing")
 		})
 	}

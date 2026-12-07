@@ -191,7 +191,7 @@ When the guards are on, every judged write runs through the store's guarded path
 
 **Choice.**
 - `admin.ErrEscalation = errors.New("admin: the change exceeds what the actor may do")`.
-- `admin.EscalationError{Rule string}` wraps it. Rule names are exported constants: `RuleSuperActor = "super-actor"`, `RuleSelf = "self"`. `admin-delegation` adds more.
+- `admin.EscalationError{Rule EscalationRule}` wraps it. `EscalationRule` is a named string type, as `password.Rule` is; rule names are its exported constants: `RuleSuperActor = "super-actor"`, `RuleSelf = "self"`. `admin-delegation` adds more.
 - `admin.LastSuperHolderError()` wraps `admin.ErrLastHolder` (D4).
 - `admin.IsSystemActor(ctx) bool` (D2).
 - Text names the rule, or the fixed last-super text, and never a user, role holder or value.

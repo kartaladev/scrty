@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jonboulle/clockwork"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	gormdb "gorm.io/gorm"
@@ -215,7 +216,7 @@ func ptr[T any](v T) *T { return &v }
 
 // requireEscalation asserts err is the escalation refusal naming rule, and
 // nothing else.
-func requireEscalation(t *testing.T, err error, rule string) {
+func requireEscalation(t *testing.T, err error, rule admin.EscalationRule) {
 	t.Helper()
 	require.ErrorIs(t, err, admin.ErrEscalation)
 	var esc admin.EscalationError
@@ -266,16 +267,9 @@ const raceWait = 30 * time.Second
 func (w *guardWorld) awaitWaiting(hold admintest.ProtectionHold, n int) {
 	w.t.Helper()
 
-	deadline := time.Now().Add(raceWait)
-	for {
+	require.EventuallyWithT(w.t, func(c *assert.CollectT) {
 		got, err := hold.Waiting(w.t.Context())
-		require.NoError(w.t, err)
-		if got >= n {
-			return
-		}
-		if time.Now().After(deadline) {
-			require.FailNowf(w.t, "writes did not queue", "%d of %d writes waited after %v", got, n, raceWait)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		require.NoError(c, err)
+		assert.GreaterOrEqual(c, got, n, "%d of %d writes waited", got, n)
+	}, raceWait, 5*time.Millisecond)
 }

@@ -366,4 +366,4 @@ func cloneRole(r Role) Role {
 // which privileges it protects (GuardReport). It reports the zero value, guards
 // off, when the store does not implement GuardReporter, which is the default.
 // Protected is a copy: changing it changes nothing.
-func (s *Roles) Guards() GuardReport { return reportGuards(s.store) }
+func (r *Roles) Guards() GuardReport { return reportGuards(r.store) }

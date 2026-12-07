@@ -283,7 +283,12 @@ func (s *toyStore) CreateGroup(ctx context.Context, in admin.Group) (admin.Group
 	return g.record(), nil
 }
 
-func (s *toyStore) UpdateGroup(ctx context.Context, id string, version int64, c admin.GroupChange) (admin.Group, admin.Group, error) {
+func (s *toyStore) UpdateGroup(
+	ctx context.Context,
+	id string,
+	version int64,
+	c admin.GroupChange,
+) (admin.Group, admin.Group, error) {
 	if s.guards != nil {
 		var updated, previous admin.Group
 		err := s.guard(ctx, guardSpec{op: "UpdateGroup"}, func(view *toyStore) (err error) {

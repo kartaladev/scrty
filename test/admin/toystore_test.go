@@ -810,8 +810,8 @@ func (s *toyStore) GetUser(_ context.Context, id identity.UserID) (admin.User, e
 func (s *toyStore) CreateUser(ctx context.Context, in admin.NewUser) (admin.User, error) {
 	if s.guards != nil {
 		var u admin.User
-		err := s.guard(ctx, guardSpec{op: "CreateUser"}, func(in2 *toyStore) (err error) {
-			u, err = in2.CreateUser(ctx, in)
+		err := s.guard(ctx, guardSpec{op: "CreateUser"}, func(view *toyStore) (err error) {
+			u, err = view.CreateUser(ctx, in)
 			return err
 		})
 
@@ -1154,7 +1154,13 @@ func (s *toyStore) CurrentPasswordHash(_ context.Context, id identity.UserID) ([
 	return bytes.Clone(u.hash), nil
 }
 
-func (s *toyStore) SetPassword(ctx context.Context, id identity.UserID, version int64, hash []byte, at time.Time) (admin.User, error) {
+func (s *toyStore) SetPassword(
+	ctx context.Context,
+	id identity.UserID,
+	version int64,
+	hash []byte,
+	at time.Time,
+) (admin.User, error) {
 	if s.guards != nil {
 		var u admin.User
 		err := s.guard(ctx, guardSpec{op: "SetPassword", target: id}, func(in *toyStore) (err error) {
@@ -1633,7 +1639,8 @@ func (s *toyStore) ReplaceGrants(ctx context.Context, role string, version int64
 
 	if s.guards != nil {
 		var v int64
-		err := s.guard(ctx, guardSpec{op: "ReplaceGrants", roles: map[string]bool{role: true}}, func(in *toyStore) (err error) {
+		spec := guardSpec{op: "ReplaceGrants", roles: map[string]bool{role: true}}
+		err := s.guard(ctx, spec, func(in *toyStore) (err error) {
 			v, err = in.ReplaceGrants(ctx, role, version, resources)
 			return err
 		})
@@ -1916,7 +1923,11 @@ func (s *toyStore) LoadByEmail(_ context.Context, addr string) (*identity.Detail
 	return nil, identity.ErrUserNotFound
 }
 
-func (s *toyStore) Provision(ctx context.Context, username string, opts ...identity.UserOption) (*identity.Details, error) {
+func (s *toyStore) Provision(
+	ctx context.Context,
+	username string,
+	opts ...identity.UserOption,
+) (*identity.Details, error) {
 	if s.guards != nil && s.d == defectJudgesIdentityPort {
 		var d *identity.Details
 		err := s.guard(ctx, guardSpec{op: "Provision"}, func(in *toyStore) (err error) {
@@ -1949,7 +1960,9 @@ func (s *toyStore) Update(ctx context.Context, username string, opts ...identity
 	if s.guards != nil {
 		var d *identity.Details
 		c := identity.ApplyUserOptions(opts...)
-		spec := guardSpec{op: "Update", identityPort: true, roles: sharedRoles(c.Roles...), removes: c.IsSet(identity.FieldRoles)}
+		spec := guardSpec{
+			op: "Update", identityPort: true, roles: sharedRoles(c.Roles...), removes: c.IsSet(identity.FieldRoles),
+		}
 		err := s.guard(ctx, spec, func(in *toyStore) (err error) {
 			d, err = in.Update(ctx, username, opts...)
 			return err

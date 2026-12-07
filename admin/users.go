@@ -499,8 +499,9 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 // write fails with ErrStaleUpdate rather than store a name never checked.
 //
 // Under the write guards (Guards) it asks the store's TargetChecker first and
-// returns its refusal unchanged, so an actor the rules refuse learns only
-// that, never whether the user exists or what its version is.
+// returns its refusal wrapped, so errors.Is and errors.As still match, and an
+// actor the rules refuse learns only that, never whether the user exists or
+// what its version is.
 func (u *Users) updateBefore(ctx context.Context, userID identity.UserID, version int64, change UserChange) (*User, error) {
 	if change.Username == nil {
 		before, err := u.auditBefore(ctx, userID, version)
@@ -514,7 +515,7 @@ func (u *Users) updateBefore(ctx context.Context, userID identity.UserID, versio
 	// Under the write guards the store judges first: the read below would
 	// otherwise answer not-found or stale-update before the rules do.
 	if err := checkTargetFirst(ctx, u.store, userID); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("admin: update user: %w", err)
 	}
 
 	current, err := u.store.GetUser(ctx, userID)
@@ -838,7 +839,7 @@ func (u *Users) SetPassword(ctx context.Context, userID identity.UserID, version
 	// The store judges again inside the write.
 	// CheckTarget is a no-op with the guards off.
 	if err := u.CheckTarget(ctx, userID); err != nil {
-		return User{}, err
+		return User{}, fmt.Errorf("admin: set password: %w", err)
 	}
 
 	current, err := u.store.GetUser(ctx, userID)

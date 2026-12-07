@@ -12,11 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/identity"
@@ -32,34 +28,6 @@ const variantNoGuardFixture defect = "no-guard-fixture"
 type noGuardFixture struct {
 	admintest.Fixture
 	admintest.GroupFixture
-}
-
-// TestGuardSuiteNeedsHook checks that RunWriteGuardSuite fails a fixture
-// without the guard hook before any case runs, naming the hook and
-// admintest.ErrHookUnsupported.
-func TestGuardSuiteNeedsHook(t *testing.T) {
-	t.Parallel()
-
-	output, err := runSuiteInProcess(t, guard{defect: variantNoGuardFixture, part: "writeguards"})
-
-	require.Error(t, err, "RunWriteGuardSuite ran without the guard hook:\n%s", output)
-	assert.Contains(t, output,
-		"admintest: required hook GuardFixture is missing: "+admintest.ErrHookUnsupported.Error(), output)
-	assert.NotContains(t, output, "=== RUN   TestBrokenAdminStore/", "cases ran without the guard hook")
-}
-
-// TestConformanceSuiteIgnoresGuardHook checks that RunConformanceSuite neither
-// requires the guard hook nor runs a write-guard case.
-func TestConformanceSuiteIgnoresGuardHook(t *testing.T) {
-	t.Parallel()
-
-	output, err := runSuiteInProcess(t, guard{defect: variantNoGuardFixture})
-
-	require.NoError(t, err, "RunConformanceSuite failed a fixture without the guard hook:\n%s", output)
-	assert.NotContains(t, output, "GuardFixture", "RunConformanceSuite asked for the guard hook")
-	assert.NotContains(t, output, "=== RUN   TestBrokenAdminStore/SuperActor", "a write-guard case ran")
-	assert.Contains(t, output, "=== RUN   TestBrokenAdminStore/Groups",
-		"the fixture's group ports were lost, so the run is not the whole suite")
 }
 
 // The toy store's write-guard defects: each undoes one rule of the guards,
@@ -121,9 +89,17 @@ const noSuperHolderMessage = "write guards: no super-role holder"
 
 // toyDeadlockTimeout is how long a guarded write that already holds a role
 // lock waits for another before the toy store reports a deadlock, as
-// PostgreSQL's deadlock detection would. A write waiting for its first lock
-// waits as long as its context allows: it holds nothing anyone could wait on.
-const toyDeadlockTimeout = 5 * time.Second
+// PostgreSQL's deadlock detection would. A write waiting for its first role
+// lock waits as long as its context allows. It may hold the last-super point
+// by then, but that cannot close a cycle: every write takes the last-super
+// point before any role lock, so no write holding a role lock ever waits for
+// the point.
+//
+// The timeout is long so that a slow run (under -race, on a loaded machine)
+// never mistakes a legitimate wait behind another write for a deadlock, and
+// below raceBound (30s) so that a real deadlock fails the case as a deadlock
+// before the race harness gives up on the write.
+const toyDeadlockTimeout = 20 * time.Second
 
 var errToyDeadlock = errors.New("toy store: deadlock detected")
 
@@ -367,7 +343,11 @@ func (f toyFixture) WithGuards() (admintest.Fixture, error) {
 	return toyFixture{s: &view}, nil
 }
 
-func (f toyFixture) HoldRole(ctx context.Context, name string, mode admintest.RoleLockMode) (admintest.ProtectionHold, error) {
+func (f toyFixture) HoldRole(
+	ctx context.Context,
+	name string,
+	mode admintest.RoleLockMode,
+) (admintest.ProtectionHold, error) {
 	return holdLock(ctx, f.s.locks.role(name), mode == admintest.RoleLockUpdate)
 }
 
@@ -549,7 +529,7 @@ func (s *toyStore) guard(ctx context.Context, spec guardSpec, write func(in *toy
 		s.restore(snap)
 
 		if s.d == defectDecoratedLastSuper {
-			return fmt.Errorf("%s (a super role): %w", admin.LastSuperHolderError(), admin.ErrLastHolder)
+			return fmt.Errorf("%s (a super role): %w", admin.LastSuperHolderError().Error(), admin.ErrLastHolder)
 		}
 
 		return admin.LastSuperHolderError()

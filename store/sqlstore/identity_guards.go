@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -67,8 +68,8 @@ const noSuperHolderMessage = "last-super: the installation has no super-role hol
 //     active, not deleted user whose first primary grant in force at the
 //     store's clock time has a non-blank role carrying the grant's copy of
 //     the super flag. An installation with no holder is not blocked: the
-//     store logs noSuperHolderMessage once, and again after a check has
-//     found a holder.
+//     store logs "last-super: the installation has no super-role holder"
+//     once, and again after a check has found a holder.
 //
 // super-actor is judged first, then self, both before the write's own
 // existence and version checks and before its input is refused, so an actor
@@ -82,9 +83,9 @@ const noSuperHolderMessage = "last-super: the installation has no super-role hol
 // # Locks
 //
 // A write that can remove a super-role holder first takes a
-// transaction-scoped advisory lock of its own (pgschema.LockLastSuper),
-// after the protected-privilege locks of WithProtectedPrivileges; a write
-// that cannot takes none, and never waits on it. Every role row a judged
+// transaction-scoped advisory lock of its own, after the protected-privilege
+// locks of WithProtectedPrivileges; a write that cannot takes none, and never
+// waits on it. Every role row a judged
 // write locks, the actor's role included, is locked once, in byte order of
 // the stored name, in the strongest mode the write needs on it, so two
 // administrators updating each other's roles, or one role together, never
@@ -191,13 +192,11 @@ type judgedWrite struct {
 
 // rolePresence is what the guard's ordered role-lock pass found: the role
 // rows it could not lock because no stored role had the name. Only the
-// goroutine running the write uses it. A nil one reports nothing missing.
+// goroutine running the write uses it. A nil record and the zero value, an
+// empty record, both report nothing missing.
 type rolePresence struct {
 	absent map[string]bool
 }
-
-// newRolePresence returns an empty record for a write's roles.
-func newRolePresence() *rolePresence { return &rolePresence{} }
 
 // markAbsent records that the ordered pass found no role named name.
 func (p *rolePresence) markAbsent(name string) {
@@ -265,6 +264,12 @@ func (s *IdentityStore) refuse(ctx context.Context, op string, target identity.U
 	return s.judged(ctx, w, func(DBTX) error { return err })
 }
 
+// refuseInput is refuse for an input found invalid: it refuses with the
+// store's invalid-input error for reason, once the actor is judged.
+func (s *IdentityStore) refuseInput(ctx context.Context, op string, target identity.UserID, reason string) error {
+	return s.refuse(ctx, op, target, invalidInput(op, reason))
+}
+
 // actorOf is the actor of w's call: nil for a system actor, or for an
 // identity-port write, which is not judged by super-actor or self; the
 // principal otherwise. A call with neither a valid principal nor a valid
@@ -274,7 +279,7 @@ func actorOf(ctx context.Context, w judgedWrite) (*identity.Principal, error) {
 		return nil, nil
 	}
 	if _, err := admin.ActorFrom(ctx); err != nil {
-		return nil, admin.ErrNoActor
+		return nil, err
 	}
 	if admin.IsSystemActor(ctx) {
 		return nil, nil
@@ -445,12 +450,15 @@ func activeRoleName(actor *identity.Principal) (string, bool) {
 // and the write refuses it as not found.
 func lockRole(ctx context.Context, q DBTX, op, name string, mode roleLock) (bool, error) {
 	var err error
-	if mode == roleUpdate {
+	switch mode {
+	case roleUpdate:
 		var version int64
 		err = q.QueryRowContext(ctx, pgschema.LockAdminRole, name).Scan(&version)
-	} else {
+	case roleKeyShare:
 		var super bool
 		err = q.QueryRowContext(ctx, pgschema.ShareAdminRole, name).Scan(&super)
+	default:
+		return false, failed(op, fmt.Errorf("internal: unknown role lock mode %d", mode))
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -505,7 +513,7 @@ func superHoldersExist(ctx context.Context, q DBTX, op string, at time.Time) (bo
 // nil. With them it decides the actor as a guarded write does (none is
 // admin.ErrNoActor), then, in a short read transaction (a savepoint inside a
 // caller's), for a principal judges super-actor, reading the role's flag
-// alone without a row lock (checkSuperActor), then whether the user exists,
+// alone without a row lock, then whether the user exists,
 // then self; for a system actor, only whether the user exists. A user that is
 // unknown, soft-deleted or named in any form but the store's canonical one is
 // admin.ErrNotFound. It writes nothing.
@@ -549,8 +557,8 @@ func (s *IdentityStore) CheckTarget(ctx context.Context, user identity.UserID) e
 // CheckActor implements admin.TargetChecker: the actor part of CheckTarget
 // alone. Without the guards it returns nil. With them a context with no actor
 // is admin.ErrNoActor and a system actor passes, both without a statement; a
-// principal is judged by super-actor (checkSuperActor) in a short read
-// transaction, a savepoint inside a caller's. It writes nothing.
+// principal is judged by super-actor, reading the flag without a row lock, in
+// a short read transaction, a savepoint inside a caller's. It writes nothing.
 func (s *IdentityStore) CheckActor(ctx context.Context) error {
 	const op = "check actor"
 

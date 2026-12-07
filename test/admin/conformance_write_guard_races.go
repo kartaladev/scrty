@@ -3,7 +3,6 @@ package admintest
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -30,12 +29,12 @@ func guardRaces(t *testing.T, f Fixture) {
 	}
 
 	races := []race{
-		{"DemotionRacesWrite", raceDemotion},
-		{"DemotionQueuedBeforeWrite", raceDemotionQueued},
-		{"LastTwoHoldersRemoved", raceLastTwoHolders},
-		{"CrossRoleUpdates", raceCrossRoles},
-		{"SharedRoleUpdates", raceSharedRole},
-		{"RoleDeleteRacesLock", raceRoleDelete},
+		{name: "DemotionRacesWrite", round: raceDemotion},
+		{name: "DemotionQueuedBeforeWrite", round: raceDemotionQueued},
+		{name: "LastTwoHoldersRemoved", round: raceLastTwoHolders},
+		{name: "CrossRoleUpdates", round: raceCrossRoles},
+		{name: "SharedRoleUpdates", round: raceSharedRole},
+		{name: "RoleDeleteRacesLock", round: raceRoleDelete},
 	}
 
 	for _, r := range races {
@@ -74,7 +73,8 @@ func raceDemotion(ctx context.Context, t *testing.T, w *guardWorld) {
 		}
 
 		name := "Renamed in the race"
-		_, _, err := w.g.Users().UpdateUser(asRole(ctx, root, w.ops, true), carol.id, cv, admin.UserChange{Name: &name}, admin.UsernameRelease{})
+		_, _, err := w.g.Users().UpdateUser(asRole(ctx, root, w.ops, true), carol.id, cv,
+			admin.UserChange{Name: &name}, admin.UsernameRelease{})
 
 		return err
 	})
@@ -168,7 +168,7 @@ func (q *queuedCalls) start(ctx context.Context, fn func(ctx context.Context) er
 	go func() {
 		err := fn(ctx)
 		if !q.released.Load() {
-			err = fmt.Errorf("%w: returned (%v) while the lock was held", errReturnedEarly, err)
+			err = errors.Join(errReturnedEarly, err)
 		}
 
 		q.returned.Add(1)
@@ -193,7 +193,7 @@ func (q *queuedCalls) awaitWaiting(ctx context.Context, n int) {
 				"a write returned while the lock was held, before %d writes queued for it", n)
 		}
 
-		waiting, err := q.hold.Waiting(ctx)
+		waiting, err := waitingBy(ctx, q.hold, deadline)
 		require.NoError(q.t, err, "the case could not read how many writes wait")
 
 		if waiting >= n {
@@ -207,6 +207,15 @@ func (q *queuedCalls) awaitWaiting(ctx context.Context, n int) {
 
 		time.Sleep(waitPoll)
 	}
+}
+
+// waitingBy reads how many calls wait for hold, giving the read no longer
+// than deadline: a Waiting that blocks cannot hold the case past raceBound.
+func waitingBy(ctx context.Context, hold ProtectionHold, deadline time.Time) (int, error) {
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
+	return hold.Waiting(ctx)
 }
 
 // release gives the hold up.
@@ -407,9 +416,8 @@ func holdRoles(ctx context.Context, t *testing.T, g GuardedFixture, mode RoleLoc
 	for _, n := range names {
 		h, err := g.HoldRole(ctx, n, mode)
 		if err != nil {
-			_ = holds.Release()
-
-			require.NoError(t, err, "the case could not hold the role it needs")
+			require.NoError(t, errors.Join(err, holds.Release()),
+				"the case could not hold the role it needs, or give up the ones it held")
 		}
 
 		holds = append(holds, h)
@@ -456,10 +464,10 @@ func (m multiHold) Release() error {
 
 // togetherHeld runs fn n times with together, each call given ctx, while
 // hold is held, releases the hold once all n calls wait for it, and returns
-// each call's error by index. A call that returns while the hold is held did not wait for it,
-// which fails the case: the store has no serialisation point there, so the
-// writes could interleave. It fails the case too when the calls do not all
-// wait within raceBound. The hold is released on every path.
+// each call's error by index. A call that returns while the hold is held did
+// not wait for it, which fails the case: the store has no serialisation point
+// there, so the writes could interleave. It fails the case too when the calls
+// do not all wait within raceBound. The hold is released on every path.
 func togetherHeld(ctx context.Context, t *testing.T, hold ProtectionHold, n int,
 	fn func(ctx context.Context, i int) error,
 ) []error {
@@ -500,7 +508,7 @@ func togetherHeld(ctx context.Context, t *testing.T, hold ProtectionHold, n int,
 			default:
 			}
 
-			waiting, err := hold.Waiting(ctx)
+			waiting, err := waitingBy(ctx, hold, deadline)
 
 			switch {
 			case err != nil:

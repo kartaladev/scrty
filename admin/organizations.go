@@ -297,4 +297,4 @@ func changedOrganizationFields(c OrganizationChange, previous, updated Organizat
 // which privileges it protects (GuardReport). It reports the zero value, guards
 // off, when the store does not implement GuardReporter, which is the default.
 // Protected is a copy: changing it changes nothing.
-func (s *Organizations) Guards() GuardReport { return reportGuards(s.store) }
+func (o *Organizations) Guards() GuardReport { return reportGuards(o.store) }

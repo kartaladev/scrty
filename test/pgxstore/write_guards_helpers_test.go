@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kartaladev/scrty/admin"
@@ -179,7 +180,7 @@ func freshID(t *testing.T) string {
 
 // requireEscalation asserts err is the escalation refusal naming rule, and
 // nothing else.
-func requireEscalation(t *testing.T, err error, rule string) {
+func requireEscalation(t *testing.T, err error, rule admin.EscalationRule) {
 	t.Helper()
 	require.ErrorIs(t, err, admin.ErrEscalation)
 	var esc admin.EscalationError
@@ -242,23 +243,18 @@ func (h roleReadFault) QueryRow(ctx context.Context, query string, args ...any) 
 // raceWait bounds how long a case waits for a write to queue or return.
 const raceWait = 30 * time.Second
 
-// awaitWaiting polls hold until n sessions queue behind it, directly or
-// behind another waiter, and fails the case after raceWait.
+// awaitWaiting waits until n sessions queue behind hold, directly or behind
+// another waiter, and fails the case after raceWait.
 func (w *guardWorld) awaitWaiting(hold admintest.ProtectionHold, n int) {
 	w.t.Helper()
 
-	deadline := time.Now().Add(raceWait)
-	for {
-		got, err := hold.Waiting(w.t.Context())
-		require.NoError(w.t, err)
-		if got >= n {
+	require.EventuallyWithT(w.t, func(c *assert.CollectT) {
+		waiting, err := hold.Waiting(w.t.Context())
+		if !assert.NoError(c, err, "counting the writes queued behind the hold") {
 			return
 		}
-		if time.Now().After(deadline) {
-			require.FailNowf(w.t, "writes did not queue", "%d of %d writes waited after %v", got, n, raceWait)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		assert.GreaterOrEqual(c, waiting, n, "%d of %d writes waited", waiting, n)
+	}, raceWait, 5*time.Millisecond)
 }
 
 // roleFaults is the set of role names whose actor-role read

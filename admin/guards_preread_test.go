@@ -171,7 +171,7 @@ func TestServicesGuardPreRead(t *testing.T) {
 		stale   = int64(3) // adaActive is at version 4
 	)
 
-	refusedAs := func(rule string) func(t *testing.T, err error, p *preRead) {
+	refusedAs := func(rule admin.EscalationRule) func(t *testing.T, err error, p *preRead) {
 		return func(t *testing.T, err error, p *preRead) {
 			t.Helper()
 			var ee admin.EscalationError
@@ -266,6 +266,21 @@ func TestServicesGuardPreRead(t *testing.T) {
 			assert: func(t *testing.T, err error, p *preRead) {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "connection reset")
+				assert.Empty(t, p.events.all())
+			},
+		},
+		{
+			name:   "a storage error from the check on a rename names the operation",
+			report: on, noAudit: true,
+			expect: func(p *preRead) {
+				p.checker.EXPECT().CheckTarget(gomock.Any(), ada).Return(errors.New("connection reset"))
+			},
+			call: func(ctx context.Context, t *testing.T, p *preRead) error {
+				_, err := p.usersService(t).Update(ctx, ada, 4, admin.UserChange{Username: new("ada2")})
+				return err
+			},
+			assert: func(t *testing.T, err error, p *preRead) {
+				assert.EqualError(t, err, "admin: update user: connection reset")
 				assert.Empty(t, p.events.all())
 			},
 		},

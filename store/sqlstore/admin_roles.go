@@ -100,10 +100,10 @@ func (s *IdentityStore) CreateRole(ctx context.Context, in admin.Role) (admin.Ro
 	const op = "create role"
 
 	if in.Name == "" {
-		return admin.Role{}, s.refuse(ctx, op, "", invalidInput(op, "the role name is empty"))
+		return admin.Role{}, s.refuseInput(ctx, op, "", "the role name is empty")
 	}
 	if !storekit.Storable(in.Name, in.DisplayName, in.Description) || !storekit.Storable(in.Labels...) {
-		return admin.Role{}, s.refuse(ctx, op, "", invalidInput(op, "a field holds text that cannot be stored"))
+		return admin.Role{}, s.refuseInput(ctx, op, "", "a field holds text that cannot be stored")
 	}
 
 	var out admin.Role
@@ -167,7 +167,7 @@ func (s *IdentityStore) UpdateRole(
 	}
 	if change.Labels != nil {
 		if !storekit.Storable(*change.Labels...) {
-			return admin.Role{}, s.refuse(ctx, op, "", invalidInput(op, "a label holds text that cannot be stored"))
+			return admin.Role{}, s.refuseInput(ctx, op, "", "a label holds text that cannot be stored")
 		}
 		labels = pgschema.TextArray(*change.Labels)
 	}
@@ -176,7 +176,7 @@ func (s *IdentityStore) UpdateRole(
 	}
 	if (change.DisplayName != nil && !storekit.Storable(*change.DisplayName)) ||
 		(change.Description != nil && !storekit.Storable(*change.Description)) {
-		return admin.Role{}, s.refuse(ctx, op, "", invalidInput(op, "a field holds text that cannot be stored"))
+		return admin.Role{}, s.refuseInput(ctx, op, "", "a field holds text that cannot be stored")
 	}
 
 	// Clearing the super-role flag can take every holder's super role away:
@@ -186,7 +186,7 @@ func (s *IdentityStore) UpdateRole(
 	var out admin.Role
 	w := judgedWrite{
 		op: op, administrative: true, holder: clearsSuper, super: clearsSuper,
-		roles: []roleRow{{name: name, lock: roleUpdate}}, presence: newRolePresence(),
+		roles: []roleRow{{name: name, lock: roleUpdate}}, presence: &rolePresence{},
 	}
 	err := s.judged(ctx, w, func(q DBTX) error {
 		if w.presence.missing(name) {
@@ -238,7 +238,7 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, name string, version int
 	// A forced deletion can take the last holder's role away: judged.
 	w := judgedWrite{
 		op: op, administrative: true, holder: force, super: force,
-		roles: []roleRow{{name: name, lock: roleUpdate}}, presence: newRolePresence(),
+		roles: []roleRow{{name: name, lock: roleUpdate}}, presence: &rolePresence{},
 	}
 
 	return s.judged(ctx, w, func(q DBTX) error {
@@ -362,7 +362,7 @@ func (s *IdentityStore) ReplaceGrants(
 	// make no super-role holder, so the last-super rule does not judge it.
 	w := judgedWrite{
 		op: op, administrative: true, holder: true, roles: []roleRow{{name: role, lock: roleUpdate}},
-		presence: newRolePresence(),
+		presence: &rolePresence{},
 	}
 	err = s.judged(ctx, w, func(q DBTX) error {
 		if w.presence.missing(role) {
@@ -477,7 +477,7 @@ func (s *IdentityStore) AddAssignment(
 	// A new primary grant replaces the user's active one: judged.
 	w := judgedWrite{
 		op: op, administrative: true, holder: assignment.Primary, super: assignment.Primary, target: ref,
-		roles: []roleRow{{name: assignment.Role, lock: roleKeyShare}}, presence: newRolePresence(),
+		roles: []roleRow{{name: assignment.Role, lock: roleKeyShare}}, presence: &rolePresence{},
 	}
 	// The grant's identifier is minted inside the judged write, so a
 	// generator failure reaches only an actor the guards let write.
@@ -488,13 +488,14 @@ func (s *IdentityStore) AddAssignment(
 		}
 
 		// The role first, then the user: the order every writer locks in.
-		var super bool
-		err = sql.ErrNoRows
-		if !w.presence.missing(assignment.Role) {
-			err = q.QueryRowContext(ctx, pgschema.ShareAdminRole, assignment.Role).Scan(&super)
+		roleMissing := failed(op, fmt.Errorf("%w: the role is not in the catalogue", admin.ErrNotFound))
+		if w.presence.missing(assignment.Role) {
+			return roleMissing
 		}
+		var super bool
+		err = q.QueryRowContext(ctx, pgschema.ShareAdminRole, assignment.Role).Scan(&super)
 		if errors.Is(err, sql.ErrNoRows) {
-			return failed(op, fmt.Errorf("%w: the role is not in the catalogue", admin.ErrNotFound))
+			return roleMissing
 		}
 		if err != nil {
 			return scanFailed(op, err)

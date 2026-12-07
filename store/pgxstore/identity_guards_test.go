@@ -313,8 +313,7 @@ func TestIdentityStoreReportsGuards(t *testing.T) {
 				t.Helper()
 				got := s.WriteGuards()
 				assert.True(t, got.Enabled)
-				assert.ElementsMatch(t, []admin.ProtectedPrivilege{settings, users}, got.Protected)
-				assert.Len(t, got.Protected, 2)
+				assert.Equal(t, []admin.ProtectedPrivilege{settings, users}, got.Protected)
 			},
 		},
 		{

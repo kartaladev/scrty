@@ -279,7 +279,7 @@ func (s *IdentityStore) CreateGroup(ctx context.Context, in admin.Group) (admin.
 		return admin.Group{}, s.refuse(ctx, op, "", err)
 	}
 	if !storekit.Storable(in.Name) {
-		return admin.Group{}, s.refuse(ctx, op, "", invalidInput(op, "the name holds text that cannot be stored"))
+		return admin.Group{}, s.refuseInput(ctx, op, "", "the name holds text that cannot be stored")
 	}
 
 	var out admin.Group
@@ -323,7 +323,7 @@ func (s *IdentityStore) UpdateGroup(
 	var name, internal any
 	if change.Name != nil {
 		if !storekit.Storable(*change.Name) {
-			return admin.Group{}, admin.Group{}, s.refuse(ctx, op, "", invalidInput(op, "the name holds text that cannot be stored"))
+			return admin.Group{}, admin.Group{}, s.refuseInput(ctx, op, "", "the name holds text that cannot be stored")
 		}
 		name = *change.Name
 	}
@@ -473,7 +473,7 @@ func (s *IdentityStore) CreateOrganization(ctx context.Context, in admin.Organiz
 		return admin.Organization{}, s.refuse(ctx, op, "", err)
 	}
 	if !storekit.Storable(in.Name) {
-		return admin.Organization{}, s.refuse(ctx, op, "", invalidInput(op, "the name holds text that cannot be stored"))
+		return admin.Organization{}, s.refuseInput(ctx, op, "", "the name holds text that cannot be stored")
 	}
 
 	var out admin.Organization
@@ -522,7 +522,8 @@ func (s *IdentityStore) UpdateOrganization(
 	var name, group any
 	if change.Name != nil {
 		if !storekit.Storable(*change.Name) {
-			return admin.Organization{}, admin.Organization{}, s.refuse(ctx, op, "", invalidInput(op, "the name holds text that cannot be stored"))
+			return admin.Organization{}, admin.Organization{},
+				s.refuseInput(ctx, op, "", "the name holds text that cannot be stored")
 		}
 		name = *change.Name
 	}

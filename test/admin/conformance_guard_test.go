@@ -187,28 +187,46 @@ var guards = []guard{
 	{defect: defectUnlockedGroupDelete, run: "Groups/DeleteRace", failing: "Groups/DeleteRace"},
 	{defect: defectLastHolderAfterOnly, part: "lastholder", run: "FreshInstallation", failing: "FreshInstallation"},
 	{defect: defectLastHolderUnlocked, part: "lastholder", run: "Race", failing: "Race"},
-	{defect: defectTrustsPrincipalFlag, part: "writeguards", run: "SuperActor/demoted before the write", failing: "SuperActor/demoted_before_the_write"},
-	{defect: defectFoldsActorRole, part: "writeguards", run: "SuperActor/look-alike role", failing: "SuperActor/look-alike_role"},
-	{defect: defectUnlockedActorRead, part: "writeguards", run: "Races/DemotionRacesWrite", failing: "Races/DemotionRacesWrite"},
-	{defect: defectShareThenUpgrade, part: "writeguards", run: "Races/SharedRoleUpdates", failing: "Races/SharedRoleUpdates"},
+	{defect: defectTrustsPrincipalFlag, part: "writeguards", run: "SuperActor/demoted before the write",
+		failing: "SuperActor/demoted_before_the_write"},
+	{defect: defectFoldsActorRole, part: "writeguards", run: "SuperActor/look-alike role",
+		failing: "SuperActor/look-alike_role"},
+	{defect: defectUnlockedActorRead, part: "writeguards", run: "Races/DemotionRacesWrite",
+		failing: "Races/DemotionRacesWrite"},
+	{defect: defectShareThenUpgrade, part: "writeguards", run: "Races/SharedRoleUpdates",
+		failing: "Races/SharedRoleUpdates"},
 	{defect: defectShareLockFirst, part: "writeguards", run: "Races/CrossRoleUpdates", failing: "Races/CrossRoleUpdates"},
-	{defect: defectUnjudgedWrite, part: "writeguards", run: "SuperActor/EveryWrite/" + unjudgedOp, failing: "SuperActor/EveryWrite/" + unjudgedOp},
+	{defect: defectUnjudgedWrite, part: "writeguards", run: "SuperActor/EveryWrite/" + unjudgedOp,
+		failing: "SuperActor/EveryWrite/" + unjudgedOp},
 	{defect: defectNoLastSuper, part: "writeguards", run: "LastSuper/deactivate", failing: "LastSuper/deactivate"},
-	{defect: defectNoLastSuper, part: "writeguards", run: "Races/LastTwoHoldersRemoved", failing: "Races/LastTwoHoldersRemoved"},
+	{defect: defectNoLastSuper, part: "writeguards", run: "Races/LastTwoHoldersRemoved",
+		failing: "Races/LastTwoHoldersRemoved"},
 	{defect: defectNoSelf, part: "writeguards", run: "Self/update", failing: "Self/update"},
-	{defect: defectNoActorTrusted, part: "writeguards", run: "Outside/no actor on a direct port call", failing: "Outside/no_actor_on_a_direct_port_call"},
-	{defect: defectReadThenLock, part: "writeguards", run: "Races/DemotionQueuedBeforeWrite", failing: "Races/DemotionQueuedBeforeWrite"},
-	{defect: defectFoldsActorRole, part: "writeguards", run: "SuperActor/look-alike of a super role, not stored", failing: "SuperActor/look-alike_of_a_super_role,_not_stored"},
-	{defect: defectTrustsPrincipalFlag, part: "writeguards", run: "SuperActor/stored super role behind a principal flag that is not set", failing: "SuperActor/stored_super_role_behind_a_principal_flag_that_is_not_set"},
-	{defect: defectChecksBeforeJudging, part: "writeguards", run: "SuperActor/EveryWrite/" + checkFirstOp, failing: "SuperActor/EveryWrite/" + checkFirstOp},
-	{defect: defectFoldedSelfLookup, part: "writeguards", run: "Self/own record under an upper-case identifier", failing: "Self/own_record_under_an_upper-case_identifier"},
+	{defect: defectNoActorTrusted, part: "writeguards", run: "Outside/no actor on a direct port call",
+		failing: "Outside/no_actor_on_a_direct_port_call"},
+	{defect: defectReadThenLock, part: "writeguards", run: "Races/DemotionQueuedBeforeWrite",
+		failing: "Races/DemotionQueuedBeforeWrite"},
+	{defect: defectFoldsActorRole, part: "writeguards", run: "SuperActor/look-alike of a super role, not stored",
+		failing: "SuperActor/look-alike_of_a_super_role,_not_stored"},
+	{defect: defectTrustsPrincipalFlag, part: "writeguards",
+		run:     "SuperActor/stored super role behind a principal flag that is not set",
+		failing: "SuperActor/stored_super_role_behind_a_principal_flag_that_is_not_set"},
+	{defect: defectChecksBeforeJudging, part: "writeguards", run: "SuperActor/EveryWrite/" + checkFirstOp,
+		failing: "SuperActor/EveryWrite/" + checkFirstOp},
+	{defect: defectFoldedSelfLookup, part: "writeguards", run: "Self/own record under an upper-case identifier",
+		failing: "Self/own_record_under_an_upper-case_identifier"},
 	{defect: defectNoSelf, part: "writeguards", run: "Self/activation", failing: "Self/activation"},
-	{defect: defectLogsSuperAlways, part: "writeguards", run: "LastSuper/no holder yet", failing: "LastSuper/no_holder_yet"},
+	{defect: defectLogsSuperAlways, part: "writeguards", run: "LastSuper/no holder yet",
+		failing: "LastSuper/no_holder_yet"},
 	{defect: defectDecoratedLastSuper, part: "writeguards", run: "LastSuper/deactivate", failing: "LastSuper/deactivate"},
-	{defect: defectNoLastSuper, part: "writeguards", run: "LastSuper/serialised/force delete", failing: "LastSuper/serialised/force_delete"},
-	{defect: defectNoLastSuper, part: "writeguards", run: "LastSuper/serialised/identity-port role sync", failing: "LastSuper/serialised/identity-port_role_sync"},
-	{defect: defectJudgesIdentityPort, part: "writeguards", run: "Outside/identity-port provisioning not judged", failing: "Outside/identity-port_provisioning_not_judged"},
-	{defect: defectJudgesIdentityPort, part: "writeguards", run: "Outside/password-history write not judged", failing: "Outside/password-history_write_not_judged"},
+	{defect: defectNoLastSuper, part: "writeguards", run: "LastSuper/serialised/force delete",
+		failing: "LastSuper/serialised/force_delete"},
+	{defect: defectNoLastSuper, part: "writeguards", run: "LastSuper/serialised/identity-port role sync",
+		failing: "LastSuper/serialised/identity-port_role_sync"},
+	{defect: defectJudgesIdentityPort, part: "writeguards", run: "Outside/identity-port provisioning not judged",
+		failing: "Outside/identity-port_provisioning_not_judged"},
+	{defect: defectJudgesIdentityPort, part: "writeguards", run: "Outside/password-history write not judged",
+		failing: "Outside/password-history_write_not_judged"},
 	{defect: defectAllowsAnyActor, part: "writeguards", run: "CheckActor/non-super", failing: "CheckActor/non-super"},
 }
 
@@ -293,6 +311,29 @@ func TestAdminSuiteIsLoadBearing(t *testing.T) {
 					"reaches its own seeding cannot run it")(t, err, output)
 				assert.Contains(t, output, "--- PASS: TestBrokenAdminStore/SuperActor/storage_failure_reading_the_role (",
 					"the case did not run to a pass:\n%s", output)
+			},
+		},
+		{
+			name:  "the write-guard part refuses a fixture without the guard hook at the preflight",
+			guard: guard{defect: variantNoGuardFixture, part: "writeguards"},
+			assert: func(t *testing.T, err error, output string) {
+				t.Helper()
+				require.Error(t, err, "RunWriteGuardSuite ran without the guard hook:\n%s", output)
+				assert.Contains(t, output,
+					"admintest: required hook GuardFixture is missing: "+admintest.ErrHookUnsupported.Error(), output)
+				assert.NotContains(t, output, "=== RUN   TestBrokenAdminStore/", "cases ran without the guard hook")
+			},
+		},
+		{
+			name:  "the whole suite neither requires the guard hook nor runs a write-guard case",
+			guard: guard{defect: variantNoGuardFixture},
+			assert: func(t *testing.T, err error, output string) {
+				t.Helper()
+				require.NoError(t, err, "RunConformanceSuite failed a fixture without the guard hook:\n%s", output)
+				assert.NotContains(t, output, "GuardFixture", "RunConformanceSuite asked for the guard hook")
+				assert.NotContains(t, output, "=== RUN   TestBrokenAdminStore/SuperActor", "a write-guard case ran")
+				assert.Contains(t, output, "=== RUN   TestBrokenAdminStore/Groups",
+					"the fixture's group ports were lost, so the run is not the whole suite")
 			},
 		},
 		{

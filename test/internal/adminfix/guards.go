@@ -113,7 +113,7 @@ func (f Fixture) hold(ctx context.Context, what string, take func(tx *sql.Tx) er
 		return nil, fmt.Errorf("adminfix: %s: begin: %w", what, err)
 	}
 
-	h := &protectionHold{db: f.DB, tx: tx, transitive: true}
+	h := &protectionHold{db: f.DB, tx: tx, transitive: true, what: what}
 	f.T.Cleanup(func() { _ = h.Release() })
 
 	if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&h.pid); err != nil {

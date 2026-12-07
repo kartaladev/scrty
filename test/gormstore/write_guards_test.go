@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,9 +31,27 @@ var adminReasons = []error{
 
 // guardWrite is one write of the administration ports, made with arguments
 // that a super actor's call would carry out.
+//
+// prepare runs on the test goroutine: it reads the versions and mints the
+// identifiers the write needs, with the world's own t, and returns the call
+// itself, which touches no test state and so may run on another goroutine.
 type guardWrite struct {
-	name string
-	call func(ctx context.Context, w *guardWorld) error
+	name    string
+	prepare func(w *guardWorld) func(ctx context.Context) error
+}
+
+// guardWriteNamed is the write of guardWrites called name.
+func guardWriteNamed(t *testing.T, name string) guardWrite {
+	t.Helper()
+
+	for _, wr := range guardWrites() {
+		if wr.name == name {
+			return wr
+		}
+	}
+	require.FailNow(t, "no such write", "%q is not in guardWrites", name)
+
+	return guardWrite{}
 }
 
 // guardWrites lists every write method of the administration store ports
@@ -40,82 +59,149 @@ type guardWrite struct {
 // GroupStore, OrganizationStore) but PurgeUsernameReservations.
 func guardWrites() []guardWrite {
 	return []guardWrite{
-		{"CreateUser", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.CreateUser(ctx, admin.NewUser{ID: identity.UserID(freshID(w.t)), Username: "newbie"})
-			return err
+		{"CreateUser", func(w *guardWorld) func(context.Context) error {
+			in := admin.NewUser{ID: identity.UserID(freshID(w.t)), Username: "newbie"}
+
+			return func(ctx context.Context) error {
+				_, err := w.store.CreateUser(ctx, in)
+				return err
+			}
 		}},
-		{"UpdateUser", func(ctx context.Context, w *guardWorld) error {
-			_, _, err := w.store.UpdateUser(ctx, w.ref("carol"), w.userVersion(ctx, "carol"),
-				admin.UserChange{Name: ptr("Carol C")}, admin.UsernameRelease{})
-			return err
+		{"UpdateUser", func(w *guardWorld) func(context.Context) error {
+			ref, version := w.ref("carol"), w.userVersion(w.t.Context(), "carol")
+
+			return func(ctx context.Context) error {
+				_, _, err := w.store.UpdateUser(ctx, ref, version,
+					admin.UserChange{Name: ptr("Carol C")}, admin.UsernameRelease{})
+				return err
+			}
 		}},
-		{"SetActive", func(ctx context.Context, w *guardWorld) error {
-			_, _, err := w.store.SetActive(ctx, w.ref("carol"), w.userVersion(ctx, "carol"), false)
-			return err
+		{"SetActive", func(w *guardWorld) func(context.Context) error {
+			ref, version := w.ref("carol"), w.userVersion(w.t.Context(), "carol")
+
+			return func(ctx context.Context) error {
+				_, _, err := w.store.SetActive(ctx, ref, version, false)
+				return err
+			}
 		}},
-		{"DeleteUser", func(ctx context.Context, w *guardWorld) error {
-			return w.store.DeleteUser(ctx, w.ref("carol"), w.userVersion(ctx, "carol"))
+		{"DeleteUser", func(w *guardWorld) func(context.Context) error {
+			ref, version := w.ref("carol"), w.userVersion(w.t.Context(), "carol")
+
+			return func(ctx context.Context) error { return w.store.DeleteUser(ctx, ref, version) }
 		}},
-		{"SetPassword", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.SetPassword(ctx, w.ref("carol"), w.userVersion(ctx, "carol"), []byte("hash"), lastHolderAt)
-			return err
+		{"SetPassword", func(w *guardWorld) func(context.Context) error {
+			ref, version := w.ref("carol"), w.userVersion(w.t.Context(), "carol")
+
+			return func(ctx context.Context) error {
+				_, err := w.store.SetPassword(ctx, ref, version, []byte("hash"), lastHolderAt)
+				return err
+			}
 		}},
-		{"ImportUser", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.ImportUser(ctx, admin.ImportedUser{
+		{"ImportUser", func(w *guardWorld) func(context.Context) error {
+			in := admin.ImportedUser{
 				ID: w.ref("carol"), Username: "carol", Name: "Carol C", Active: true, Roles: []string{"help"},
-			}, admin.UsernameRelease{})
-			return err
+			}
+
+			return func(ctx context.Context) error {
+				_, err := w.store.ImportUser(ctx, in, admin.UsernameRelease{})
+				return err
+			}
 		}},
-		{"CreateRole", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.CreateRole(ctx, admin.Role{Name: "auditor"})
-			return err
+		{"CreateRole", func(w *guardWorld) func(context.Context) error {
+			return func(ctx context.Context) error {
+				_, err := w.store.CreateRole(ctx, admin.Role{Name: "auditor"})
+				return err
+			}
 		}},
-		{"UpdateRole", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.UpdateRole(ctx, "help", w.roleVersion(ctx, "help"), admin.RoleChange{Description: ptr("d")})
-			return err
+		{"UpdateRole", func(w *guardWorld) func(context.Context) error {
+			version := w.roleVersion(w.t.Context(), "help")
+
+			return func(ctx context.Context) error {
+				_, err := w.store.UpdateRole(ctx, "help", version, admin.RoleChange{Description: ptr("d")})
+				return err
+			}
 		}},
-		{"DeleteRole", func(ctx context.Context, w *guardWorld) error {
-			return w.store.DeleteRole(ctx, "help", w.roleVersion(ctx, "help"), true)
+		{"DeleteRole", func(w *guardWorld) func(context.Context) error {
+			version := w.roleVersion(w.t.Context(), "help")
+
+			return func(ctx context.Context) error { return w.store.DeleteRole(ctx, "help", version, true) }
 		}},
-		{"ReplaceGrants", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.ReplaceGrants(ctx, "help", w.roleVersion(ctx, "help"), []admin.ResourceGrants{{
+		{"ReplaceGrants", func(w *guardWorld) func(context.Context) error {
+			version := w.roleVersion(w.t.Context(), "help")
+			grants := []admin.ResourceGrants{{
 				Group: "settings", Resource: "users", Grants: []admin.Grant{{Privilege: "read", Granted: true}},
-			}})
-			return err
+			}}
+
+			return func(ctx context.Context) error {
+				_, err := w.store.ReplaceGrants(ctx, "help", version, grants)
+				return err
+			}
 		}},
-		{"AddAssignment", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.AddAssignment(ctx, w.ref("carol"), w.userVersion(ctx, "carol"), admin.Assignment{Role: "sec"})
-			return err
+		{"AddAssignment", func(w *guardWorld) func(context.Context) error {
+			ref, version := w.ref("carol"), w.userVersion(w.t.Context(), "carol")
+
+			return func(ctx context.Context) error {
+				_, err := w.store.AddAssignment(ctx, ref, version, admin.Assignment{Role: "sec"})
+				return err
+			}
 		}},
-		{"RemoveAssignment", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.RemoveAssignment(ctx, w.ref("carol"), w.userVersion(ctx, "carol"), w.grants["carol/help"])
-			return err
+		{"RemoveAssignment", func(w *guardWorld) func(context.Context) error {
+			ref, version, grant := w.ref("carol"), w.userVersion(w.t.Context(), "carol"), w.grants["carol/help"]
+
+			return func(ctx context.Context) error {
+				_, err := w.store.RemoveAssignment(ctx, ref, version, grant)
+				return err
+			}
 		}},
-		{"SetPrimary", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.SetPrimary(ctx, w.ref("carol"), w.userVersion(ctx, "carol"), w.grants["carol/help"])
-			return err
+		{"SetPrimary", func(w *guardWorld) func(context.Context) error {
+			ref, version, grant := w.ref("carol"), w.userVersion(w.t.Context(), "carol"), w.grants["carol/help"]
+
+			return func(ctx context.Context) error {
+				_, err := w.store.SetPrimary(ctx, ref, version, grant)
+				return err
+			}
 		}},
-		{"CreateGroup", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.CreateGroup(ctx, admin.Group{ID: freshID(w.t), Name: "g3"})
-			return err
+		{"CreateGroup", func(w *guardWorld) func(context.Context) error {
+			in := admin.Group{ID: freshID(w.t), Name: "g3"}
+
+			return func(ctx context.Context) error {
+				_, err := w.store.CreateGroup(ctx, in)
+				return err
+			}
 		}},
-		{"UpdateGroup", func(ctx context.Context, w *guardWorld) error {
-			_, _, err := w.store.UpdateGroup(ctx, w.groups["g1"], 1, admin.GroupChange{Name: ptr("g1b")})
-			return err
+		{"UpdateGroup", func(w *guardWorld) func(context.Context) error {
+			gid := w.groups["g1"]
+
+			return func(ctx context.Context) error {
+				_, _, err := w.store.UpdateGroup(ctx, gid, 1, admin.GroupChange{Name: ptr("g1b")})
+				return err
+			}
 		}},
-		{"DeleteGroup", func(ctx context.Context, w *guardWorld) error {
-			return w.store.DeleteGroup(ctx, w.groups["g2"], 1)
+		{"DeleteGroup", func(w *guardWorld) func(context.Context) error {
+			gid := w.groups["g2"]
+
+			return func(ctx context.Context) error { return w.store.DeleteGroup(ctx, gid, 1) }
 		}},
-		{"CreateOrganization", func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.CreateOrganization(ctx, admin.Organization{ID: freshID(w.t), Name: "o3"})
-			return err
+		{"CreateOrganization", func(w *guardWorld) func(context.Context) error {
+			in := admin.Organization{ID: freshID(w.t), Name: "o3"}
+
+			return func(ctx context.Context) error {
+				_, err := w.store.CreateOrganization(ctx, in)
+				return err
+			}
 		}},
-		{"UpdateOrganization", func(ctx context.Context, w *guardWorld) error {
-			_, _, err := w.store.UpdateOrganization(ctx, w.orgs["o1"], 1, admin.OrganizationChange{Name: ptr("o1b")})
-			return err
+		{"UpdateOrganization", func(w *guardWorld) func(context.Context) error {
+			oid := w.orgs["o1"]
+
+			return func(ctx context.Context) error {
+				_, _, err := w.store.UpdateOrganization(ctx, oid, 1, admin.OrganizationChange{Name: ptr("o1b")})
+				return err
+			}
 		}},
-		{"DeleteOrganization", func(ctx context.Context, w *guardWorld) error {
-			return w.store.DeleteOrganization(ctx, w.orgs["o2"], 1)
+		{"DeleteOrganization", func(w *guardWorld) func(context.Context) error {
+			oid := w.orgs["o2"]
+
+			return func(ctx context.Context) error { return w.store.DeleteOrganization(ctx, oid, 1) }
 		}},
 	}
 }
@@ -191,6 +277,23 @@ func testGuardEveryWrite(t *testing.T) {
 			assert: written,
 		},
 		{
+			name: "a call whose context is cancelled fails as cancelled, unjudged, and nothing is written",
+			ctx: func(ctx context.Context, w *guardWorld) context.Context {
+				ctx, cancel := context.WithCancel(w.as(ctx, "root", "ops"))
+				cancel()
+
+				return ctx
+			},
+			assert: func(t *testing.T, w *guardWorld, before string, err error) {
+				t.Helper()
+				require.ErrorIs(t, err, context.Canceled)
+				assert.NotErrorIs(t, err, admin.ErrEscalation)
+				var esc admin.EscalationError
+				assert.False(t, errors.As(err, &esc), "a cancelled call was judged")
+				unchanged(t, w, before)
+			},
+		},
+		{
 			name: "a system actor makes the write",
 			ctx: func(ctx context.Context, _ *guardWorld) context.Context {
 				return admin.WithSystemActor(ctx, "sync")
@@ -214,7 +317,7 @@ func testGuardEveryWrite(t *testing.T) {
 					}
 					before := w.fingerprint()
 
-					a.assert(t, w, before, wr.call(ctx, w))
+					a.assert(t, w, before, wr.prepare(w)(ctx))
 				})
 			}
 		})
@@ -250,7 +353,7 @@ func testGuardRules(t *testing.T) {
 			return err
 		}
 	}
-	refusedAs := func(rule string) func(t *testing.T, w *guardWorld, before string, err error) {
+	refusedAs := func(rule admin.EscalationRule) func(t *testing.T, w *guardWorld, before string, err error) {
 		return func(t *testing.T, w *guardWorld, before string, err error) {
 			t.Helper()
 			requireEscalation(t, err, rule)
@@ -595,7 +698,7 @@ func testGuardTargetCheck(t *testing.T) {
 		t.Helper()
 		require.NoError(t, err)
 	}
-	refusedAs := func(rule string) func(t *testing.T, err error) {
+	refusedAs := func(rule admin.EscalationRule) func(t *testing.T, err error) {
 		return func(t *testing.T, err error) {
 			t.Helper()
 			requireEscalation(t, err, rule)
@@ -635,7 +738,9 @@ func testGuardTargetCheck(t *testing.T) {
 			// The store identifies users by canonical lower-case text only,
 			// so another spelling of the actor's own id names no user.
 			name: "another spelling of the actor's own id names no user", ctx: as("root", "ops"),
-			target: func(w *guardWorld) identity.UserID { return identity.UserID(upper(string(w.ref("root")))) },
+			target: func(w *guardWorld) identity.UserID {
+				return identity.UserID(strings.ToUpper(string(w.ref("root"))))
+			},
 			assert: notFound,
 		},
 		{name: "a system actor checking a user passes", ctx: system, target: user("carol"), assert: allowed},
@@ -732,17 +837,6 @@ func testGuardActorCheck(t *testing.T) {
 			assert.Equal(t, before, w.fingerprint(), "the check wrote something")
 		})
 	}
-}
-
-func upper(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'a' && c <= 'z' {
-			b[i] = c - 'a' + 'A'
-		}
-	}
-
-	return string(b)
 }
 
 // testGuardStorageError makes the statement that reads the actor's role fail
@@ -991,31 +1085,43 @@ func testGuardLateRole(t *testing.T) {
 
 	type testCase struct {
 		name string
-		call func(ctx context.Context, w *guardWorld) error
+		// prepare runs on the test goroutine and returns the write itself.
+		prepare func(w *guardWorld) func(ctx context.Context) error
 	}
 
 	cases := []testCase{
-		{name: "a role update", call: func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.UpdateRole(ctx, late, 1, admin.RoleChange{Description: ptr("late")})
-			return err
+		{name: "a role update", prepare: func(w *guardWorld) func(context.Context) error {
+			return func(ctx context.Context) error {
+				_, err := w.store.UpdateRole(ctx, late, 1, admin.RoleChange{Description: ptr("late")})
+				return err
+			}
 		}},
-		{name: "a role deletion", call: func(ctx context.Context, w *guardWorld) error {
-			return w.store.DeleteRole(ctx, late, 1, false)
+		{name: "a role deletion", prepare: func(w *guardWorld) func(context.Context) error {
+			return func(ctx context.Context) error { return w.store.DeleteRole(ctx, late, 1, false) }
 		}},
-		{name: "a grant replacement", call: func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.ReplaceGrants(ctx, late, 1, nil)
-			return err
+		{name: "a grant replacement", prepare: func(w *guardWorld) func(context.Context) error {
+			return func(ctx context.Context) error {
+				_, err := w.store.ReplaceGrants(ctx, late, 1, nil)
+				return err
+			}
 		}},
-		{name: "an assignment", call: func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.AddAssignment(ctx, w.ref("carol"), w.userVersion(ctx, "carol"),
-				admin.Assignment{Role: late})
-			return err
+		{name: "an assignment", prepare: func(w *guardWorld) func(context.Context) error {
+			ref, version := w.ref("carol"), w.userVersion(w.t.Context(), "carol")
+
+			return func(ctx context.Context) error {
+				_, err := w.store.AddAssignment(ctx, ref, version, admin.Assignment{Role: late})
+				return err
+			}
 		}},
-		{name: "an import", call: func(ctx context.Context, w *guardWorld) error {
-			_, err := w.store.ImportUser(ctx, admin.ImportedUser{
-				ID: identity.UserID(freshID(t)), Username: "dora", Active: true, Roles: []string{late},
-			}, admin.UsernameRelease{})
-			return err
+		{name: "an import", prepare: func(w *guardWorld) func(context.Context) error {
+			in := admin.ImportedUser{
+				ID: identity.UserID(freshID(w.t)), Username: "dora", Active: true, Roles: []string{late},
+			}
+
+			return func(ctx context.Context) error {
+				_, err := w.store.ImportUser(ctx, in, admin.UsernameRelease{})
+				return err
+			}
 		}},
 	}
 
@@ -1025,12 +1131,13 @@ func testGuardLateRole(t *testing.T) {
 
 			w := newGuardWorld(t, guardOptions{})
 			ctx := w.as(t.Context(), "root", "ops")
+			call := tc.prepare(w)
 
 			hold, err := adminfix.Fixture{DB: w.db, T: t}.HoldRole(t.Context(), "ops", admintest.RoleLockUpdate)
 			require.NoError(t, err)
 
 			done := make(chan error, 1)
-			go func() { done <- tc.call(ctx, w) }()
+			go func() { done <- call(ctx) }()
 
 			w.awaitWaiting(hold, 1)
 			w.role(late, false)
@@ -1048,23 +1155,54 @@ func testGuardLateRole(t *testing.T) {
 
 // testGuardAdvisoryLock holds the last-super lock from another transaction:
 // a write that cannot remove a super-role holder completes meanwhile, and one
-// that can queues for it, observed in pg_blocking_pids, and completes once
-// the lock is released.
+// that can remove one waits for it, observed in pg_blocking_pids, and
+// completes once the lock is released.
 func testGuardAdvisoryLock(t *testing.T) {
 	t.Parallel()
 
 	type testCase struct {
-		name string
-		call func(ctx context.Context, w *guardWorld) error
-		// waits is whether the write must wait for the held lock.
-		waits bool
+		name  string
+		write string
+		// assert runs once the write is in flight, holding the last-super
+		// lock; it releases the lock when the case's outcome needs it released.
+		assert func(t *testing.T, w *guardWorld, hold admintest.ProtectionHold, done <-chan error)
+	}
+
+	completes := func(t *testing.T, _ *guardWorld, hold admintest.ProtectionHold, done <-chan error) {
+		t.Helper()
+		select {
+		case err := <-done:
+			require.NoError(t, err, "the write failed")
+		case <-time.After(raceWait):
+			require.FailNow(t, "the write did not return while the lock was held")
+		}
+		require.NoError(t, hold.Release())
+	}
+	waits := func(t *testing.T, w *guardWorld, hold admintest.ProtectionHold, done <-chan error) {
+		t.Helper()
+		w.awaitWaiting(hold, 1)
+		select {
+		case err := <-done:
+			require.FailNow(t, "the write returned while the lock was held", "error: %v", err)
+		default:
+		}
+		require.NoError(t, hold.Release())
+
+		// The write after the release has its own budget, not what is left
+		// of the one awaitWaiting spent.
+		select {
+		case err := <-done:
+			require.NoError(t, err, "the write failed")
+		case <-time.After(raceWait):
+			require.FailNow(t, "the write did not return after the lock was released")
+		}
 	}
 
 	cases := []testCase{
-		{name: "an update of another user's name does not wait", call: guardWrites()[1].call},
-		{name: "a grant replacement does not wait on the super-holder lock", call: guardWrites()[9].call},
-		{name: "a group creation does not wait", call: guardWrites()[13].call},
-		{name: "a deactivation waits", call: guardWrites()[2].call, waits: true},
+		{name: "an update of another user's name does not wait", write: "UpdateUser", assert: completes},
+		{name: "a grant replacement does not wait on the super-holder lock", write: "ReplaceGrants", assert: completes},
+		{name: "a group creation does not wait", write: "CreateGroup", assert: completes},
+		{name: "a deactivation waits", write: "SetActive", assert: waits},
 	}
 
 	for _, tc := range cases {
@@ -1072,33 +1210,16 @@ func testGuardAdvisoryLock(t *testing.T) {
 			t.Parallel()
 
 			w := newGuardWorld(t, guardOptions{})
+			call := guardWriteNamed(t, tc.write).prepare(w)
 			hold, err := adminfix.Fixture{DB: w.db, T: t}.HoldLastSuper(t.Context())
 			require.NoError(t, err)
 
 			ctx := w.as(t.Context(), "root", "ops")
 
 			done := make(chan error, 1)
-			go func() { done <- tc.call(ctx, w) }()
+			go func() { done <- call(ctx) }()
 
-			if tc.waits {
-				w.awaitWaiting(hold, 1)
-				select {
-				case err := <-done:
-					require.FailNow(t, "the write returned while the lock was held", "error: %v", err)
-				default:
-				}
-				require.NoError(t, hold.Release())
-			}
-
-			// The write after the release has its own budget, not what is left
-			// of the one awaitWaiting spent.
-			select {
-			case err := <-done:
-				require.NoError(t, err, "the write failed")
-			case <-time.After(raceWait):
-				require.FailNow(t, "the write did not return", "waits: %v", tc.waits)
-			}
-			require.NoError(t, hold.Release())
+			tc.assert(t, w, hold, done)
 		})
 	}
 }

@@ -126,9 +126,10 @@ func (c *config) resolveConn(ctx context.Context) (q DBTX, ambient bool, err err
 // for its row lock. With WithWriteGuards on, every guarded write refuses it
 // too: every administration-port write except the reservation purge, and an
 // identity-port update naming roles. Every other operation joins a caller's
-// transaction at any isolation. There is no option to relax it: a store cannot change a transaction's isolation
-// once it has begun, so a consumer whose own work needs a stronger isolation
-// runs these operations outside that transaction.
+// transaction at any isolation. There is no option to relax it: a store
+// cannot change a transaction's isolation once it has begun, so a consumer
+// whose own work needs a stronger isolation runs these operations outside that
+// transaction.
 var ErrIsolationTooStrong = store.ErrIsolationTooStrong
 
 // beginReadCommitted begins a transaction of the store's own on its pool at

@@ -345,6 +345,44 @@ func TestJudgeActorRefusesRolesWithoutPresence(t *testing.T) {
 	assert.NotErrorIs(t, err, admin.ErrEscalation)
 }
 
+// TestLockGuardedRoleRefusesUnknownMode pins that a lock mode the guard does
+// not know is refused as an internal error before any statement, instead of
+// being run as the weakest lock. A nil handle proves no statement runs: one
+// would panic.
+func TestLockGuardedRoleRefusesUnknownMode(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		mode   roleLock
+		assert func(t *testing.T, found bool, err error)
+	}
+
+	refused := func(t *testing.T, found bool, err error) {
+		t.Helper()
+		require.Error(t, err)
+		assert.False(t, found)
+		assert.NotErrorIs(t, err, admin.ErrEscalation)
+		assert.ErrorContains(t, err, "unknown role lock mode")
+	}
+
+	cases := []testCase{
+		{name: "the zero mode", mode: 0, assert: refused},
+		{name: "FOR SHARE, which no write locks a guarded role in", mode: roleShare, assert: refused},
+		{name: "a mode past the last", mode: roleLock(99), assert: refused},
+		{name: "a negative mode", mode: roleLock(-1), assert: refused},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			found, err := lockGuardedRole(nil, "update role", "ops", tc.mode)
+			tc.assert(t, found, err)
+		})
+	}
+}
+
 // TestRolePresence pins what the write reads back from the ordered pass: a
 // nil record and an empty one report nothing missing, and a marked name is
 // missing alone or among others.
@@ -358,19 +396,37 @@ func TestRolePresence(t *testing.T) {
 	}
 
 	cases := []testCase{
-		{name: "a nil record reports nothing missing", build: func() *rolePresence { return nil },
-			assert: func(t *testing.T, p *rolePresence) { assert.False(t, p.missing("ops")) }},
-		{name: "an empty record reports nothing missing", build: newRolePresence,
-			assert: func(t *testing.T, p *rolePresence) { assert.False(t, p.missing("ops", "sec")) }},
-		{name: "a marked role is missing, alone or among others", build: func() *rolePresence {
-			p := newRolePresence()
-			p.markAbsent("late")
-			return p
-		}, assert: func(t *testing.T, p *rolePresence) {
-			assert.True(t, p.missing("late"))
-			assert.True(t, p.missing("ops", "late"))
-			assert.False(t, p.missing("ops"))
-		}},
+		{
+			name:  "a nil record reports nothing missing",
+			build: func() *rolePresence { return nil },
+			assert: func(t *testing.T, p *rolePresence) {
+				t.Helper()
+				assert.False(t, p.missing("ops"))
+			},
+		},
+		{
+			name:  "an empty record reports nothing missing",
+			build: func() *rolePresence { return &rolePresence{} },
+			assert: func(t *testing.T, p *rolePresence) {
+				t.Helper()
+				assert.False(t, p.missing("ops", "sec"))
+			},
+		},
+		{
+			name: "a marked role is missing, alone or among others",
+			build: func() *rolePresence {
+				p := &rolePresence{}
+				p.markAbsent("late")
+
+				return p
+			},
+			assert: func(t *testing.T, p *rolePresence) {
+				t.Helper()
+				assert.True(t, p.missing("late"))
+				assert.True(t, p.missing("ops", "late"))
+				assert.False(t, p.missing("ops"))
+			},
+		},
 	}
 
 	for _, tc := range cases {

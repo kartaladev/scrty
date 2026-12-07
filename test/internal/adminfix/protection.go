@@ -68,7 +68,7 @@ func (f Fixture) HoldProtection(ctx context.Context, p admin.ProtectedPrivilege)
 		return nil, fmt.Errorf("adminfix: hold protection: begin: %w", err)
 	}
 
-	h := &protectionHold{db: f.DB, tx: tx}
+	h := &protectionHold{db: f.DB, tx: tx, what: "hold protection"}
 	f.T.Cleanup(func() { _ = h.Release() })
 
 	if _, err := tx.ExecContext(ctx, pgschema.LockProtectedPrivilege,
@@ -93,6 +93,8 @@ type protectionHold struct {
 	db  *sql.DB
 	tx  *sql.Tx
 	pid int
+	// what names the hold in the errors it returns, as "hold role" does.
+	what string
 	// transitive makes Waiting count every session queued behind the hold,
 	// directly or behind another waiter, as the write-guard hooks require.
 	transitive bool
@@ -131,7 +133,7 @@ func (h *protectionHold) Waiting(ctx context.Context) (int, error) {
 
 	var n int
 	if err := h.db.QueryRowContext(ctx, q, h.pid).Scan(&n); err != nil {
-		return 0, fmt.Errorf("adminfix: hold protection: count waiters: %w", err)
+		return 0, fmt.Errorf("adminfix: %s: count waiters: %w", h.what, err)
 	}
 
 	return n, nil

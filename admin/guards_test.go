@@ -52,8 +52,8 @@ func TestErrEscalation(t *testing.T) {
 			}},
 		{name: "rule constants", err: nil,
 			assert: func(t *testing.T, _ error) {
-				assert.Equal(t, "super-actor", admin.RuleSuperActor)
-				assert.Equal(t, "self", admin.RuleSelf)
+				assert.Equal(t, "super-actor", string(admin.RuleSuperActor))
+				assert.Equal(t, "self", string(admin.RuleSelf))
 			}},
 		{name: "ErrEscalation is not the last-holder reason", err: admin.ErrEscalation,
 			assert: func(t *testing.T, err error) { assert.NotErrorIs(t, err, admin.ErrLastHolder) }},
@@ -165,15 +165,19 @@ func reporterOf(t *testing.T, report admin.GuardReport) *MockGuardReporter {
 	return r
 }
 
-// switchableReporter is a GuardReporter whose answer a test changes after the
-// service is built.
-type switchableReporter struct {
-	report atomic.Pointer[admin.GuardReport]
+// switchableReporter returns a MockGuardReporter whose answer a test changes
+// after the service is built, through the returned setter.
+func switchableReporter(t *testing.T, initial admin.GuardReport) (*MockGuardReporter, func(admin.GuardReport)) {
+	t.Helper()
+
+	var current atomic.Pointer[admin.GuardReport]
+	current.Store(&initial)
+
+	r := NewMockGuardReporter(gomock.NewController(t))
+	r.EXPECT().WriteGuards().DoAndReturn(func() admin.GuardReport { return *current.Load() }).AnyTimes()
+
+	return r, func(report admin.GuardReport) { current.Store(&report) }
 }
-
-func (r *switchableReporter) set(report admin.GuardReport) { r.report.Store(&report) }
-
-func (r *switchableReporter) WriteGuards() admin.GuardReport { return *r.report.Load() }
 
 var superOnly = []admin.ProtectedPrivilege{{Group: "g", Resource: "r", Privilege: "p"}}
 
@@ -287,40 +291,67 @@ func TestServicesReportGuards(t *testing.T) {
 		},
 	}
 
-	on := admin.GuardReport{Enabled: true, Protected: superOnly}
-	off := admin.GuardReport{}
+	// Each run gets a fresh report, so a mutation through a returned slice can
+	// never leak into another run.
+	on := func() admin.GuardReport {
+		return admin.GuardReport{Enabled: true, Protected: append([]admin.ProtectedPrivilege(nil), superOnly...)}
+	}
+	off := func() admin.GuardReport { return admin.GuardReport{} }
 
 	type scenario struct {
 		name   string
-		report *admin.GuardReport
+		report func() admin.GuardReport // nil: the store has no reporting port
 		// noChecker builds the reporting store without the target port.
 		noChecker bool
-		assert    func(t *testing.T, got admin.GuardReport, err error)
+		// assert receives the service's Guards method (nil when construction
+		// failed), the report the store holds, and the construction error.
+		assert func(t *testing.T, guards func() admin.GuardReport, stored admin.GuardReport, err error)
 	}
 
 	scenarios := []scenario{
-		{name: "reports on", report: &on, assert: func(t *testing.T, got admin.GuardReport, err error) {
-			require.NoError(t, err)
-			assert.Equal(t, on, got)
-		}},
-		{name: "reports on without the target port: ErrConfig", report: &on, noChecker: true,
-			assert: func(t *testing.T, _ admin.GuardReport, err error) {
+		{name: "reports on", report: on,
+			assert: func(t *testing.T, guards func() admin.GuardReport, _ admin.GuardReport, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, on(), guards())
+			}},
+		{name: "reports on without the target port: ErrConfig", report: on, noChecker: true,
+			assert: func(t *testing.T, _ func() admin.GuardReport, _ admin.GuardReport, err error) {
 				require.ErrorIs(t, err, admin.ErrConfig)
 				assert.Contains(t, err.Error(), "admin.TargetChecker")
 			}},
-		{name: "reports off", report: &off, assert: func(t *testing.T, got admin.GuardReport, err error) {
-			require.NoError(t, err)
-			assert.Equal(t, off, got)
-		}},
-		{name: "reports off without the target port: accepted", report: &off, noChecker: true,
-			assert: func(t *testing.T, got admin.GuardReport, err error) {
+		{name: "reports off", report: off,
+			assert: func(t *testing.T, guards func() admin.GuardReport, _ admin.GuardReport, err error) {
 				require.NoError(t, err)
-				assert.Equal(t, off, got)
+				assert.Equal(t, off(), guards())
 			}},
-		{name: "store has no port: zero value", report: nil, assert: func(t *testing.T, got admin.GuardReport, err error) {
-			require.NoError(t, err)
-			assert.Equal(t, admin.GuardReport{}, got)
-		}},
+		{name: "reports off without the target port: accepted", report: off, noChecker: true,
+			assert: func(t *testing.T, guards func() admin.GuardReport, _ admin.GuardReport, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, off(), guards())
+			}},
+		{name: "store has no port: zero value",
+			assert: func(t *testing.T, guards func() admin.GuardReport, _ admin.GuardReport, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, admin.GuardReport{}, guards())
+			}},
+		{name: "caller copy: mutating a returned report does not change the next", report: on,
+			assert: func(t *testing.T, guards func() admin.GuardReport, _ admin.GuardReport, err error) {
+				require.NoError(t, err)
+				first := guards()
+				require.Len(t, first.Protected, 1)
+				first.Protected[0].Group = "mutated"
+
+				assert.Equal(t, "g", guards().Protected[0].Group)
+			}},
+		{name: "store copy: mutating a returned report leaves the store's slice alone", report: on,
+			assert: func(t *testing.T, guards func() admin.GuardReport, stored admin.GuardReport, err error) {
+				require.NoError(t, err)
+				got := guards()
+				require.Len(t, got.Protected, 1)
+				got.Protected[0].Group = "mutated"
+
+				assert.Equal(t, "g", stored.Protected[0].Group, "the store's own slice is not aliased")
+			}},
 	}
 
 	for svc, build := range services {
@@ -328,96 +359,19 @@ func TestServicesReportGuards(t *testing.T) {
 			t.Run(svc+"/"+sc.name, func(t *testing.T) {
 				t.Parallel()
 
-				var r admin.GuardReporter
+				var (
+					r      admin.GuardReporter
+					stored admin.GuardReport
+				)
 				if sc.report != nil {
-					rep := *sc.report
-					rep.Protected = append([]admin.ProtectedPrivilege(nil), rep.Protected...)
-					r = reporterOf(t, rep)
+					stored = sc.report()
+					r = reporterOf(t, stored)
 				}
 
 				guards, err := build(t, r, !sc.noChecker)
-				if err != nil {
-					sc.assert(t, admin.GuardReport{}, err)
-					return
-				}
-				sc.assert(t, guards(), nil)
+				sc.assert(t, guards, stored, err)
 			})
 		}
-	}
-
-}
-
-func TestServicesReportGuards_ProtectedIsACopy(t *testing.T) {
-	t.Parallel()
-
-	store := guardedUserStore{
-		NewMockUserStore(gomock.NewController(t)),
-		reporterOf(t, admin.GuardReport{Enabled: true, Protected: []admin.ProtectedPrivilege{{Group: "g", Resource: "r", Privilege: "p"}}}),
-		NewMockTargetChecker(gomock.NewController(t)),
-	}
-	u := newUsers(t, store)
-
-	first := u.Guards()
-	require.Len(t, first.Protected, 1)
-	first.Protected[0].Group = "mutated"
-
-	assert.Equal(t, "g", u.Guards().Protected[0].Group)
-}
-
-func TestServicesReportGuards_ProtectedIsACopyOfTheStoresSlice(t *testing.T) {
-	t.Parallel()
-
-	shared := []admin.ProtectedPrivilege{{Group: "g", Resource: "r", Privilege: "p"}}
-	st := guardedRoleStore{NewMockRoleStore(gomock.NewController(t)),
-		reporterOf(t, admin.GuardReport{Enabled: true, Protected: shared}), NewMockTargetChecker(gomock.NewController(t))}
-	roles, err := admin.NewRoles(st)
-	require.NoError(t, err)
-
-	got := roles.Guards()
-	require.Len(t, got.Protected, 1)
-	got.Protected[0].Group = "mutated"
-
-	assert.Equal(t, "g", shared[0].Group, "the store's own slice is not aliased")
-}
-
-func TestServicesReportGuards_UsersGuardsOnWithoutTargetPort(t *testing.T) {
-	t.Parallel()
-
-	type testCase struct {
-		name   string
-		store  func(t *testing.T) admin.UserStore
-		assert func(t *testing.T, u *admin.Users, err error)
-	}
-
-	cases := []testCase{
-		{name: "reports on without the target port: ErrConfig", store: func(t *testing.T) admin.UserStore {
-			return reportingUserStore{NewMockUserStore(gomock.NewController(t)),
-				reporterOf(t, admin.GuardReport{Enabled: true})}
-		}, assert: func(t *testing.T, u *admin.Users, err error) {
-			assert.ErrorIs(t, err, admin.ErrConfig)
-			assert.Nil(t, u)
-		}},
-		{name: "reports off without the target port: accepted", store: func(t *testing.T) admin.UserStore {
-			return reportingUserStore{NewMockUserStore(gomock.NewController(t)), reporterOf(t, admin.GuardReport{})}
-		}, assert: func(t *testing.T, u *admin.Users, err error) {
-			require.NoError(t, err)
-			assert.NotNil(t, u)
-		}},
-		{name: "reports on with the target port", store: func(t *testing.T) admin.UserStore {
-			return guardedUserStore{NewMockUserStore(gomock.NewController(t)),
-				reporterOf(t, admin.GuardReport{Enabled: true}), NewMockTargetChecker(gomock.NewController(t))}
-		}, assert: func(t *testing.T, u *admin.Users, err error) {
-			require.NoError(t, err)
-			assert.NotNil(t, u)
-		}},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			u, err := admin.NewUsers(tc.store(t))
-			tc.assert(t, u, err)
-		})
 	}
 }
 
@@ -438,7 +392,7 @@ func TestUsersReportsRevocation(t *testing.T) {
 	}
 
 	cases := []testCase{
-		{name: "neither", opts: func(t *testing.T) []admin.UsersOption { return nil },
+		{name: "neither", opts: func(_ *testing.T) []admin.UsersOption { return nil },
 			assert: func(t *testing.T, u *admin.Users) {
 				assert.False(t, u.RevokesSessions())
 				assert.False(t, u.RevokesGrants())
@@ -568,8 +522,7 @@ func TestUsersCheckTarget(t *testing.T) {
 				tc.expect(checker)
 			}
 
-			reporter := &switchableReporter{}
-			reporter.set(tc.report)
+			reporter, setReport := switchableReporter(t, tc.report)
 
 			var store admin.UserStore = guardedUserStore{NewMockUserStore(gomock.NewController(t)), reporter, checker}
 			if tc.noChecker {
@@ -580,7 +533,7 @@ func TestUsersCheckTarget(t *testing.T) {
 			require.NoError(t, err)
 
 			if tc.after != nil {
-				reporter.set(*tc.after)
+				setReport(*tc.after)
 			}
 
 			tc.assert(t, u.CheckTarget(tc.ctx(t), tc.target))
@@ -603,7 +556,7 @@ func TestUsersSetPasswordChecksTargetFirst(t *testing.T) {
 	cases := []testCase{
 		{name: "refused target never reaches the policy and records no history",
 			report: admin.GuardReport{Enabled: true},
-			expect: func(c *MockTargetChecker, s *MockUserStore, h *MockHistory) {
+			expect: func(c *MockTargetChecker, _ *MockUserStore, _ *MockHistory) {
 				c.EXPECT().CheckTarget(gomock.Any(), ada).Return(admin.EscalationError{Rule: admin.RuleSuperActor})
 				// No store or history call is expected: gomock fails on any.
 			},
@@ -612,10 +565,13 @@ func TestUsersSetPasswordChecksTargetFirst(t *testing.T) {
 			}},
 		{name: "a storage error from the check stops before the policy",
 			report: admin.GuardReport{Enabled: true},
-			expect: func(c *MockTargetChecker, s *MockUserStore, h *MockHistory) {
+			expect: func(c *MockTargetChecker, _ *MockUserStore, _ *MockHistory) {
 				c.EXPECT().CheckTarget(gomock.Any(), ada).Return(errors.New("boom"))
 			},
-			assert: func(t *testing.T, _ admin.User, err error) { assert.EqualError(t, err, "boom") }},
+			assert: func(t *testing.T, _ admin.User, err error) {
+				assert.EqualError(t, err, "admin: set password: boom")
+				assert.ErrorContains(t, err, "boom")
+			}},
 		{name: "allowed target reaches the policy and the store",
 			report: admin.GuardReport{Enabled: true},
 			expect: func(c *MockTargetChecker, s *MockUserStore, h *MockHistory) {
@@ -635,7 +591,7 @@ func TestUsersSetPasswordChecksTargetFirst(t *testing.T) {
 			}},
 		{name: "guards off: the check is not called",
 			report: admin.GuardReport{},
-			expect: func(c *MockTargetChecker, s *MockUserStore, h *MockHistory) {
+			expect: func(_ *MockTargetChecker, s *MockUserStore, h *MockHistory) {
 				s.EXPECT().GetUser(gomock.Any(), ada).Return(adaActive, nil)
 				s.EXPECT().CurrentPasswordHash(gomock.Any(), ada).Return(nil, nil)
 				h.EXPECT().RecentPasswords(gomock.Any(), ada, 2).Return(nil, nil)

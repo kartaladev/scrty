@@ -92,9 +92,10 @@ type GuardedFixture interface {
 	// no super-role holder is reported: some record's message or attributes
 	// contain the word "super", in any letter case, and no record names a
 	// user. It also checks that a judged write finding a holder logs no
-	// record containing that word, so a store must not log it otherwise. A SQL fixture builds its guarded store with a logger of its own
-	// (the shipped stores' WithLogger) and keeps what it receives; it must
-	// never replace the process-wide default logger.
+	// record containing that word, so a store must not log it otherwise. A
+	// SQL fixture builds its guarded store with a logger of its own (the
+	// shipped stores' WithLogger) and keeps what it receives; it must never
+	// replace the process-wide default logger.
 	GuardLog() []slog.Record
 }
 
@@ -106,8 +107,9 @@ type GuardedFixture interface {
 // other case still runs.
 type RoleReadFaulter interface {
 	// FailActorRoleRead makes every later read of the actor's role named role
-	// by a guarded write fail as a storage failure would. The suite names a
-	// role unique to the case. The fixture removes the fault when its test
-	// ends (t.Cleanup).
+	// by a guarded write fail as a storage failure would. No *testing.T is
+	// passed, so the fixture cannot tie the fault to the case: it may outlive
+	// the case, for as long as the fixture lives. The suite therefore names a
+	// role unique to each case, and no later case reads that role.
 	FailActorRoleRead(ctx context.Context, role string) error
 }

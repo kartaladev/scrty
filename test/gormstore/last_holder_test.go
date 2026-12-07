@@ -119,6 +119,8 @@ func (w *holderWorld) beginTx(ctx context.Context, level sql.IsolationLevel) *go
 
 func (w *holderWorld) ref(user string) identity.UserID { return identity.UserID(w.users[user]) }
 
+// userVersion reads user's version. It fails the world's test, so it is for
+// the test goroutine: read the version before starting a goroutine.
 func (w *holderWorld) userVersion(ctx context.Context, user string) int64 {
 	w.t.Helper()
 	var v int64
@@ -128,6 +130,7 @@ func (w *holderWorld) userVersion(ctx context.Context, user string) int64 {
 	return v
 }
 
+// roleVersion reads role's version, on the test goroutine as userVersion.
 func (w *holderWorld) roleVersion(ctx context.Context, role string) int64 {
 	w.t.Helper()
 	var v int64

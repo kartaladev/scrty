@@ -139,15 +139,23 @@ func LastHolderError(protected ProtectedPrivilege) error {
 // default, no call returns it. Only a call through a guarded store does. The
 // refusal is not ErrLastHolder: a change can be refused by one, the other, or
 // neither.
-var ErrEscalation = errors.New("admin: the change exceeds what the actor may do")
+var ErrEscalation = errors.New(escalationText)
+
+// escalationText is the fixed text of ErrEscalation, shared with
+// EscalationError so the latter never calls Error on a sentinel.
+const escalationText = "admin: the change exceeds what the actor may do"
+
+// EscalationRule names the rule an EscalationError reports. Its values are
+// the stable strings RuleSuperActor and RuleSelf.
+type EscalationRule string
 
 // The rules an EscalationError names.
 const (
 	// RuleSuperActor is a write by an actor whose active role is not a super
 	// role as stored at the time of the write.
-	RuleSuperActor = "super-actor"
+	RuleSuperActor EscalationRule = "super-actor"
 	// RuleSelf is an administrative write to the actor's own record.
-	RuleSelf = "self"
+	RuleSelf EscalationRule = "self"
 )
 
 // EscalationError is the concrete error behind ErrEscalation. It names the
@@ -155,11 +163,11 @@ const (
 // a value: use errors.As with an admin.EscalationError target, not a pointer.
 type EscalationError struct {
 	// Rule is RuleSuperActor or RuleSelf.
-	Rule string
+	Rule EscalationRule
 }
 
 // Error returns fixed text naming the rule only.
-func (e EscalationError) Error() string { return ErrEscalation.Error() + ": " + e.Rule }
+func (e EscalationError) Error() string { return escalationText + ": " + string(e.Rule) }
 
 // Unwrap returns ErrEscalation, so errors.Is matches it and nothing else.
 func (e EscalationError) Unwrap() error { return ErrEscalation }

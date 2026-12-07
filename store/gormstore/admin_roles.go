@@ -157,7 +157,7 @@ func (s *IdentityStore) CreateRole(ctx context.Context, in admin.Role) (admin.Ro
 	const op = "create role"
 
 	if in.Name == "" {
-		return admin.Role{}, s.refuse(ctx, op, "", invalidInput(op, "the name is empty"))
+		return admin.Role{}, s.refuseInput(ctx, op, "", "the name is empty")
 	}
 	if err := roleText(op, in, in.DisplayName, in.Description); err != nil {
 		return admin.Role{}, s.refuse(ctx, op, "", err)
@@ -271,20 +271,20 @@ func (s *IdentityStore) UpdateRole(
 	var displayName, description, labels, super any
 	if change.DisplayName != nil {
 		if !storekit.Storable(*change.DisplayName) {
-			return admin.Role{}, s.refuse(ctx, op, "", invalidInput(op, "the display name holds text that cannot be stored"))
+			return admin.Role{}, s.refuseInput(ctx, op, "", "the display name holds text that cannot be stored")
 		}
 		displayName = *change.DisplayName
 	}
 	if change.Description != nil {
 		if !storekit.Storable(*change.Description) {
-			return admin.Role{}, s.refuse(ctx, op, "", invalidInput(op, "the description holds text that cannot be stored"))
+			return admin.Role{}, s.refuseInput(ctx, op, "", "the description holds text that cannot be stored")
 		}
 		description = *change.Description
 	}
 	if change.Labels != nil {
 		for _, l := range *change.Labels {
 			if !storekit.Storable(l) {
-				return admin.Role{}, s.refuse(ctx, op, "", invalidInput(op, "a label holds text that cannot be stored"))
+				return admin.Role{}, s.refuseInput(ctx, op, "", "a label holds text that cannot be stored")
 			}
 		}
 		labels = pgschema.TextArray(*change.Labels)
@@ -298,7 +298,7 @@ func (s *IdentityStore) UpdateRole(
 	clearsSuper := change.SuperRole != nil && !*change.SuperRole
 	w := judgedWrite{
 		op: op, administrative: true, holder: clearsSuper, super: clearsSuper,
-		roles: []lockedRole{{name: name, lock: roleUpdate}}, presence: newRolePresence(),
+		roles: []lockedRole{{name: name, lock: roleUpdate}}, presence: &rolePresence{},
 	}
 	err := s.judged(ctx, w, func(q *gorm.DB) error {
 		if w.presence.missing(name) {
@@ -342,7 +342,7 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, name string, version int
 	// A forced deletion can take the last holder's role away: judged.
 	w := judgedWrite{
 		op: op, administrative: true, holder: force, super: force,
-		roles: []lockedRole{{name: name, lock: roleUpdate}}, presence: newRolePresence(),
+		roles: []lockedRole{{name: name, lock: roleUpdate}}, presence: &rolePresence{},
 	}
 
 	return s.judged(ctx, w, func(q *gorm.DB) error {
@@ -535,7 +535,7 @@ func (s *IdentityStore) ReplaceGrants(
 	// make no super-role holder, so the last-super rule does not judge it.
 	w := judgedWrite{
 		op: op, administrative: true, holder: true, roles: []lockedRole{{name: role, lock: roleUpdate}},
-		presence: newRolePresence(),
+		presence: &rolePresence{},
 	}
 	err = s.judged(ctx, w, func(q *gorm.DB) error {
 		if w.presence.missing(role) {
@@ -700,13 +700,13 @@ func (s *IdentityStore) ListAssignments(
 // returns the new version. When shareRole is not empty the role is key-share
 // locked before the user's row, which a delete of the role waits for, and its
 // super-role flag is handed to write; a role not in the catalogue is
-// admin.ErrNotFound. When judged is true, the write can remove a holder (see
+// admin.ErrNotFound. When canRemoveHolder is true, the write can remove a holder (see
 // IdentityStore.judged), decided from the call's arguments alone. The write
 // is an administrative one whose self target is ref; under the guards the
 // role is locked by the guard's ordered pass, and a role that pass found
 // absent is not found.
 func (s *IdentityStore) writeAssignment(
-	ctx context.Context, op string, ref identity.UserID, version int64, shareRole string, judged bool,
+	ctx context.Context, op string, ref identity.UserID, version int64, shareRole string, canRemoveHolder bool,
 	write func(q *gorm.DB, uid id.ID, now time.Time, super bool) error,
 ) (int64, error) {
 	uid, ok := storekit.ParseUserID(ref)
@@ -714,10 +714,10 @@ func (s *IdentityStore) writeAssignment(
 		return 0, s.refuse(ctx, op, ref, notFound(op))
 	}
 
-	w := judgedWrite{op: op, administrative: true, holder: judged, super: judged, target: ref}
+	w := judgedWrite{op: op, administrative: true, holder: canRemoveHolder, super: canRemoveHolder, target: ref}
 	if shareRole != "" {
 		w.roles = []lockedRole{{name: shareRole, lock: roleKeyShare}}
-		w.presence = newRolePresence()
+		w.presence = &rolePresence{}
 	}
 
 	var next int64
@@ -725,16 +725,16 @@ func (s *IdentityStore) writeAssignment(
 		// The role first, then the user: the order every writer locks in.
 		var super bool
 		if shareRole != "" {
-			found := false
-			if !w.presence.missing(shareRole) {
-				var err error
-				found, err = queryRow(q, op, pgschema.ShareAdminRole, []any{shareRole}, &super)
-				if err != nil {
-					return err
-				}
+			notInCatalogue := failed(op, fmt.Errorf("%w: the role is not in the catalogue", admin.ErrNotFound))
+			if w.presence.missing(shareRole) {
+				return notInCatalogue
+			}
+			found, err := queryRow(q, op, pgschema.ShareAdminRole, []any{shareRole}, &super)
+			if err != nil {
+				return err
 			}
 			if !found {
-				return failed(op, fmt.Errorf("%w: the role is not in the catalogue", admin.ErrNotFound))
+				return notInCatalogue
 			}
 		}
 		if _, err := lockAdminUser(q, op, uid, version); err != nil {

@@ -222,4 +222,4 @@ func assignedValues(roles []*identity.AssignedRole) []identity.AssignedRole {
 // which privileges it protects (GuardReport). It reports the zero value, guards
 // off, when the store does not implement GuardReporter, which is the default.
 // Protected is a copy: changing it changes nothing.
-func (s *Assignments) Guards() GuardReport { return reportGuards(s.store) }
+func (a *Assignments) Guards() GuardReport { return reportGuards(a.store) }
