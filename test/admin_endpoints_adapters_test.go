@@ -59,7 +59,7 @@ const (
 
 	// adminAdaptersListBudget is how many listings one administrator may make
 	// before the list budget answers 429.
-	adminAdaptersListBudget = 2
+	adminAdaptersListBudget = 3
 
 	// adminAdaptersListWindow is the window of the list budget: a spent budget
 	// answers Retry-After for exactly this long.
@@ -243,7 +243,12 @@ func newAdminAdaptersWorld(t *testing.T) *adminAdaptersWorld {
 	budget, err := ratelimit.NewMemoryLimiter(adminAdaptersListBudget, adminAdaptersListWindow, ratelimit.WithMemoryLimiterClock(clk))
 	require.NoError(t, err)
 
-	adminOpts := []httpsec.AdminOption{httpsec.WithAdminListLimiter(budget, adminAdaptersListWindow)}
+	// The sign-in view reads the chain's own session manager: the sessions the
+	// users signed in with above.
+	adminOpts := []httpsec.AdminOption{
+		httpsec.WithAdminListLimiter(budget, adminAdaptersListWindow),
+		httpsec.WithAdminSessionView(sessions),
+	}
 	for _, op := range adminAdaptersWrites {
 		adminOpts = append(adminOpts, httpsec.WithAdminOperation(op, w.runHook))
 	}
@@ -514,6 +519,7 @@ func adminAdaptersSteps() []adminAdaptersStep {
 		// Phase 1: every route's success, as the super administrator root.
 		{name: "success users list", caller: super, method: get, path: lit("/admin/users"), want: 200},
 		{name: "success roles list", caller: super, method: get, path: lit("/admin/roles"), want: 200},
+		{name: "success sessions list", caller: super, method: get, path: userPath("carl", "/sessions"), want: 200},
 		{
 			name: "success users create", caller: super, method: post, path: lit("/admin/users"),
 			body: lit(`{"username":"newbie","name":"New Bie","email":"newbie@example.com"}`), want: 201,
@@ -584,9 +590,11 @@ func adminAdaptersSteps() []adminAdaptersStep {
 			body: lit(`["carl"]`), want: 400, wantCause: httpsec.ErrAdminMalformed,
 		},
 
-		// Phase 2: the list budget, spent by the two listings above.
+		// Phase 2: the list budget, spent by the three listings above (the
+		// sign-in view is charged to the same budget).
 		{name: "list budget users", caller: super, method: get, path: lit("/admin/users"), want: 429, wantCause: httpsec.ErrAdminListThrottled},
 		{name: "list budget roles", caller: super, method: get, path: lit("/admin/roles"), want: 429, wantCause: httpsec.ErrAdminListThrottled},
+		{name: "list budget sessions", caller: super, method: get, path: userPath("carl", "/sessions"), want: 429, wantCause: httpsec.ErrAdminListThrottled},
 	}
 
 	// Phase 3: a caller who is not a super administrator, on every route.
@@ -610,6 +618,7 @@ func adminAdaptersSteps() []adminAdaptersStep {
 		{"roles update", patch, lit("/admin/roles/spare"), `{"description":"x"}`, roleTag("spare")},
 		{"roles delete", del, lit("/admin/roles/spare"), "", roleTag("spare")},
 		{"assignments list", get, userPath("carl", "/roles"), "", nil},
+		{"sessions list", get, userPath("carl", "/sessions"), "", nil},
 		{"assignments add", post, userPath("carl", "/roles"), `{"role":"spare"}`, userTag("carl")},
 		{"assignments remove", del, grantPath("carl", "help", ""), "", userTag("carl")},
 		{"assignments primary", post, grantPath("carl", "help", "/primary"), "", userTag("carl")},
@@ -767,6 +776,7 @@ func adminAdaptersSteps() []adminAdaptersStep {
 		{"roles update", patch, lit("/admin/roles/spare"), `{"description":"x"}`, firstTag},
 		{"roles delete", del, lit("/admin/roles/spare"), "", firstTag},
 		{"assignments list", get, userPath("carl", "/roles"), "", nil},
+		{"sessions list", get, userPath("carl", "/sessions"), "", nil},
 		{"assignments add", post, userPath("carl", "/roles"), `{"role":"spare"}`, firstTag},
 		{"assignments remove", del, lit(someUser + someGrant), "", firstTag},
 		{"assignments primary", post, lit(someUser + someGrant + "/primary"), "", firstTag},
@@ -1150,6 +1160,11 @@ func TestAdminEndpointsAdapters(t *testing.T) {
 		if res.status >= 200 && res.status < 300 && strings.HasPrefix(step.name, "success") && step.method != http.MethodDelete &&
 			!strings.Contains(step.name, "list") && !strings.Contains(step.name, "primary") {
 			assert.NotEmpty(t, res.header["Etag"], "reference step %q carries a version", step.name)
+		}
+
+		if step.name == "success sessions list" {
+			assert.Contains(t, res.body, `"sessions":[{`, "reference step %q lists carl's sign-in", step.name)
+			assert.NotContains(t, res.body, `"current"`, "reference step %q names no current session", step.name)
 		}
 
 		if res.status == http.StatusTooManyRequests {

@@ -155,3 +155,36 @@ func ExampleEnableAdminEndpoints_isolated() {
 	// Output:
 	// main application's cookie: 401 no-store
 }
+
+// ExampleWithAdminSessionView lets super administrators list another user's
+// sign-ins. The view is off by default: without the option the path is no
+// administration route. It reads only; it does not end a sign-in, and
+// deactivating the user does. The same session manager that signs users in is
+// handed to the option and to the user service.
+func ExampleWithAdminSessionView() {
+	sessions, err := session.New()
+	if err != nil {
+		panic(err)
+	}
+
+	chain, err := httpsec.New(
+		httpsec.EnableCSRFProtection(),
+		httpsec.EnableSessionCookie(httpsec.SessionBearerDeps{Sessions: sessions, Users: exampleUserLoader{
+			details: &identity.Details{ID: "u-1", Username: "grace@example.com", Active: true},
+		}}),
+		httpsec.EnableSecurityHeaders(),
+		httpsec.EnableAdminEndpoints(exampleAdminDeps(sessions), httpsec.WithAdminSessionView(sessions)),
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	for _, e := range chain.Endpoints() {
+		if e.OperationID == httpsec.OperationAdminSessionsList {
+			fmt.Println(e.OperationID, e.Methods, e.Path)
+		}
+	}
+
+	// Output:
+	// scrty.admin.sessions.list [GET] /admin/users/{id}/sessions
+}

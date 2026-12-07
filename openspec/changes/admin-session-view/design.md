@@ -71,6 +71,10 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 - 403 for a caller demoted since the HTTP check (`super-actor`);
 - 403 for the admin's own id (`self`, S1).
 
+`CheckTarget` always judges the target on this route: `EnableAdminEndpoints` already refuses construction unless the user service's store reports its write guards on.
+
+**Adapter coverage (decided 2026-12-08).** The three-adapter script pins the success, list-budget 429, non-super 403 and target-store 500 answers. The 405 on other methods and the forced 503 of a session-store outage are pinned in `httpsec` only: the method gate and the status mapping run in the core chain, below any adapter.
+
 **Accepted:** the check and the listing are not atomic (`admin-write-guards` D7). An administrator demoted in between lists once more.
 
 ### D4. The event

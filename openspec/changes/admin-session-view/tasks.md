@@ -42,9 +42,9 @@ Table tests follow the `table-test` skill. Each task states how completion is ve
 
 ## 3. Adapters and documentation
 
-- [ ] 3.1 Add the route to the three-adapter route table from `admin-endpoints`.
+- [x] 3.1 Add the route to the three-adapter route table from `admin-endpoints`.
   - Verified by `(cd test && go test -race -count=1 -run TestAdminEndpointsAdapters .)`.
-- [ ] 3.2 Update the godoc for the option: its default, the fields shown and the accepted ASVS 7.4.5 gap.
+- [x] 3.2 Update the godoc for the option: its default, the fields shown and the accepted ASVS 7.4.5 gap.
   - Add an `Example`.
   - Verified by `go test -run Example ./httpsec/` and `go vet ./httpsec/...`.
 

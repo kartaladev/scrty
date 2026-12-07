@@ -75,8 +75,11 @@ var adminSessionsOperation = adminOperation{
 // listing answers 500. Every answer, refusals included,
 // carries Cache-Control: no-store.
 //
-// The view does not end a sign-in. Nothing on the administration endpoints
-// ends one of another user's sign-ins: deactivating the user ends them all.
+// The view is read-only, and that is an accepted gap against ASVS 7.4.5: an
+// administrator who sees one stolen sign-in cannot end just that one from here.
+// Nothing on the administration endpoints ends a single sign-in of another
+// user. To end the user's sign-ins now, deactivate the user, which ends them
+// all, then reactivate.
 //
 // Pass the same *session.Sessions the chain and admin.Users use: a different
 // manager lists from its own store, and its answer is not the one the user's
