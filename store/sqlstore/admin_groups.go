@@ -82,6 +82,19 @@ func (s *IdentityStore) requireReadCommittedAmbient(ctx context.Context, op stri
 	return nil
 }
 
+// requireReadCommittedUnguarded is requireReadCommittedAmbient for a write
+// whose deletion check needs READ COMMITTED whether or not it is judged,
+// run only without the guards: with them, judged decides the actor first and
+// then makes the same check, so no statement runs before the actor is known
+// and a call naming no actor is refused as such.
+func (s *IdentityStore) requireReadCommittedUnguarded(ctx context.Context, op string) error {
+	if s.guards != nil {
+		return nil
+	}
+
+	return s.requireReadCommittedAmbient(ctx, op)
+}
+
 func scanAdminGroup(scan func(dest ...any) error) (admin.Group, error) {
 	var (
 		g                    admin.Group
@@ -263,14 +276,14 @@ func (s *IdentityStore) CreateGroup(ctx context.Context, in admin.Group) (admin.
 
 	gid, err := recordID(op, "the group identifier", in.ID)
 	if err != nil {
-		return admin.Group{}, err
+		return admin.Group{}, s.refuse(ctx, op, "", err)
 	}
 	if !storekit.Storable(in.Name) {
-		return admin.Group{}, invalidInput(op, "the name holds text that cannot be stored")
+		return admin.Group{}, s.refuseInput(ctx, op, "", "the name holds text that cannot be stored")
 	}
 
 	var out admin.Group
-	err = s.atomically(ctx, op, func(q DBTX) error {
+	err = s.judged(ctx, judgedWrite{op: op, administrative: true}, func(q DBTX) error {
 		now := storekit.Time(s.c.clock.Now())
 		res, err := q.ExecContext(ctx, pgschema.InsertAdminGroup, gid, in.Name, in.Internal, now)
 		if err != nil {
@@ -305,12 +318,12 @@ func (s *IdentityStore) UpdateGroup(
 
 	gid, err := recordID(op, "the group identifier", ref)
 	if err != nil {
-		return admin.Group{}, admin.Group{}, err
+		return admin.Group{}, admin.Group{}, s.refuse(ctx, op, "", err)
 	}
 	var name, internal any
 	if change.Name != nil {
 		if !storekit.Storable(*change.Name) {
-			return admin.Group{}, admin.Group{}, invalidInput(op, "the name holds text that cannot be stored")
+			return admin.Group{}, admin.Group{}, s.refuseInput(ctx, op, "", "the name holds text that cannot be stored")
 		}
 		name = *change.Name
 	}
@@ -319,7 +332,7 @@ func (s *IdentityStore) UpdateGroup(
 	}
 
 	var updated, previous admin.Group
-	err = s.atomically(ctx, op, func(q DBTX) error {
+	err = s.judged(ctx, judgedWrite{op: op, administrative: true}, func(q DBTX) error {
 		var err error
 		previous, err = readGroup(ctx, q, op, pgschema.NoKeyUpdateAdminGroup, gid)
 		if err != nil {
@@ -354,13 +367,13 @@ func (s *IdentityStore) DeleteGroup(ctx context.Context, ref string, version int
 
 	gid, err := recordID(op, "the group identifier", ref)
 	if err != nil {
-		return err
+		return s.refuse(ctx, op, "", err)
 	}
-	if err := s.requireReadCommittedAmbient(ctx, op); err != nil {
+	if err := s.requireReadCommittedUnguarded(ctx, op); err != nil {
 		return err
 	}
 
-	return s.atomically(ctx, op, func(q DBTX) error {
+	return s.judged(ctx, judgedWrite{op: op, administrative: true}, func(q DBTX) error {
 		stored, err := readGroup(ctx, q, op, pgschema.LockAdminGroup, gid)
 		if err != nil {
 			return err
@@ -453,18 +466,18 @@ func (s *IdentityStore) CreateOrganization(ctx context.Context, in admin.Organiz
 
 	oid, err := recordID(op, "the organization identifier", in.ID)
 	if err != nil {
-		return admin.Organization{}, err
+		return admin.Organization{}, s.refuse(ctx, op, "", err)
 	}
 	group, err := optionalRecordID(op, "the group reference", in.Group)
 	if err != nil {
-		return admin.Organization{}, err
+		return admin.Organization{}, s.refuse(ctx, op, "", err)
 	}
 	if !storekit.Storable(in.Name) {
-		return admin.Organization{}, invalidInput(op, "the name holds text that cannot be stored")
+		return admin.Organization{}, s.refuseInput(ctx, op, "", "the name holds text that cannot be stored")
 	}
 
 	var out admin.Organization
-	err = s.atomically(ctx, op, func(q DBTX) error {
+	err = s.judged(ctx, judgedWrite{op: op, administrative: true}, func(q DBTX) error {
 		if err := checkGroup(ctx, q, op, group); err != nil {
 			return err
 		}
@@ -504,23 +517,24 @@ func (s *IdentityStore) UpdateOrganization(
 
 	oid, err := recordID(op, "the organization identifier", ref)
 	if err != nil {
-		return admin.Organization{}, admin.Organization{}, err
+		return admin.Organization{}, admin.Organization{}, s.refuse(ctx, op, "", err)
 	}
 	var name, group any
 	if change.Name != nil {
 		if !storekit.Storable(*change.Name) {
-			return admin.Organization{}, admin.Organization{}, invalidInput(op, "the name holds text that cannot be stored")
+			return admin.Organization{}, admin.Organization{},
+				s.refuseInput(ctx, op, "", "the name holds text that cannot be stored")
 		}
 		name = *change.Name
 	}
 	if change.Group != nil {
 		if group, err = optionalRecordID(op, "the group reference", *change.Group); err != nil {
-			return admin.Organization{}, admin.Organization{}, err
+			return admin.Organization{}, admin.Organization{}, s.refuse(ctx, op, "", err)
 		}
 	}
 
 	var updated, previous admin.Organization
-	err = s.atomically(ctx, op, func(q DBTX) error {
+	err = s.judged(ctx, judgedWrite{op: op, administrative: true}, func(q DBTX) error {
 		var err error
 		previous, err = readOrganization(ctx, q, op, pgschema.NoKeyUpdateAdminOrganization, oid)
 		if err != nil {
@@ -565,13 +579,13 @@ func (s *IdentityStore) DeleteOrganization(ctx context.Context, ref string, vers
 
 	oid, err := recordID(op, "the organization identifier", ref)
 	if err != nil {
-		return err
+		return s.refuse(ctx, op, "", err)
 	}
-	if err := s.requireReadCommittedAmbient(ctx, op); err != nil {
+	if err := s.requireReadCommittedUnguarded(ctx, op); err != nil {
 		return err
 	}
 
-	return s.atomically(ctx, op, func(q DBTX) error {
+	return s.judged(ctx, judgedWrite{op: op, administrative: true}, func(q DBTX) error {
 		stored, err := readOrganization(ctx, q, op, pgschema.LockAdminOrganization, oid)
 		if err != nil {
 			return err

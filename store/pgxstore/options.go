@@ -24,6 +24,7 @@ const (
 	optResealOnRead
 	optProtectedPrivileges
 	optLogger
+	optWriteGuards
 )
 
 // config is what every store in this package shares: the handle it was
@@ -40,6 +41,8 @@ type config struct {
 	protected []admin.ProtectedPrivilege
 	// logger is WithLogger's logger, nil when not given.
 	logger *slog.Logger
+	// guards is whether WithWriteGuards was given.
+	guards bool
 
 	// lineage binds a session store to the fixed lineage table. Only
 	// NewRefreshTokenStore sets it, and no option can.

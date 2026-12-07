@@ -208,6 +208,7 @@ func newToyFixture(d defect) toyFixture {
 		fails: map[string]string{},
 		stall: map[string]toyStall{},
 		point: &toyHoldPoint{},
+		locks: newToyGuardLocks(),
 	}}
 }
 
@@ -391,6 +392,12 @@ type toyStore struct {
 	// point is the serialisation point of judged writes, shared by every
 	// view of the store.
 	point *toyHoldPoint
+	// guards is the write-guard state of a view WithGuards returned; nil
+	// judges nothing.
+	guards *toyGuards
+	// locks are the role locks and last-super point of the write guards,
+	// shared by every view of the store.
+	locks *toyGuardLocks
 }
 
 var (
@@ -800,7 +807,17 @@ func (s *toyStore) GetUser(_ context.Context, id identity.UserID) (admin.User, e
 	return s.record(u), nil
 }
 
-func (s *toyStore) CreateUser(_ context.Context, in admin.NewUser) (admin.User, error) {
+func (s *toyStore) CreateUser(ctx context.Context, in admin.NewUser) (admin.User, error) {
+	if s.guards != nil {
+		var u admin.User
+		err := s.guard(ctx, guardSpec{op: "CreateUser"}, func(view *toyStore) (err error) {
+			u, err = view.CreateUser(ctx, in)
+			return err
+		})
+
+		return u, err
+	}
+
 	var named string
 	if in.Organization != nil {
 		named = in.Organization.ID
@@ -925,8 +942,26 @@ func namedOrganization(c admin.UserChange) string {
 // naming no username reports no rename. A username re-sent unchanged, byte
 // for byte, is not checked again.
 func (s *toyStore) UpdateUser(
-	_ context.Context, id identity.UserID, version int64, c admin.UserChange, release admin.UsernameRelease,
+	ctx context.Context, id identity.UserID, version int64, c admin.UserChange, release admin.UsernameRelease,
 ) (admin.User, bool, error) {
+	if s.guards != nil {
+		var (
+			u       admin.User
+			renamed bool
+		)
+		lookup := id
+		if s.d == defectFoldedSelfLookup {
+			lookup = identity.UserID(strings.ToLower(string(id)))
+		}
+
+		err := s.guard(ctx, guardSpec{op: "UpdateUser", target: id}, func(in *toyStore) (err error) {
+			u, renamed, err = in.UpdateUser(ctx, lookup, version, c, release)
+			return err
+		})
+
+		return u, renamed, err
+	}
+
 	s.awaitCheck(defectUnlockedOrganizationDelete, namedOrganization(c))
 
 	s.mu.Lock()
@@ -1026,6 +1061,19 @@ func (s *toyStore) PurgeUsernameReservations(_ context.Context, before time.Time
 }
 
 func (s *toyStore) SetActive(ctx context.Context, id identity.UserID, version int64, active bool) (admin.User, bool, error) {
+	if s.guards != nil {
+		var (
+			u       admin.User
+			changed bool
+		)
+		err := s.guard(ctx, guardSpec{op: "SetActive", target: id, removes: !active}, func(in *toyStore) (err error) {
+			u, changed, err = in.SetActive(ctx, id, version, active)
+			return err
+		})
+
+		return u, changed, err
+	}
+
 	if s.judges(!active) {
 		var (
 			u       admin.User
@@ -1065,6 +1113,12 @@ func (s *toyStore) SetActive(ctx context.Context, id identity.UserID, version in
 }
 
 func (s *toyStore) DeleteUser(ctx context.Context, id identity.UserID, version int64) error {
+	if s.guards != nil {
+		return s.guard(ctx, guardSpec{op: "DeleteUser", target: id, removes: true}, func(in *toyStore) error {
+			return in.DeleteUser(ctx, id, version)
+		})
+	}
+
 	if s.judges(true) {
 		return s.judge(func(in *toyStore) error { return in.DeleteUser(ctx, id, version) })
 	}
@@ -1100,7 +1154,23 @@ func (s *toyStore) CurrentPasswordHash(_ context.Context, id identity.UserID) ([
 	return bytes.Clone(u.hash), nil
 }
 
-func (s *toyStore) SetPassword(_ context.Context, id identity.UserID, version int64, hash []byte, at time.Time) (admin.User, error) {
+func (s *toyStore) SetPassword(
+	ctx context.Context,
+	id identity.UserID,
+	version int64,
+	hash []byte,
+	at time.Time,
+) (admin.User, error) {
+	if s.guards != nil {
+		var u admin.User
+		err := s.guard(ctx, guardSpec{op: "SetPassword", target: id}, func(in *toyStore) (err error) {
+			u, err = in.SetPassword(ctx, id, version, hash, at)
+			return err
+		})
+
+		return u, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1140,7 +1210,13 @@ func (s *toyStore) RecentPasswords(_ context.Context, id identity.UserID, limit 
 	return out, nil
 }
 
-func (s *toyStore) RetirePassword(_ context.Context, id identity.UserID, hash []byte, keep int) error {
+func (s *toyStore) RetirePassword(ctx context.Context, id identity.UserID, hash []byte, keep int) error {
+	if s.guards != nil && s.d == defectJudgesIdentityPort {
+		return s.guard(ctx, guardSpec{op: "RetirePassword", target: id}, func(in *toyStore) error {
+			return in.RetirePassword(ctx, id, hash, keep)
+		})
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1175,6 +1251,10 @@ func (s *toyStore) newGrant(role string, primary bool, start, end time.Time) (*i
 	r, ok := s.roles[role]
 	if !ok {
 		return nil, admin.ErrNotFound
+	}
+
+	if s.d == variantFaultReachesSeeding && s.locks.readFails(role) {
+		return nil, errors.Join(errors.New("toy store: read the role"), errInjected)
 	}
 
 	return &identity.AssignedRole{
@@ -1216,6 +1296,17 @@ func (s *toyStore) importDiffers(u *toyUser, in admin.ImportedUser) bool {
 func (s *toyStore) ImportUser(
 	ctx context.Context, in admin.ImportedUser, release admin.UsernameRelease,
 ) (admin.ImportOutcome, error) {
+	if s.guards != nil {
+		var out admin.ImportOutcome
+		spec := guardSpec{op: "ImportUser", target: in.ID, roles: sharedRoles(in.Roles...), removes: true}
+		err := s.guard(ctx, spec, func(view *toyStore) (err error) {
+			out, err = view.ImportUser(ctx, in, release)
+			return err
+		})
+
+		return out, err
+	}
+
 	if s.judges(true) {
 		var out admin.ImportOutcome
 		err := s.judge(func(view *toyStore) (err error) {
@@ -1354,7 +1445,17 @@ func (s *toyStore) GetRole(_ context.Context, name string) (admin.Role, error) {
 	return s.roleRecord(r), nil
 }
 
-func (s *toyStore) CreateRole(_ context.Context, role admin.Role) (admin.Role, error) {
+func (s *toyStore) CreateRole(ctx context.Context, role admin.Role) (admin.Role, error) {
+	if s.guards != nil {
+		var r admin.Role
+		err := s.guard(ctx, guardSpec{op: "CreateRole"}, func(in *toyStore) (err error) {
+			r, err = in.CreateRole(ctx, role)
+			return err
+		})
+
+		return r, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1370,6 +1471,19 @@ func (s *toyStore) CreateRole(_ context.Context, role admin.Role) (admin.Role, e
 }
 
 func (s *toyStore) UpdateRole(ctx context.Context, name string, version int64, c admin.RoleChange) (admin.Role, error) {
+	if s.guards != nil {
+		var r admin.Role
+		spec := guardSpec{
+			op: "UpdateRole", roles: map[string]bool{name: true}, removes: c.SuperRole != nil && !*c.SuperRole,
+		}
+		err := s.guard(ctx, spec, func(in *toyStore) (err error) {
+			r, err = in.UpdateRole(ctx, name, version, c)
+			return err
+		})
+
+		return r, err
+	}
+
 	if s.judges(c.SuperRole != nil && !*c.SuperRole) {
 		var r admin.Role
 		err := s.judge(func(in *toyStore) (err error) {
@@ -1452,6 +1566,12 @@ func (s *toyStore) handOver(u *toyUser) {
 }
 
 func (s *toyStore) DeleteRole(ctx context.Context, name string, version int64, force bool) error {
+	if s.guards != nil {
+		spec := guardSpec{op: "DeleteRole", roles: map[string]bool{name: true}, removes: force}
+
+		return s.guard(ctx, spec, func(in *toyStore) error { return in.DeleteRole(ctx, name, version, force) })
+	}
+
 	if s.judges(force) {
 		return s.judge(func(in *toyStore) error { return in.DeleteRole(ctx, name, version, force) })
 	}
@@ -1511,6 +1631,23 @@ func grantKey(group, resource string) string {
 }
 
 func (s *toyStore) ReplaceGrants(ctx context.Context, role string, version int64, resources []admin.ResourceGrants) (int64, error) {
+	if s.guards != nil && s.d == defectChecksBeforeJudging {
+		if err := s.checkRoleVersion(role, version); err != nil {
+			return 0, err
+		}
+	}
+
+	if s.guards != nil {
+		var v int64
+		spec := guardSpec{op: "ReplaceGrants", roles: map[string]bool{role: true}}
+		err := s.guard(ctx, spec, func(in *toyStore) (err error) {
+			v, err = in.ReplaceGrants(ctx, role, version, resources)
+			return err
+		})
+
+		return v, err
+	}
+
 	if s.judges(true) {
 		var v int64
 		err := s.judge(func(in *toyStore) (err error) {
@@ -1605,6 +1742,17 @@ func (s *toyStore) ListAssignments(_ context.Context, id identity.UserID) ([]*id
 }
 
 func (s *toyStore) AddAssignment(ctx context.Context, id identity.UserID, version int64, a admin.Assignment) (int64, error) {
+	if s.guards != nil {
+		var v int64
+		spec := guardSpec{op: "AddAssignment", target: id, roles: sharedRoles(a.Role), removes: a.Primary}
+		err := s.guard(ctx, spec, func(in *toyStore) (err error) {
+			v, err = in.AddAssignment(ctx, id, version, a)
+			return err
+		})
+
+		return v, err
+	}
+
 	if s.judges(a.Primary) {
 		var v int64
 		err := s.judge(func(in *toyStore) (err error) {
@@ -1649,6 +1797,16 @@ func (s *toyStore) AddAssignment(ctx context.Context, id identity.UserID, versio
 }
 
 func (s *toyStore) RemoveAssignment(ctx context.Context, id identity.UserID, version int64, grantID string) (int64, error) {
+	if s.guards != nil {
+		var v int64
+		err := s.guard(ctx, guardSpec{op: "RemoveAssignment", target: id, removes: true}, func(in *toyStore) (err error) {
+			v, err = in.RemoveAssignment(ctx, id, version, grantID)
+			return err
+		})
+
+		return v, err
+	}
+
 	if s.judges(true) {
 		var v int64
 		err := s.judge(func(in *toyStore) (err error) {
@@ -1681,6 +1839,16 @@ func (s *toyStore) RemoveAssignment(ctx context.Context, id identity.UserID, ver
 }
 
 func (s *toyStore) SetPrimary(ctx context.Context, id identity.UserID, version int64, grantID string) (int64, error) {
+	if s.guards != nil {
+		var v int64
+		err := s.guard(ctx, guardSpec{op: "SetPrimary", target: id, removes: true}, func(in *toyStore) (err error) {
+			v, err = in.SetPrimary(ctx, id, version, grantID)
+			return err
+		})
+
+		return v, err
+	}
+
 	if s.judges(true) {
 		var v int64
 		err := s.judge(func(in *toyStore) (err error) {
@@ -1755,7 +1923,21 @@ func (s *toyStore) LoadByEmail(_ context.Context, addr string) (*identity.Detail
 	return nil, identity.ErrUserNotFound
 }
 
-func (s *toyStore) Provision(_ context.Context, username string, opts ...identity.UserOption) (*identity.Details, error) {
+func (s *toyStore) Provision(
+	ctx context.Context,
+	username string,
+	opts ...identity.UserOption,
+) (*identity.Details, error) {
+	if s.guards != nil && s.d == defectJudgesIdentityPort {
+		var d *identity.Details
+		err := s.guard(ctx, guardSpec{op: "Provision"}, func(in *toyStore) (err error) {
+			d, err = in.Provision(ctx, username, opts...)
+			return err
+		})
+
+		return d, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1775,6 +1957,20 @@ func (s *toyStore) Provision(_ context.Context, username string, opts ...identit
 }
 
 func (s *toyStore) Update(ctx context.Context, username string, opts ...identity.UserOption) (*identity.Details, error) {
+	if s.guards != nil {
+		var d *identity.Details
+		c := identity.ApplyUserOptions(opts...)
+		spec := guardSpec{
+			op: "Update", identityPort: true, roles: sharedRoles(c.Roles...), removes: c.IsSet(identity.FieldRoles),
+		}
+		err := s.guard(ctx, spec, func(in *toyStore) (err error) {
+			d, err = in.Update(ctx, username, opts...)
+			return err
+		})
+
+		return d, err
+	}
+
 	if s.judges(identity.ApplyUserOptions(opts...).IsSet(identity.FieldRoles)) {
 		var d *identity.Details
 		err := s.judge(func(in *toyStore) (err error) {

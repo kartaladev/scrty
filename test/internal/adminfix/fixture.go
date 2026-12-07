@@ -46,8 +46,18 @@ type Fixture struct {
 	// WithProtectedPrivileges and WithLogger options), for the suite's
 	// WithProtection hook. Nil makes WithProtection unsupported.
 	Protect func(logger *slog.Logger, ps ...admin.ProtectedPrivilege) (Store, error)
+	// Guard builds another store of the same adapter over DB enforcing the
+	// write guards and logging to logger (the adapter's WithWriteGuards and
+	// WithLogger options), fresh on every call, for the suite's WithGuards
+	// hook. Nil makes WithGuards unsupported.
+	Guard func(logger *slog.Logger) (Store, error)
+	// RoleFaults is the fault set of the handle the store Guard builds runs
+	// on (OpenRoleFaultDB), for the suite's FailActorRoleRead hook. Nil
+	// makes FailActorRoleRead unsupported.
+	RoleFaults *RoleFaults
 
-	// log is what the store WithProtection built logs; nil for any other.
+	// log is what the store WithProtection or WithGuards built logs; nil for
+	// any other.
 	log *RecordLog
 }
 

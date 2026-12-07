@@ -61,6 +61,9 @@ type declaredResource struct {
 //
 // A nil store or catalogue, or an option that cannot work, fails with an error
 // matching ErrConfig. A nil option is ignored.
+//
+// A store that reports its write guards on (GuardReporter) without
+// implementing TargetChecker fails with ErrConfig too.
 func NewGrants(store GrantStore, catalogue *authorize.Catalogue, opts ...GrantsOption) (*Grants, error) {
 	if nilcheck.IsNil(store) {
 		return nil, fmt.Errorf("%w: grant store is nil", ErrConfig)
@@ -83,6 +86,10 @@ func NewGrants(store GrantStore, catalogue *authorize.Catalogue, opts ...GrantsO
 	}
 
 	if err := cfg.finish(); err != nil {
+		return nil, err
+	}
+
+	if err := requireTargetChecker(store); err != nil {
 		return nil, err
 	}
 
@@ -147,6 +154,12 @@ func (g *Grants) Replace(ctx context.Context, role string, version int64, resour
 	var before []Grant
 
 	if g.cfg.auditing() {
+		// Under the write guards the store judges the actor before the read,
+		// which would otherwise answer not-found or stale-update first.
+		if err := checkActorFirst(ctx, g.store); err != nil {
+			return 0, fmt.Errorf("admin: replace grants: %w", err)
+		}
+
 		got, v, err := g.store.GetGrants(ctx, role)
 		if err != nil {
 			return 0, fmt.Errorf("admin: replace grants: %w", err)
@@ -304,3 +317,9 @@ func foldName(s string) string {
 		return r
 	}, s)
 }
+
+// Guards reports whether the store behind Grants judges writes by the write guards, and
+// which privileges it protects (GuardReport). It reports the zero value, guards
+// off, when the store does not implement GuardReporter, which is the default.
+// Protected is a copy: changing it changes nothing.
+func (g *Grants) Guards() GuardReport { return reportGuards(g.store) }

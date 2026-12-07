@@ -102,19 +102,21 @@ func (s *IdentityStore) CreateRole(ctx context.Context, in admin.Role) (admin.Ro
 	const op = "create role"
 
 	if in.Name == "" {
-		return admin.Role{}, invalidInput(op, "the role name is empty")
+		return admin.Role{}, s.refuseInput(ctx, op, "", "the role name is empty")
 	}
 	if !storekit.Storable(in.Name, in.DisplayName, in.Description) || !storekit.Storable(in.Labels...) {
-		return admin.Role{}, invalidInput(op, "a field holds text that cannot be stored")
-	}
-
-	rid, err := idgen.New(s.c.ids)
-	if err != nil {
-		return admin.Role{}, failed(op, err)
+		return admin.Role{}, s.refuseInput(ctx, op, "", "a field holds text that cannot be stored")
 	}
 
 	var out admin.Role
-	err = s.atomically(ctx, op, func(q DBTX) error {
+	// The identifier is minted inside the judged write, so a generator
+	// failure reaches only an actor the guards let write.
+	err := s.judged(ctx, judgedWrite{op: op, administrative: true}, func(q DBTX) error {
+		rid, err := idgen.New(s.c.ids)
+		if err != nil {
+			return failed(op, err)
+		}
+
 		now := storekit.Time(s.c.clock.Now())
 		tag, err := q.Exec(ctx, pgschema.InsertAdminRole, uuidArg(rid), in.Name, in.DisplayName, in.Description,
 			labelsArg(in.Labels), in.SuperRole, now)
@@ -151,7 +153,7 @@ func (s *IdentityStore) UpdateRole(
 	const op = "update role"
 
 	if !storekit.Storable(name) {
-		return admin.Role{}, notFound(op)
+		return admin.Role{}, s.refuse(ctx, op, "", notFound(op))
 	}
 
 	var displayName, description, labels, superRole any
@@ -163,7 +165,7 @@ func (s *IdentityStore) UpdateRole(
 	}
 	if change.Labels != nil {
 		if !storekit.Storable(*change.Labels...) {
-			return admin.Role{}, invalidInput(op, "a label holds text that cannot be stored")
+			return admin.Role{}, s.refuseInput(ctx, op, "", "a label holds text that cannot be stored")
 		}
 		labels = labelsArg(*change.Labels)
 	}
@@ -172,12 +174,22 @@ func (s *IdentityStore) UpdateRole(
 	}
 	if (change.DisplayName != nil && !storekit.Storable(*change.DisplayName)) ||
 		(change.Description != nil && !storekit.Storable(*change.Description)) {
-		return admin.Role{}, invalidInput(op, "a field holds text that cannot be stored")
+		return admin.Role{}, s.refuseInput(ctx, op, "", "a field holds text that cannot be stored")
 	}
 
+	// Clearing the super-role flag can take every holder's super role away:
+	// judged, by last-holder protection and by the guards' last-super rule.
+	clearsSuper := change.SuperRole != nil && !*change.SuperRole
+
 	var out admin.Role
-	// Clearing the super-role flag can take every holder's super role away: judged.
-	err := s.atomicallyJudged(ctx, op, change.SuperRole != nil && !*change.SuperRole, func(q DBTX) error {
+	w := judgedWrite{
+		op: op, administrative: true, holder: clearsSuper, super: clearsSuper,
+		roles: []roleRow{{name: name, lock: roleUpdate}}, presence: &rolePresence{},
+	}
+	err := s.judged(ctx, w, func(q DBTX) error {
+		if w.presence.missing(name) {
+			return notFound(op)
+		}
 		stored, err := lockAdminRoleFlag(ctx, q, op, name, version)
 		if err != nil {
 			return err
@@ -218,11 +230,19 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, name string, version int
 	const op = "delete role"
 
 	if !storekit.Storable(name) {
-		return notFound(op)
+		return s.refuse(ctx, op, "", notFound(op))
 	}
 
 	// A forced deletion can take the last holder's role away: judged.
-	return s.atomicallyJudged(ctx, op, force, func(q DBTX) error {
+	w := judgedWrite{
+		op: op, administrative: true, holder: force, super: force,
+		roles: []roleRow{{name: name, lock: roleUpdate}}, presence: &rolePresence{},
+	}
+
+	return s.judged(ctx, w, func(q DBTX) error {
+		if w.presence.missing(name) {
+			return notFound(op)
+		}
 		if err := lockAdminRole(ctx, q, op, name, version); err != nil {
 			return err
 		}
@@ -328,16 +348,24 @@ func (s *IdentityStore) ReplaceGrants(
 	const op = "replace grants"
 
 	if !storekit.Storable(role) {
-		return 0, notFound(op)
+		return 0, s.refuse(ctx, op, "", notFound(op))
 	}
 	planned, err := planPrivileges(op, resources)
 	if err != nil {
-		return 0, err
+		return 0, s.refuse(ctx, op, "", err)
 	}
 
 	var next int64
-	// Any grant replacement can remove a holding privilege: judged.
-	err = s.atomicallyJudged(ctx, op, true, func(q DBTX) error {
+	// Any grant replacement can remove a holding privilege: judged. Grants
+	// make no super-role holder, so the last-super rule does not judge it.
+	w := judgedWrite{
+		op: op, administrative: true, holder: true, roles: []roleRow{{name: role, lock: roleUpdate}},
+		presence: &rolePresence{},
+	}
+	err = s.judged(ctx, w, func(q DBTX) error {
+		if w.presence.missing(role) {
+			return notFound(op)
+		}
 		if err := lockAdminRole(ctx, q, op, role, version); err != nil {
 			return err
 		}
@@ -446,22 +474,33 @@ func (s *IdentityStore) AddAssignment(
 
 	uid, ok := storekit.ParseUserID(ref)
 	if !ok || !storekit.Storable(assignment.Role) {
-		return 0, notFound(op)
-	}
-
-	gid, err := idgen.New(s.c.ids)
-	if err != nil {
-		return 0, failed(op, err)
+		return 0, s.refuse(ctx, op, ref, notFound(op))
 	}
 
 	var next int64
 	// A new primary grant replaces the user's active one: judged.
-	err = s.atomicallyJudged(ctx, op, assignment.Primary, func(q DBTX) error {
+	w := judgedWrite{
+		op: op, administrative: true, holder: assignment.Primary, super: assignment.Primary, target: ref,
+		roles: []roleRow{{name: assignment.Role, lock: roleKeyShare}}, presence: &rolePresence{},
+	}
+	// The grant's identifier is minted inside the judged write, so a
+	// generator failure reaches only an actor the guards let write.
+	err := s.judged(ctx, w, func(q DBTX) error {
+		gid, err := idgen.New(s.c.ids)
+		if err != nil {
+			return failed(op, err)
+		}
+
 		// The role first, then the user: the order every writer locks in.
+		// A role the guard's ordered pass found absent is not looked up again.
+		roleMissing := failed(op, fmt.Errorf("%w: the role is not in the catalogue", admin.ErrNotFound))
+		if w.presence.missing(assignment.Role) {
+			return roleMissing
+		}
 		var super bool
-		err := q.QueryRow(ctx, pgschema.ShareAdminRole, assignment.Role).Scan(&super)
+		err = q.QueryRow(ctx, pgschema.ShareAdminRole, assignment.Role).Scan(&super)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return failed(op, fmt.Errorf("%w: the role is not in the catalogue", admin.ErrNotFound))
+			return roleMissing
 		}
 		if err != nil {
 			return scanFailed(op, err)
@@ -507,12 +546,13 @@ func (s *IdentityStore) RemoveAssignment(
 
 	uid, ok := storekit.ParseUserID(ref)
 	if !ok {
-		return 0, notFound(op)
+		return 0, s.refuse(ctx, op, ref, notFound(op))
 	}
 
 	var next int64
 	// Removing a grant can remove the user's active one: judged.
-	err := s.atomicallyJudged(ctx, op, true, func(q DBTX) error {
+	w := judgedWrite{op: op, administrative: true, holder: true, super: true, target: ref}
+	err := s.judged(ctx, w, func(q DBTX) error {
 		if _, err := lockAdminUser(ctx, q, op, uid, version); err != nil {
 			return err
 		}
@@ -548,12 +588,13 @@ func (s *IdentityStore) SetPrimary(
 
 	uid, ok := storekit.ParseUserID(ref)
 	if !ok {
-		return 0, notFound(op)
+		return 0, s.refuse(ctx, op, ref, notFound(op))
 	}
 
 	var next int64
 	// Another primary grant replaces the user's active one: judged.
-	err := s.atomicallyJudged(ctx, op, true, func(q DBTX) error {
+	w := judgedWrite{op: op, administrative: true, holder: true, super: true, target: ref}
+	err := s.judged(ctx, w, func(q DBTX) error {
 		if _, err := lockAdminUser(ctx, q, op, uid, version); err != nil {
 			return err
 		}

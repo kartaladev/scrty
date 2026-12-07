@@ -95,7 +95,9 @@ func WithProtectedPrivileges(privileges ...admin.ProtectedPrivilege) Option {
 }
 
 // WithLogger replaces where the identity store writes its records: the
-// last-holder protection's note that a protected privilege has no holder.
+// last-holder protection's note that a protected privilege has no holder,
+// and the write guards' note that the installation has no super-role holder
+// (WithWriteGuards).
 // The default is the logger of the chain handling the request, else
 // slog.Default() when the record is written. Only NewIdentityStore honours
 // it; any other store refuses it as a configuration error. A nil logger is a
@@ -149,7 +151,8 @@ func newProtection(given []admin.ProtectedPrivilege, logger *slog.Logger) (*prot
 	return &protection{privileges: set, reported: make([]atomic.Bool, len(set)), logger: logger}, nil
 }
 
-// atomicallyJudged runs fn as atomically does. When judged is true and
+// atomicallyJudged runs fn as atomically does; it is the judged-write path
+// without the write guards (see IdentityStore.judged). When judged is true and
 // protection is configured, fn is a judged write: inside a caller's
 // transaction it first refuses an isolation stronger than READ COMMITTED,
 // then, inside the transaction or savepoint, judge runs around fn. judged
@@ -179,19 +182,43 @@ func (s *IdentityStore) atomicallyJudged(ctx context.Context, op string, judged 
 //
 // A refusal or any failure is returned to atomically, which rolls write back.
 func (p *protection) judge(ctx context.Context, q *gorm.DB, op string, now func() time.Time, write func() error) error {
+	if err := p.lock(q, op); err != nil {
+		return err
+	}
+
+	at := storekit.Time(now())
+
+	held, err := p.before(ctx, q, op, at)
+	if err != nil {
+		return err
+	}
+
+	if err := write(); err != nil {
+		return err
+	}
+
+	return p.after(q, op, at, held)
+}
+
+// lock takes every protected privilege's advisory lock, in key order.
+func (p *protection) lock(q *gorm.DB, op string) error {
 	for _, pp := range p.privileges {
 		if err := q.Exec(pgschema.LockProtectedPrivilege, pp.Key).Error; err != nil {
 			return dbFailed(op, err)
 		}
 	}
 
-	at := storekit.Time(now())
+	return nil
+}
 
+// before checks each privilege for a holder at at, logging one that has
+// none, and reports which had one.
+func (p *protection) before(ctx context.Context, q *gorm.DB, op string, at time.Time) ([]bool, error) {
 	held := make([]bool, len(p.privileges))
 	for i, pp := range p.privileges {
 		ok, err := holdersExist(q, op, at, pp)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		held[i] = ok
 		if ok {
@@ -201,10 +228,13 @@ func (p *protection) judge(ctx context.Context, q *gorm.DB, op string, now func(
 		}
 	}
 
-	if err := write(); err != nil {
-		return err
-	}
+	return held, nil
+}
 
+// after checks again each privilege that held[i] says had a holder, and
+// refuses with admin.LastHolderError naming the first, in key order, that
+// has none any more.
+func (p *protection) after(q *gorm.DB, op string, at time.Time, held []bool) error {
 	for i, pp := range p.privileges {
 		if !held[i] {
 			continue

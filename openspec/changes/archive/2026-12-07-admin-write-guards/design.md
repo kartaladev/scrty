@@ -100,7 +100,9 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 - `PurgeUsernameReservations`: maintenance that deletes only reservations that have already ended, run by a scheduled task that names no actor;
 - the identity port's writes (`Provision`, `Update`, and the credential, MFA and lockout writes). They are sign-in and self-service under the user's own principal. Judging them with `super-actor` or `self` would break login on a guarded store. Last-super still applies to an `Update` that names roles (D4).
 
-When the guards are on, every judged write runs through `atomicallyJudged`.
+When the guards are on, every judged write runs through the store's guarded path (the actor decided first, then the locks and rules below); `atomicallyJudged` stays the path with the guards off.
+
+**The services judge before they read.** Some service calls read the target before writing: a rename (to revoke sessions under the old name) and every call with an audit sink (to record the before state). Under the guards, those calls first ask the store (D7): `CheckTarget` for a call on a user, `CheckActor` for a call on a role, its grants, a group or an organization. Without it, the read would answer stale-update or not-found before the store could judge, telling a non-super actor whether a target exists and giving a super actor editing themselves stale-update instead of `self`. Calls with no pre-read are judged by the store alone.
 
 **Order.** `super-actor` runs first, then `self` (D3), both before the write's existence and version checks. A non-super actor always learns only that they are not super; a super actor editing themselves with a stale version gets `self`, not stale-update (relied on by `admin-endpoints` D4).
 
@@ -148,7 +150,8 @@ When the guards are on, every judged write runs through `atomicallyJudged`.
 **Choice.**
 - Judged writes keep `admin-last-holder`'s lock order: protected-privilege and last-super advisory locks (only for writes that can remove a holder), import lock, group, organization and role rows, user rows in id order, then identifier locks.
 - **A write that cannot remove a holder takes no advisory lock**: only the actor's role-row lock below, so the settled "unrelated change does not wait" still holds for the protection.
-- The actor's role row is locked in the role-row position. **Every role row a judged write locks, the actor's included, is locked once, in stored-name byte order (`ORDER BY name`, as `KnownRoles` reads them), in the strongest mode the write needs on it:** `FOR UPDATE` where the write changes or deletes that role, `FOR SHARE` otherwise.
+- The actor's role row is locked in the role-row position. **Every role row a judged write locks, the actor's included, is locked once, in stored-name byte order, in the strongest mode the write needs on it:** `FOR UPDATE` where the write changes or deletes that role, `FOR SHARE` for the actor's role, `FOR KEY SHARE` for a role the write grants.
+- **Accepted:** byte order can differ from the database collation that `KnownRoles` reads in, on a write that is not judged (a system actor's or an identity-port write). No deadlock follows: such a write takes only `FOR KEY SHARE` role locks, which conflict only with `FOR UPDATE`, and a judged write holds `FOR UPDATE` on at most one role, so no wait cycle can form.
 - `UpdateRole` and `DeleteRole` already take `FOR UPDATE` on their role. A write racing the clearing of the actor's super flag therefore waits for it, or makes it wait.
 
 **Why one order and one mode per row.**
@@ -176,17 +179,19 @@ When the guards are on, every judged write runs through `atomicallyJudged`.
   - a system actor: existence only.
 - Existence: an unknown or deleted user returns `admin.ErrNotFound`.
 - It returns the same errors as a judged write. Without the guards it returns nil.
-- The store side is the optional port `admin.TargetChecker`, required whenever the store reports guards on (D6).
+- `CheckActor(ctx) error` applies only the actor part: no actor gives `ErrNoActor`, a principal is judged by `super-actor` without a row lock, a system actor passes. The services use it before a pre-read of a role, its grants, a group or an organization (D2).
+- Both read the actor's role flag alone, not the role's holder count.
+- The store side is the optional port `admin.TargetChecker` (`CheckTarget` and `CheckActor`), required whenever the store reports guards on (D6); every service constructor refuses a store that reports guards on without it.
 
 **Why:** the reset trigger and the session view act on a user without writing the identity store, yet they are administrative actions and need the same rules. `SetPassword` uses it to refuse before hashing (D2).
 
-**Accepted:** the check and the later action are not atomic. An actor demoted in between acts once more. The window is one request, and the actions are a reset link sent to the user's own verified address and a read of session metadata.
+**Accepted:** the check and the later action are not atomic. An actor demoted in between acts once more. The window is one request, and the actions are a reset link sent to the user's own verified address and a read of session metadata. For `SetPassword` the later action is the judged write itself, which refuses a demoted actor; the password policy, which ran between the two, may by then have recorded the target's current hash in their password history. That entry is the target's own current password, and no new password is stored.
 
 ### D8. Errors
 
 **Choice.**
 - `admin.ErrEscalation = errors.New("admin: the change exceeds what the actor may do")`.
-- `admin.EscalationError{Rule string}` wraps it. Rule names are exported constants: `RuleSuperActor = "super-actor"`, `RuleSelf = "self"`. `admin-delegation` adds more.
+- `admin.EscalationError{Rule EscalationRule}` wraps it. `EscalationRule` is a named string type, as `password.Rule` is; rule names are its exported constants: `RuleSuperActor = "super-actor"`, `RuleSelf = "self"`. `admin-delegation` adds more.
 - `admin.LastSuperHolderError()` wraps `admin.ErrLastHolder` (D4).
 - `admin.IsSystemActor(ctx) bool` (D2).
 - Text names the rule, or the fixed last-super text, and never a user, role holder or value.
@@ -227,6 +232,10 @@ All decided 2026-12-06:
 | Actor edits, deactivates, deletes, sets the password of, reassigns or imports themselves | Handled, tested | `EscalationError{self}` |
 | Super actor edits themselves with a stale version | Handled, tested (D2 order) | `EscalationError{self}` |
 | Refused `SetPassword` leaves a password-history row | Handled, tested (`CheckTarget` before the policy, D2) | Refused; nothing written |
+| Actor demoted between `SetPassword`'s `CheckTarget` and its judged write | Accepted (D7) | Refused by the store; the target's current hash may already be in their password history; no new password stored |
+| A service pre-read (rename, audit sink) runs before the store judges | Handled, tested (D2: `CheckTarget` / `CheckActor` first) | Non-super: `super-actor`; super actor on self: `self`, whatever the version |
+| Actor demoted between a service's pre-read check and its read | Accepted (D7): the check and the read are not atomic | The demoted actor may see not-found or stale-update for that one call; the judged write still refuses them, so nothing is written |
+| Non-super principal's holder-removing writes take the installation-wide advisory locks before being refused | Accepted: the locks must precede the role-row read that judges the actor (D5); the cost is contention for one short transaction, and administrative writes are rare | Refused; concurrent holder-removing writes may wait for it |
 | Last super-role holder deactivated, deleted, unassigned or re-marked | Handled, tested | `ErrLastHolder` (last-super text); rolled back |
 | Super flag cleared on, or force delete of, the only role held by the last super-role holder | Handled, tested | `ErrLastHolder`; rolled back |
 | Two changes each removing one of the last two super-role holders | Handled, tested (race suite) | One commits, the other gets `ErrLastHolder` |
@@ -238,13 +247,20 @@ All decided 2026-12-06:
 | Role flag and assignment copy diverge through a write outside the store | Accepted (D4) | Holder count and `super-actor` may disagree |
 | Actor loses their role assignment, or is deactivated, while the write is in flight | Accepted (D2) | The name is trusted; the flag is judged as stored |
 | Actor demoted between `CheckTarget` and the reset or session read | Accepted (D7) | The action runs once; the next call is refused |
-| Store reports guards on but has no `TargetChecker` | Handled, tested (D6) | `ErrConfig` at `admin.NewUsers` |
+| Store reports guards on but has no `TargetChecker` | Handled, tested (D6, D7) | `ErrConfig` at every service constructor |
 | Wrapper embeds a guarded store and overrides writes | Accepted, documented (D6) | Report says on; overridden writes unjudged |
+| Typed-nil store, or a wrapper embedding a nil `GuardReporter` or `TargetChecker` | Accepted: a consumer wiring bug, as for every other port the services take | Panic at `admin.NewUsers` or at the first `CheckTarget` |
+| Store's report turns on after construction while it has no `TargetChecker` | Handled, tested | `ErrConfig` from `CheckTarget` and from the services' pre-read checks, never nil |
 | Consumer's own authorizer or role loader differs | Accepted, documented, as in `admin-last-holder` D2 | Guard and request-time judgement may differ |
 | Guard option on a non-identity store | Handled, tested | Configuration error at construction |
 | Several store instances configured differently | Accepted, documented (D1 pattern) | Only writes through the guarded instance are judged |
 | Write inside a caller's transaction at REPEATABLE READ or stricter | Handled, tested (existing `requireReadCommittedAmbient`) | `ErrIsolationTooStrong` |
+| Identity-port update naming roles (OIDC role sync) inside a caller's REPEATABLE READ transaction, guards on | Handled: judged by last super, so the isolation check applies even without protected privileges | `ErrIsolationTooStrong`, as for a protected store today |
+| Malformed input (bad identifier, unstorable text) from a principal, guards on | Handled: judged as `super-actor` first (D2 order), so the input refusal runs inside the guarded transaction, after the actor's role-row lock | A non-super or no-actor call learns only that; a super actor gets the input error, possibly after waiting on a concurrent `UpdateRole` of their role, or a storage error if the database fails first |
+| Identifier generator fails on `CreateRole` or `AddAssignment` | Handled, tested: the identifier is minted inside the write, after judging | A refused call never reaches the generator; an allowed call gets the generator error, with nothing written. Without the guards, a database outage now surfaces before the generator error |
+| A role named by a principal's write is created after the ordered role locks | Handled, tested: a role absent at the ordered pass is reported not found to that write, as if the write ran first | `ErrNotFound`; no role-row lock outside the ordered pass |
 | Write inside a caller's READ COMMITTED transaction holding earlier locks | Accepted, documented, as in `admin-last-holder` | Possible `40P01` as a storage error |
+| A consumer-registered gorm callback alters a guard statement's result (gormstore) | Accepted: the super-holder read refuses an empty result rather than reading it as "no holder" (fail closed), as the existing protection does; a consumer callback that rewrites the store's statements is outside what the store can defend | The write fails with a storage error |
 | An identity database not in UTF8 | Handled (existing) | Storage error naming the encoding |
 | A consumer store without the guard port | Accepted: `Guards()` reports disabled; `admin-endpoints` refuses it at construction | `ErrConfig` there |
 

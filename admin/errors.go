@@ -99,15 +99,18 @@ func (e AlreadyExistsError) Error() string { return "admin: already exists: " + 
 func (e AlreadyExistsError) Is(target error) bool { return target == ErrAlreadyExists }
 
 // ErrLastHolder reports a change refused by last-holder protection: at least
-// one user held a protected privilege before the change, and none would after
-// it. Nothing was written. The concrete error, from LastHolderError, names the
-// protected privilege as group/resource/privilege and never a user, so a
-// refused deactivation does not reveal who the last holder is.
+// one user held a protected privilege, or with the write guards on a super
+// role, before the change, and none would after it. Nothing was written. The
+// concrete error from LastHolderError names the protected privilege as
+// group/resource/privilege; the one from LastSuperHolderError has a fixed text
+// naming neither a role nor a user. Neither reveals who the last holder is.
 //
-// Protection is configured on the identity store (the shipped stores'
-// WithProtectedPrivileges), not on the services, which pass the error through
-// unchanged. With no protection configured, which is the default, no call
-// returns it. Map it to 409 Conflict.
+// It comes from two settings. Protection of privileges is configured
+// on the identity store (the shipped stores' WithProtectedPrivileges), not on
+// the services, which pass the error through unchanged. The write guards'
+// last-super protection (WithWriteGuards) returns it for a change that would
+// remove the last super-role holder. With neither configured, which is the
+// default, no call returns it. Map it to 409 Conflict.
 //
 // The guarantee has stated limits: it covers only writes made through a store
 // configured with the protection (several instances configured differently
@@ -126,3 +129,61 @@ var ErrLastHolder = errors.New("admin: the change would leave no holder of a pro
 func LastHolderError(protected ProtectedPrivilege) error {
 	return fmt.Errorf("%w: %s/%s/%s", ErrLastHolder, protected.Group, protected.Resource, protected.Privilege)
 }
+
+// ErrEscalation reports a write refused by the write guards because it
+// exceeds what the actor may do. The concrete error is an EscalationError
+// naming the rule that refused it. Nothing was written. Its text names the
+// rule and never a user, a role's holder or a value. Map it to 403 Forbidden.
+//
+// The guards are opt-in on the identity store; with them off, which is the
+// default, no call returns it. Only a call through a guarded store does. The
+// refusal is not ErrLastHolder: a change can be refused by one, the other, or
+// neither.
+var ErrEscalation = errors.New(escalationText)
+
+// escalationText is the fixed text of ErrEscalation, shared with
+// EscalationError so the latter never calls Error on a sentinel.
+const escalationText = "admin: the change exceeds what the actor may do"
+
+// EscalationRule names the rule an EscalationError reports. Its values are
+// the stable strings RuleSuperActor and RuleSelf.
+type EscalationRule string
+
+// The rules an EscalationError names.
+const (
+	// RuleSuperActor is a write by an actor whose active role is not a super
+	// role as stored at the time of the write.
+	RuleSuperActor EscalationRule = "super-actor"
+	// RuleSelf is an administrative write to the actor's own record.
+	RuleSelf EscalationRule = "self"
+)
+
+// EscalationError is the concrete error behind ErrEscalation. It names the
+// rule that refused the write and nothing else. It is returned and matched as
+// a value: use errors.As with an admin.EscalationError target, not a pointer.
+type EscalationError struct {
+	// Rule is RuleSuperActor or RuleSelf.
+	Rule EscalationRule
+}
+
+// Error returns fixed text naming the rule only.
+func (e EscalationError) Error() string { return escalationText + ": " + string(e.Rule) }
+
+// Unwrap returns ErrEscalation, so errors.Is matches it and nothing else.
+func (e EscalationError) Unwrap() error { return ErrEscalation }
+
+// lastSuperHolderError is the concrete error LastSuperHolderError returns.
+type lastSuperHolderError struct{}
+
+func (lastSuperHolderError) Error() string {
+	return "admin: the change would remove the last super-role holder"
+}
+
+func (lastSuperHolderError) Unwrap() error { return ErrLastHolder }
+
+// LastSuperHolderError returns the error a guarded identity store gives a
+// change that would leave no live holder of a super role. It matches
+// ErrLastHolder and no other reason, and its text is fixed: it names neither a
+// role nor a user, so a refused deactivation does not reveal who the last
+// holder is.
+func LastSuperHolderError() error { return lastSuperHolderError{} }

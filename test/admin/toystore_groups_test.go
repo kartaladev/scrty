@@ -258,7 +258,17 @@ func (s *toyStore) GetGroup(_ context.Context, id string) (admin.Group, error) {
 	return g.record(), nil
 }
 
-func (s *toyStore) CreateGroup(_ context.Context, in admin.Group) (admin.Group, error) {
+func (s *toyStore) CreateGroup(ctx context.Context, in admin.Group) (admin.Group, error) {
+	if s.guards != nil {
+		var g admin.Group
+		err := s.guard(ctx, guardSpec{op: "CreateGroup"}, func(view *toyStore) (err error) {
+			g, err = view.CreateGroup(ctx, in)
+			return err
+		})
+
+		return g, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -273,7 +283,22 @@ func (s *toyStore) CreateGroup(_ context.Context, in admin.Group) (admin.Group, 
 	return g.record(), nil
 }
 
-func (s *toyStore) UpdateGroup(_ context.Context, id string, version int64, c admin.GroupChange) (admin.Group, admin.Group, error) {
+func (s *toyStore) UpdateGroup(
+	ctx context.Context,
+	id string,
+	version int64,
+	c admin.GroupChange,
+) (admin.Group, admin.Group, error) {
+	if s.guards != nil {
+		var updated, previous admin.Group
+		err := s.guard(ctx, guardSpec{op: "UpdateGroup"}, func(view *toyStore) (err error) {
+			updated, previous, err = view.UpdateGroup(ctx, id, version, c)
+			return err
+		})
+
+		return updated, previous, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -301,7 +326,13 @@ func (s *toyStore) UpdateGroup(_ context.Context, id string, version int64, c ad
 	return g.record(), previous, nil
 }
 
-func (s *toyStore) DeleteGroup(_ context.Context, id string, version int64) error {
+func (s *toyStore) DeleteGroup(ctx context.Context, id string, version int64) error {
+	if s.guards != nil {
+		return s.guard(ctx, guardSpec{op: "DeleteGroup"}, func(view *toyStore) error {
+			return view.DeleteGroup(ctx, id, version)
+		})
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -377,7 +408,17 @@ func (s *toyStore) groupKnown(id string) bool {
 	return ok
 }
 
-func (s *toyStore) CreateOrganization(_ context.Context, in admin.Organization) (admin.Organization, error) {
+func (s *toyStore) CreateOrganization(ctx context.Context, in admin.Organization) (admin.Organization, error) {
+	if s.guards != nil {
+		var o admin.Organization
+		err := s.guard(ctx, guardSpec{op: "CreateOrganization"}, func(view *toyStore) (err error) {
+			o, err = view.CreateOrganization(ctx, in)
+			return err
+		})
+
+		return o, err
+	}
+
 	s.awaitCheck(defectUnlockedGroupDelete, in.Group)
 
 	s.mu.Lock()
@@ -401,8 +442,18 @@ func (s *toyStore) CreateOrganization(_ context.Context, in admin.Organization) 
 }
 
 func (s *toyStore) UpdateOrganization(
-	_ context.Context, id string, version int64, c admin.OrganizationChange,
+	ctx context.Context, id string, version int64, c admin.OrganizationChange,
 ) (admin.Organization, admin.Organization, error) {
+	if s.guards != nil {
+		var updated, previous admin.Organization
+		err := s.guard(ctx, guardSpec{op: "UpdateOrganization"}, func(view *toyStore) (err error) {
+			updated, previous, err = view.UpdateOrganization(ctx, id, version, c)
+			return err
+		})
+
+		return updated, previous, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -432,7 +483,13 @@ func (s *toyStore) UpdateOrganization(
 	return o.record(), previous, nil
 }
 
-func (s *toyStore) DeleteOrganization(_ context.Context, id string, version int64) error {
+func (s *toyStore) DeleteOrganization(ctx context.Context, id string, version int64) error {
+	if s.guards != nil {
+		return s.guard(ctx, guardSpec{op: "DeleteOrganization"}, func(view *toyStore) error {
+			return view.DeleteOrganization(ctx, id, version)
+		})
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

@@ -283,26 +283,26 @@ func (s *IdentityStore) CreateUser(ctx context.Context, in admin.NewUser) (admin
 
 	uid, ok := storekit.ParseUserID(in.ID)
 	if !ok {
-		return admin.User{}, invalidInput(op, "the identifier is not a UUID in canonical lowercase text")
+		return admin.User{}, s.refuseInput(ctx, op, "", "the identifier is not a UUID in canonical lowercase text")
 	}
 	if in.Username == "" {
-		return admin.User{}, invalidInput(op, "the username is empty")
+		return admin.User{}, s.refuseInput(ctx, op, "", "the username is empty")
 	}
 	if !storekit.Storable(in.Username, in.Name, in.Email) {
-		return admin.User{}, invalidInput(op, "a field holds text that cannot be stored")
+		return admin.User{}, s.refuseInput(ctx, op, "", "a field holds text that cannot be stored")
 	}
 	if err := checkAttributes(op, in.Attributes); err != nil {
-		return admin.User{}, err
+		return admin.User{}, s.refuse(ctx, op, "", err)
 	}
 	org, err := adminOrgReference(op, in.Organization)
 	if err != nil {
-		return admin.User{}, err
+		return admin.User{}, s.refuse(ctx, op, "", err)
 	}
 
 	now := storekit.Time(s.c.clock.Now())
 
 	var out admin.User
-	err = s.atomically(ctx, op, func(q *gorm.DB) error {
+	err = s.judged(ctx, judgedWrite{op: op, administrative: true}, func(q *gorm.DB) error {
 		if err := checkOrganization(q, op, org); err != nil {
 			return err
 		}
@@ -360,25 +360,25 @@ func (s *IdentityStore) UpdateUser(
 
 	uid, ok := storekit.ParseUserID(ref)
 	if !ok {
-		return admin.User{}, false, notFound(op)
+		return admin.User{}, false, s.refuse(ctx, op, ref, notFound(op))
 	}
 	if change.Username != nil && *change.Username == "" {
-		return admin.User{}, false, invalidInput(op, "the change names an empty username")
+		return admin.User{}, false, s.refuseInput(ctx, op, ref, "the change names an empty username")
 	}
 	if change.Username != nil && !storekit.Storable(*change.Username) {
-		return admin.User{}, false, invalidInput(op, "the username holds text that cannot be stored")
+		return admin.User{}, false, s.refuseInput(ctx, op, ref, "the username holds text that cannot be stored")
 	}
 
 	upd, err := prepareAdminUpdate(op, change)
 	if err != nil {
-		return admin.User{}, false, err
+		return admin.User{}, false, s.refuse(ctx, op, ref, err)
 	}
 
 	var (
 		out     admin.User
 		renamed bool
 	)
-	err = s.atomically(ctx, op, func(q *gorm.DB) error {
+	err = s.judged(ctx, judgedWrite{op: op, administrative: true, target: ref}, func(q *gorm.DB) error {
 		cur, err := lockAdminUser(q, op, uid, version)
 		if err != nil {
 			return err
@@ -567,7 +567,7 @@ func (s *IdentityStore) SetActive(
 
 	uid, ok := storekit.ParseUserID(ref)
 	if !ok {
-		return admin.User{}, false, notFound(op)
+		return admin.User{}, false, s.refuse(ctx, op, ref, notFound(op))
 	}
 
 	var (
@@ -575,7 +575,8 @@ func (s *IdentityStore) SetActive(
 		changed bool
 	)
 	// Deactivating can remove a holder: judged; activating cannot.
-	err := s.atomicallyJudged(ctx, op, !active, func(q *gorm.DB) error {
+	w := judgedWrite{op: op, administrative: true, holder: !active, super: !active, target: ref}
+	err := s.judged(ctx, w, func(q *gorm.DB) error {
 		cur, err := lockAdminUser(q, op, uid, version)
 		if err != nil {
 			return err
@@ -609,11 +610,13 @@ func (s *IdentityStore) DeleteUser(ctx context.Context, ref identity.UserID, ver
 
 	uid, ok := storekit.ParseUserID(ref)
 	if !ok {
-		return notFound(op)
+		return s.refuse(ctx, op, ref, notFound(op))
 	}
 
 	// Deleting can remove a holder: judged.
-	return s.atomicallyJudged(ctx, op, true, func(q *gorm.DB) error {
+	w := judgedWrite{op: op, administrative: true, holder: true, super: true, target: ref}
+
+	return s.judged(ctx, w, func(q *gorm.DB) error {
 		if _, err := lockAdminUser(q, op, uid, version); err != nil {
 			return err
 		}
@@ -673,14 +676,14 @@ func (s *IdentityStore) SetPassword(
 
 	uid, ok := storekit.ParseUserID(ref)
 	if !ok {
-		return admin.User{}, notFound(op)
+		return admin.User{}, s.refuse(ctx, op, ref, notFound(op))
 	}
 	if len(hash) == 0 {
-		return admin.User{}, invalidInput(op, "the password hash is empty")
+		return admin.User{}, s.refuseInput(ctx, op, ref, "the password hash is empty")
 	}
 
 	var out admin.User
-	err := s.atomically(ctx, op, func(q *gorm.DB) error {
+	err := s.judged(ctx, judgedWrite{op: op, administrative: true, target: ref}, func(q *gorm.DB) error {
 		if _, err := lockAdminUser(q, op, uid, version); err != nil {
 			return err
 		}
@@ -733,16 +736,16 @@ func (s *IdentityStore) ImportUser(
 	// the nil UUID (design D14).
 	uid, ok := storekit.ParseUserID(in.ID)
 	if !ok || uid.IsZero() {
-		return 0, invalidInput(op, "the identifier is not a non-nil UUID in canonical lowercase text")
+		return 0, s.refuseInput(ctx, op, in.ID, "the identifier is not a non-nil UUID in canonical lowercase text")
 	}
 	if in.Username == "" {
-		return 0, invalidInput(op, "the username is empty")
+		return 0, s.refuseInput(ctx, op, in.ID, "the username is empty")
 	}
 	if !storekit.Storable(in.Username, in.Name, in.Email) || !storekit.Storable(in.Roles...) {
-		return 0, invalidInput(op, "a field holds text that cannot be stored")
+		return 0, s.refuseInput(ctx, op, in.ID, "a field holds text that cannot be stored")
 	}
 	if err := checkAttributes(op, in.Attributes); err != nil {
-		return 0, err
+		return 0, s.refuse(ctx, op, in.ID, err)
 	}
 
 	roles := storekit.SurvivingRoles(in.Roles)
@@ -757,12 +760,25 @@ func (s *IdentityStore) ImportUser(
 	}
 
 	var outcome admin.ImportOutcome
-	// An import can deactivate a user or rebuild their grants: judged.
-	err := s.atomicallyJudged(ctx, op, true, func(q *gorm.DB) error {
+	// An import can deactivate a user or rebuild their grants: judged. Under
+	// the guards the import lock and the roles it grants are locked by the
+	// guard, in that order, before the actor is judged.
+	w := judgedWrite{
+		op: op, administrative: true, holder: true, super: true, target: in.ID, importID: uid.String(),
+		roles: grantedRoles(roles), presence: &rolePresence{},
+	}
+	err := s.judged(ctx, w, func(q *gorm.DB) error {
 		// Queue behind any other import of this identifier before taking
-		// any other lock (see pgschema.LockImportIdentifier).
+		// any other lock (see pgschema.LockImportIdentifier). Under the
+		// guards it is already held: taking it again costs nothing.
 		if err := q.Exec(pgschema.LockImportIdentifier, uid.String()).Error; err != nil {
 			return dbFailed(op, err)
+		}
+
+		// A role the guard's ordered pass found absent is not found, even
+		// if it was created since: locking it now would be out of order.
+		if w.presence.missing(roles...) {
+			return failed(op, fmt.Errorf("%w: a role is not in the catalogue", admin.ErrNotFound))
 		}
 
 		catalogue, err := knownRoles(q, op, roles)

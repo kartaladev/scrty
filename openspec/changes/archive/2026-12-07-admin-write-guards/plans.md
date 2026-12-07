@@ -36,8 +36,8 @@
 1. **An actor whose `ActiveRole` is `" ops "` while `ops` is super.** Expected: `super-actor` (exact match, no trimming of the looked-up name). Row in 2.3 and 3.3.
 2. **A super actor deleting a role they do not hold while another write locks it.** Expected: completes or fails stale, never `40P01`. Row in 3.4.
 3. **`ImportUser` of a new user (no existing id) by a super actor.** Expected: not `self`, not refused. Row in 3.3.
-4. **Clearing the super flag of a role nobody holds as primary.** Expected: allowed, and no advisory lock is taken (no holder removed). Row in 3.3.
-5. **`CheckTarget` with a canonical-form variant of the actor's own id.** Expected: `self`. Row in 1.5 and 3.3.
+4. **Clearing the super flag of a role nobody holds as primary.** Expected: allowed. The suite asserts only that it is allowed; whether it skips the advisory lock is an implementation choice (D4 lists clearing a super flag among the changes that can remove a holder). Row in 3.3.
+5. **`CheckTarget` with a non-canonical spelling of the actor's own id.** Expected: refused, never allowed: `self`, or `ErrNotFound` where the store accepts only canonical ids (D3). Row in 1.5 and 3.3.
 
 ---
 
@@ -46,10 +46,10 @@
 **Files:** `admin/errors.go`, `admin/actor.go`, `admin/guards.go` (new), `admin/users.go`, `admin/roles.go`, `admin/assignments.go`, their `_test.go` files; mockgen doubles for `GuardReporter`, `TargetChecker`, the password policy.
 
 **Interfaces (produces):**
-- `var ErrEscalation`; `type EscalationError struct{ Rule string }` with `Error()` and `Unwrap() error` (→ `ErrEscalation`); `RuleSuperActor`, `RuleSelf`; `func LastSuperHolderError() error`
+- `var ErrEscalation`; `type EscalationRule string`; `type EscalationError struct{ Rule EscalationRule }` with `Error()` and `Unwrap() error` (→ `ErrEscalation`); `RuleSuperActor`, `RuleSelf`; `func LastSuperHolderError() error`
 - `func IsSystemActor(ctx context.Context) bool`
-- `type GuardReport struct{ Enabled bool; Protected []ProtectedPrivilege }`; `type GuardReporter interface{ Guards() GuardReport }`; `type TargetChecker interface{ CheckTarget(ctx context.Context, user identity.UserID) error }`
-- `(*Users).Guards()`, `(*Roles).Guards()`, `(*Assignments).Guards()` → `GuardReport`; `(*Users).RevokesSessions() bool`, `(*Users).RevokesGrants() bool`; `(*Users).CheckTarget(ctx, user) error`
+- `type GuardReport struct{ Enabled bool; Protected []ProtectedPrivilege }`; `type GuardReporter interface{ WriteGuards() GuardReport }` (store port, design D6); `type TargetChecker interface{ CheckTarget(ctx context.Context, user identity.UserID) error }`
+- `Guards() GuardReport` on every service (Users, Roles, Assignments, Grants, Groups, Organizations, Importer); `(*Users).RevokesSessions() bool`, `(*Users).RevokesGrants() bool`; `(*Users).CheckTarget(ctx, user) error`
 
 - [ ] **Step 1: Write** the six tests named in tasks 1.1–1.6, with Review Focus 5 in `TestUsersCheckTarget`.
 - [ ] **Step 2: Run** `go test -run 'TestErrEscalation|TestIsSystemActor|TestServicesReportGuards|TestUsersReportsRevocation|TestUsersCheckTarget|TestUsersSetPasswordChecksTargetFirst' -count=1 ./admin/`. Expect each to FAIL on its assertion (stubs compile).
@@ -62,9 +62,9 @@
 **Files:** `internal/pgschema/guards.go` (new), `internal/pgschema` lock-key file and lock-order comment; `test/sqlstore/guard_statements_test.go`.
 
 **Interfaces (produces):**
-- `func ActorRoleSuper(lock LockMode) string` — args `($1 role name)`, returns one `bool` row or none.
-- `func SuperHoldersExist() string` — args `($1 at timestamptz, $2 excluded user id or NULL)`, returns `bool`; reuses the holder statement's assignment order and window.
-- `const LastSuperLockKey int64`
+- `type LockMode` (`LockUpdate` zero value, `LockShare`); `func ActorRoleSuper(lock LockMode) string` — args `($1 role name)`, returns one `bool` row or none.
+- `func SuperHoldersExist() string` — args `($1 at timestamptz)`, returns `bool`; reuses the holder statement's assignment order and window.
+- `const LastSuperLockClass int32` and the statement `LockLastSuper` (two-key advisory lock, class distinct from the protected-privilege and import classes; taken after every protected-privilege lock and before the import lock)
 
 - [ ] **Step 1: Write** `TestGuardStatements` (table) with the rows in task 2.3 and Review Focus 1.
 - [ ] **Step 2: Run** it against stubs returning the opposite: `(cd test && go test -race -count=1 -run TestGuardStatements ./sqlstore/...)`. Expect every row to FAIL.
@@ -111,6 +111,28 @@
 - [ ] **Step 1: Write** the godoc listed in 6.1 and `ExampleWithWriteGuards`.
 - [ ] **Step 2: Run** `go test -run Example ./admin/...` and `go vet ./admin/...`. Expect PASS.
 - [ ] **Step 3: Hand back to commit:** `docs(admin): write guards`.
+
+### Task 8 (tasks 8.1–8.3): review follow-ups
+
+**Files:** `admin/guards.go`, `admin/users.go`, `admin/roles.go`, `admin/assignments.go`, `admin/grants.go` (and any other service with a pre-read, found with gopls), their `_test.go` files and regenerated `targetchecker_mock_test.go`; `internal/pgschema/guards.go` (an unlocked actor-flag statement); `store/{sqlstore,pgxstore,gormstore}/identity_guards.go` and their `identity_guards_test.go`; `test/{sqlstore,pgxstore,gormstore}/write_guards_test.go`; a new `test/sqlstore/admin_services_guards_test.go`.
+
+**Interfaces:**
+- Consumes: Tasks 1–5 (`TargetChecker`, `CheckTarget`, the stores' guarded path, `ActorRoleSuper`).
+- Produces:
+  - `type TargetChecker interface { CheckTarget(ctx context.Context, user identity.UserID) error; CheckActor(ctx context.Context) error }`
+  - `CheckActor`: no actor → `admin.ErrNoActor`; principal → `EscalationError{RuleSuperActor}` unless the stored role of exactly `ActiveRole.Name` has the super flag (no row lock, no holder count; unbindable name → `super-actor`; other storage error → that error); system actor → nil.
+  - `pgschema.ActorRoleSuperUnlocked()` (or a `LockNone` mode of `ActorRoleSuper`): `SELECT super_role FROM scrty_roles WHERE name = $1::text`, used by `CheckTarget` and `CheckActor`.
+  - Every service constructor (`NewUsers`, `NewRoles`, `NewAssignments`, `NewGrants`, `NewGroups`, `NewOrganizations`, `NewImporter`) returns `ErrConfig` for a store reporting guards on without `TargetChecker`.
+
+- [ ] **Step 1 (8.1): Write** `CheckActor` rows in `TestServicesGuardPreRead` (no actor → `ErrNoActor` before the port is called; port refuses `super-actor` → passed through; system actor → nil; guards off → nil), every-service rows in `TestServicesReportGuards`, and `CheckActor` cases in each store's `TestIdentityStore_WriteGuards` (non-super, look-alike `OPS`, unknown role, NUL name → `super-actor`; super → nil; system actor → nil; no actor → `ErrNoActor`).
+- [ ] **Step 2: Run** `go test -run 'TestServicesGuardPreRead|TestServicesReportGuards' -count=1 ./admin/` and the store cases; expect assertion failures against compiling stubs.
+- [ ] **Step 3: Implement** `CheckActor` in the port and the three stores; switch `CheckTarget`'s actor read to the unlocked flag statement.
+- [ ] **Step 4 (8.2): Write** service tests (mockgen): with an audit sink, a non-super actor deactivating an unknown id and a stale version → `super-actor`, the store's pre-read never called; a super actor renaming or deactivating themselves with a stale version → `self`; a non-super actor updating a role with an audit sink → `super-actor`; a guarded refusal emits no event. Write `TestAdminServicesWithGuards` in `test/sqlstore` over a real guarded store with an audit sink: "Audited service call", "Own email", "Own password" (password history unchanged).
+- [ ] **Step 5: Run** them; expect `not found` / `stale update` where `super-actor` / `self` is asserted.
+- [ ] **Step 6: Implement**: under `Guards().Enabled`, each pre-reading call runs `CheckTarget(ctx, user)` (user targets) or `CheckActor(ctx)` (role, grant, group and organization targets) before its first read.
+- [ ] **Step 7 (8.3): Add** the session store and every other constructor to sqlstore's and gormstore's `TestWithWriteGuardsOnlyOnIdentityStore`; show one row failing when pointed at `NewIdentityStore`, then restore.
+- [ ] **Step 8: Run** the commands in tasks 8.1–8.3 plus the scoped verification above. Expect PASS.
+- [ ] **Step 9: Hand back to commit:** `fix(admin): judge before service pre-reads under the guards`.
 
 ### Task 7 (task 7.1): integration gate (main session)
 

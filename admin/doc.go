@@ -32,6 +32,8 @@
 // application already guards its routes with scrty's requirements, and the
 // rules for who may administer whom are the application's own. Every service
 // documents this, and none of them reads a role or a privilege of the caller.
+// Only an identity store with the opt-in write guards judges the actor, in the
+// store and not in the service, as described under "Write guards" below.
 //
 // # Every write names its actor
 //
@@ -39,6 +41,101 @@
 // (identity.WithPrincipal), or a named system actor the caller attaches with
 // WithSystemActor for a job that has no principal. A write with neither fails
 // with ErrNoActor before the store is called. ActorFrom reads the actor.
+//
+// # Write guards
+//
+// An identity store can judge every administrative write as a backstop
+// behind the application's own checks. The guards are off by default: a store
+// built without them behaves as it always did. Turn them on for every identity
+// store that administration writes through (the shipped stores take a
+// WithWriteGuards option on NewIdentityStore). Users.Guards reports whether
+// the store behind a service has them on.
+//
+// With the guards on, a judged write is refused with an error matching
+// ErrEscalation, naming the rule (EscalationError.Rule), and nothing is
+// written. Map it to 403 Forbidden. Three rules apply:
+//
+//   - Only a super role administers (RuleSuperActor). The actor is the
+//     principal in the context; its active role must be a super role. The
+//     role is matched by its exact name, with no case folding or trimming, and
+//     its stored super flag is read at the time of the write, not taken from
+//     the principal, so a flag cleared while a request is in flight is
+//     honoured. The rule exists because scrty's administration assumes one
+//     governance team: every administrator holds full power.
+//   - Nobody administers their own record (RuleSelf). An update,
+//     deactivation, deletion, password set, assignment change or import whose
+//     target is the actor is refused; a person's own email, password and roles
+//     go through the self-service flows. The self rule is checked after the
+//     super rule, and before the write's own existence and version checks.
+//   - The last super-role holder cannot be removed. A change that would leave
+//     no active holder (clearing the flag of a role, deleting a role in use,
+//     removing or re-marking an assignment, adding a primary assignment,
+//     deactivating or deleting a user, an import)
+//     is refused with an error matching ErrLastHolder, built by
+//     LastSuperHolderError, and rolled back. This rule applies to every call,
+//     a system actor's included.
+//
+// A system actor (WithSystemActor) is trusted in-process automation and is not
+// judged by the super and self rules. A context with neither a principal nor a
+// system actor fails with ErrNoActor. That is also how to recover when the
+// guards are on and no super-role holder exists: no principal can administer,
+// so create or restore a super administrator under WithSystemActor.
+//
+// What the guards do not judge:
+//
+//   - Reads.
+//   - PurgeUsernameReservations, which only deletes reservations that
+//     have already ended.
+//   - Writes through the identity port (sign-in provisioning, credential,
+//     MFA, lockout and self-service updates). They run under the user's own
+//     principal and judging them would break sign-in. Only the last-super rule
+//     applies to them, when an update names roles.
+//
+// The guards judge only writes made through a guarded store instance. An
+// application that also uses Users for its own non-administrative writes, such
+// as a profile page that updates the signed-in user, builds those services
+// over a second, unguarded identity store. Only the guarded instance's writes
+// are judged. There is no switch to loosen one rule: the only way to loosen
+// the guards is to leave them off.
+//
+// Users.CheckTarget asks the store whether the actor may act on a user without
+// writing, so a handler can refuse before doing other work. It applies the
+// super rule, then checks that the user exists (ErrNotFound for an unknown or
+// deleted user), then the self rule; under a system actor it checks existence
+// only, with no actor it returns ErrNoActor, and with the guards off it returns
+// nil. It is not atomic
+// with the action that follows: a demotion in between lets that one action run,
+// and the next call is refused.
+//
+// Some service calls read their target before writing: a rename, and every
+// call made with an audit sink, which records the before state. Under the
+// guards each of them first asks the store's TargetChecker: CheckTarget for a
+// user, CheckActor (the super rule alone) for a role, its grants, a group or
+// an organization. A refusal comes back before the read, so an actor who is
+// not super learns only that, never whether the target exists or what its
+// version is, and a super actor editing themselves is refused by the self rule
+// whatever the version named. Every service constructor therefore refuses,
+// with ErrConfig, a store that reports its guards on without TargetChecker.
+//
+// The guards have stated limits:
+//
+//   - Only primary assignments count as holders. A user whose super role is a
+//     non-primary assignment can administer after switching to it but is not
+//     counted, so the last-super rule may refuse where an administrator would
+//     remain, never the reverse.
+//   - An assignment end date that passes is not refused: keep one holder on an
+//     assignment with no end date.
+//   - A wrapper type that embeds a guarded store and overrides writes inherits
+//     its report. It must report what it really does, or its overridden writes
+//     go unjudged while the report says on (GuardReporter).
+//   - The holder count mirrors the default authorizer with stored roles. A
+//     consumer's own authorizer, role loader or claim-synchronised roles may
+//     judge differently.
+//   - A sign-in whose role synchronisation would demote the last super-role
+//     holder is refused with ErrLastHolder, so that sign-in fails.
+//
+// A later release may add delegated, non-super administration; until then
+// every administrator is a super-role holder.
 //
 // # Usernames and reservations
 //
@@ -118,8 +215,9 @@
 // ErrAlreadyExists, ErrStillAssigned, ErrStaleUpdate, ErrUnknownPrivilege,
 // ErrInvalidInput, ErrNoActor, ErrConfig, ErrSessionsNotRevoked and
 // ErrLastHolder. ErrLastHolder reports a change refused because it would leave
-// a protected privilege (ProtectedPrivilege) with no holder; nothing is
-// written.
+// a protected privilege (ProtectedPrivilege), or with the write guards on the
+// super role, with no holder; nothing is written. ErrEscalation, returned only
+// by a guarded store, reports a write that exceeds what the actor may do.
 // ErrSessionsNotRevoked reports a committed rename, deactivation, deletion or
 // administrator password set whose opted-in session or grant revocation failed;
 // the error also wraps the revoker's cause, so the change is stored and only the
