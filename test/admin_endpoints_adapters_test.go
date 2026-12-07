@@ -180,7 +180,9 @@ func (w *adminAdaptersWorld) runHook(context.Context) error {
 		return nil
 	}
 
-	return h(w.ctx)
+	// The hook acts as the world's seeding actor, never as the request's caller,
+	// so it runs on the world's context rather than the one the service passed.
+	return h(w.ctx) //nolint:contextcheck // runs as the seeding actor, not the caller
 }
 
 func (w *adminAdaptersWorld) arm(h func(ctx context.Context) error) {
@@ -924,6 +926,7 @@ func adminAdaptersFiberServeTLS(t *testing.T, app *fiber.App, req *http.Request)
 	// a default Content-Type that is never sent on a response with no body.
 	wire, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(ctx.Response.Header.Header())), nil)
 	require.NoError(t, err)
+	require.NoError(t, wire.Body.Close())
 
 	return ctx.Response.StatusCode(), wire.Header, string(ctx.Response.Body())
 }
