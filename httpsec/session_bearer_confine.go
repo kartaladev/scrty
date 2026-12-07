@@ -162,13 +162,13 @@ func (e prefixedEndpoint) matches(path string) bool {
 // endpoints, is matched in every method, so its 405 stands rather than a 401.
 // The path is compared as the endpoints compare it: decoded and exact, a path
 // parameter standing for one non-empty segment, a subtree for its path and
-// everything beneath it, except a template path with parameters in the middle
-// ("/things/{id}/archive"), which is compared as the client sent it, so an
-// encoded slash in a value does not match. A built-in that passes the methods it does not
-// answer on to the consumer's handler (OtherMethodsPassThrough) does not answer such
-// a request: GET of the form-login path, the consumer's own sign-in page, and
-// HEAD of the session listing are refused. An
-// endpoint the chain does not enable is not in the set. The consumer cannot
+// everything beneath it, except a template endpoint (MatchTemplate, such as
+// "/things/{id}/archive"), which is compared on the path as the client sent
+// it, so an encoded slash in a value does not match. A built-in that passes
+// the methods it does not answer on to the consumer's handler
+// (OtherMethodsPassThrough) does not answer such a request: GET of the
+// form-login path, the consumer's own sign-in page, and HEAD of the session
+// listing are refused. An endpoint the chain does not enable is not in the set. The consumer cannot
 // remove a built-in from it, because each one that needs a session would
 // break silently; leave an endpoint disabled instead.
 //

@@ -149,11 +149,14 @@ func collide(a, b Endpoint, ca, cb pathClaim) bool {
 // collideTemplate is collide for a pair at least one of which is a template.
 // Two operations of the same shape sit on one path, so they collide unless
 // they are declared sharers answering different methods. A template whose claim
-// meets that of another feature's prefix kind (segment or subtree) collides
-// whatever the methods, as a segment endpoint does under onePath: a segment
-// endpoint is a one-parameter template, so turning one into the other must not
-// let a second feature split a path by method. Other pairs of different shapes
-// collide only when some request would reach both and a method is common.
+// meets that of another feature's segment or subtree endpoint collides whatever
+// the methods, as a segment endpoint does under onePath: a segment endpoint is
+// a one-parameter template, so turning one into the other must not let a
+// second feature split a path by method. That rule covers segment and subtree
+// endpoints only. A template beside another feature's exact path, like every
+// other pair of different shapes, is judged by claims and methods: it collides
+// only when some request would reach both and a method is common, so paths of
+// different segment counts never collide on that account.
 func collideTemplate(a, b Endpoint, ca, cb pathClaim) bool {
 	if sameShape(ca, cb) {
 		return !declaredSharers(a, b) || shareMethod(a, b)

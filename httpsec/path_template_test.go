@@ -2,6 +2,7 @@ package httpsec
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -206,6 +207,12 @@ func TestTemplateDecodedShapeBackstop(t *testing.T) {
 			"/things/%25%2Farchive", refusedBadRequest},
 		{"encoded slashes in a value, deeper once decoded", open, nil, http.MethodPost,
 			"/things/a%2Fb%2Fc/archive", refusedBadRequest},
+		// net/http drops URL.RawPath for a raw quote or a raw non-ASCII byte;
+		// the chain must still see the path as sent, with its %2F.
+		{"encoded slash after a raw quote", open, nil, http.MethodPost, "/things/x\"%2Farchive", refusedBadRequest},
+		{"encoded slash after a raw UTF-8 byte", open, nil, http.MethodPost, "/things/x\xc3\xa9%2Farchive",
+			refusedBadRequest},
+		{"raw quote in a value is served", open, nil, http.MethodPost, "/things/x\"/archive", answeredWith(id, "x\"")},
 		{"lookalike under the base path", open, []Option{WithBasePath("/auth")}, http.MethodPost,
 			"/auth/things/x%2Farchive", refusedBadRequest},
 		{"lookalike of the template without the base path passes through", open, []Option{WithBasePath("/auth")},
@@ -298,6 +305,101 @@ func TestTemplateDecodedShapeBackstopRouteFolding(t *testing.T) {
 			t.Parallel()
 
 			tc.assert(t, serveTemplateFolded(t, &templateTestFeature{}, open, tc.opts, tc.fold, tc.method, tc.target))
+		})
+	}
+}
+
+// TestTemplateDecodedShapeBackstopBehindRewrite judges the backstop for a
+// chain mounted behind a handler that rewrites the URL in front of it,
+// http.StripPrefix by default. It is a table of its own because every row
+// serves through that handler rather than through Middleware alone.
+func TestTemplateDecodedShapeBackstopBehindRewrite(t *testing.T) {
+	t.Parallel()
+
+	const id = "scrty.test.archive"
+
+	open := []Endpoint{templateEndpoint(id, archiveTemplate)}
+
+	type testCase struct {
+		name   string
+		front  func(next http.Handler) http.Handler // nil means http.StripPrefix("/api", next)
+		target string
+		assert func(t *testing.T, got templateOutcome)
+	}
+
+	// rewrite is a handler in front of the chain that sets URL.Path to path
+	// and, when keepRaw, URL.RawPath to raw; it drops RawPath otherwise.
+	rewrite := func(path, raw string, keepRaw bool) func(next http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.URL.Path, r.URL.RawPath = path, ""
+				if keepRaw {
+					r.URL.RawPath = raw
+				}
+
+				next.ServeHTTP(w, r)
+			})
+		}
+	}
+
+	notFound := func(t *testing.T, got templateOutcome) {
+		t.Helper()
+		assert.Equal(t, http.StatusNotFound, got.status)
+		assert.False(t, got.consumer, "the consumer's handler ran")
+		assert.Empty(t, got.calls, "the built-in answered")
+	}
+
+	cases := []testCase{
+		{"encoded slash after a raw quote", nil, "/api/things/x\"%2Farchive", refusedBadRequest},
+		{"encoded slash after a raw UTF-8 byte", nil, "/api/things/x\xc3\xa9%2Farchive", refusedBadRequest},
+		{"encoded slash reaching a literal", nil, "/api/things/x%2Farchive", refusedBadRequest},
+		{"raw quote in a value is served", nil, "/api/things/x\"/archive", answeredWith(id, "x\"")},
+		{"plain path is served", nil, "/api/things/42/archive", answeredWith(id, "42")},
+		{"prefix stripped dropping RawPath, encoded slash after a raw quote",
+			rewrite("/things/x\"/archive", "", false), "/api/things/x\"%2Farchive", refusedBadRequest},
+		{"rewrite keeping RawPath, encoded slash after a raw quote",
+			rewrite("/things/x\"/archive", "/things/x\"%2Farchive", true), "/THINGS/x\"%2Farchive",
+			refusedBadRequest},
+		// Accepted: a rewrite that is not a prefix strip and drops RawPath
+		// leaves the chain the re-encoded path, which no longer holds %2F.
+		{"rewrite dropping RawPath loses the encoded slash",
+			rewrite("/things/x\"/archive", "", false), "/THINGS/x\"%2Farchive", answeredWith(id, "x\"")},
+		// net/url keeps the sent spelling in RawPath, even one that is not a
+		// valid encoding, and StripPrefix trims RawPath as well: an encoded
+		// prefix does not strip, and the request never reaches the chain.
+		{"encoded prefix is not stripped", nil, "/%61pi/things/x%2Farchive", notFound},
+		{"encoded prefix is not stripped, raw quote", nil, "/%61pi/things/x\"%2Farchive", notFound},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := &templateTestFeature{}
+
+			c, err := New(withTestFeature(OrderFormLogin, f, open...))
+			require.NoError(t, err)
+
+			var out templateOutcome
+
+			front := tc.front
+			if front == nil {
+				front = func(next http.Handler) http.Handler { return http.StripPrefix("/api", next) }
+			}
+
+			h := front(c.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				out.consumer = true
+
+				w.WriteHeader(http.StatusOK)
+			})))
+
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.target, nil))
+
+			out.status = rec.Code
+			out.calls = f.recorded()
+
+			tc.assert(t, out)
 		})
 	}
 }

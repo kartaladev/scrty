@@ -65,6 +65,9 @@ func TestTemplatePaths(t *testing.T) {
 		{"encoded slash inside a parameter segment", "/things/a%2Fb/archive", sees("/things/a%2Fb/archive", "/things/a/b/archive")},
 		{"lower-case encoded slash", "/things/a%2fb/archive", sees("/things/a%2fb/archive", "/things/a/b/archive")},
 		{"encoded space", "/things/a%20b/archive", sees("/things/a%20b/archive", "/things/a b/archive")},
+		{"encoded slash after a raw quote", "/things/x\"%2Farchive", sees("/things/x\"%2Farchive", "/things/x\"/archive")},
+		{"encoded slash after a raw UTF-8 byte", "/things/x\xc3\xa9%2Farchive",
+			sees("/things/x\xc3\xa9%2Farchive", "/things/x\u00e9/archive")},
 	}
 
 	for _, tc := range cases {

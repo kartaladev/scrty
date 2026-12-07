@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kartaladev/scrty/internal/ctxlog"
@@ -51,9 +52,221 @@ func (h *httpRequest) Path() string           { return h.r.URL.Path }
 func (h *httpRequest) Header(n string) string { return h.r.Header.Get(n) }
 func (h *httpRequest) Query(n string) string  { return h.r.URL.Query().Get(n) }
 
-// EscapedPath is the path as the client sent it: net/http keeps the sent
-// spelling in URL.RawPath whenever it differs from the default encoding.
-func (h *httpRequest) EscapedPath() string { return h.r.URL.EscapedPath() }
+// EscapedPath is the path as the client sent it, taken from the request-target
+// net/http keeps in RequestURI.
+//
+// URL.EscapedPath is not enough on its own: when the sent path is not a valid
+// encoding of URL.Path (a raw quote or a raw non-ASCII byte), URL.EscapedPath
+// ignores URL.RawPath and re-encodes the decoded path, turning x"%2Farchive
+// into x%22/archive, an encoded slash into a real one.
+//
+// The sent path is used only while the URL is untouched: URL.RawPath is the
+// sent path decoding to URL.Path, or is empty and the sent path is exactly the default encoding of
+// URL.Path, which is what net/http leaves a parsed request-target with. A
+// handler in front of the chain that changed either one, such as clearing
+// URL.RawPath so an encoded slash routes as a separator, is obeyed rather than
+// overruled by the request-target. When the URL was touched, the first of these
+// that applies is used:
+//
+//   - URL.RawPath when it decodes to URL.Path, which http.StripPrefix trims
+//     along with URL.Path, and which a handler that rewrites the URL must keep
+//     in step with it;
+//   - the suffix of the sent path that starts at a slash and decodes to
+//     URL.Path, which recovers a prefix stripped from URL.Path alone;
+//   - URL.EscapedPath, the re-encoded path the request now has.
+//
+// URL.EscapedPath is also used when there is no sent path to take: a request
+// built by a client has no RequestURI, and an asterisk- or authority-form
+// target has no path. Whichever is used decodes to URL.Path, or is
+// URL.EscapedPath, so the chain judges the path the request now has.
+func (h *httpRequest) EscapedPath() string {
+	u := h.r.URL
+	sent := requestTargetPath(h.r.RequestURI)
+
+	if sent != "" && untouched(sent, u) {
+		return sent
+	}
+
+	if u.RawPath != "" && decodesTo(u.RawPath, u.Path) {
+		return u.RawPath
+	}
+
+	if suffix, ok := sentSuffix(sent, u.Path); ok {
+		return suffix
+	}
+
+	return u.EscapedPath()
+}
+
+// untouched reports whether u still holds the request-target path sent, as
+// net/http parsed it: RawPath is sent and decodes to Path, or is empty and sent is the default
+// encoding of Path. It allocates nothing.
+func untouched(sent string, u *url.URL) bool {
+	if u.RawPath != "" {
+		return u.RawPath == sent && decodesTo(sent, u.Path)
+	}
+
+	return isDefaultPathEncoding(sent, u.Path)
+}
+
+// isDefaultPathEncoding reports whether escaped is what net/url writes for
+// path: every byte of path that url.URL.EscapedPath would escape as an
+// uppercase %XX, every other byte as is. It allocates nothing.
+func isDefaultPathEncoding(escaped, path string) bool {
+	const upperHex = "0123456789ABCDEF"
+
+	i := 0
+
+	for j := 0; j < len(path); j++ {
+		c := path[j]
+
+		if pathByteEscaped(c) {
+			if i+2 >= len(escaped) || escaped[i] != '%' || escaped[i+1] != upperHex[c>>4] || escaped[i+2] != upperHex[c&15] {
+				return false
+			}
+
+			i += 3
+
+			continue
+		}
+
+		if i >= len(escaped) || escaped[i] != c {
+			return false
+		}
+
+		i++
+	}
+
+	return i == len(escaped)
+}
+
+// pathByteEscaped reports whether net/url escapes c when it writes a path:
+// everything but letters, digits and the marks it keeps in a path.
+func pathByteEscaped(c byte) bool {
+	switch {
+	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		return false
+	}
+
+	switch c {
+	case '-', '_', '.', '~', '$', '&', '+', ',', '/', ':', ';', '=', '@':
+		return false
+	}
+
+	return true
+}
+
+// sentSuffix is the proper suffix of sent that starts at a slash and decodes
+// byte for byte to path, and false when there is none. The whole of sent is not
+// a suffix: a URL whose RawPath was cleared with nothing stripped is a rewrite
+// to the decoded path, not a recovery.
+//
+// There is at most one: two suffixes that both start at a slash, outside any
+// %XX, decode to paths of different lengths. So the walk counts decoded bytes
+// back from the end of sent until it has len(path) of them, and checks only the
+// suffix it stopped at. The work is linear in len(sent), never one comparison
+// per slash; the server already bounds the request line. A malformed escape in
+// sent can misplace the count, and the forward check then refuses the
+// candidate, which falls back to URL.EscapedPath.
+func sentSuffix(sent, path string) (string, bool) {
+	if sent == "" || path == "" || path[0] != '/' {
+		return "", false
+	}
+
+	i, n := len(sent), 0
+	for i > 0 && n < len(path) {
+		if i >= 3 && sent[i-3] == '%' {
+			i -= 3
+		} else {
+			i--
+		}
+
+		n++
+	}
+
+	if n != len(path) || i == 0 || sent[i] != '/' || !decodesTo(sent[i:], path) {
+		return "", false
+	}
+
+	return sent[i:], true
+}
+
+// requestTargetPath is the path of an origin-form (/path?query) or
+// absolute-form (scheme://authority/path?query) request-target, as sent. It is
+// empty for any other form, and for an absolute-form target with no path.
+func requestTargetPath(target string) string {
+	if !strings.HasPrefix(target, "/") {
+		// Absolute-form: skip the scheme and authority. An authority ends at
+		// the first slash, question mark or hash, which none of its parts may
+		// hold unescaped.
+		_, rest, ok := strings.Cut(target, "://")
+		if !ok {
+			return ""
+		}
+
+		i := strings.IndexAny(rest, "/?#")
+		if i < 0 || rest[i] != '/' {
+			return ""
+		}
+
+		target = rest[i:]
+	}
+
+	if i := strings.IndexByte(target, '?'); i >= 0 {
+		target = target[:i]
+	}
+
+	return target
+}
+
+// decodesTo reports whether escaped, with each %XX sequence decoded, is exactly
+// path. A malformed escape decodes to nothing and reports false. It allocates
+// nothing.
+func decodesTo(escaped, path string) bool {
+	j := 0
+
+	for i := 0; i < len(escaped); i++ {
+		c := escaped[i]
+
+		if c == '%' {
+			if i+2 >= len(escaped) {
+				return false
+			}
+
+			hi, okHi := unhex(escaped[i+1])
+			lo, okLo := unhex(escaped[i+2])
+
+			if !okHi || !okLo {
+				return false
+			}
+
+			c = hi<<4 | lo
+			i += 2
+		}
+
+		if j >= len(path) || path[j] != c {
+			return false
+		}
+
+		j++
+	}
+
+	return j == len(path)
+}
+
+// unhex is the value of the hexadecimal digit c, and false when c is not one.
+func unhex(c byte) (byte, bool) {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0', true
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10, true
+	case 'A' <= c && c <= 'F':
+		return c - 'A' + 10, true
+	}
+
+	return 0, false
+}
 
 // RawQuery is the query as sent: net/http keeps it undecoded in URL.RawQuery,
 // including a pair URL.Query would drop.
@@ -735,6 +948,14 @@ func (h *httpResponseWriter) committed() bool { return h.wrote }
 //
 // A refusal is answered by the error handler: the mapped status and no body by
 // default, and whatever WithErrorHandler was given instead.
+//
+// The chain reads the path as the client sent it, encoding included, while the
+// request's URL is untouched. A handler in front of the chain that changes the
+// URL must keep URL.RawPath in step with URL.Path: the chain then reads
+// URL.RawPath, and a RawPath that does not decode to URL.Path is ignored in
+// favour of URL.EscapedPath, which re-encodes a path that holds a raw quote or
+// a raw non-ASCII byte. A prefix strip that drops RawPath, leaving the rest of
+// the path as sent, is recovered from the request-target.
 func (c *Chain) Middleware() func(http.Handler) http.Handler {
 	return func(downstream http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

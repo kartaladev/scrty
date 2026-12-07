@@ -418,9 +418,12 @@ const (
 // caller may change what it was given without changing the chain or a later
 // list. A chain with no built-in endpoint lists none, as an empty slice.
 //
-// An operation whose path has parameters anywhere in it, such as
-// "/admin/users/{id}/deactivate", is listed with each parameter written
-// {name}, under the base path, and with [MatchTemplate].
+// A path with parameters is listed with each parameter written {name}, under
+// the base path, and with the kind it is matched by, which the parameters
+// alone do not decide: a template endpoint such as
+// "/admin/users/{id}/deactivate" with [MatchTemplate], a segment endpoint such
+// as "/sso/login/{provider}" with [MatchSegment], a subtree with
+// [MatchSubtree].
 func (c *Chain) Endpoints() []Endpoint {
 	if c == nil {
 		return []Endpoint{}
