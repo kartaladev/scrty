@@ -241,6 +241,67 @@ func TestTemplateDecodedShapeBackstop(t *testing.T) {
 	}
 }
 
+// TestTemplateDecodedShapeBackstopRouteFolding judges the backstop for a
+// request whose router declares RouteFolding, as fiber's does. It is a table
+// of its own because every row serves through a request that declares a fold
+// (serveTemplateFolded) rather than through Middleware.
+func TestTemplateDecodedShapeBackstopRouteFolding(t *testing.T) {
+	t.Parallel()
+
+	const id = "scrty.test.archive"
+
+	open := []Endpoint{templateEndpoint(id, archiveTemplate)}
+	caseFold := RouteFold{Case: true}
+	everyFold := RouteFold{Case: true, TrailingSlash: true, DecodedPath: true}
+	slashFold := RouteFold{TrailingSlash: true, DecodedPath: true}
+
+	type testCase struct {
+		name   string
+		opts   []Option
+		fold   RouteFold
+		method string
+		target string
+		assert func(t *testing.T, got templateOutcome)
+	}
+
+	cases := []testCase{
+		{"case folded: upper-case lookalike", nil, caseFold, http.MethodPost, "/THINGS/x%2Farchive",
+			refusedBadRequest},
+		{"case folded: encoded slash in a value for a method passed through", nil, caseFold, http.MethodGet,
+			"/Things/a%2Fb/archive", refusedBadRequest},
+		{"case folded: encoded letter in an upper-case literal", nil, caseFold, http.MethodPost,
+			"/THINGS/42/%41rchive", refusedBadRequest},
+		{"case folded: lookalike with a trailing slash", nil, everyFold, http.MethodPost, "/THINGS/x%2Farchive/",
+			refusedBadRequest},
+		{"several trailing slashes, decoded, are an empty segment refused first", nil, everyFold, http.MethodPost,
+			"/THINGS/x%2Farchive%2F%2F", refusedBadRequest},
+		{"case folded behind the resolved-client wrapper", []Option{WithHTTPSDeployment()}, caseFold,
+			http.MethodPost, "/THINGS/x%2Farchive", refusedBadRequest},
+		{"case folded: encoded value in an upper-case path passes through", nil, caseFold, http.MethodPost,
+			"/THINGS/a%20b/archive", passedThrough},
+		{"case folded: plain upper-case path passes through", nil, caseFold, http.MethodPost,
+			"/THINGS/42/archive", passedThrough},
+		{"case folded: the built-in still answers its own spelling", nil, caseFold, http.MethodPost,
+			"/things/a%20b/archive", answeredWith(id, "a b")},
+		{"not folded: upper-case lookalike passes through", nil, RouteFold{}, http.MethodPost,
+			"/THINGS/x%2Farchive", passedThrough},
+		{"not folded: encoded slash in a value of a mixed-case path passes through", nil, RouteFold{},
+			http.MethodGet, "/Things/a%2Fb/archive", passedThrough},
+		{"not folded: encoded value in an upper-case path passes through", nil, RouteFold{}, http.MethodPost,
+			"/THINGS/a%20b/archive", passedThrough},
+		{"trailing slashes folded only: upper-case lookalike passes through", nil, slashFold, http.MethodPost,
+			"/THINGS/x%2Farchive", passedThrough},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t, serveTemplateFolded(t, &templateTestFeature{}, open, tc.opts, tc.fold, tc.method, tc.target))
+		})
+	}
+}
+
 func TestRefuseTemplateLookalike(t *testing.T) {
 	t.Parallel()
 
@@ -250,6 +311,7 @@ func TestRefuseTemplateLookalike(t *testing.T) {
 		name      string
 		templates []string
 		path      string
+		foldCase  bool
 		assert    func(t *testing.T, err error)
 	}
 
@@ -263,28 +325,40 @@ func TestRefuseTemplateLookalike(t *testing.T) {
 	}
 
 	cases := []testCase{
-		{"no template", nil, "/things/x%2Farchive", accepted},
-		{"no percent", templates, "/things/42/archive", accepted},
-		{"no percent, another shape", templates, "/things/x/y", accepted},
-		{"encoded slash reaching a literal", templates, "/things/x%2Farchive", refused},
-		{"encoded letter in a literal", templates, "/things/42/%61rchive", refused},
-		{"lookalike of the second template", templates, "/u/1/r/2%2Fp", refused},
-		{"encoded value matching the template", templates, "/things/a%20b/archive", accepted},
-		{"encoded slash inside a value, whatever the method", templates, "/things/a%2Fb/archive", refused},
-		{"escaped trailing slash is dropped, lookalike", templates, "/things/x%2Farchive/", refused},
-		{"escaped trailing slash is dropped, value served", templates, "/things/a%20b/archive/", accepted},
-		{"trailing slash after an encoded slash in a value", templates, "/things/a%2Fb/archive/", refused},
-		{"only one trailing slash is dropped", templates, "/things/x%2Farchive//", accepted},
-		{"encoded percent before an encoded slash", templates, "/things/%25%2Farchive", refused},
-		{"undecodable path", templates, "/things/%zz/archive", refused},
-		{"another shape", templates, "/other/x%2Farchive", accepted},
+		{"no template", nil, "/things/x%2Farchive", false, accepted},
+		{"no percent", templates, "/things/42/archive", false, accepted},
+		{"no percent, another shape", templates, "/things/x/y", false, accepted},
+		{"encoded slash reaching a literal", templates, "/things/x%2Farchive", false, refused},
+		{"encoded letter in a literal", templates, "/things/42/%61rchive", false, refused},
+		{"lookalike of the second template", templates, "/u/1/r/2%2Fp", false, refused},
+		{"encoded value matching the template", templates, "/things/a%20b/archive", false, accepted},
+		{"encoded slash inside a value, whatever the method", templates, "/things/a%2Fb/archive", false, refused},
+		{"escaped trailing slash is dropped, lookalike", templates, "/things/x%2Farchive/", false, refused},
+		{"escaped trailing slash is dropped, value served", templates, "/things/a%20b/archive/", false, accepted},
+		{"trailing slash after an encoded slash in a value", templates, "/things/a%2Fb/archive/", false, refused},
+		{"only one trailing slash is dropped", templates, "/things/x%2Farchive//", false, accepted},
+		{"encoded percent before an encoded slash", templates, "/things/%25%2Farchive", false, refused},
+		{"undecodable path", templates, "/things/%zz/archive", false, refused},
+		{"another shape", templates, "/other/x%2Farchive", false, accepted},
+		{"case folded: upper-case lookalike", templates, "/THINGS/x%2Farchive", true, refused},
+		{"case folded: mixed-case lookalike of the second template", templates, "/U/1/R/2%2FP", true, refused},
+		{"case folded: encoded slash in a value of a mixed-case path", templates, "/Things/a%2Fb/archive", true,
+			refused},
+		{"case folded: encoded letter in an upper-case literal", templates, "/THINGS/42/%41RCHIVE", true, refused},
+		{"case folded: upper-case lookalike with a trailing slash", templates, "/THINGS/x%2Farchive/", true, refused},
+		{"case folded: encoded value in an upper-case path", templates, "/THINGS/a%20b/archive", true, accepted},
+		{"case folded: only ASCII letters fold", []string{"/kinds/{id}/p"}, "/%E2%84%AAinds/x%2Fp", true, accepted},
+		{"not folded: upper-case lookalike", templates, "/THINGS/x%2Farchive", false, accepted},
+		{"not folded: encoded slash in a value of a mixed-case path", templates, "/Things/a%2Fb/archive", false,
+			accepted},
+		{"not folded: encoded value in an upper-case path", templates, "/THINGS/a%20b/archive", false, accepted},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			tc.assert(t, refuseTemplateLookalike(tc.templates, tc.path))
+			tc.assert(t, refuseTemplateLookalike(tc.templates, tc.path, tc.foldCase))
 		})
 	}
 }
@@ -294,11 +368,13 @@ func TestRefuseTemplateLookalike(t *testing.T) {
 func TestTemplateDecodedShapeBackstopAllocatesNothing(t *testing.T) {
 	templates := []string{archiveTemplate, "/u/{a}/r/{b}/p"}
 
-	for _, p := range []string{"/things/42/archive", "/things/x/archive/now", "/"} {
-		allocs := testing.AllocsPerRun(100, func() {
-			_ = refuseTemplateLookalike(templates, p)
-		})
-		assert.Zero(t, allocs, "the backstop allocated on %q", p)
+	for _, foldCase := range []bool{false, true} {
+		for _, p := range []string{"/things/42/archive", "/THINGS/42/archive", "/things/x/archive/now", "/"} {
+			allocs := testing.AllocsPerRun(100, func() {
+				_ = refuseTemplateLookalike(templates, p, foldCase)
+			})
+			assert.Zero(t, allocs, "the backstop allocated on %q (case folded %t)", p, foldCase)
+		}
 	}
 }
 
@@ -307,10 +383,13 @@ func TestTemplateDecodedShapeBackstopAllocatesNothing(t *testing.T) {
 func TestTemplateDecodedShapeBackstopAllocatesOnce(t *testing.T) {
 	templates := []string{archiveTemplate, "/u/{a}/r/{b}/p"}
 
-	for _, p := range []string{"/things/a%20b/archive", "/things/a%20b/archive/"} {
-		allocs := testing.AllocsPerRun(100, func() {
-			_ = refuseTemplateLookalike(templates, p)
-		})
-		assert.LessOrEqual(t, allocs, 1.0, "the backstop allocated more than once on %q", p)
+	for _, foldCase := range []bool{false, true} {
+		for _, p := range []string{"/things/a%20b/archive", "/things/a%20b/archive/", "/THINGS/a%20b/ARCHIVE/"} {
+			allocs := testing.AllocsPerRun(100, func() {
+				_ = refuseTemplateLookalike(templates, p, foldCase)
+			})
+			assert.LessOrEqual(t, allocs, 1.0, "the backstop allocated more than once on %q (case folded %t)", p,
+				foldCase)
+		}
 	}
 }

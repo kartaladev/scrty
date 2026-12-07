@@ -24,10 +24,15 @@ type Endpoint struct {
 
 	// Path is where the operation answers, resolved under the base path. A
 	// segment the operation reads from the path is written {name}, as in
-	// "/auth/mfa/verify/{method}"; Match applies to the part before it.
+	// "/auth/mfa/verify/{method}". For MatchSegment, Match applies to the
+	// part before that segment; for MatchTemplate, the parameters may sit
+	// anywhere, as in "/admin/users/{id}/deactivate", and Match applies to
+	// the whole path.
 	Path string
 
-	// Match is how the part of Path before its first {…} segment is matched.
+	// Match is how Path is matched: for MatchExact, MatchSegment and
+	// MatchSubtree the path, or the part of it before its {…} segment; for
+	// MatchTemplate the whole path.
 	Match PathMatch
 
 	// OtherMethods is what the endpoint does with a request on its path in a
@@ -66,7 +71,8 @@ type Endpoint struct {
 // PathMatch is how an endpoint matches the request path.
 //
 // Its zero value is no match kind: every listed entry has one of the named
-// kinds.
+// kinds. The set of kinds can grow in a later release, so a switch over a
+// PathMatch needs a default branch for a kind it does not know.
 type PathMatch uint8
 
 // The match kinds.
@@ -86,7 +92,32 @@ const (
 	// MatchTemplate matches a path of literal segments and {name} parameter
 	// segments, such as "/admin/users/{id}/deactivate": the same number of
 	// segments, each literal one equal to the request's, each parameter one
-	// non-empty. The endpoint reads the parameter values.
+	// non-empty. The endpoint reads the parameter values. Only the library's
+	// built-ins declare templates; a consumer meets them in [Chain.Endpoints],
+	// with each parameter written {name} under the base path.
+	//
+	// A literal segment is compared byte for byte with the request's escaped
+	// segment. A parameter matches exactly one non-empty segment, taken from
+	// the escaped path and percent-decoded on its own, so an encoded letter
+	// in a value is read as the letter, and an encoded "/" never becomes a
+	// segment boundary.
+	//
+	// A value that decodes to "/" is refused as malformed (400), whatever the
+	// method. Ids containing "/" therefore cannot be addressed by template
+	// endpoints.
+	//
+	// An encoded request whose decoded path has a template's shape, which the
+	// path as sent does not match ("/things/x%2Farchive" against
+	// "/things/{id}/archive"), is refused as malformed at the chain's entry,
+	// before the method and authentication are judged, so nothing reading the
+	// decoded path mistakes it for the built-in's operation. A consumer route
+	// of the same shape whose parameter carries "%2F" is refused too, in every
+	// method; place such a route at a different shape, or move the built-in
+	// with WithBasePath. For a request that declares RouteFolding with Case,
+	// as fiber's does by default, this refusal compares the template's
+	// literals ignoring the case of the ASCII letters A to Z, as its router
+	// routes, so "/THINGS/x%2Farchive" is refused too, while the endpoint
+	// itself still answers only its own spelling.
 	MatchTemplate
 )
 
@@ -385,6 +416,10 @@ const (
 // Each call returns a fresh copy, the Methods of every entry included, so a
 // caller may change what it was given without changing the chain or a later
 // list. A chain with no built-in endpoint lists none, as an empty slice.
+//
+// An operation whose path has parameters anywhere in it, such as
+// "/admin/users/{id}/deactivate", is listed with each parameter written
+// {name}, under the base path, and with [MatchTemplate].
 func (c *Chain) Endpoints() []Endpoint {
 	if c == nil {
 		return []Endpoint{}

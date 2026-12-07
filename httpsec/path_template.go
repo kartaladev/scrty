@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/kartaladev/scrty/internal/ascii"
 )
 
 // templateMatch reports whether escapedPath, a request path as the client
@@ -79,6 +81,12 @@ func templateMatches(tmpl, escapedPath string) bool {
 // ignores a trailing slash cannot read "/things/x%2Farchive/" as the
 // template's shape either.
 //
+// When foldCase is set, as the chain sets it for a request that declares
+// RouteFolding with Case, both forms compare the template's literals ignoring
+// the case of the ASCII letters A to Z only, so "/THINGS/x%2Farchive" is
+// refused like "/things/x%2Farchive"; dispatch and confinement still compare
+// literals byte for byte.
+//
 // A path with no "%" is the same decoded, so it is accepted at once, without
 // allocating; so is any path when templates is empty. An encoded path
 // allocates its decoded copy only. The decoded path is compared by shape only
@@ -87,7 +95,7 @@ func templateMatches(tmpl, escapedPath string) bool {
 // A path that does not decode is refused too, though refuseDotSegments
 // refuses it first in the chain. Segment endpoints are not among templates:
 // no literal follows their segment for an encoded slash to reach.
-func refuseTemplateLookalike(templates []string, escapedPath string) error {
+func refuseTemplateLookalike(templates []string, escapedPath string, foldCase bool) error {
 	if len(templates) == 0 || strings.IndexByte(escapedPath, '%') < 0 {
 		return nil
 	}
@@ -103,12 +111,12 @@ func refuseTemplateLookalike(templates []string, escapedPath string) error {
 	decoded = strings.TrimSuffix(decoded, "/")
 
 	for _, tmpl := range templates {
-		matches, slash := walkTemplate(tmpl, escapedPath, true, nil)
+		matches, slash := walkTemplateFold(tmpl, escapedPath, true, foldCase, nil)
 		if slash {
 			return fmt.Errorf("%w: a path parameter decodes to a value holding a slash", ErrMalformedRequest)
 		}
 
-		if shape, _ := walkTemplate(tmpl, decoded, false, nil); shape && !matches {
+		if shape, _ := walkTemplateFold(tmpl, decoded, false, foldCase, nil); shape && !matches {
 			return fmt.Errorf("%w: the decoded path has the shape of a built-in endpoint the path as sent does not match",
 				ErrMalformedRequest)
 		}
@@ -136,6 +144,15 @@ func refuseTemplateLookalike(templates []string, escapedPath string) error {
 // has been seen; returning false stops the walk as a mismatch. With visit nil
 // the walk allocates nothing.
 func walkTemplate(tmpl, path string, escaped bool, visit func(raw string) bool) (ok, slash bool) {
+	return walkTemplateFold(tmpl, path, escaped, false, visit)
+}
+
+// walkTemplateFold is walkTemplate with literal segments compared ignoring
+// the case of the ASCII letters A to Z, and only those, when foldCase is set
+// (ascii.EqualFold). Parameter segments are judged the same either way. Only
+// the backstop (refuseTemplateLookalike) folds; it allocates no more than
+// walkTemplate.
+func walkTemplateFold(tmpl, path string, escaped, foldCase bool, visit func(raw string) bool) (ok, slash bool) {
 	t, tok := strings.CutPrefix(tmpl, "/")
 	p, pok := strings.CutPrefix(path, "/")
 
@@ -167,7 +184,7 @@ func walkTemplate(tmpl, path string, escaped bool, visit func(raw string) bool) 
 			if !slash && visit != nil && !visit(pseg) {
 				return false, false
 			}
-		} else if tseg != pseg {
+		} else if !literalEqual(tseg, pseg, foldCase) {
 			return false, false
 		}
 
@@ -182,6 +199,17 @@ func walkTemplate(tmpl, path string, escaped bool, visit func(raw string) bool) 
 
 		t, p = trest, prest
 	}
+}
+
+// literalEqual reports whether a template literal and a path segment are
+// equal: byte for byte, or, when foldCase is set, with only the ASCII letters
+// A to Z folded.
+func literalEqual(literal, seg string, foldCase bool) bool {
+	if foldCase {
+		return ascii.EqualFold(literal, seg)
+	}
+
+	return literal == seg
 }
 
 // isTemplateParam reports whether seg is a {name} parameter segment. The

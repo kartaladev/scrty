@@ -442,9 +442,14 @@ func (c *Chain) Assemble(terminal Next) Next {
 		// against "/things/{id}/archive") is refused here too, before any
 		// interceptor, so it is answered as malformed before its method or its
 		// credentials are judged, and nothing that reads the decoded path
-		// takes it for the built-in's operation. A path with no "%" skips it
-		// without allocating (refuseTemplateLookalike).
-		if err := refuseTemplateLookalike(c.templates, path); err != nil {
+		// takes it for the built-in's operation. The same step refuses, for
+		// every method, a template-shaped path whose parameter decodes to "/",
+		// and compares both forms with one trailing slash dropped. When the
+		// request declares RouteFolding with Case, read here from the resolved
+		// request, which forwards it, the template's literals are compared
+		// ignoring ASCII case, as its router routes. A path with no "%" skips
+		// it without allocating (refuseTemplateLookalike).
+		if err := refuseTemplateLookalike(c.templates, path, routeFolding(ex.Request).Case); err != nil {
 			c.refuseAtEntry(ex)
 
 			return err
