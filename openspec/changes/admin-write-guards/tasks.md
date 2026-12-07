@@ -100,10 +100,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 4. sqlstore
 
-- [ ] 4.1 Add `WithWriteGuards()`, an identity-only option kind; any other constructor refuses it. Implement `GuardReporter` and `TargetChecker`. (Starts as the stub 3.3 needs.)
+- [x] 4.1 Add `WithWriteGuards()`, an identity-only option kind; any other constructor refuses it. Implement `GuardReporter` and `TargetChecker`. (Starts as the stub 3.3 needs.)
   - Red: `TestWithWriteGuardsOnlyOnIdentityStore` and `TestIdentityStoreReportsGuards`.
   - Verified by `go test -run 'TestWithWriteGuards|TestIdentityStoreReportsGuards' ./store/sqlstore/...`.
-- [ ] 4.2 Extend the judged-write path (D2–D5):
+- [x] 4.2 Extend the judged-write path (D2–D5):
   1. decide the actor (`ErrNoActor`, system actor, principal);
   2. take the protection and last-super advisory locks in key order, only for writes that can remove a holder;
   3. lock role rows in stored-name order, the actor's included, each once in the strongest mode the write needs;
@@ -114,10 +114,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
   Route every write method of the administration ports through it when the guards are on, except `PurgeUsernameReservations`; route identity-port updates that name roles through last super only. Implement `CheckTarget`.
   - Red: task 3's suite through `test/sqlstore` (`TestAdminWriteGuardConformance`, on a database of its own).
   - Verified by `(cd test && go test -race -count=1 -run 'TestAdminWriteGuardConformance|TestAdminLastHolderConformance' ./sqlstore/...)`.
-- [ ] 4.3 Run `RunLastHolderSuite` against a store with both the guards and protection on, under a super system context, so the settled last-holder behaviour (including "unrelated change does not wait") is unchanged with the guards.
+- [x] 4.3 Run `RunLastHolderSuite` against a store with both the guards and protection on, under a super system context, so the settled last-holder behaviour (including "unrelated change does not wait") is unchanged with the guards.
   - Red: the wrapper `TestAdminLastHolderWithGuardsConformance` fails until 4.2 takes advisory locks only for holder-removing writes.
   - Verified by `(cd test && go test -race -count=1 -run TestAdminLastHolderWithGuardsConformance ./sqlstore/...)`.
-- [ ] 4.4 Add store-specific tests:
+- [x] 4.4 Add store-specific tests:
   - a storage error while reading the actor's role refuses the write and does not judge it;
   - a role name with a NUL byte is refused as `super-actor`, not a storage error;
   - `ErrIsolationTooStrong` inside a caller's REPEATABLE READ transaction.

@@ -170,16 +170,20 @@ type IdentityStore struct {
 	// protection is the last-holder protection WithProtectedPrivileges
 	// configures; nil protects nothing.
 	protection *protection
+
+	// guards is the write guards WithWriteGuards turns on; nil when off.
+	guards *writeGuards
 }
 
 // NewIdentityStore returns a PostgreSQL identity store on db.
 //
 // It honours WithTxResolver, WithIDGenerator, WithClock,
-// WithProtectedPrivileges and WithLogger, and refuses any other option, a nil
-// db, a nil option and a nil option value with an error wrapping ErrConfig.
+// WithProtectedPrivileges, WithWriteGuards and WithLogger, and refuses any
+// other option, a nil db, a nil option and a nil option value with an error
+// wrapping ErrConfig.
 // It never touches the database.
 func NewIdentityStore(db *sql.DB, opts ...Option) (*IdentityStore, error) {
-	c, err := newConfig(db, opts, optIDGenerator, optClock, optProtectedPrivileges, optLogger)
+	c, err := newConfig(db, opts, optIDGenerator, optClock, optProtectedPrivileges, optWriteGuards, optLogger)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +197,12 @@ func NewIdentityStore(db *sql.DB, opts ...Option) (*IdentityStore, error) {
 		return nil, fmt.Errorf("%w: %s", ErrConfig, protectedProblem(err))
 	}
 
-	return &IdentityStore{c: c, protection: p}, nil
+	var g *writeGuards
+	if c.guards {
+		g = &writeGuards{logger: logger}
+	}
+
+	return &IdentityStore{c: c, protection: p, guards: g}, nil
 }
 
 var (
@@ -506,7 +515,10 @@ func (s *IdentityStore) Update(
 
 	var out *identity.Details
 	// A role rebuild can replace the user's active grant: judged.
-	err = s.atomicallyJudged(ctx, op, len(roles) > 0, func(q DBTX) error {
+	// The guards' last-super rule judges it too; the identity port is not
+	// judged by super-actor or self.
+	w := judgedWrite{op: op, holder: len(roles) > 0, super: len(roles) > 0}
+	err = s.judged(ctx, w, func(q DBTX) error {
 		var userID id.ID
 		err := q.QueryRowContext(ctx, pgschema.LockUserByUsername, username).Scan(&userID)
 		if errors.Is(err, sql.ErrNoRows) {

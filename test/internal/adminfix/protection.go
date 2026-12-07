@@ -90,20 +90,47 @@ func (f Fixture) HoldProtection(ctx context.Context, p admin.ProtectedPrivilege)
 // protectionHold is a transaction holding a protected privilege's advisory
 // lock.
 type protectionHold struct {
-	db   *sql.DB
-	tx   *sql.Tx
-	pid  int
-	once sync.Once
-	err  error
+	db  *sql.DB
+	tx  *sql.Tx
+	pid int
+	// transitive makes Waiting count every session queued behind the hold,
+	// directly or behind another waiter, as the write-guard hooks require.
+	transitive bool
+	once       sync.Once
+	err        error
 }
 
-// Waiting counts the sessions of the database blocked by the holding one.
-// The holding transaction holds nothing but the advisory lock, so every one
-// of them waits for it.
+// directWaiters counts the sessions of the database pg_blocking_pids names
+// the holder ($1) as blocking.
+const directWaiters = `SELECT count(*) FROM pg_stat_activity
+WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))`
+
+// queuedWaiters counts the sessions of the database blocked by the holder
+// ($1), directly or through another blocked session: on PostgreSQL only the
+// first session waiting for a row lock names the holder, and a later one
+// names the earlier waiter whose tuple lock it waits on. UNION drops a pid
+// already counted, so a cycle cannot recurse forever.
+const queuedWaiters = `WITH RECURSIVE waiters(pid) AS (
+  SELECT a.pid FROM pg_stat_activity a
+  WHERE a.datname = current_database() AND $1::int = ANY(pg_blocking_pids(a.pid))
+  UNION
+  SELECT a.pid FROM pg_stat_activity a JOIN waiters w ON w.pid = ANY(pg_blocking_pids(a.pid))
+  WHERE a.datname = current_database() AND a.pid <> $1::int
+)
+SELECT count(*) FROM waiters`
+
+// Waiting counts the sessions of the database blocked by the holding one,
+// directly, or for a transitive hold through other blocked sessions too. The
+// holding transaction holds nothing but the lock it was taken for, so every
+// one of them waits for it.
 func (h *protectionHold) Waiting(ctx context.Context) (int, error) {
+	q := directWaiters
+	if h.transitive {
+		q = queuedWaiters
+	}
+
 	var n int
-	if err := h.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
-WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))`, h.pid).Scan(&n); err != nil {
+	if err := h.db.QueryRowContext(ctx, q, h.pid).Scan(&n); err != nil {
 		return 0, fmt.Errorf("adminfix: hold protection: count waiters: %w", err)
 	}
 

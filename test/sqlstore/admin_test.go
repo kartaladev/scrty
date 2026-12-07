@@ -1,6 +1,7 @@
 package sqlstore_test
 
 import (
+	"context"
 	"log/slog"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kartaladev/scrty/admin"
+	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/store/sqlstore"
 	admintest "github.com/kartaladev/scrty/test/admin"
@@ -153,4 +155,88 @@ func TestAdminLastHolderConformance(t *testing.T) {
 	}
 
 	admintest.RunLastHolderSuite(t, factory)
+}
+
+// TestAdminWriteGuardConformance runs the administration conformance suite's
+// write-guard part against the database/sql identity store built with
+// WithWriteGuards, over a database of its own: whether a super-role holder
+// exists is a property of the whole database. The guarded store runs on a
+// second handle whose actor-role read can be made to fail, for the suite's
+// storage-failure case.
+func TestAdminWriteGuardConformance(t *testing.T) {
+	t.Parallel()
+
+	conn := migratedIdentityDB(t)
+	store := newIdentityStore(t, conn.DB)
+	faultDB, faults, err := adminfix.OpenRoleFaultDB(t, conn.DB, conn.DSN, poolSize/2)
+	require.NoError(t, err)
+
+	guard := func(logger *slog.Logger) (adminfix.Store, error) {
+		return sqlstore.NewIdentityStore(faultDB, sqlstore.WithWriteGuards(), sqlstore.WithLogger(logger))
+	}
+
+	admintest.RunWriteGuardSuite(t, adminfix.Fixture{Store: store, DB: conn.DB, T: t, Guard: guard, RoleFaults: faults})
+}
+
+// TestAdminLastHolderWithGuardsConformance runs the last-holder part against
+// the database/sql identity store built with both WithWriteGuards and
+// WithProtectedPrivileges, over a database of its own, so the settled
+// last-holder behaviour, "a write that cannot remove a holder does not wait"
+// included, is unchanged with the guards on. Every write the suite makes
+// through the protected store runs under a principal whose active role is a
+// stored super role that no user holds: the guards judge it and let it
+// through, take the actor's role-row lock, and never make it a super-role
+// holder that would hold every privilege the cases protect.
+func TestAdminLastHolderWithGuardsConformance(t *testing.T) {
+	t.Parallel()
+
+	conn := migratedIdentityDB(t)
+	store := newIdentityStore(t, conn.DB)
+
+	const actorRole = "lh-guard-actor"
+	_, err := store.CreateRole(t.Context(), admin.Role{Name: actorRole, SuperRole: true})
+	require.NoError(t, err)
+
+	actor := &identity.Principal{
+		ID:         identity.UserID(freshID(t)),
+		Username:   "lh-guard-actor",
+		ActiveRole: &identity.AssignedRole{Name: actorRole, Primary: true, SuperRole: true},
+	}
+	act := func(ctx context.Context) context.Context { return identity.WithPrincipal(ctx, actor) }
+
+	protect := func(logger *slog.Logger, ps ...admin.ProtectedPrivilege) (adminfix.Store, error) {
+		s, err := sqlstore.NewIdentityStore(conn.DB, sqlstore.WithProtectedPrivileges(ps...),
+			sqlstore.WithWriteGuards(), sqlstore.WithLogger(logger))
+		if err != nil {
+			return nil, err
+		}
+
+		return adminfix.ActingStore{FullStore: s, Act: act}, nil
+	}
+	factory := func(t *testing.T) admintest.Fixture {
+		return adminfix.Fixture{Store: store, DB: conn.DB, T: t, Protect: protect}
+	}
+
+	t.Run("principal", func(t *testing.T) {
+		admintest.RunLastHolderSuite(t, factory)
+	})
+
+	// The system actor path: no principal, so no actor-role lock; guards and
+	// protection stay on.
+	systemProtect := func(logger *slog.Logger, ps ...admin.ProtectedPrivilege) (adminfix.Store, error) {
+		s, err := sqlstore.NewIdentityStore(conn.DB, sqlstore.WithProtectedPrivileges(ps...),
+			sqlstore.WithWriteGuards(), sqlstore.WithLogger(logger))
+		if err != nil {
+			return nil, err
+		}
+
+		return adminfix.ActingStore{FullStore: s, Act: func(ctx context.Context) context.Context {
+			return admin.WithSystemActor(ctx, "lh-guard-system")
+		}}, nil
+	}
+	t.Run("system actor", func(t *testing.T) {
+		admintest.RunLastHolderSuite(t, func(t *testing.T) admintest.Fixture {
+			return adminfix.Fixture{Store: store, DB: conn.DB, T: t, Protect: systemProtect}
+		})
+	})
 }

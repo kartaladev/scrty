@@ -419,6 +419,15 @@ func holdRoles(ctx context.Context, t *testing.T, g GuardedFixture, mode RoleLoc
 }
 
 // multiHold is several holds taken and released as one.
+//
+// Waiting sums the per-hold transitive counts, so a session reachable from two
+// holds, one that waits for a role while holding another, counts once per
+// hold. A case using multiHold must therefore require a count that such a
+// double count cannot satisfy early. The only caller, raceCrossRoles, requires
+// 2 for two writes that each queue behind a different hold; a write that
+// locks its roles in name order never waits while holding one, so no session is
+// reachable from both holds, and a write that does would end the case in the
+// deadlock it asserts against.
 type multiHold []ProtectionHold
 
 func (m multiHold) Waiting(ctx context.Context) (int, error) {
