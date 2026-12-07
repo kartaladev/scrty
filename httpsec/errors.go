@@ -861,9 +861,15 @@ func lookup(err error) (status int, ok bool, abort error) {
 	// so it is answered before the challenge and the refusal table are read.
 	// So is a dependency a resource server's per-request policy consulted (*dependencyFailure): both
 	// mark themselves, so one scan finds either.
-	if _, found, stop := errwalk.As[forcedDependency](chain); stop != nil {
+	if forced, found, stop := errwalk.As[forcedDependency](chain); stop != nil {
 		return unrecognised(stop)
 	} else if found {
+		// One that fixes its own status (adminSessionsOutage) answers it, before
+		// any row or sentinel is read: what its cause wraps never changes it.
+		if fixed, ok := forced.(forcedStatus); ok {
+			return fixed.forcedStatus(), true, nil
+		}
+
 		return http.StatusInternalServerError, true, nil
 	}
 

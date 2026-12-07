@@ -7,6 +7,7 @@ import (
 	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/ratelimit"
+	"github.com/kartaladev/scrty/session"
 )
 
 // The defaults of the administration endpoints (EnableAdminEndpoints), each
@@ -67,6 +68,12 @@ type adminConfig struct {
 	sessionBearer bool
 	auditRequired bool
 
+	// sessions is WithAdminSessionView's session manager, nil when the view
+	// is off; sessionList is WithAdminSessionListResponder's function, nil
+	// for the default document.
+	sessions    *session.Sessions
+	sessionList AdminSessionListResponder
+
 	// requirements holds the consumer's added requirements by operation
 	// identifier, in the order given; every one must pass.
 	requirements map[string][]authorize.Requirement
@@ -124,7 +131,8 @@ func WithAdminPrefix(prefix string) AdminOption {
 //
 // Default: no added requirement; every super administrator is served. An
 // unknown operation identifier, or a nil requirement, is refused with a
-// configuration error.
+// configuration error, and so is a requirement on OperationAdminSessionsList
+// without WithAdminSessionView, since that operation is then not served.
 func WithAdminOperation(operationID string, requirement authorize.Requirement) AdminOption {
 	return func(c *adminConfig) error {
 		if !isAdminOperation(operationID) {
@@ -156,7 +164,10 @@ func isAdminOperation(id string) bool {
 		}
 	}
 
-	return false
+	// An opt-in operation is named here whether or not its option was given,
+	// since options apply in order; construction refuses a requirement on an
+	// operation the endpoints do not serve (checkOptIns).
+	return id == adminSessionsOperation.id
 }
 
 // WithAdminTokenScope replaces the scope an access token must carry to reach
@@ -244,10 +255,11 @@ func WithAdminBodyLimit(limit int64) AdminOption {
 }
 
 // WithAdminListLimiter replaces the per-administrator budget the user and role
-// listings are charged to: charger counts them by the administrator's
-// identifier, and window is what a spent budget's Retry-After states. A charge
-// is never refunded. A spent budget answers 429; a charger that cannot decide
-// answers 503 and lists nothing.
+// listings, and the sign-in listing (WithAdminSessionView), are charged to:
+// charger counts them by the administrator's identifier, and window is what a
+// spent budget's Retry-After states. A charge is never refunded. A spent
+// budget answers 429; a charger that cannot decide answers 503 and lists
+// nothing.
 //
 // Default: an in-memory limiter of DefaultAdminListLimit (60) listings per
 // DefaultAdminListWindow (one minute), on the chain's clock. It counts in this

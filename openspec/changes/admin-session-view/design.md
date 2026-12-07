@@ -44,6 +44,12 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 
 **Override:** `WithAdminOperation("scrty.admin.sessions.list", req)` adds a requirement, which can only narrow (`admin-endpoints` D5).
 
+**Wiring refusals (decided 2026-12-08, `library-design.md` rule 6).** Each is `ErrConfig` at construction:
+- `WithAdminSessionListResponder` without `WithAdminSessionView`: a responder for a route that is not served;
+- `WithAdminOperation("scrty.admin.sessions.list", …)` without the view: a requirement on a route that is not served. The order of the two options does not matter.
+
+**Other methods.** `HEAD`, `POST`, `PUT` and `DELETE` answer 405 with `Allow: GET`, as every admin `GET` route under `OtherMethodsRefused` already does; nothing is listed and no event is emitted.
+
 ### D2. The response
 
 **Choice.**
@@ -53,7 +59,8 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 - The writer is shared with the self-service view: the document builder takes a flag that leaves `current` out, so the two cannot drift in any other field.
 - **Override:** `WithAdminSessionListResponder(fn func(ex *Exchange, user identity.UserID, list []session.SignIn) error)` replaces the answer, as `WithSignInListResponder` does for self-service. A nil function is `ErrConfig`. The godoc says a replacement owns keeping session identifiers out.
 - `Cache-Control: no-store`.
-- `ErrListUnavailable` answers 503. Other store errors answer 500.
+- `ErrListUnavailable` answers 503. Other failures (in practice a caller that hung up, since `ListSignIns` reports every store failure as `ErrListUnavailable`) answer 500.
+  - The self-service view keeps answering `ErrListUnavailable` with 500, as its spec says. The 503 is the admin view's alone: the handler wraps the error in an unexported admin outage marker that forces 503 before the status table is read (in the existing forced-dependency scan), so the answer is 503 whatever the store's error wraps — an `admin.ErrNotFound` or `admin.ErrEscalation` from a shared store never becomes 404 or 403. `errors.Is(err, session.ErrListUnavailable)` still holds for a consumer's error handler, and the store's text is never carried.
 
 **Why no `current`:** it means "the session making this request", which is meaningless when an admin lists another user's sign-ins.
 
@@ -93,13 +100,15 @@ Decided earlier:
 | Caller not super, or demoted since the HTTP check | Handled, tested | 403 |
 | Unknown user | Handled, tested | 404 |
 | Admin views their own sign-ins | Handled, tested (S1) | 403 |
-| Session store cannot list | Handled, tested | 503 |
-| Store error | Handled, tested | 500 |
+| Session store cannot list, whatever the store's error wraps | Handled, tested | 503; logged, sampled, by error type only |
+| Caller hangs up during the listing | Handled, tested | 500 |
 | List budget spent | Handled, tested (`admin-endpoints` D9) | 429 with `Retry-After` |
 | List budget cannot decide | Handled, tested | 503 |
 | Consumer responder fails | Handled, tested | 500; logged |
 | Response cached by an intermediary | Handled, tested | `no-store` on every answer |
-| Metadata not collected | Handled, tested | IP and user-agent fields absent |
+| Metadata not collected | Handled, tested | IP and user-agent fields present and empty |
+| View given a different `*session.Sessions` from the one the chain and `admin.Users` use | Accepted: the library cannot tell two managers over the same store from two over different stores; the godoc says to pass the chain's own | The listing comes from that manager's store |
+| A user with very many live sign-ins | Accepted: the size is bounded by the session manager's own limits, as in the self-service view; the list budget bounds how often | One large answer |
 | Stolen sign-in must be ended now | Accepted gap against ASVS 7.4.5 (decided view only) | The admin deactivates, which ends all sessions, then reactivates |
 | Event sink panics | Handled (existing recovery) | 200; logged |
 | Administrator demoted between check and list | Accepted (D3) | Listed once |

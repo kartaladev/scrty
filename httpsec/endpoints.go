@@ -443,6 +443,9 @@ const (
 	// OperationAdminAssignmentsPrimary marks one of a user's role assignments
 	// primary.
 	OperationAdminAssignmentsPrimary = "scrty.admin.assignments.primary"
+	// OperationAdminSessionsList lists a user's sign-ins, listed only when
+	// the consumer opted in (WithAdminSessionView).
+	OperationAdminSessionsList = "scrty.admin.sessions.list"
 )
 
 // Endpoints lists every operation of every built-in endpoint the chain
