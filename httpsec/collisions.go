@@ -16,8 +16,20 @@ import (
 //     claims its path for every method;
 //   - or they sit on one path, whatever their methods: the same exact path, the
 //     same prefix, or an exact path equal to a prefix with or without its
-//     trailing slash. A reader, a proxy rule or a route map cannot tell such
-//     operations apart.
+//     trailing slash (onePath). A reader, a proxy rule or a route map cannot
+//     tell such operations apart.
+//
+// Template endpoints are judged by their segment lists instead of onePath:
+//   - two templates of the same shape (same segment count, literals and
+//     parameters at the same positions, parameter names aside) sit on one path,
+//     and collide unless they are declared sharers answering different methods;
+//   - otherwise two operations collide when their claims meet segment by
+//     segment (a literal meets an equal literal or a parameter, a parameter
+//     meets any non-empty segment, a subtree's tail meets whatever is left) and
+//     a method is common;
+//   - a template whose claim meets that of another feature's segment or
+//     subtree endpoint collides whatever the methods, so only one feature may
+//     split a path by method.
 //
 // The one exemption is declared: two operations of one feature that declare
 // the same SharesPath do not collide when they answer different methods, or
@@ -44,19 +56,33 @@ func checkCollisions(eps []Endpoint) error {
 }
 
 // pathClaim is the set of request paths an operation matches: its base alone
-// (MatchExact), its base followed by one non-empty segment (MatchSegment), or
-// its base and everything beneath it (MatchSubtree).
+// (MatchExact), its base followed by one non-empty segment (MatchSegment), its
+// base and everything beneath it (MatchSubtree), or the paths of its base's
+// segment count whose literals match and whose parameters are non-empty
+// (MatchTemplate).
 type pathClaim struct {
 	match PathMatch
 
-	// base is the operation's Path for MatchExact. For the prefix kinds it is
-	// the part of Path before its first {…} segment, without a trailing slash,
-	// which is the path every request it matches starts with.
+	// base is the operation's Path for MatchExact and MatchTemplate. For the
+	// prefix kinds it is the part of Path before its first {…} segment,
+	// without a trailing slash, which is the path every request it matches
+	// starts with.
 	base string
+}
+
+// claimSeg is one position of a claim's segment list: a literal compared as
+// written, or a parameter, which matches any one non-empty segment.
+type claimSeg struct {
+	literal string
+	param   bool
 }
 
 // claimOf reads the request paths e matches from its Path and Match.
 func claimOf(e Endpoint) pathClaim {
+	if e.Match == MatchTemplate {
+		return pathClaim{match: e.Match, base: e.Path}
+	}
+
 	base := e.Path
 	if i := strings.Index(base, "/{"); i >= 0 {
 		base = base[:i]
@@ -69,10 +95,42 @@ func claimOf(e Endpoint) pathClaim {
 	return pathClaim{match: e.Match, base: base}
 }
 
+// segments is c as a segment list, and whether everything beneath the last
+// segment is claimed too (MatchSubtree). A segment endpoint's list ends in a
+// parameter; a template's holds a parameter at each {…} segment. An empty
+// base, the root as a prefix, has no segments of its own; "/" as an exact path
+// is one empty segment, which no parameter matches.
+func (c pathClaim) segments() (segs []claimSeg, subtree bool) {
+	if rest, ok := strings.CutPrefix(c.base, "/"); ok {
+		for seg := range strings.SplitSeq(rest, "/") {
+			if c.match == MatchTemplate && strings.HasPrefix(seg, "{") {
+				segs = append(segs, claimSeg{param: true})
+
+				continue
+			}
+
+			segs = append(segs, claimSeg{literal: seg})
+		}
+	}
+
+	switch c.match {
+	case MatchSegment:
+		segs = append(segs, claimSeg{param: true})
+	case MatchSubtree:
+		subtree = true
+	}
+
+	return segs, subtree
+}
+
 // collide reports whether a and b, whose claims are ca and cb, collide.
 func collide(a, b Endpoint, ca, cb pathClaim) bool {
+	if ca.match == MatchTemplate || cb.match == MatchTemplate {
+		return collideTemplate(a, b, ca, cb)
+	}
+
 	if declaredSharers(a, b) {
-		if !slices.ContainsFunc(a.Methods, func(m string) bool { return slices.Contains(b.Methods, m) }) {
+		if !shareMethod(a, b) {
 			return false
 		}
 
@@ -86,6 +144,55 @@ func collide(a, b Endpoint, ca, cb pathClaim) bool {
 	}
 
 	return methodsMeet(a, b) && claimsMeet(ca, cb)
+}
+
+// collideTemplate is collide for a pair at least one of which is a template.
+// Two operations of the same shape sit on one path, so they collide unless
+// they are declared sharers answering different methods. A template whose claim
+// meets that of another feature's segment or subtree endpoint collides whatever
+// the methods, as a segment endpoint does under onePath: a segment endpoint is
+// a one-parameter template, so turning one into the other must not let a
+// second feature split a path by method. That rule covers segment and subtree
+// endpoints only. A template beside another feature's exact path, like every
+// other pair of different shapes, is judged by claims and methods: it collides
+// only when some request would reach both and a method is common, so paths of
+// different segment counts never collide on that account.
+func collideTemplate(a, b Endpoint, ca, cb pathClaim) bool {
+	if sameShape(ca, cb) {
+		return !declaredSharers(a, b) || shareMethod(a, b)
+	}
+
+	otherFeature := a.feature != b.feature
+	templateAgainstPrefix := ca.match == MatchTemplate && isPrefixKind(cb) ||
+		cb.match == MatchTemplate && isPrefixKind(ca)
+
+	if otherFeature && templateAgainstPrefix && claimsMeet(ca, cb) {
+		return true
+	}
+
+	return methodsMeet(a, b) && claimsMeet(ca, cb)
+}
+
+// isPrefixKind reports whether c claims a base and what lies beneath it: a
+// segment endpoint or a subtree.
+func isPrefixKind(c pathClaim) bool {
+	return c.match == MatchSegment || c.match == MatchSubtree
+}
+
+// sameShape reports whether a and b have the same segment count, the same
+// literals at the same positions and parameters at the same positions,
+// whatever the parameters are named. A subtree has no shape that matches
+// another's, since it claims every depth beneath its root.
+func sameShape(a, b pathClaim) bool {
+	as, aSub := a.segments()
+	bs, bSub := b.segments()
+
+	return !aSub && !bSub && slices.Equal(as, bs)
+}
+
+// shareMethod reports whether a and b list a method in common.
+func shareMethod(a, b Endpoint) bool {
+	return slices.ContainsFunc(a.Methods, func(m string) bool { return slices.Contains(b.Methods, m) })
 }
 
 // declaredSharers reports whether a and b are operations of one feature that
@@ -120,30 +227,46 @@ func methodsMeet(a, b Endpoint) bool {
 		return true
 	}
 
-	return slices.ContainsFunc(a.Methods, func(m string) bool { return slices.Contains(b.Methods, m) })
+	return shareMethod(a, b)
 }
 
-// claimsMeet reports whether some request path is matched by both a and b.
+// claimsMeet reports whether some request path is matched by both a and b. The
+// two are compared position by position: two literals meet when they are equal,
+// as written, case included; a parameter meets any non-empty literal and any
+// parameter; and a subtree's tail meets whatever the other has left, nothing
+// included. Without a tail on either side, the counts must be equal.
 func claimsMeet(a, b pathClaim) bool {
-	if a.match > b.match {
-		a, b = b, a
+	as, aSub := a.segments()
+	bs, bSub := b.segments()
+
+	n := min(len(as), len(bs))
+	for i := range n {
+		if !segsMeet(as[i], bs[i]) {
+			return false
+		}
 	}
 
 	switch {
-	case a.match == MatchExact && b.match == MatchExact:
-		return a.base == b.base
-	case a.match == MatchExact && b.match == MatchSegment:
-		return isOneSegmentBelow(a.base, b.base)
-	case a.match == MatchExact && b.match == MatchSubtree:
-		return underPrefix(a.base, b.base)
-	case a.match == MatchSegment && b.match == MatchSegment:
-		return a.base == b.base
-	case a.match == MatchSegment && b.match == MatchSubtree:
-		// The segment's paths lie under the subtree when its prefix does, or
-		// when the subtree's root is one of them.
-		return underPrefix(a.base, b.base) || isOneSegmentBelow(b.base, a.base)
-	default: // two subtrees
-		return underPrefix(a.base, b.base) || underPrefix(b.base, a.base)
+	case len(as) == len(bs):
+		return true
+	case len(as) < len(bs):
+		return aSub
+	default:
+		return bSub
+	}
+}
+
+// segsMeet reports whether some one path segment is matched by both a and b.
+func segsMeet(a, b claimSeg) bool {
+	switch {
+	case a.param && b.param:
+		return true
+	case a.param:
+		return b.literal != ""
+	case b.param:
+		return a.literal != ""
+	default:
+		return a.literal == b.literal
 	}
 }
 
@@ -154,10 +277,12 @@ func claimsMeet(a, b pathClaim) bool {
 // It compares as written, case included; a caller that matches without regard
 // to case lower-cases both operands first.
 //
-// It is the one definition of a one-segment match: the collision check, the
-// stale-route check and every endpoint that answers one segment under a prefix
-// use it, so what the inventory lists, what the checks judge and what answers
-// cannot drift apart.
+// It is the one definition of a one-segment match, used by the endpoints that
+// answer one segment under a prefix (MFA enrolment and verification,
+// re-authentication, session management, OIDC providers and consents) and by
+// the base-path route check, so what they answer and what the checks judge
+// cannot drift apart. The collision check does not use it: it compares claims
+// segment by segment (claimsMeet).
 func oneSegmentBelow(path, prefix string) (segment string, ok bool) {
 	rest, ok := strings.CutPrefix(path, prefix+"/")
 	if !ok || rest == "" || strings.Contains(rest, "/") {
@@ -165,14 +290,6 @@ func oneSegmentBelow(path, prefix string) (segment string, ok bool) {
 	}
 
 	return rest, true
-}
-
-// isOneSegmentBelow reports whether path is prefix followed by exactly one
-// non-empty segment (oneSegmentBelow).
-func isOneSegmentBelow(path, prefix string) bool {
-	_, ok := oneSegmentBelow(path, prefix)
-
-	return ok
 }
 
 // collisionError names both settings, both operations with their paths, and

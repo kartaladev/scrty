@@ -52,6 +52,7 @@ func TestCheckStaleRoutes(t *testing.T) {
 	exact := at("/auth/reauth/password", MatchExact, http.MethodPost)
 	segment := at("/auth/sso/login/{provider}", MatchSegment, http.MethodGet)
 	subtree := at("/auth/sessions", MatchSubtree, http.MethodGet, http.MethodDelete)
+	template := at("/auth/things/{id}/archive", MatchTemplate, http.MethodPost)
 
 	cases := []testCase{
 		{
@@ -238,6 +239,116 @@ func TestCheckStaleRoutes(t *testing.T) {
 			endpoints: []Endpoint{at("/auth/sso/login/{provider}", MatchSegment, http.MethodPost)},
 			options:   exempt(http.MethodPost, "/sso/login/"),
 			assert:    accepted,
+		},
+		{
+			name: "cool-down: template, a value in its parameter", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPost, "/things/42/archive"}),
+			assert:  refused("EnableRecoveryCooldown", "scrty.test.op", "/auth/things/{id}/archive"),
+		},
+		{
+			name: "cool-down: template, case and trailing slash", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPost, "/Things/42/Archive/"}),
+			assert:  refused("EnableRecoveryCooldown", "scrty.test.op", "/auth/things/{id}/archive"),
+		},
+		{
+			name: "cool-down: template, written with the base", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPost, "/auth/things/42/archive"}),
+			assert:  accepted,
+		},
+		{
+			name: "cool-down: template, a path deeper than it", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPost, "/things/42/archive/now"}),
+			assert:  accepted,
+		},
+		{
+			name: "cool-down: template, a path shallower than it", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPost, "/things/42"}),
+			assert:  accepted,
+		},
+		{
+			name: "cool-down: template, a literal that differs", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPost, "/things/42/restore"}),
+			assert:  accepted,
+		},
+		{
+			name: "cool-down: template, an empty value", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPost, "/things//archive"}),
+			assert:  accepted,
+		},
+		{
+			// The cool-down compares the decoded path, so a route is judged by
+			// its shape alone: the percent sequence is just characters in a value.
+			name: "cool-down: template, an encoded slash in the value", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPost, "/things/a%2Fb/archive"}),
+			assert:  refused("EnableRecoveryCooldown", "POST /things/a%2Fb/archive", "/auth/things/{id}/archive"),
+		},
+		{
+			name: "cool-down: template, a lone percent sign in the value", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPost, "/things/100%/archive"}),
+			assert:  refused("EnableRecoveryCooldown", "POST /things/100%/archive", "/auth/things/{id}/archive"),
+		},
+		{
+			name: "cool-down: template, another method", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPut, "/things/42/archive"}),
+			assert:  accepted,
+		},
+		{
+			name: "cool-down: template, a route at another template's current path", base: "/auth", endpoints: []Endpoint{
+				at("/auth/things/{id}/archive", MatchTemplate, http.MethodPost),
+				at("/things/{id}/archive", MatchTemplate, http.MethodPost),
+			},
+			options: cooldown(Route{http.MethodPost, "/things/42/archive"}),
+			assert:  accepted,
+		},
+		{
+			name: "exemption: template, a value in its parameter", base: "/auth", endpoints: []Endpoint{template},
+			options: exempt(http.MethodPost, "/things/42/archive"),
+			assert:  refused("WithCSRFExemption", "scrty.test.op", "/auth/things/{id}/archive"),
+		},
+		{
+			name: "exemption: template, wildcard over a parameter", base: "/auth", endpoints: []Endpoint{template},
+			options: exempt(http.MethodPost, "/things/*/archive"),
+			assert:  refused("WithCSRFExemption", "scrty.test.op", "/auth/things/{id}/archive"),
+		},
+		{
+			name: "exemption: template, wildcard over a literal", base: "/auth", endpoints: []Endpoint{template},
+			options: exempt(http.MethodPost, "/things/42/*"),
+			assert:  refused("WithCSRFExemption", "scrty.test.op", "/auth/things/{id}/archive"),
+		},
+		{
+			name: "exemption: template, wildcards over a parameter and a literal", base: "/auth", endpoints: []Endpoint{template},
+			options: exempt(http.MethodPost, "/things/*/*"),
+			assert:  refused("WithCSRFExemption", "scrty.test.op", "/auth/things/{id}/archive"),
+		},
+		{
+			name: "exemption: template, a literal that differs", base: "/auth", endpoints: []Endpoint{template},
+			options: exempt(http.MethodPost, "/things/*/restore"),
+			assert:  accepted,
+		},
+		{
+			name: "exemption: template, a first literal that differs", base: "/auth", endpoints: []Endpoint{template},
+			options: exempt(http.MethodPost, "/items/*/archive"),
+			assert:  accepted,
+		},
+		{
+			name: "exemption: template, a path deeper than it", base: "/auth", endpoints: []Endpoint{template},
+			options: exempt(http.MethodPost, "/things/*/archive/now"),
+			assert:  accepted,
+		},
+		{
+			name: "exemption: template, a path shallower than it", base: "/auth", endpoints: []Endpoint{template},
+			options: exempt(http.MethodPost, "/things/*"),
+			assert:  accepted,
+		},
+		{
+			name: "exemption: template, written with the base", base: "/auth", endpoints: []Endpoint{template},
+			options: exempt(http.MethodPost, "/auth/things/*/archive"),
+			assert:  accepted,
+		},
+		{
+			name: "exemption: template, another method", base: "/auth", endpoints: []Endpoint{template},
+			options: exempt(http.MethodDelete, "/things/*/archive"),
+			assert:  accepted,
 		},
 		{
 			name: "waived without a base path", base: "", endpoints: []Endpoint{at("/reauth/password", MatchExact, http.MethodPost)},

@@ -147,10 +147,13 @@ func staleRouteError(setting, route string, m movedEndpoint) error {
 		setting, route, m.endpoint.OperationID, m.endpoint.Path, optionWithoutBasePathRouteCheck)
 }
 
-// coversNormalised reports whether a path in the cool-down's normal form (lower-case,
-// no trailing slash) is one the endpoint matches at its declared path: the
-// declared path itself for an exact endpoint; it or a path beneath it for a
-// subtree; the declared path followed by one segment for a segment endpoint.
+// coversNormalised reports whether a path in the cool-down's normal form
+// (lower-case, no trailing slash) is one the endpoint matches at its declared
+// path: the declared path itself for an exact endpoint; it or a path beneath it
+// for a subtree; the declared path followed by one segment for a segment
+// endpoint; a path of the declared segments with a non-empty segment for each
+// parameter of a template endpoint (compared by shape, since the path is
+// already decoded).
 func (m movedEndpoint) coversNormalised(path string) bool {
 	declared := strings.ToLower(strings.TrimSuffix(m.declared, "/"))
 
@@ -159,6 +162,12 @@ func (m movedEndpoint) coversNormalised(path string) bool {
 		return underPrefix(path, declared)
 	case MatchSegment:
 		_, ok := oneSegmentBelow(path, declared)
+
+		return ok
+	case MatchTemplate:
+		// The operand is the cool-down's decoded path, so only its shape is
+		// compared.
+		ok, _ := walkTemplate(declared, path, false, nil)
 
 		return ok
 	default:
@@ -205,6 +214,11 @@ func (m movedEndpoint) overlaps(pattern string) bool {
 	// A wildcard stands for one real segment, so it never agrees with the
 	// empty segment a trailing slash leaves.
 	agree := func(seg string, fixed string) bool {
+		if m.endpoint.Match == MatchTemplate && isTemplateParam(fixed) {
+			// A template parameter stands for one non-empty segment.
+			return seg != ""
+		}
+
 		return seg == fixed || (seg == csrfWildcard && fixed != "")
 	}
 
@@ -219,6 +233,11 @@ func (m movedEndpoint) overlaps(pattern string) bool {
 	}
 
 	switch m.endpoint.Match {
+	case MatchTemplate:
+		// A wildcard and a parameter each stand for one non-empty segment, so
+		// they agree wherever the pattern's segment is not empty; a literal
+		// must equal the pattern's segment.
+		return len(segs) == len(declared) && prefixAgrees(len(declared))
 	case MatchSubtree:
 		return len(segs) >= len(declared) && prefixAgrees(len(declared))
 	case MatchSegment:

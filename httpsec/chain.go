@@ -117,6 +117,12 @@ type Chain struct {
 	// out copies of it.
 	endpoints []Endpoint
 
+	// templates holds the resolved path of every template endpoint
+	// (MatchTemplate) in endpoints, gathered with fold and never written
+	// after, so the decoded-shape check at the entry reads them on every
+	// encoded request without collecting them again (refuseTemplateLookalike).
+	templates []string
+
 	// events delivers the chain's security events, and is nil unless
 	// EnableSecurityEvents gave it a sink. Every request carries it on its
 	// context (eventsink), so whatever decides an outcome on the request
@@ -426,6 +432,18 @@ func (c *Chain) Assemble(terminal Next) Next {
 		// still see the path, and only to choose the headers of the empty
 		// 400. There is no opt-out (refuseDotSegments).
 		if err := refuseDotSegments(path); err != nil {
+			c.refuseAtEntry(ex)
+
+			return err
+		}
+
+		// An encoded path that could be taken for a template endpoint's is
+		// refused here too, before any interceptor, so it is answered as
+		// malformed before its method or credentials are judged, and nothing
+		// that reads the decoded path takes it for the built-in's operation.
+		// RouteFolding is read from the resolved request, which forwards it.
+		// What is refused, and how, is refuseTemplateLookalike's to say.
+		if err := refuseTemplateLookalike(c.templates, path, routeFolding(ex.Request).Case); err != nil {
 			c.refuseAtEntry(ex)
 
 			return err
@@ -775,6 +793,7 @@ func (c *Chain) buildFold() {
 		return ok
 	})
 	c.gates = gateSetOf(c.registrations)
+	c.templates = templatePaths(c.endpoints)
 	c.switchRotates = c.perRequest != nil && c.perRequest.roleSwitching &&
 		slices.ContainsFunc(c.registrations, func(r registration) bool {
 			cookie, ok := r.interceptor.(*sessionCookie)

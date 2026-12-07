@@ -88,13 +88,36 @@ func TestSessionBearerAcceptedRequests(t *testing.T) {
 		Requires:     httpsec.RequiresPendingSecondFactor,
 	}}
 
-	type testCase struct {
-		name   string
-		eps    []httpsec.Endpoint
-		method string
-		path   string
-		assert func(t *testing.T, accepted bool)
+	// template is a template built-in at /things/{id}/archive, answering methods
+	// and handling every other method as other says. archive answers POST and
+	// passes other methods through; archiveGet answers GET likewise;
+	// archiveRefusing answers POST and 405s every other method itself.
+	template := func(other httpsec.MethodPolicy, methods ...string) []httpsec.Endpoint {
+		return []httpsec.Endpoint{{
+			Methods:      methods,
+			Path:         "/things/{id}/archive",
+			Match:        httpsec.MatchTemplate,
+			OtherMethods: other,
+			OperationID:  "scrty.test.archive",
+			PlacedBy:     "WithTemplateTestPath",
+			Requires:     httpsec.RequiresNothing,
+		}}
 	}
+	archive := template(httpsec.OtherMethodsPassThrough, http.MethodPost)
+	archiveGet := template(httpsec.OtherMethodsPassThrough, http.MethodGet)
+	archiveRefusing := template(httpsec.OtherMethodsRefused, http.MethodPost)
+
+	type testCase struct {
+		name    string
+		eps     []httpsec.Endpoint
+		method  string
+		path    string
+		escaped *string // the path as sent; nil means AcceptedBuiltIn derives it
+		assert  func(t *testing.T, accepted bool)
+	}
+
+	// sent gives a case's path as the client sent it, which may be empty.
+	sent := func(escaped string) *string { return &escaped }
 
 	accepted := func(t *testing.T, ok bool) {
 		t.Helper()
@@ -161,20 +184,45 @@ func TestSessionBearerAcceptedRequests(t *testing.T) {
 		{name: "a subtree, a method it does not list", eps: subtree, method: get, path: "/mfa/verify/totp", assert: refused},
 		{name: "a subtree answering 405 itself, another method beneath it", eps: refusingSubtree, method: get, path: "/mfa/verify/totp", assert: accepted},
 		{name: "a subtree answering 405 itself, a sibling sharing its prefix", eps: refusingSubtree, method: get, path: "/mfa/verifyx", assert: refused},
+		{name: "a template, a value in its parameter", eps: archive, method: post, path: "/things/42/archive", assert: accepted},
+		{name: "a template, an escaped space in its value", eps: archive, method: post, path: "/things/a b/archive", escaped: sent("/things/a%20b/archive"), assert: accepted},
+		{name: "a template, one segment deeper", eps: archive, method: post, path: "/things/42/archive/now", assert: refused},
+		{name: "a template, one segment shallower", eps: archive, method: post, path: "/things/42", assert: refused},
+		{name: "a template, an empty value", eps: archive, method: post, path: "/things//archive", assert: refused},
+		{name: "a template, a literal that differs", eps: archive, method: post, path: "/things/42/restore", assert: refused},
+		{name: "a template, an encoded letter in its literal", eps: archive, method: post, path: "/things/42/archive", escaped: sent("/things/42/%61rchive"), assert: refused},
+		{name: "a template, an empty path as sent, which a request does not carry", eps: archive, method: post, path: "/things/42/archive", escaped: sent(""), assert: refused},
+		{name: "a template, a trailing slash", eps: archive, method: post, path: "/things/42/archive/", assert: refused},
+		{name: "a template, an encoded slash in its value", eps: archive, method: post, path: "/things/a/b/archive", escaped: sent("/things/a%2Fb/archive"), assert: refused},
+		{name: "a template, a lower-case encoded slash in its value", eps: archive, method: post, path: "/things/a/b/archive", escaped: sent("/things/a%2fb/archive"), assert: refused},
+		{name: "a template, an encoded slash that moves the parameter into the literal", eps: archive, method: post, path: "/things/x/archive", escaped: sent("/things/x%2Farchive"), assert: refused},
+		{name: "a template, a method it does not list", eps: archive, method: get, path: "/things/42/archive", assert: refused},
+		{name: "a template, HEAD on a POST one", eps: archive, method: head, path: "/things/42/archive", assert: refused},
+		{name: "a template passing others through, HEAD on a GET one", eps: archiveGet, method: head, path: "/things/42/archive", assert: refused},
+		{name: "a template listing HEAD, HEAD on it", eps: template(httpsec.OtherMethodsPassThrough, get, head), method: head, path: "/things/42/archive", assert: accepted},
+		{name: "a template answering 405 itself, HEAD on a GET one", eps: template(httpsec.OtherMethodsRefused, get), method: head, path: "/things/42/archive", assert: accepted},
+		{name: "a template answering 405 itself, another method", eps: archiveRefusing, method: put, path: "/things/42/archive", assert: accepted},
+		{name: "a template answering 405 itself, a path of another shape", eps: archiveRefusing, method: put, path: "/things/42", assert: refused},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			tc.assert(t, httpsec.AcceptedBuiltIn(tc.eps, tc.method, tc.path))
+			if tc.escaped == nil {
+				tc.assert(t, httpsec.AcceptedBuiltIn(tc.eps, tc.method, tc.path))
+
+				return
+			}
+
+			tc.assert(t, httpsec.AcceptedBuiltInEscaped(tc.eps, tc.method, tc.path, *tc.escaped))
 		})
 	}
 }
 
 // TestSessionBearerAcceptedRequests_MatchAllocatesNothing pins that judging a
 // request against the chain's endpoints allocates nothing, on a hit, a miss,
-// a segment endpoint and a subtree endpoint alike.
+// a segment endpoint, a subtree endpoint and a template endpoint alike.
 //
 // It does not run in parallel: testing.AllocsPerRun refuses to.
 func TestSessionBearerAcceptedRequests_MatchAllocatesNothing(t *testing.T) { //nolint:paralleltest // AllocsPerRun panics in a parallel test
@@ -182,13 +230,24 @@ func TestSessionBearerAcceptedRequests_MatchAllocatesNothing(t *testing.T) { //n
 		Methods: []string{http.MethodPost}, Path: "/mfa/verify/{method}", Match: httpsec.MatchSubtree,
 		OtherMethods: httpsec.OtherMethodsPassThrough, OperationID: httpsec.OperationMFAVerify,
 		PlacedBy: "WithMFAVerifyPrefix", Requires: httpsec.RequiresPendingSecondFactor,
+	}, httpsec.Endpoint{
+		Methods: []string{http.MethodPost}, Path: "/things/{id}/archive", Match: httpsec.MatchTemplate,
+		OtherMethods: httpsec.OtherMethodsPassThrough, OperationID: "scrty.test.archive",
+		PlacedBy: "WithTemplateTestPath", Requires: httpsec.RequiresNothing,
 	}))
 
+	require.True(t, match(http.MethodPost, "/things/42/archive", "/things/42/archive"),
+		"the template hit is measured")
+	require.False(t, match(http.MethodPost, "/things/a/b/archive", "/things/a%2Fb/archive"),
+		"the encoded slash is refused")
+
 	allocs := testing.AllocsPerRun(100, func() {
-		_ = match(http.MethodPost, "/oauth2/authorize/resume")
-		_ = match(http.MethodDelete, "/oauth2/consents/web-app")
-		_ = match(http.MethodPost, "/mfa/verify/totp")
-		_ = match(http.MethodGet, "/api/v1/vessels")
+		_ = match(http.MethodPost, "/oauth2/authorize/resume", "/oauth2/authorize/resume")
+		_ = match(http.MethodDelete, "/oauth2/consents/web-app", "/oauth2/consents/web-app")
+		_ = match(http.MethodPost, "/mfa/verify/totp", "/mfa/verify/totp")
+		_ = match(http.MethodPost, "/things/42/archive", "/things/42/archive")
+		_ = match(http.MethodPost, "/things/a/b/archive", "/things/a%2Fb/archive")
+		_ = match(http.MethodGet, "/api/v1/vessels", "/api/v1/vessels")
 	})
 
 	assert.Zero(t, allocs)
@@ -239,6 +298,14 @@ func refusedNotAccepted(t *testing.T, s served) {
 	assert.False(t, s.handlerRan)
 }
 
+// answeredNoContent is the endpoint's own answer, 204, with no error.
+func answeredNoContent(t *testing.T, s served) {
+	t.Helper()
+
+	require.NoError(t, s.err)
+	assert.Equal(t, http.StatusNoContent, s.rec.Code, "the template endpoint answered")
+}
+
 // authenticatedByReference reached the handler as the session's user.
 func authenticatedByReference(t *testing.T, s served) {
 	t.Helper()
@@ -273,6 +340,7 @@ func TestSessionBearerConfinement(t *testing.T) {
 	type testCase struct {
 		name   string
 		opts   []httpsec.SessionBearerOption
+		chain  []httpsec.Option // further options of the chain
 		method string
 		path   string
 		header string
@@ -282,6 +350,13 @@ func TestSessionBearerConfinement(t *testing.T) {
 
 	live := "Bearer " + testReference
 	admitAPI := httpsec.WithSessionBearerRequests(httpsec.RequestWithPathPrefix("/api/v1"))
+	// archiveEndpoint is built per case: the option holds the feature instance a
+	// chain wires, which two chains must not share.
+	archiveEndpoint := func() []httpsec.Option {
+		return []httpsec.Option{
+			httpsec.WithTemplateTestEndpoint("scrty.test.archive", "/things/{id}/archive", http.MethodPost),
+		}
+	}
 
 	cases := []testCase{
 		{
@@ -360,6 +435,30 @@ func TestSessionBearerConfinement(t *testing.T) {
 			wire:   (*authHarness).expectNoLookup,
 			assert: refusedNotAccepted,
 		},
+		{
+			name:   "confined to built-ins: a live reference on a template endpoint of the chain",
+			opts:   []httpsec.SessionBearerOption{confinedToBuiltIns()},
+			chain:  archiveEndpoint(),
+			method: http.MethodPost, path: "/things/42/archive", header: live,
+			wire:   (*authHarness).expectLiveReference,
+			assert: answeredNoContent,
+		},
+		{
+			name:   "confined to built-ins: a live reference on a template endpoint, a percent sign escaped in its value",
+			opts:   []httpsec.SessionBearerOption{confinedToBuiltIns()},
+			chain:  archiveEndpoint(),
+			method: http.MethodPost, path: "/things/100%25/archive", header: live,
+			wire:   (*authHarness).expectLiveReference,
+			assert: answeredNoContent,
+		},
+		{
+			name:   "confined to built-ins: a live reference one segment below a template endpoint",
+			opts:   []httpsec.SessionBearerOption{confinedToBuiltIns()},
+			chain:  archiveEndpoint(),
+			method: http.MethodPost, path: "/things/42/archive/now", header: live,
+			wire:   (*authHarness).expectNoLookup,
+			assert: refusedNotAccepted,
+		},
 	}
 
 	for _, tc := range cases {
@@ -369,10 +468,10 @@ func TestSessionBearerConfinement(t *testing.T) {
 			h := newAuthHarness(t)
 			tc.wire(h)
 
-			chain, err := httpsec.New(
+			chain, err := httpsec.New(append([]httpsec.Option{
 				httpsec.WithLogger(h.logger()),
 				httpsec.EnableSessionBearer(h.sessionBearerDeps(), tc.opts...),
-			)
+			}, tc.chain...)...)
 			require.NoError(t, err)
 
 			tc.assert(t, serve(t, chain, confinedRequest(t.Context(), tc.method, tc.path, tc.header)))

@@ -24,10 +24,15 @@ type Endpoint struct {
 
 	// Path is where the operation answers, resolved under the base path. A
 	// segment the operation reads from the path is written {name}, as in
-	// "/auth/mfa/verify/{method}"; Match applies to the part before it.
+	// "/auth/mfa/verify/{method}". For MatchSegment, Match applies to the
+	// part before that segment; for MatchTemplate, the parameters may sit
+	// anywhere, as in "/admin/users/{id}/deactivate", and Match applies to
+	// the whole path.
 	Path string
 
-	// Match is how the part of Path before its first {…} segment is matched.
+	// Match is how Path is matched: for MatchExact, MatchSegment and
+	// MatchSubtree the path, or the part of it before its {…} segment; for
+	// MatchTemplate the whole path.
 	Match PathMatch
 
 	// OtherMethods is what the endpoint does with a request on its path in a
@@ -66,7 +71,8 @@ type Endpoint struct {
 // PathMatch is how an endpoint matches the request path.
 //
 // Its zero value is no match kind: every listed entry has one of the named
-// kinds.
+// kinds. The set of kinds can grow in a later release, so a switch over a
+// PathMatch needs a default branch for a kind it does not know.
 type PathMatch uint8
 
 // The match kinds.
@@ -82,6 +88,41 @@ const (
 	// answers every request there in its methods, one naming nothing it knows
 	// included, which it refuses.
 	MatchSubtree
+
+	// MatchTemplate matches a path of literal segments and {name} parameter
+	// segments, such as "/admin/users/{id}/deactivate": the same number of
+	// segments, each literal one equal to the request's, each parameter one
+	// non-empty. The endpoint reads the parameter values. Only the library's
+	// built-ins declare templates; a consumer meets them in [Chain.Endpoints],
+	// with each parameter written {name} under the base path.
+	//
+	// A literal segment is compared byte for byte with the request's escaped
+	// segment. A parameter matches exactly one non-empty segment, taken from
+	// the escaped path and percent-decoded on its own, so an encoded letter
+	// in a value is read as the letter, and an encoded "/" never becomes a
+	// segment boundary.
+	//
+	// A value whose decoded form holds "/" (such as a%2Fb) is refused as
+	// malformed (400), whatever the method. So is a value that decodes to "."
+	// or "..". Ids containing "/" therefore cannot be addressed by template
+	// endpoints.
+	//
+	// An encoded request whose decoded path has a template's shape, which the
+	// path as sent does not match ("/things/x%2Farchive" against
+	// "/things/{id}/archive"), is refused as malformed at the chain's entry,
+	// before the method and authentication are judged, so nothing reading the
+	// decoded path mistakes it for the built-in's operation. A consumer route
+	// of the same shape whose parameter carries "%2F" is refused too, in every
+	// method; place such a route at a different shape, or move the built-in
+	// with [WithBasePath]. One trailing slash is dropped before the backstop
+	// compares, so "/things/x%2Farchive/" is refused too.
+	//
+	// For a request that declares [RouteFolding] with Case, as fiber's does
+	// by default, this refusal compares the template's literals ignoring the
+	// case of the ASCII letters A to Z, as its router routes, so
+	// "/THINGS/x%2Farchive" is refused too, while the endpoint itself still
+	// answers only its own spelling.
+	MatchTemplate
 )
 
 // String names the match kind as its constant does.
@@ -93,6 +134,8 @@ func (m PathMatch) String() string {
 		return "MatchSegment"
 	case MatchSubtree:
 		return "MatchSubtree"
+	case MatchTemplate:
+		return "MatchTemplate"
 	default:
 		return fmt.Sprintf("PathMatch(%d)", uint8(m))
 	}
@@ -377,6 +420,13 @@ const (
 // Each call returns a fresh copy, the Methods of every entry included, so a
 // caller may change what it was given without changing the chain or a later
 // list. A chain with no built-in endpoint lists none, as an empty slice.
+//
+// A path with parameters is listed with each parameter written {name}, under
+// the base path, and with the kind it is matched by, which the parameters
+// alone do not decide: a template endpoint such as
+// "/admin/users/{id}/deactivate" with [MatchTemplate], a segment endpoint such
+// as "/sso/login/{provider}" with [MatchSegment], a subtree with
+// [MatchSubtree].
 func (c *Chain) Endpoints() []Endpoint {
 	if c == nil {
 		return []Endpoint{}
@@ -460,7 +510,11 @@ func checkDeclared(e Endpoint) error {
 		missing = append(missing, "a literal path for an exact match")
 	}
 
-	if e.Match < MatchExact || e.Match > MatchSubtree {
+	if e.Match == MatchTemplate && !wellFormedTemplate(e.Path) {
+		missing = append(missing, "a well-formed template path")
+	}
+
+	if e.Match < MatchExact || e.Match > MatchTemplate {
 		missing = append(missing, "a match kind")
 	}
 
@@ -511,4 +565,68 @@ func declare(feature, placedBy, id, path string, match PathMatch, other MethodPo
 // "/sso/login/{provider}".
 func withSegment(prefix, name string) string {
 	return strings.TrimSuffix(prefix, "/") + "/{" + name + "}"
+}
+
+// withTemplate is prefix followed by the segments rest, each a library
+// constant: a literal such as "deactivate" or a parameter written {name}. A
+// trailing slash on prefix is set aside, so "/admin/users/" and "archive"
+// with "{id}" give "/admin/users/{id}/archive".
+func withTemplate(prefix string, rest ...string) string {
+	return strings.TrimSuffix(prefix, "/") + "/" + strings.Join(rest, "/")
+}
+
+// wellFormedTemplate reports whether path is a template path: it starts with
+// "/", has no empty segment (so no trailing "/"), every segment is a literal
+// or exactly one {name} parameter, with name a letter followed by letters and
+// digits, no name appears twice, and at least one parameter is present.
+func wellFormedTemplate(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/")
+	if !ok {
+		return false
+	}
+
+	var names []string
+
+	for seg := range strings.SplitSeq(rest, "/") {
+		if seg == "" {
+			return false
+		}
+
+		if !strings.ContainsAny(seg, "{}") {
+			continue
+		}
+
+		name, hasOpen := strings.CutPrefix(seg, "{")
+		if !hasOpen {
+			return false
+		}
+
+		name, hasClose := strings.CutSuffix(name, "}")
+		if !hasClose || !validParamName(name) || slices.Contains(names, name) {
+			return false
+		}
+
+		names = append(names, name)
+	}
+
+	return len(names) > 0
+}
+
+// validParamName reports whether name is a letter followed by letters and
+// digits, all ASCII.
+func validParamName(name string) bool {
+	if name == "" {
+		return false
+	}
+
+	for i := range len(name) {
+		c := name[i]
+
+		isLetter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if !isLetter && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+
+	return true
 }
