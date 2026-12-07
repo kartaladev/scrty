@@ -774,6 +774,41 @@ func TestSecurityEvents_Emitted(t *testing.T) {
 		},
 	})
 
+	cases = append(cases, testCase{
+		// A reset the super administrator triggered for ada: the caller's event, naming what was queued.
+		name: event.AdminPasswordResetTriggered,
+		run: func(t *testing.T) emittedRun {
+			w := newAdminResetWorld(t, adminResetSetup{})
+			w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(nil)
+			w.loads(adminAdaDetails(w.clk.Now(), false), nil)
+			w.sends(nil)
+
+			require.NoError(t, w.post(t, http.MethodPost, adminResetPath, "").err)
+
+			msgs := w.messages()
+			require.Len(t, msgs, 1)
+
+			return emittedRun{
+				events:   w.events.all(),
+				clientIP: "203.0.113.7", user: adminSelf, factor: "reset",
+				session: adminSessionOf(adminSuperPrincipal(), time.Time{}).ID,
+				secrets: []string{adminResetEmail, tokenOf(t, msgs[0]), "root@example.com"},
+			}
+		},
+		assert: func(t *testing.T, run emittedRun) {
+			t.Helper()
+
+			emitted(event.AdminPasswordResetTriggered, event.OutcomeSuccess)(t, run)
+
+			for _, e := range run.events {
+				if e.Name == event.AdminPasswordResetTriggered {
+					assert.Equal(t, string(adminSelf), e.Actor)
+					assert.Equal(t, string(adminAda), e.Target)
+				}
+			}
+		},
+	})
+
 	covered := make([]string, 0, len(cases)+len(reportedElsewhere))
 	for _, tc := range cases {
 		covered = append(covered, tc.name)

@@ -127,4 +127,13 @@ var typeTable = []typeRow{
 	{"admin-list-limited", 429, "List limit reached",
 		"Too many list requests. Try again later.",
 		"The administrator's list budget is spent. The Retry-After header says when to retry."},
+	{"admin-reset-refused", 409, "Reset refused",
+		"The user's password reset cannot be triggered now.",
+		"The user's state refuses an administrator's reset. The reason member names why: inactive, email-recently-changed, no-verified-email or refused-by-check. The response does not name the address."},
+	{"admin-reset-limited", 429, "Reset limit reached",
+		"Too many password resets were triggered. Try again later.",
+		"The administrator's or the user's reset trigger budget is spent. The Retry-After header says when to retry."},
+	{"admin-reset-unavailable", 503, "Reset not queued",
+		"The password reset could not be queued. Try again later.",
+		"The message could not be queued, or a reset trigger budget could not be decided. No link was left valid."},
 }

@@ -32,7 +32,8 @@ type Event struct {
 	ClientIP string
 
 	// Factor is the first factor the outcome concerns, and empty where none
-	// applies.
+	// applies. On an AdminPasswordResetTriggered that queued a message, it
+	// names what was queued instead: "reset" or "invitation".
 	Factor factor.Kind
 
 	// Session is the lower-case hexadecimal SHA-256 digest of the identifier
@@ -54,7 +55,8 @@ type Event struct {
 	// CauseGrantsNotRevoked on a
 	// RecoveryCompleted whose grants could not be revoked, or the refusing
 	// source of an AccessTokenRefused, named as the consumer configured it, or
-	// the rule that refused an AdminAccessDenied. It is never the text
+	// the rule that refused an AdminAccessDenied, or the reason an
+	// AdminPasswordResetTriggered was refused. It is never the text
 	// of an error, and never a value a request supplied. The one exception to the
 	// fixed word is a cause a consumer named when it revoked a user's grants:
 	// that is the consumer's own, and is carried unchanged.
@@ -590,6 +592,20 @@ const (
 	// address the request came from, the factor their session was signed in
 	// with and a digest of that session.
 	SessionsListedByAdmin = "scrty_sessions_listed_by_admin"
+	// AdminPasswordResetTriggered is a super administrator's trigger of a
+	// user's password reset through the administration endpoints, once the
+	// caller was allowed to act on the user. Actor is the caller's
+	// identifier, User the caller as on AdminAccessDenied, and Target the
+	// user's identifier. When the message was queued, Outcome is
+	// OutcomeSuccess and Factor names what was queued, "reset" or
+	// "invitation". When the trigger was refused, Outcome is OutcomeFailure,
+	// Factor is empty and Cause is a fixed word: the user's refusal reason
+	// ("inactive", "email-recently-changed", "no-verified-email",
+	// "refused-by-check"), "limited" for a spent budget, "unavailable" for a
+	// message that could not be queued or a budget that could not decide,
+	// or "refused" for a reason outside those words. It never carries the
+	// link, the address or a username.
+	AdminPasswordResetTriggered = "scrty_admin_password_reset_triggered" //nolint:gosec // G101: an event name, not a credential
 )
 
 // Names returns every event name the library reports: the OWASP Logging
@@ -613,6 +629,6 @@ func Names() []string {
 		DeviceAuthorizationApproved, DeviceAuthorizationDenied, DeviceCodeExchanged, DeviceCodeReplayed,
 		UserCodeEntryThrottled, UserReactivated, UserImported, IdentifierConflict, ActiveRoleSwitched,
 		GroupCreated, GroupUpdated, GroupDeleted, OrganizationCreated, OrganizationUpdated, OrganizationDeleted,
-		SessionCookieConflict, AdminAccessDenied, SessionsListedByAdmin,
+		SessionCookieConflict, AdminAccessDenied, SessionsListedByAdmin, AdminPasswordResetTriggered,
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/mfa"
 	"github.com/kartaladev/scrty/authenticate/passkey"
 	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/internal/errwalk"
@@ -31,10 +32,12 @@ const (
 	memberScope       = "scope"
 	memberAccessToken = "access_token"
 	memberTokenType   = "token_type"
+	memberReason      = "reason"
 )
 
 var memberNames = []string{
 	memberChallenge, memberMethods, memberMaxAge, memberRule, memberScope, memberAccessToken, memberTokenType,
+	memberReason,
 }
 
 // Sub-types the mapper sets members on.
@@ -46,6 +49,7 @@ const (
 	subInsufficientAuth  = "insufficient-user-authentication"
 	subInsufficientScope = "insufficient-scope"
 	subAdminEscalation   = "admin-escalation"
+	subAdminResetRefused = "admin-reset-refused"
 )
 
 // method is one entry of the methods member. Its json tags name the members in
@@ -151,6 +155,9 @@ var selectors = map[string]selector{
 	"admin-sessions-not-revoked": {targets: []error{admin.ErrSessionsNotRevoked}},
 	"admin-body-too-large":       {targets: []error{httpsec.ErrAdminBodyTooLarge}},
 	"admin-list-limited":         {targets: []error{httpsec.ErrAdminListThrottled}},
+	subAdminResetRefused:         {targets: []error{passwordreset.ErrTriggerNotAllowed}},
+	"admin-reset-limited":        {targets: []error{passwordreset.ErrTriggerLimited}},
+	"admin-reset-unavailable":    {targets: []error{passwordreset.ErrTriggerUnavailable}},
 }
 
 // candidate is one type and how it is chosen.
@@ -240,12 +247,16 @@ func checkMembers() error {
 // refusal instead.
 //
 // The only extension members are challenge, methods, max_age, rule, scope,
-// access_token and token_type. The challenge member names the kind of a
+// access_token, token_type and reason. The challenge member names the kind of a
 // challenge by a fixed vocabulary (mfa, password-change, mfa-enrolment,
 // account-recovery); a challenge of any other kind, a consumer's own included,
 // gets its type but no challenge member. The rule member is the
 // password.Rule the consumer's policy reported, passed through unchanged as
-// the consumer's own data. A challenge problem whose challenge carries an
+// the consumer's own data. The reason member of admin-reset-refused names why
+// an administrator's reset trigger was refused, by the passwordreset
+// package's fixed reasons (inactive, email-recently-changed,
+// no-verified-email, refused-by-check); any other reason gets no member. A
+// challenge problem whose challenge carries an
 // access token delivers it as access_token, unless WithoutChallengeToken was
 // given, and then also carries the response header Cache-Control: no-store.
 // prblm's hooks (OnError, AddErrorHook) receive that problem, access_token
@@ -395,6 +406,14 @@ func (p *Problems) specificProblem(c candidate, chain errwalk.Chain, err error) 
 		if rule != "" {
 			set(prob, memberRule, string(rule))
 		}
+	case subAdminResetRefused:
+		reason, abort := triggerReason(chain)
+		if abort != nil {
+			return nil //nolint:nilerr // see above
+		}
+		if reason != "" {
+			set(prob, memberReason, reason)
+		}
 	case subPasswordRejected:
 		rule, abort := ruleOf(chain)
 		if abort != nil {
@@ -405,6 +424,22 @@ func (p *Problems) specificProblem(c candidate, chain errwalk.Chain, err error) 
 		}
 	}
 	return prob
+}
+
+// triggerReason is the reason the chain's *passwordreset.TriggerRefusal names,
+// when it is one of the reasons the passwordreset package defines, and ""
+// otherwise: a reason outside them is never echoed.
+func triggerReason(chain errwalk.Chain) (string, error) {
+	refusal, found, abort := errwalk.As[*passwordreset.TriggerRefusal](chain)
+	if abort != nil || !found || refusal == nil {
+		return "", abort
+	}
+	switch refusal.Reason {
+	case passwordreset.ReasonInactive, passwordreset.ReasonEmailRecentlyChanged,
+		passwordreset.ReasonNoVerifiedEmail, passwordreset.ReasonRefusedByCheck:
+		return refusal.Reason, nil
+	}
+	return "", nil
 }
 
 // escalationRule is the rule the chain's escalation error names, in either

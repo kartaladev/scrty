@@ -202,6 +202,11 @@
 //     as the target, and never a listed sign-in's handle, client address, user
 //     agent or count. Its user, client address, factor and session are the
 //     administrator's own request's, as on scrty_admin_access_denied.
+//   - scrty_admin_password_reset_triggered: a super administrator's trigger
+//     of a user's password reset through the administration endpoints,
+//     naming the actor and the user, and what was queued ("reset" or
+//     "invitation", as Factor) or why it was refused (Cause); never the link
+//     or the address.
 //
 // # What an event carries
 //
@@ -218,8 +223,10 @@
 // refused off every covered path) and whose cause is the refusing source as
 // configured. scrty_admin_access_denied also carries the operation identifier
 // of the refused administration request (Operation), and its cause is the
-// refusing rule; every other event leaves Operation empty. It never carries
-// the session's identifier, a
+// refusing rule; every other event leaves Operation empty.
+// scrty_admin_password_reset_triggered names what was queued as its Factor,
+// "reset" or "invitation", the one event whose Factor is not a factor.
+// Every event, that one included, never carries the session's identifier, a
 // password, a token, a one-time code, an authorization code, a client secret
 // or assertion, a link secret, a key, a DPoP proof, a certificate, a CSRF
 // token or a stored hash.

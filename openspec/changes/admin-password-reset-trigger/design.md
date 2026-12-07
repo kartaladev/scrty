@@ -134,7 +134,7 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 1. `Users.CheckTarget(ctx, id)`: 403 for `super-actor` (a role demoted since the HTTP check), 404 unknown, 403 `self`. The add-on's own order: super actor, existence, self.
 2. `resets.Trigger(ctx, id)`.
 3. Answer 202 with `{"queued":"reset"|"invitation","expires_at":…}`. The link never appears.
-4. Emit `AdminPasswordResetTriggered` with `Actor`, `Target` (user id), `Factor` naming the kind, and `Outcome` success; or, for a 409, 429 or 503, `Outcome` refused and `Cause` the reason word. 403 refusals emit `AdminAccessDenied` as on every admin route.
+4. Emit `AdminPasswordResetTriggered` with `Actor`, `Target` (user id), `Factor` naming the kind, and `Outcome` success; or, for a 409, 429 or 503, `Outcome` failure (the event package's refusal outcome) and `Cause` the reason word, `limited` or `unavailable`. `User` is the caller, as on every admin event. 403 refusals emit `AdminAccessDenied` as on every admin route.
 
 **Refusals:**
 
@@ -148,6 +148,8 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 | other failures | 500 |
 
 **Construction refuses:**
+- a nil `Resets`;
+- a requirement naming `scrty.admin.users.password-reset` while the route is not served (decided 2026-12-08: a wiring mistake fails at construction). A CSRF exemption for that path is not refused: an unserved path reaches the application, whose business the exemption then is;
 - a `Resets` without a decided grant revocation on a provider chain (as `EnablePasswordReset` does);
 - a `Users` without an email-change notifier (D4).
 
@@ -219,6 +221,10 @@ Decided earlier:
 | Sessions not ended or grants not revoked at redeem | Accepted (settled spec), existing behaviour | Reported to the user's redeem, never to the admin |
 | Case-only email change | Handled, tested | Not recorded; no cool-down; no notice |
 | Non-empty body | Handled, tested | 422 |
+| User deleted between the target check and the trigger | Handled, tested | 404 |
+| 503 cause | Handled, tested: the route answers the bare `ErrTriggerUnavailable` and logs the cause by type, so a consumer error inside it (e.g. one wrapping `ErrAuthenticationFailed`) cannot turn the 503 into a 401 | 503; a consumer error handler cannot reach the underlying cause |
+| A budget window above a day | Accepted | `Retry-After` capped at 86400, as on every route |
+| A charger outage | Accepted | Logged twice: by `Trigger` at Error and by the route, sampled |
 
 ## Risks / Trade-offs
 

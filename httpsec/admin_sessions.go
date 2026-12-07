@@ -3,7 +3,6 @@ package httpsec
 import (
 	"log/slog"
 	"net/http"
-	"slices"
 
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
@@ -40,6 +39,7 @@ var adminSessionsOperation = adminOperation{
 	method:   http.MethodGet,
 	segments: []string{"users", "{id}", "sessions"},
 	listing:  true,
+	optIn:    "WithAdminSessionView",
 }
 
 // WithAdminSessionView serves the administration view of a user's sign-ins,
@@ -139,23 +139,14 @@ func WithAdminSessionListResponder(fn AdminSessionListResponder) AdminOption {
 	}
 }
 
-// checkOptIns refuses options that name an opt-in operation the endpoints do
-// not serve: a responder for the session view without the view, and an added
-// requirement (WithAdminOperation) on an operation not served. Either would
-// be accepted and do nothing.
+// checkOptIns refuses a responder for the session view without the view,
+// which would be accepted and do nothing. An added requirement
+// (WithAdminOperation) on an operation not served is refused by
+// checkRequirements.
 func (a *adminFeature) checkOptIns() error {
 	if a.cfg.sessionList != nil && a.cfg.sessions == nil {
 		return newConfigError("%s was given WithAdminSessionListResponder without WithAdminSessionView; "+
 			"give the view, or omit the responder", optionAdmin)
-	}
-
-	served := a.operations()
-
-	for id := range a.cfg.requirements {
-		if !slices.ContainsFunc(served, func(op *adminOperation) bool { return op.id == id }) {
-			return newConfigError("%s was given WithAdminOperation for %s, which is not served; "+
-				"turn the operation on, or omit the requirement", optionAdmin, id)
-		}
 	}
 
 	return nil

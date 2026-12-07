@@ -16,6 +16,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authenticate/mfa"
 	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/httpsec/prblmsec"
@@ -125,6 +126,9 @@ var specTypes = []struct {
 	{"admin-body-too-large", 413},
 	{"admin-unsupported-media-type", 415},
 	{"admin-list-limited", 429},
+	{"admin-reset-refused", 409},
+	{"admin-reset-limited", 429},
+	{"admin-reset-unavailable", 503},
 }
 
 type notes struct {
@@ -194,6 +198,9 @@ var representative = map[string]error{
 	"admin-body-too-large":             httpsec.ErrAdminBodyTooLarge,
 	"admin-unsupported-media-type":     httpsec.ErrAdminMediaType,
 	"admin-list-limited":               httpsec.ErrAdminListThrottled,
+	"admin-reset-refused":              passwordreset.ErrTriggerNotAllowed,
+	"admin-reset-limited":              passwordreset.ErrTriggerLimited,
+	"admin-reset-unavailable":          passwordreset.ErrTriggerUnavailable,
 }
 
 func TestTypes_DocumentEveryType(t *testing.T) {

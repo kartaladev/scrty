@@ -78,7 +78,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 4. The route
 
-- [ ] 4.1 Add `WithAdminPasswordReset(resets)`:
+- [x] 4.1 Add `WithAdminPasswordReset(resets)`:
   - the template endpoint `scrty.admin.users.password-reset`;
   - the construction refusals: no notifier, and a provider chain whose `Resets` has not decided grant revocation;
   - the super-role check from `admin-endpoints`, then `CheckTarget` (super actor, existence, self), then `Trigger`;
@@ -86,10 +86,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
   - status rows and prblmsec types for `ErrTriggerNotAllowed` (409, `admin-reset-refused` with a `reason` member), `ErrTriggerLimited` (429 with `Retry-After`, `admin-reset-limited`) and `ErrTriggerUnavailable` (503, `admin-reset-unavailable`).
   - Red: `TestAdminPasswordReset` (table): every spec scenario (including non-super 403, own account 403, unknown 404, queue full 503), and a non-empty body giving 422.
   - Verified by `go test -run TestAdminPasswordReset ./httpsec/` and `(cd httpsec/prblmsec && go test -run TestAdminProblemTypes ./...)`.
-- [ ] 4.2 Emit `AdminPasswordResetTriggered`: `Actor`, `Target`, `Factor` the kind, `Outcome` success; or for 409, 429 and 503, `Outcome` refused and `Cause` the reason word. No address.
+- [x] 4.2 Emit `AdminPasswordResetTriggered`: `Actor`, `Target`, `Factor` the kind, `Outcome` success; or for 409, 429 and 503, `Outcome` failure and `Cause` the reason word (`limited` for 429, `unavailable` for 503). No address.
   - Red: `TestAdminPasswordResetEvent` (table): queued; refused by each cause.
   - Verified by `go test -run TestAdminPasswordResetEvent ./httpsec/`.
-- [ ] 4.3 Add the route to the three-adapter route table from `admin-endpoints`.
+- [x] 4.3 Add the route to the three-adapter route table from `admin-endpoints`.
   - Verified by `(cd test && go test -race -count=1 -run TestAdminEndpointsAdapters .)`.
 
 ## 5. Documentation
