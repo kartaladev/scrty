@@ -48,6 +48,9 @@ type Roles struct {
 // sink, no audit sink, the system clock and the routing logger; each option
 // replaces one of those. A nil store, or an option that cannot work, fails
 // with an error matching ErrConfig. A nil option is ignored.
+//
+// A store that reports its write guards on (GuardReporter) without
+// implementing TargetChecker fails with ErrConfig too.
 func NewRoles(store RoleStore, opts ...RolesOption) (*Roles, error) {
 	if nilcheck.IsNil(store) {
 		return nil, fmt.Errorf("%w: role store is nil", ErrConfig)
@@ -66,6 +69,10 @@ func NewRoles(store RoleStore, opts ...RolesOption) (*Roles, error) {
 	}
 
 	if err := cfg.finish(); err != nil {
+		return nil, err
+	}
+
+	if err := requireTargetChecker(store); err != nil {
 		return nil, err
 	}
 
@@ -160,6 +167,12 @@ func (r *Roles) Update(ctx context.Context, name string, version int64, change R
 	var before *Role
 
 	if r.cfg.auditing() {
+		// Under the write guards the store judges the actor before the read,
+		// which would otherwise answer not-found or stale-update first.
+		if err := checkActorFirst(ctx, r.store); err != nil {
+			return Role{}, fmt.Errorf("admin: update role: %w", err)
+		}
+
 		got, err := r.store.GetRole(ctx, name)
 		if err != nil {
 			return Role{}, fmt.Errorf("admin: update role: %w", err)
@@ -204,6 +217,12 @@ func (r *Roles) Delete(ctx context.Context, name string, version int64, force bo
 	var before *Role
 
 	if r.cfg.auditing() {
+		// Under the write guards the store judges the actor before the read,
+		// which would otherwise answer not-found or stale-update first.
+		if err := checkActorFirst(ctx, r.store); err != nil {
+			return fmt.Errorf("admin: delete role: %w", err)
+		}
+
 		got, err := r.store.GetRole(ctx, name)
 		if err != nil {
 			return fmt.Errorf("admin: delete role: %w", err)

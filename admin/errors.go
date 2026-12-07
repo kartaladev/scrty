@@ -151,7 +151,8 @@ const (
 )
 
 // EscalationError is the concrete error behind ErrEscalation. It names the
-// rule that refused the write and nothing else.
+// rule that refused the write and nothing else. It is returned and matched as
+// a value: use errors.As with an admin.EscalationError target, not a pointer.
 type EscalationError struct {
 	// Rule is RuleSuperActor or RuleSelf.
 	Rule string

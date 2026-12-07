@@ -44,12 +44,17 @@ type GuardReporter interface {
 }
 
 // TargetChecker is the optional port an identity store implements to judge an
-// action on a user without writing the identity store: it applies the same
-// rules as a judged write, in a short read transaction, and writes nothing.
+// action without writing the identity store: it applies the same rules as a
+// judged write, in a short read transaction, and writes nothing. The services
+// also ask it, under the guards, before a call reads its target ahead of the
+// write (a rename, or any call with an audit sink), so the read never answers
+// before the rules do.
 //
-// A store that reports its guards on (GuardReporter) must implement it:
-// NewUsers fails with an error matching ErrConfig otherwise, because
-// Users.CheckTarget would otherwise answer nil and skip every rule.
+// A store that reports its guards on (GuardReporter) must implement it: every
+// service constructor (NewUsers, NewImporter, NewRoles, NewGrants,
+// NewAssignments, NewGroups, NewOrganizations) fails with an error matching
+// ErrConfig otherwise, because the checks would otherwise answer nil and skip
+// every rule.
 type TargetChecker interface {
 	// CheckTarget returns nil when the actor in ctx may act on the user, and
 	// the error a judged write would return otherwise: ErrNoActor when ctx has
@@ -58,6 +63,16 @@ type TargetChecker interface {
 	// returned as it is. The user's identifier is judged as the store
 	// identifies users; the library passes it unchanged.
 	CheckTarget(ctx context.Context, user identity.UserID) error
+
+	// CheckActor applies only the actor part of CheckTarget: it returns
+	// ErrNoActor when ctx has neither a principal nor a system actor, nil for
+	// a system actor, and for a principal an EscalationError naming
+	// RuleSuperActor unless the stored role named exactly by the principal's
+	// active role carries the super-role flag. It reads the flag without a
+	// row lock, and reads nothing else. A storage error is returned as it is.
+	// The services ask it before reading a role, its grants, a group or an
+	// organization ahead of a write.
+	CheckActor(ctx context.Context) error
 }
 
 // reportGuards asks store for its report, or returns the zero report when it
@@ -83,9 +98,64 @@ func guardsEnabled(store any) bool {
 	return ok && reporter.WriteGuards().Enabled
 }
 
-// errNoTargetChecker is the wiring error for a user store whose guards are on
-// but which cannot judge an action that writes nothing.
+// errNoTargetChecker is the wiring error for a store whose guards are on but
+// which cannot judge an action that writes nothing.
 func errNoTargetChecker() error {
-	return fmt.Errorf("%w: the user store reports its write guards on but does not implement "+
+	return fmt.Errorf("%w: the store reports its write guards on but does not implement "+
 		"admin.TargetChecker", ErrConfig)
+}
+
+// requireTargetChecker is every service constructor's wiring check: a store
+// that reports its guards on must implement TargetChecker, or the checks the
+// service asks before a pre-read would answer nil and skip every rule.
+func requireTargetChecker(store any) error {
+	if !guardsEnabled(store) {
+		return nil
+	}
+	if _, ok := store.(TargetChecker); !ok {
+		return errNoTargetChecker()
+	}
+
+	return nil
+}
+
+// targetChecker returns store's TargetChecker when its guards are on, and nil
+// when they are off: nothing is to be checked. A store reporting its guards on
+// without the port, which the constructors refuse, is ErrConfig: its report
+// changed since, and is refused rather than read as allowing.
+func targetChecker(store any) (TargetChecker, error) {
+	if !guardsEnabled(store) {
+		return nil, nil //nolint:nilnil // guards off: no checker and no error
+	}
+	checker, ok := store.(TargetChecker)
+	if !ok {
+		return nil, errNoTargetChecker()
+	}
+
+	return checker, nil
+}
+
+// checkTargetFirst is what a service call on a user runs, under the guards,
+// before it reads the user ahead of its write: the store's CheckTarget, whose
+// error comes back unchanged. Without the guards it does nothing.
+func checkTargetFirst(ctx context.Context, store any, user identity.UserID) error {
+	checker, err := targetChecker(store)
+	if checker == nil {
+		return err
+	}
+
+	return checker.CheckTarget(ctx, user)
+}
+
+// checkActorFirst is what a service call on a role, its grants, a group or an
+// organization runs, under the guards, before it reads its target ahead of
+// its write: the store's CheckActor, whose error comes back unchanged.
+// Without the guards it does nothing.
+func checkActorFirst(ctx context.Context, store any) error {
+	checker, err := targetChecker(store)
+	if checker == nil {
+		return err
+	}
+
+	return checker.CheckActor(ctx)
 }

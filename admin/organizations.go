@@ -35,6 +35,9 @@ type Organizations struct {
 // NewGroups has; each option replaces one of them. A nil store, typed nil
 // included, or an option that cannot work, fails with an error matching
 // ErrConfig. A nil option is ignored.
+//
+// A store that reports its write guards on (GuardReporter) without
+// implementing TargetChecker fails with ErrConfig too.
 func NewOrganizations(store OrganizationStore, opts ...OrganizationsOption) (*Organizations, error) {
 	if nilcheck.IsNil(store) {
 		return nil, fmt.Errorf("%w: organization store is nil", ErrConfig)
@@ -57,6 +60,10 @@ func NewOrganizations(store OrganizationStore, opts ...OrganizationsOption) (*Or
 	}
 
 	cfg.fillDefaults()
+
+	if err := requireTargetChecker(store); err != nil {
+		return nil, err
+	}
 
 	return &Organizations{store: store, cfg: cfg}, nil
 }
@@ -226,11 +233,14 @@ func (o *Organizations) Delete(ctx context.Context, id string, version int64) er
 		return err
 	}
 
-	before, err := auditBefore(ctx, &o.cfg.common, version, func(ctx context.Context) (Organization, int64, error) {
-		got, err := o.store.GetOrganization(ctx, id)
+	before, err := auditBefore(
+		ctx, &o.cfg.common, o.store, version,
+		func(ctx context.Context) (Organization, int64, error) {
+			got, err := o.store.GetOrganization(ctx, id)
 
-		return got, got.Version, err
-	})
+			return got, got.Version, err
+		},
+	)
 	if err != nil {
 		return fmt.Errorf("admin: delete organization: %w", err)
 	}

@@ -209,6 +209,7 @@ var guards = []guard{
 	{defect: defectNoLastSuper, part: "writeguards", run: "LastSuper/serialised/identity-port role sync", failing: "LastSuper/serialised/identity-port_role_sync"},
 	{defect: defectJudgesIdentityPort, part: "writeguards", run: "Outside/identity-port provisioning not judged", failing: "Outside/identity-port_provisioning_not_judged"},
 	{defect: defectJudgesIdentityPort, part: "writeguards", run: "Outside/password-history write not judged", failing: "Outside/password-history_write_not_judged"},
+	{defect: defectAllowsAnyActor, part: "writeguards", run: "CheckActor/non-super", failing: "CheckActor/non-super"},
 }
 
 // TestAdminSuiteIsLoadBearing checks the suite itself: the conforming toy

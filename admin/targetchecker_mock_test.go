@@ -41,6 +41,44 @@ func (m *MockTargetChecker) EXPECT() *MockTargetCheckerMockRecorder {
 	return m.recorder
 }
 
+// CheckActor mocks base method.
+func (m *MockTargetChecker) CheckActor(ctx context.Context) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckActor", ctx)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CheckActor indicates an expected call of CheckActor.
+func (mr *MockTargetCheckerMockRecorder) CheckActor(ctx any) *MockTargetCheckerCheckActorCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckActor", reflect.TypeOf((*MockTargetChecker)(nil).CheckActor), ctx)
+	return &MockTargetCheckerCheckActorCall{Call: call}
+}
+
+// MockTargetCheckerCheckActorCall wrap *gomock.Call
+type MockTargetCheckerCheckActorCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockTargetCheckerCheckActorCall) Return(arg0 error) *MockTargetCheckerCheckActorCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockTargetCheckerCheckActorCall) Do(f func(context.Context) error) *MockTargetCheckerCheckActorCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockTargetCheckerCheckActorCall) DoAndReturn(f func(context.Context) error) *MockTargetCheckerCheckActorCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // CheckTarget mocks base method.
 func (m *MockTargetChecker) CheckTarget(ctx context.Context, user identity.UserID) error {
 	m.ctrl.T.Helper()

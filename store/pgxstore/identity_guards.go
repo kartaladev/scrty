@@ -506,10 +506,10 @@ func superHoldersExist(ctx context.Context, q DBTX, op string, at time.Time) (bo
 // nil. With them it decides the actor as a guarded write does (none is
 // admin.ErrNoActor), then, in a short read transaction (a savepoint inside a
 // caller's), for a principal judges super-actor, reading the role's flag
-// without a row lock, then whether the user exists, then self; for a system
-// actor, only whether the user exists. A user that is unknown, soft-deleted
-// or named in any form but the store's canonical one is admin.ErrNotFound.
-// It writes nothing.
+// alone without a row lock (checkSuperActor), then whether the user exists,
+// then self; for a system actor, only whether the user exists. A user that is
+// unknown, soft-deleted or named in any form but the store's canonical one is
+// admin.ErrNotFound. It writes nothing.
 func (s *IdentityStore) CheckTarget(ctx context.Context, user identity.UserID) error {
 	const op = "check target"
 
@@ -523,19 +523,8 @@ func (s *IdentityStore) CheckTarget(ctx context.Context, user identity.UserID) e
 
 	return s.atomically(ctx, op, func(q DBTX) error {
 		if actor != nil {
-			name, ok := activeRoleName(actor)
-			if !ok {
-				return failed(op, admin.EscalationError{Rule: admin.RuleSuperActor})
-			}
-			role, err := readAdminRole(ctx, q, op, name)
-			if errors.Is(err, admin.ErrNotFound) {
-				return failed(op, admin.EscalationError{Rule: admin.RuleSuperActor})
-			}
-			if err != nil {
+			if err := checkSuperActor(ctx, q, op, actor); err != nil {
 				return err
-			}
-			if !role.SuperRole {
-				return failed(op, admin.EscalationError{Rule: admin.RuleSuperActor})
 			}
 		}
 
@@ -556,6 +545,52 @@ func (s *IdentityStore) CheckTarget(ctx context.Context, user identity.UserID) e
 
 		return nil
 	})
+}
+
+// CheckActor implements admin.TargetChecker: the actor part of CheckTarget
+// alone. Without the guards it returns nil. With them a context with no actor
+// is admin.ErrNoActor and a system actor passes, both without a statement; a
+// principal is judged by super-actor (checkSuperActor) in a short read
+// transaction, a savepoint inside a caller's. It writes nothing.
+func (s *IdentityStore) CheckActor(ctx context.Context) error {
+	const op = "check actor"
+
+	if s.guards == nil {
+		return nil
+	}
+	actor, err := actorOf(ctx, judgedWrite{op: op, administrative: true})
+	if err != nil {
+		return failed(op, err)
+	}
+	if actor == nil {
+		return nil
+	}
+
+	return s.atomically(ctx, op, func(q DBTX) error { return checkSuperActor(ctx, q, op, actor) })
+}
+
+// checkSuperActor judges super-actor for the target checks: it reads the
+// super flag of the role named exactly by actor's active role, without a row
+// lock and without the role's holder count. No active role, a name blank
+// after trimming or one PostgreSQL text cannot hold (not bound at all), no
+// stored role of that name, or one without the flag is the escalation; any
+// other failure of the read is that storage error.
+func checkSuperActor(ctx context.Context, q DBTX, op string, actor *identity.Principal) error {
+	name, ok := activeRoleName(actor)
+	if !ok {
+		return failed(op, admin.EscalationError{Rule: admin.RuleSuperActor})
+	}
+
+	var super bool
+	err := q.QueryRow(ctx, pgschema.ActorRoleSuperUnlocked(), name).Scan(&super)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return scanFailed(op, err)
+	}
+	if !super {
+		return failed(op, admin.EscalationError{Rule: admin.RuleSuperActor})
+	}
+
+	return nil
 }
 
 // grantedRoles is roles as the role rows a write granting them locks: FOR KEY

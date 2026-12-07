@@ -17,6 +17,7 @@ import (
 
 	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/pgschema"
 	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/store/gormstore"
 	admintest "github.com/kartaladev/scrty/test/admin"
@@ -178,6 +179,28 @@ func gormOver(t *testing.T, db *sql.DB) *gormdb.DB {
 	require.NoError(t, err)
 
 	return g
+}
+
+// unlockedRoleReadFault is the SQL the target checks' read of the actor's
+// role is replaced with: it fails in PostgreSQL itself (division by zero,
+// SQLSTATE 22012) and binds the same one argument.
+const unlockedRoleReadFault = `SELECT (1/0)::int::boolean WHERE $1::text IS NOT NULL`
+
+// faultUnlockedRoleRead registers on g a row callback that makes the target
+// checks' read of the actor's role (pgschema.ActorRoleSuperUnlocked) fail, a
+// storage failure at exactly that statement. adminfix's role faults serve only
+// the locked reads a write takes; the target checks read without a lock. Every
+// other statement runs as given. The callback belongs to g alone.
+func faultUnlockedRoleRead(t *testing.T, g *gormdb.DB) {
+	t.Helper()
+
+	err := g.Callback().Row().Before("gorm:row").Register("scrty_test:fault_unlocked_role_read", func(db *gormdb.DB) {
+		if db.Statement.SQL.String() == pgschema.ActorRoleSuperUnlocked() {
+			db.Statement.SQL.Reset()
+			db.Statement.SQL.WriteString(unlockedRoleReadFault)
+		}
+	})
+	require.NoError(t, err)
 }
 
 func freshID(t *testing.T) string {

@@ -107,6 +107,16 @@
 // with the action that follows: a demotion in between lets that one action run,
 // and the next call is refused.
 //
+// Some service calls read their target before writing: a rename, and every
+// call made with an audit sink, which records the before state. Under the
+// guards each of them first asks the store's TargetChecker: CheckTarget for a
+// user, CheckActor (the super rule alone) for a role, its grants, a group or
+// an organization. A refusal comes back before the read, so an actor who is
+// not super learns only that, never whether the target exists or what its
+// version is, and a super actor editing themselves is refused by the self rule
+// whatever the version named. Every service constructor therefore refuses,
+// with ErrConfig, a store that reports its guards on without TargetChecker.
+//
 // The guards have stated limits:
 //
 //   - Only primary assignments count as holders. A user whose super role is a

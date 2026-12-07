@@ -189,6 +189,7 @@ func runWriteGuardSuite(t *testing.T, f Fixture, groups bool) {
 	t.Run("Reads", func(t *testing.T) { guardReads(t, f, groups) })
 	t.Run("DefaultOff", func(t *testing.T) { guardDefaultOff(t, f) })
 	t.Run("CheckTarget", func(t *testing.T) { guardCheckTarget(t, f) })
+	t.Run("CheckActor", func(t *testing.T) { guardCheckActor(t, f) })
 	t.Run("Races", func(t *testing.T) { guardRaces(t, f) })
 }
 
@@ -2029,6 +2030,97 @@ func guardCheckTarget(t *testing.T, f Fixture) {
 			cctx, target := tc.check(ctx, t, w, root, alice, carol)
 			tc.assert(t, checker.CheckTarget(cctx, target), root, carol)
 			assert.Equal(t, before, w.userState(ctx, t, carol.id), "the target check must write nothing")
+		})
+	}
+}
+
+// guardCheckActor checks the guarded store's actor check: the super-actor
+// rule alone, writing nothing; nothing judged for a system actor;
+// admin.ErrNoActor with no actor.
+func guardCheckActor(t *testing.T, f Fixture) {
+	type testCase struct {
+		name string
+		// actor returns the context to check.
+		actor  func(ctx context.Context, t *testing.T, w *guardWorld, root, alice guardUser) context.Context
+		assert func(t *testing.T, err error)
+	}
+
+	refused := func(t *testing.T, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, admin.ErrEscalation)
+
+		var esc admin.EscalationError
+		require.ErrorAs(t, err, &esc)
+		assert.Equal(t, admin.RuleSuperActor, esc.Rule)
+	}
+	allowed := func(t *testing.T, err error) {
+		t.Helper()
+		require.NoError(t, err)
+	}
+
+	cases := []testCase{
+		{
+			name: "no actor",
+			actor: func(ctx context.Context, _ *testing.T, _ *guardWorld, _, _ guardUser) context.Context {
+				return ctx
+			},
+			assert: func(t *testing.T, err error) {
+				t.Helper()
+				require.ErrorIs(t, err, admin.ErrNoActor)
+			},
+		},
+		{
+			name: "non-super",
+			actor: func(ctx context.Context, _ *testing.T, w *guardWorld, _, alice guardUser) context.Context {
+				return asRole(ctx, alice, w.help, false)
+			},
+			assert: refused,
+		},
+		{
+			// No role is stored under the upper-case name, so only a store
+			// that folds the name finds the super role behind it.
+			name: "look-alike of a super role, not stored",
+			actor: func(ctx context.Context, _ *testing.T, w *guardWorld, root, _ guardUser) context.Context {
+				return asRole(ctx, root, strings.ToUpper(w.ops), true)
+			},
+			assert: refused,
+		},
+		{
+			name: "unknown role",
+			actor: func(ctx context.Context, _ *testing.T, w *guardWorld, root, _ guardUser) context.Context {
+				return asRole(ctx, root, w.ops+"-ghost", true)
+			},
+			assert: refused,
+		},
+		{
+			name: "system actor",
+			actor: func(ctx context.Context, _ *testing.T, _ *guardWorld, _, _ guardUser) context.Context {
+				return admin.WithSystemActor(ctx, "sync")
+			},
+			assert: allowed,
+		},
+		{
+			name: "super",
+			actor: func(ctx context.Context, _ *testing.T, w *guardWorld, root, _ guardUser) context.Context {
+				return asRole(ctx, root, w.ops, true)
+			},
+			assert: allowed,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			w := newGuardWorld(ctx, t, f)
+			root := w.addUser(ctx, t, w.ops)
+			alice := w.addUser(ctx, t, w.help)
+			before := w.userState(ctx, t, alice.id)
+
+			checker, ok := w.g.Users().(admin.TargetChecker)
+			require.True(t, ok, "the preflight let a guarded store without the actor check through")
+
+			tc.assert(t, checker.CheckActor(tc.actor(ctx, t, w, root, alice)))
+			assert.Equal(t, before, w.userState(ctx, t, alice.id), "the actor check must write nothing")
 		})
 	}
 }

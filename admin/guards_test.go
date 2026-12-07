@@ -182,11 +182,17 @@ func TestServicesReportGuards(t *testing.T) {
 
 	ctrl := func(t *testing.T) *gomock.Controller { return gomock.NewController(t) }
 
-	// One builder per service: a plain store (no port) when r is nil.
-	services := map[string]func(t *testing.T, r admin.GuardReporter) (func() admin.GuardReport, error){
-		"roles": func(t *testing.T, r admin.GuardReporter) (func() admin.GuardReport, error) {
+	// One builder per service: a plain store (no port) when r is nil; with r,
+	// a store that also implements the target port when checker is set.
+	type builder func(t *testing.T, r admin.GuardReporter, checker bool) (func() admin.GuardReport, error)
+
+	services := map[string]builder{
+		"roles": func(t *testing.T, r admin.GuardReporter, checker bool) (func() admin.GuardReport, error) {
 			var st admin.RoleStore = NewMockRoleStore(ctrl(t))
-			if r != nil {
+			switch {
+			case r != nil && checker:
+				st = guardedRoleStore{st, r, NewMockTargetChecker(ctrl(t))}
+			case r != nil:
 				st = reportingRoleStore{st, r}
 			}
 			s, err := admin.NewRoles(st)
@@ -195,9 +201,12 @@ func TestServicesReportGuards(t *testing.T) {
 			}
 			return s.Guards, nil
 		},
-		"assignments": func(t *testing.T, r admin.GuardReporter) (func() admin.GuardReport, error) {
+		"assignments": func(t *testing.T, r admin.GuardReporter, checker bool) (func() admin.GuardReport, error) {
 			var st admin.AssignmentStore = NewMockAssignmentStore(ctrl(t))
-			if r != nil {
+			switch {
+			case r != nil && checker:
+				st = guardedAssignmentStore{st, r, NewMockTargetChecker(ctrl(t))}
+			case r != nil:
 				st = reportingAssignmentStore{st, r}
 			}
 			s, err := admin.NewAssignments(st)
@@ -206,9 +215,12 @@ func TestServicesReportGuards(t *testing.T) {
 			}
 			return s.Guards, nil
 		},
-		"grants": func(t *testing.T, r admin.GuardReporter) (func() admin.GuardReport, error) {
+		"grants": func(t *testing.T, r admin.GuardReporter, checker bool) (func() admin.GuardReport, error) {
 			var st admin.GrantStore = NewMockGrantStore(ctrl(t))
-			if r != nil {
+			switch {
+			case r != nil && checker:
+				st = guardedGrantStore{st, r, NewMockTargetChecker(ctrl(t))}
+			case r != nil:
 				st = reportingGrantStore{st, r}
 			}
 			s, err := admin.NewGrants(st, crmCatalogue(t))
@@ -217,9 +229,12 @@ func TestServicesReportGuards(t *testing.T) {
 			}
 			return s.Guards, nil
 		},
-		"groups": func(t *testing.T, r admin.GuardReporter) (func() admin.GuardReport, error) {
+		"groups": func(t *testing.T, r admin.GuardReporter, checker bool) (func() admin.GuardReport, error) {
 			var st admin.GroupStore = NewMockGroupStore(ctrl(t))
-			if r != nil {
+			switch {
+			case r != nil && checker:
+				st = guardedGroupStore{st, r, NewMockTargetChecker(ctrl(t))}
+			case r != nil:
 				st = reportingGroupStore{st, r}
 			}
 			s, err := admin.NewGroups(st)
@@ -228,9 +243,12 @@ func TestServicesReportGuards(t *testing.T) {
 			}
 			return s.Guards, nil
 		},
-		"organizations": func(t *testing.T, r admin.GuardReporter) (func() admin.GuardReport, error) {
+		"organizations": func(t *testing.T, r admin.GuardReporter, checker bool) (func() admin.GuardReport, error) {
 			var st admin.OrganizationStore = NewMockOrganizationStore(ctrl(t))
-			if r != nil {
+			switch {
+			case r != nil && checker:
+				st = guardedOrganizationStore{st, r, NewMockTargetChecker(ctrl(t))}
+			case r != nil:
 				st = reportingOrganizationStore{st, r}
 			}
 			s, err := admin.NewOrganizations(st)
@@ -239,9 +257,12 @@ func TestServicesReportGuards(t *testing.T) {
 			}
 			return s.Guards, nil
 		},
-		"importer": func(t *testing.T, r admin.GuardReporter) (func() admin.GuardReport, error) {
+		"importer": func(t *testing.T, r admin.GuardReporter, checker bool) (func() admin.GuardReport, error) {
 			var st admin.ImportStore = NewMockImportStore(ctrl(t))
-			if r != nil {
+			switch {
+			case r != nil && checker:
+				st = guardedImportStore{st, r, NewMockTargetChecker(ctrl(t))}
+			case r != nil:
 				st = reportingImportStore{st, r}
 			}
 			s, err := admin.NewImporter(st, NewMockRecognizer(ctrl(t)))
@@ -250,11 +271,13 @@ func TestServicesReportGuards(t *testing.T) {
 			}
 			return s.Guards, nil
 		},
-		// Users with the target port, the only wiring that accepts guards on.
-		"users with the target port": func(t *testing.T, r admin.GuardReporter) (func() admin.GuardReport, error) {
+		"users": func(t *testing.T, r admin.GuardReporter, checker bool) (func() admin.GuardReport, error) {
 			var st admin.UserStore = NewMockUserStore(ctrl(t))
-			if r != nil {
+			switch {
+			case r != nil && checker:
 				st = guardedUserStore{st, r, NewMockTargetChecker(ctrl(t))}
+			case r != nil:
+				st = reportingUserStore{st, r}
 			}
 			s, err := admin.NewUsers(st)
 			if err != nil {
@@ -270,7 +293,9 @@ func TestServicesReportGuards(t *testing.T) {
 	type scenario struct {
 		name   string
 		report *admin.GuardReport
-		assert func(t *testing.T, got admin.GuardReport, err error)
+		// noChecker builds the reporting store without the target port.
+		noChecker bool
+		assert    func(t *testing.T, got admin.GuardReport, err error)
 	}
 
 	scenarios := []scenario{
@@ -278,10 +303,20 @@ func TestServicesReportGuards(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, on, got)
 		}},
+		{name: "reports on without the target port: ErrConfig", report: &on, noChecker: true,
+			assert: func(t *testing.T, _ admin.GuardReport, err error) {
+				require.ErrorIs(t, err, admin.ErrConfig)
+				assert.Contains(t, err.Error(), "admin.TargetChecker")
+			}},
 		{name: "reports off", report: &off, assert: func(t *testing.T, got admin.GuardReport, err error) {
 			require.NoError(t, err)
 			assert.Equal(t, off, got)
 		}},
+		{name: "reports off without the target port: accepted", report: &off, noChecker: true,
+			assert: func(t *testing.T, got admin.GuardReport, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, off, got)
+			}},
 		{name: "store has no port: zero value", report: nil, assert: func(t *testing.T, got admin.GuardReport, err error) {
 			require.NoError(t, err)
 			assert.Equal(t, admin.GuardReport{}, got)
@@ -300,7 +335,7 @@ func TestServicesReportGuards(t *testing.T) {
 					r = reporterOf(t, rep)
 				}
 
-				guards, err := build(t, r)
+				guards, err := build(t, r, !sc.noChecker)
 				if err != nil {
 					sc.assert(t, admin.GuardReport{}, err)
 					return
@@ -333,8 +368,8 @@ func TestServicesReportGuards_ProtectedIsACopyOfTheStoresSlice(t *testing.T) {
 	t.Parallel()
 
 	shared := []admin.ProtectedPrivilege{{Group: "g", Resource: "r", Privilege: "p"}}
-	st := reportingRoleStore{NewMockRoleStore(gomock.NewController(t)),
-		reporterOf(t, admin.GuardReport{Enabled: true, Protected: shared})}
+	st := guardedRoleStore{NewMockRoleStore(gomock.NewController(t)),
+		reporterOf(t, admin.GuardReport{Enabled: true, Protected: shared}), NewMockTargetChecker(gomock.NewController(t))}
 	roles, err := admin.NewRoles(st)
 	require.NoError(t, err)
 

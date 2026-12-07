@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kartaladev/scrty/admin"
+	"github.com/kartaladev/scrty/store/seal"
 	"github.com/kartaladev/scrty/store/sqlstore"
 )
 
@@ -19,6 +20,13 @@ func TestWithWriteGuardsOnlyOnIdentityStore(t *testing.T) {
 
 	// A zero *sql.DB is never used: construction must not touch the database.
 	base := new(sql.DB)
+	// A real cipher, so a sealed store's refusal is the option's and not a
+	// missing cipher's. NewLimiter and NewLimiterFactory take LimiterOption,
+	// which WithWriteGuards is not: the compiler refuses it there.
+	keyring, err := seal.NewKeyring(seal.WithKeyringEncryptionKey("k1", make([]byte, 32)))
+	require.NoError(t, err)
+	cipher, err := seal.NewAEADCipher(keyring)
+	require.NoError(t, err)
 
 	type testCase struct {
 		name   string
@@ -99,6 +107,134 @@ func TestWithWriteGuardsOnlyOnIdentityStore(t *testing.T) {
 			name: "the provider grant store refuses it",
 			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
 				_, err := sqlstore.NewGrantStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the OIDC handoff store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewHandoffStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the device authorization store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewDeviceAuthorizationStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the passkey handle store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewPasskeyHandleStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the recovery code store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewRecoveryCodeStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the pending request store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewPendingRequestStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the authorization code store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewCodeStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the consent store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewConsentStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the access token store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewAccessTokenStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the assertion identifier store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewAssertionIDStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the browser session store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewBrowserSessionStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the client store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewClientStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the session store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewSessionStore(db, cipher, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the MFA enrolment store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewEnrolmentStore(db, cipher, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the refresh token store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewRefreshTokenStore(db, cipher, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the signing key store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewSigningKeyStore(db, cipher, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the passkey credential store refuses it",
+			build: build(func(db *sql.DB, opts ...sqlstore.Option) error {
+				_, err := sqlstore.NewPasskeyCredentialStore(db, cipher, opts...)
 				return err
 			}),
 			assert: refused,

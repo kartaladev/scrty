@@ -32,8 +32,12 @@ func ActorRoleSuper(mode LockMode) string {
 		lock = "FOR SHARE"
 	}
 
-	return `SELECT super_role FROM scrty_roles WHERE name = $1::text ` + lock
+	return actorRoleSuperRead + ` ` + lock
 }
+
+// actorRoleSuperRead is the read ActorRoleSuper locks and
+// ActorRoleSuperUnlocked does not.
+const actorRoleSuperRead = `SELECT super_role FROM scrty_roles WHERE name = $1::text`
 
 // SuperHoldersExist reports, as one bool row, whether at least one user is a
 // super-role holder at the time $1: an active, not soft-deleted user whose
@@ -71,3 +75,9 @@ const lastSuperLockClassSQL = "1935897203::int4"
 // remove a holder, so a write that cannot waits for nothing. It is reentrant
 // within the transaction and held until the transaction ends.
 const LockLastSuper = `SELECT pg_advisory_xact_lock(` + lastSuperLockClassSQL + `, 0)`
+
+// ActorRoleSuperUnlocked returns ActorRoleSuper's read without a row lock: the
+// super flag of the role whose stored name equals $1 exactly, one bool row or
+// none. The target checks (admin.TargetChecker), which write nothing, read the
+// actor's role with it; it reads the flag alone, never the role's holders.
+func ActorRoleSuperUnlocked() string { return actorRoleSuperRead }

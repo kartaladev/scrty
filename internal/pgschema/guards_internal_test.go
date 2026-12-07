@@ -28,3 +28,15 @@ func TestActorRoleSuperLockModes(t *testing.T) {
 	assert.Contains(t, ActorRoleSuper(LockUpdate), "FOR UPDATE")
 	assert.Contains(t, ActorRoleSuper(LockMode(99)), "FOR UPDATE")
 }
+
+// TestActorRoleSuperUnlocked pins the target checks' read of the actor's role:
+// the same exact-name read of the flag alone, with no row lock.
+func TestActorRoleSuperUnlocked(t *testing.T) {
+	t.Parallel()
+
+	got := ActorRoleSuperUnlocked()
+	assert.Equal(t, `SELECT super_role FROM scrty_roles WHERE name = $1::text`, got)
+	assert.NotContains(t, got, "FOR ")
+	assert.NotEqual(t, ActorRoleSuper(LockShare), got)
+	assert.NotEqual(t, ActorRoleSuper(LockUpdate), got)
+}

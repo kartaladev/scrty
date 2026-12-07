@@ -136,6 +136,7 @@ func TestIdentityStore_WriteGuards(t *testing.T) {
 	t.Run("every write of the administration ports", testGuardEveryWrite)
 	t.Run("rules", testGuardRules)
 	t.Run("target check", testGuardTargetCheck)
+	t.Run("actor check", testGuardActorCheck)
 	t.Run("storage error while reading the actor's role", testGuardStorageError)
 	t.Run("caller's repeatable read transaction", testGuardIsolation)
 	t.Run("identifier generator failure", testGuardIDFailure)
@@ -661,6 +662,80 @@ func testGuardTargetCheck(t *testing.T) {
 	}
 }
 
+// testGuardActorCheck pins CheckActor: the actor part of CheckTarget alone,
+// reading the stored flag of exactly the principal's active role, writing
+// nothing.
+func testGuardActorCheck(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		opts   guardOptions
+		ctx    func(ctx context.Context, w *guardWorld) context.Context
+		assert func(t *testing.T, err error)
+	}
+
+	as := func(user, role string) func(ctx context.Context, w *guardWorld) context.Context {
+		return func(ctx context.Context, w *guardWorld) context.Context { return w.as(ctx, user, role) }
+	}
+	allowed := func(t *testing.T, err error) {
+		t.Helper()
+		require.NoError(t, err)
+	}
+	superActor := func(t *testing.T, err error) {
+		t.Helper()
+		requireEscalation(t, err, admin.RuleSuperActor)
+	}
+	// The flag was cleared after the principal was built: the check reads it
+	// as stored, never the principal's claim.
+	demoted := guardOptions{seed: func(w *guardWorld) {
+		w.exec(`UPDATE scrty_roles SET super_role = false WHERE name = 'sec'`)
+	}}
+
+	cases := []testCase{
+		{name: "without the guards every check passes", opts: guardOptions{unguarded: true},
+			ctx: as("alice", "help"), assert: allowed},
+		{name: "no actor is refused", assert: func(t *testing.T, err error) {
+			t.Helper()
+			require.ErrorIs(t, err, admin.ErrNoActor)
+			require.NotErrorIs(t, err, admin.ErrEscalation)
+		}},
+		{name: "a non-super actor is refused as super-actor", ctx: as("alice", "help"), assert: superActor},
+		{name: "a look-alike of the super role is not it", ctx: as("root", "OPS"), assert: superActor},
+		{name: "a super role name with surrounding space is not it", ctx: as("root", " ops "), assert: superActor},
+		{name: "a role that is not stored is refused as super-actor", ctx: as("root", "nope"), assert: superActor},
+		{name: "a role name with a NUL byte is refused as super-actor", ctx: as("root", "o\x00ps"),
+			assert: superActor},
+		{name: "a role name of invalid UTF-8 is refused as super-actor", ctx: as("root", "o\xffps"),
+			assert: superActor},
+		{name: "a blank role name is refused as super-actor", ctx: as("root", "  "), assert: superActor},
+		{name: "a role whose flag was cleared is refused as super-actor", opts: demoted, ctx: as("root", "sec"),
+			assert: superActor},
+		{name: "a super actor passes", ctx: as("root", "ops"), assert: allowed},
+		{name: "a super actor passes on a super role they do not hold as primary", ctx: as("alice", "sec"),
+			assert: allowed},
+		{name: "a system actor passes", ctx: func(ctx context.Context, _ *guardWorld) context.Context {
+			return admin.WithSystemActor(ctx, "sync")
+		}, assert: allowed},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newGuardWorld(t, tc.opts)
+			ctx := t.Context()
+			if tc.ctx != nil {
+				ctx = tc.ctx(ctx, w)
+			}
+			before := w.fingerprint()
+
+			tc.assert(t, w.store.CheckActor(ctx))
+			assert.Equal(t, before, w.fingerprint(), "the check wrote something")
+		})
+	}
+}
+
 func upper(s string) string {
 	b := []byte(s)
 	for i, c := range b {
@@ -697,6 +772,12 @@ func testGuardStorageError(t *testing.T) {
 			_, err := w.store.UpdateRole(ctx, "help", w.roleVersion(ctx, "help"),
 				admin.RoleChange{Description: ptr("d")})
 			return err
+		}},
+		{name: "the target check", call: func(ctx context.Context, w *guardWorld) error {
+			return w.store.CheckTarget(ctx, w.ref("carol"))
+		}},
+		{name: "the actor check", call: func(ctx context.Context, w *guardWorld) error {
+			return w.store.CheckActor(ctx)
 		}},
 	}
 

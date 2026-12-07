@@ -44,6 +44,9 @@ type Groups struct {
 //
 // A nil store, typed nil included, or an option that cannot work, fails with
 // an error matching ErrConfig. A nil option is ignored.
+//
+// A store that reports its write guards on (GuardReporter) without
+// implementing TargetChecker fails with ErrConfig too.
 func NewGroups(store GroupStore, opts ...GroupsOption) (*Groups, error) {
 	if nilcheck.IsNil(store) {
 		return nil, fmt.Errorf("%w: group store is nil", ErrConfig)
@@ -66,6 +69,10 @@ func NewGroups(store GroupStore, opts ...GroupsOption) (*Groups, error) {
 	}
 
 	cfg.fillDefaults()
+
+	if err := requireTargetChecker(store); err != nil {
+		return nil, err
+	}
 
 	return &Groups{store: store, cfg: cfg}, nil
 }
@@ -225,11 +232,14 @@ func (g *Groups) Delete(ctx context.Context, id string, version int64) error {
 		return err
 	}
 
-	before, err := auditBefore(ctx, &g.cfg.common, version, func(ctx context.Context) (Group, int64, error) {
-		got, err := g.store.GetGroup(ctx, id)
+	before, err := auditBefore(
+		ctx, &g.cfg.common, g.store, version,
+		func(ctx context.Context) (Group, int64, error) {
+			got, err := g.store.GetGroup(ctx, id)
 
-		return got, got.Version, err
-	})
+			return got, got.Version, err
+		},
+	)
 	if err != nil {
 		return fmt.Errorf("admin: delete group: %w", err)
 	}
@@ -327,11 +337,19 @@ func trimPage[R any](rows []R, limit int, lead byte, key func(R) (name, id strin
 // not locked with the write, so a record at a version other than the caller's
 // is ErrStaleUpdate before anything is written, and a before record is only
 // ever delivered for the version the write replaces.
+//
+// Under the write guards the store's TargetChecker judges the actor
+// (CheckActor) before the read, which would otherwise answer not-found or
+// stale-update before the rules do; store is the service's store.
 func auditBefore[R any](
-	ctx context.Context, c *common, version int64, read func(context.Context) (R, int64, error),
+	ctx context.Context, c *common, store any, version int64, read func(context.Context) (R, int64, error),
 ) (*R, error) {
 	if !c.auditing() {
 		return nil, nil //nolint:nilnil // no audit sink: no before record and no error
+	}
+
+	if err := checkActorFirst(ctx, store); err != nil {
+		return nil, err
 	}
 
 	got, at, err := read(ctx)

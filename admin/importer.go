@@ -63,6 +63,9 @@ type Importer struct {
 // Default constants, no event sink, no audit sink and the system clock; each
 // option replaces one of those. A nil store or recogniser, or an option that
 // cannot work, fails with an error matching ErrConfig. A nil option is ignored.
+//
+// A store that reports its write guards on (GuardReporter) without
+// implementing TargetChecker fails with ErrConfig too.
 func NewImporter(store ImportStore, recognizer password.Recognizer, opts ...ImporterOption) (*Importer, error) {
 	if nilcheck.IsNil(store) {
 		return nil, fmt.Errorf("%w: import store is nil", ErrConfig)
@@ -85,6 +88,10 @@ func NewImporter(store ImportStore, recognizer password.Recognizer, opts ...Impo
 	}
 
 	if err := cfg.finish(); err != nil {
+		return nil, err
+	}
+
+	if err := requireTargetChecker(store); err != nil {
 		return nil, err
 	}
 

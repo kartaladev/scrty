@@ -9,6 +9,7 @@ import (
 
 	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/store/seal"
 )
 
 // TestWithWriteGuardsOnlyOnIdentityStore pins that the write guards are an
@@ -19,6 +20,12 @@ func TestWithWriteGuardsOnlyOnIdentityStore(t *testing.T) {
 
 	// A zero *gorm.DB is never used: construction must not touch the database.
 	base := new(gorm.DB)
+	// A real cipher, so a sealed store's refusal is the option's and not a
+	// missing cipher's.
+	keyring, err := seal.NewKeyring(seal.WithKeyringEncryptionKey("k1", make([]byte, 32)))
+	require.NoError(t, err)
+	cipher, err := seal.NewAEADCipher(keyring)
+	require.NoError(t, err)
 
 	type testCase struct {
 		name   string
@@ -99,6 +106,134 @@ func TestWithWriteGuardsOnlyOnIdentityStore(t *testing.T) {
 			name: "the provider grant store refuses it",
 			build: build(func(db *gorm.DB, opts ...Option) error {
 				_, err := NewGrantStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the OIDC handoff store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewHandoffStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the device authorization store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewDeviceAuthorizationStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the passkey handle store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewPasskeyHandleStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the recovery code store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewRecoveryCodeStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the pending request store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewPendingRequestStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the authorization code store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewCodeStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the consent store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewConsentStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the access token store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewAccessTokenStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the assertion identifier store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewAssertionIDStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the browser session store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewBrowserSessionStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the client store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewClientStore(db, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the session store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewSessionStore(db, cipher, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the MFA enrolment store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewEnrolmentStore(db, cipher, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the refresh token store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewRefreshTokenStore(db, cipher, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the signing key store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewSigningKeyStore(db, cipher, opts...)
+				return err
+			}),
+			assert: refused,
+		},
+		{
+			name: "the passkey credential store refuses it",
+			build: build(func(db *gorm.DB, opts ...Option) error {
+				_, err := NewPasskeyCredentialStore(db, cipher, opts...)
 				return err
 			}),
 			assert: refused,

@@ -40,6 +40,9 @@ type Assignments struct {
 // logger; each option replaces one of those. A nil store, or an option that
 // cannot work, fails with an error matching ErrConfig. A nil option is
 // ignored.
+//
+// A store that reports its write guards on (GuardReporter) without
+// implementing TargetChecker fails with ErrConfig too.
 func NewAssignments(store AssignmentStore, opts ...AssignmentsOption) (*Assignments, error) {
 	if nilcheck.IsNil(store) {
 		return nil, fmt.Errorf("%w: assignment store is nil", ErrConfig)
@@ -58,6 +61,10 @@ func NewAssignments(store AssignmentStore, opts ...AssignmentsOption) (*Assignme
 	}
 
 	if err := cfg.finish(); err != nil {
+		return nil, err
+	}
+
+	if err := requireTargetChecker(store); err != nil {
 		return nil, err
 	}
 
@@ -153,6 +160,13 @@ func (a *Assignments) write(ctx context.Context, userID identity.UserID, version
 	var before []identity.AssignedRole
 
 	if a.cfg.auditing() {
+		// Under the write guards the store judges the actor and the target
+		// before the read, which would otherwise answer not-found or
+		// stale-update first.
+		if err := checkTargetFirst(ctx, a.store, userID); err != nil {
+			return 0, fmt.Errorf("admin: assignment: %w", err)
+		}
+
 		roles, v, err := a.store.ListAssignments(ctx, userID)
 		if err != nil {
 			return 0, fmt.Errorf("admin: assignment: %w", err)

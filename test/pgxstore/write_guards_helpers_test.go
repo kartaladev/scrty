@@ -222,8 +222,8 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// roleReadFault is a caller's transaction whose read of the actor's role
-// fails in PostgreSQL itself (division by zero, SQLSTATE 22012), standing in
+// roleReadFault is a caller's transaction whose read of the actor's role,
+// locked or not, fails in PostgreSQL itself (division by zero, SQLSTATE 22012), standing in
 // for a storage failure at exactly that statement. Every other statement runs
 // as given. The store takes it as any pgx.Tx attached with pgxstore.WithTx.
 type roleReadFault struct {
@@ -231,7 +231,8 @@ type roleReadFault struct {
 }
 
 func (h roleReadFault) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
-	if query == pgschema.ActorRoleSuper(pgschema.LockShare) || query == pgschema.ActorRoleSuper(pgschema.LockUpdate) {
+	if query == pgschema.ActorRoleSuper(pgschema.LockShare) || query == pgschema.ActorRoleSuper(pgschema.LockUpdate) ||
+		query == pgschema.ActorRoleSuperUnlocked() {
 		query = `SELECT (1/0)::int::boolean WHERE $1::text IS NOT NULL`
 	}
 

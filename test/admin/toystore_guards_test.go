@@ -97,6 +97,8 @@ const (
 	// A write that can remove a super-role holder logs that none exists
 	// whether or not one does.
 	defectLogsSuperAlways defect = "logs-super-always"
+	// CheckActor answers nil for every actor.
+	defectAllowsAnyActor defect = "allows-any-actor"
 	// The last-super refusal is a text of its own that merely starts with
 	// the fixed text, wrapping admin.ErrLastHolder.
 	defectDecoratedLastSuper defect = "decorated-last-super"
@@ -714,6 +716,25 @@ func (s *toyStore) CheckTarget(ctx context.Context, id identity.UserID) error {
 	}
 
 	return nil
+}
+
+// CheckActor judges the actor alone, as CheckTarget does before it looks at
+// the user: super-actor (without a lock) for a principal, nothing for a system
+// actor. Without the guards it answers nil.
+func (s *toyStore) CheckActor(ctx context.Context) error {
+	if s.guards == nil {
+		return nil
+	}
+
+	actor, err := s.guardActor(ctx)
+	if err != nil || actor == nil || s.d == defectAllowsAnyActor {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.judgeActor(actor)
 }
 
 // sharedRoles is the lock set of a write that only reads the named roles.

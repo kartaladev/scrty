@@ -102,7 +102,7 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 
 When the guards are on, every judged write runs through the store's guarded path (the actor decided first, then the locks and rules below); `atomicallyJudged` stays the path with the guards off.
 
-**The services judge before they read.** Some service calls read the target before writing: a rename (to revoke sessions under the old name) and every call with an audit sink (to record the before state). Under the guards, those calls first ask the store (D7): `CheckTarget` for a call on a user, `CheckActor` for a call on a role or its grants. Without it, the read would answer stale-update or not-found before the store could judge, telling a non-super actor whether a target exists and giving a super actor editing themselves stale-update instead of `self`. Calls with no pre-read are judged by the store alone.
+**The services judge before they read.** Some service calls read the target before writing: a rename (to revoke sessions under the old name) and every call with an audit sink (to record the before state). Under the guards, those calls first ask the store (D7): `CheckTarget` for a call on a user, `CheckActor` for a call on a role, its grants, a group or an organization. Without it, the read would answer stale-update or not-found before the store could judge, telling a non-super actor whether a target exists and giving a super actor editing themselves stale-update instead of `self`. Calls with no pre-read are judged by the store alone.
 
 **Order.** `super-actor` runs first, then `self` (D3), both before the write's existence and version checks. A non-super actor always learns only that they are not super; a super actor editing themselves with a stale version gets `self`, not stale-update (relied on by `admin-endpoints` D4).
 
@@ -179,7 +179,7 @@ When the guards are on, every judged write runs through the store's guarded path
   - a system actor: existence only.
 - Existence: an unknown or deleted user returns `admin.ErrNotFound`.
 - It returns the same errors as a judged write. Without the guards it returns nil.
-- `CheckActor(ctx) error` applies only the actor part: no actor gives `ErrNoActor`, a principal is judged by `super-actor` without a row lock, a system actor passes. The services use it before a pre-read of a role (D2).
+- `CheckActor(ctx) error` applies only the actor part: no actor gives `ErrNoActor`, a principal is judged by `super-actor` without a row lock, a system actor passes. The services use it before a pre-read of a role, its grants, a group or an organization (D2).
 - Both read the actor's role flag alone, not the role's holder count.
 - The store side is the optional port `admin.TargetChecker` (`CheckTarget` and `CheckActor`), required whenever the store reports guards on (D6); every service constructor refuses a store that reports guards on without it.
 
@@ -234,6 +234,7 @@ All decided 2026-12-06:
 | Refused `SetPassword` leaves a password-history row | Handled, tested (`CheckTarget` before the policy, D2) | Refused; nothing written |
 | Actor demoted between `SetPassword`'s `CheckTarget` and its judged write | Accepted (D7) | Refused by the store; the target's current hash may already be in their password history; no new password stored |
 | A service pre-read (rename, audit sink) runs before the store judges | Handled, tested (D2: `CheckTarget` / `CheckActor` first) | Non-super: `super-actor`; super actor on self: `self`, whatever the version |
+| Actor demoted between a service's pre-read check and its read | Accepted (D7): the check and the read are not atomic | The demoted actor may see not-found or stale-update for that one call; the judged write still refuses them, so nothing is written |
 | Non-super principal's holder-removing writes take the installation-wide advisory locks before being refused | Accepted: the locks must precede the role-row read that judges the actor (D5); the cost is contention for one short transaction, and administrative writes are rare | Refused; concurrent holder-removing writes may wait for it |
 | Last super-role holder deactivated, deleted, unassigned or re-marked | Handled, tested | `ErrLastHolder` (last-super text); rolled back |
 | Super flag cleared on, or force delete of, the only role held by the last super-role holder | Handled, tested | `ErrLastHolder`; rolled back |
@@ -246,10 +247,10 @@ All decided 2026-12-06:
 | Role flag and assignment copy diverge through a write outside the store | Accepted (D4) | Holder count and `super-actor` may disagree |
 | Actor loses their role assignment, or is deactivated, while the write is in flight | Accepted (D2) | The name is trusted; the flag is judged as stored |
 | Actor demoted between `CheckTarget` and the reset or session read | Accepted (D7) | The action runs once; the next call is refused |
-| Store reports guards on but has no `TargetChecker` | Handled, tested (D6) | `ErrConfig` at `admin.NewUsers` |
+| Store reports guards on but has no `TargetChecker` | Handled, tested (D6, D7) | `ErrConfig` at every service constructor |
 | Wrapper embeds a guarded store and overrides writes | Accepted, documented (D6) | Report says on; overridden writes unjudged |
 | Typed-nil store, or a wrapper embedding a nil `GuardReporter` or `TargetChecker` | Accepted: a consumer wiring bug, as for every other port the services take | Panic at `admin.NewUsers` or at the first `CheckTarget` |
-| Store's report turns on after `admin.NewUsers` while it has no `TargetChecker` | Handled, tested | `ErrConfig` from `CheckTarget`, never nil |
+| Store's report turns on after construction while it has no `TargetChecker` | Handled, tested | `ErrConfig` from `CheckTarget` and from the services' pre-read checks, never nil |
 | Consumer's own authorizer or role loader differs | Accepted, documented, as in `admin-last-holder` D2 | Guard and request-time judgement may differ |
 | Guard option on a non-identity store | Handled, tested | Configuration error at construction |
 | Several store instances configured differently | Accepted, documented (D1 pattern) | Only writes through the guarded instance are judged |

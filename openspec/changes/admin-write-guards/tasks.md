@@ -144,13 +144,13 @@ These two can run as parallel lanes after 4.2, because they share no files.
 
 ## 8. Review follow-ups (whole-branch code and security review)
 
-- [ ] 8.1 Add `CheckActor(ctx) error` to `admin.TargetChecker` (D7) and implement it in the three identity stores; make `CheckTarget` and `CheckActor` read only the actor's role flag (no holder count). Every service constructor refuses a store that reports guards on without `TargetChecker`.
-  - Red: `TestUsersCheckTarget` gains `CheckActor` cases (no actor; non-super; super; system actor) with mockgen doubles; `TestServicesReportGuards` refuses guards-on without the port for every service; store cases in `TestIdentityStore_WriteGuards` (each store) for `CheckActor`.
-  - Verified by `go test -run 'TestUsersCheckTarget|TestServicesReportGuards' ./admin/` and `(cd test && go test -race -count=1 -run TestIdentityStore_WriteGuards ./sqlstore/... ./pgxstore/... ./gormstore/...)`.
-- [ ] 8.2 Under the guards, every service call that reads its target before writing (a rename; any call with an audit sink) first calls `CheckTarget` (user targets) or `CheckActor` (role and grant targets), listed with gopls (D2).
+- [x] 8.1 Add `CheckActor(ctx) error` to `admin.TargetChecker` (D7) and implement it in the three identity stores; make `CheckTarget` and `CheckActor` read only the actor's role flag (no holder count). Every service constructor refuses a store that reports guards on without `TargetChecker`.
+  - Red: `TestServicesGuardPreRead` covers `CheckActor` through the services (no actor; refusal passed through; system actor; guards off) with mockgen doubles; `TestServicesReportGuards` refuses guards-on without the port for every service; store cases in `TestIdentityStore_WriteGuards` (each store) for `CheckActor`.
+  - Verified by `go test -run 'TestServicesGuardPreRead|TestServicesReportGuards' ./admin/` and `(cd test && go test -race -count=1 -run TestIdentityStore_WriteGuards ./sqlstore/... ./pgxstore/... ./gormstore/...)`.
+- [x] 8.2 Under the guards, every service call that reads its target before writing (a rename; any call with an audit sink) first calls `CheckTarget` (user targets) or `CheckActor` (role, grant, group and organization targets), listed with gopls (D2).
   - Red: service tests with mockgen doubles: non-super actor on an unknown user and on a stale version with an audit sink gives `super-actor`; super actor renaming or deactivating themselves with a stale version gives `self`; a role update with an audit sink by a non-super actor gives `super-actor`; and a guarded refusal emits no event. Plus one service-over-real-store test in `test/sqlstore` (audit sink, guards on) for the spec scenario "Audited service call", own email and own password.
   - Verified by `go test -run 'Guard|CheckTarget' ./admin/` and `(cd test && go test -race -count=1 -run TestAdminServicesWithGuards ./sqlstore/...)`.
-- [ ] 8.3 Coverage: sqlstore and gormstore `TestWithWriteGuardsOnlyOnIdentityStore` list every other store constructor, the session store included.
+- [x] 8.3 Coverage: sqlstore and gormstore `TestWithWriteGuardsOnlyOnIdentityStore` list every other store constructor, the session store included.
   - Verified by `go test -run TestWithWriteGuardsOnlyOnIdentityStore ./store/sqlstore/` and `(cd store/gormstore && go test -run TestWithWriteGuardsOnlyOnIdentityStore .)`.
 
 ## 7. Integration

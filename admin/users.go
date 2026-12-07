@@ -63,6 +63,9 @@ type Users struct {
 //
 // A nil store, or an option that cannot work, fails with an error matching
 // ErrConfig. A nil option is ignored.
+//
+// A store that reports its write guards on (GuardReporter) without
+// implementing TargetChecker fails with ErrConfig too.
 func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 	if nilcheck.IsNil(store) {
 		return nil, fmt.Errorf("%w: user store is nil", ErrConfig)
@@ -121,10 +124,8 @@ func NewUsers(store UserStore, opts ...UsersOption) (*Users, error) {
 	// A store whose guards are on must also implement the target check: without
 	// it CheckTarget would answer nil and every route relying on it would skip
 	// the rules.
-	if guardsEnabled(store) {
-		if _, ok := store.(TargetChecker); !ok {
-			return nil, errNoTargetChecker()
-		}
+	if err := requireTargetChecker(store); err != nil {
+		return nil, err
 	}
 
 	return &Users{store: store, cfg: cfg}, nil
@@ -164,18 +165,9 @@ func (u *Users) CheckTarget(ctx context.Context, userID identity.UserID) error {
 		return err
 	}
 
-	if !guardsEnabled(u.store) {
-		return nil
-	}
-
-	checker, ok := u.store.(TargetChecker)
-	if !ok {
-		// NewUsers refuses this wiring; a store whose report changed since is
-		// refused rather than treated as allowing.
-		return errNoTargetChecker()
-	}
-
-	return checker.CheckTarget(ctx, userID)
+	// NewUsers refuses a store reporting its guards on without the port; one
+	// whose report changed since is refused rather than treated as allowing.
+	return checkTargetFirst(ctx, u.store, userID)
 }
 
 // List returns a page of live users matching the filter, ordered by
@@ -505,6 +497,10 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 // against the username policy; one equal to it is not checked again. The
 // store's write re-checks the version, so a rename between this read and the
 // write fails with ErrStaleUpdate rather than store a name never checked.
+//
+// Under the write guards (Guards) it asks the store's TargetChecker first and
+// returns its refusal unchanged, so an actor the rules refuse learns only
+// that, never whether the user exists or what its version is.
 func (u *Users) updateBefore(ctx context.Context, userID identity.UserID, version int64, change UserChange) (*User, error) {
 	if change.Username == nil {
 		before, err := u.auditBefore(ctx, userID, version)
@@ -513,6 +509,12 @@ func (u *Users) updateBefore(ctx context.Context, userID identity.UserID, versio
 		}
 
 		return before, nil
+	}
+
+	// Under the write guards the store judges first: the read below would
+	// otherwise answer not-found or stale-update before the rules do.
+	if err := checkTargetFirst(ctx, u.store, userID); err != nil {
+		return nil, err
 	}
 
 	current, err := u.store.GetUser(ctx, userID)
@@ -1002,9 +1004,17 @@ func changedUserFields(c UserChange, renamed bool, updated User) []string {
 // the version read is compared with the one the caller named: a user already
 // at another version is ErrStaleUpdate before anything is written, and a
 // before record is only ever delivered for the version the write replaces.
+// Under the write guards the store's TargetChecker is asked before the read,
+// as updateBefore does.
 func (u *Users) auditBefore(ctx context.Context, userID identity.UserID, version int64) (*User, error) {
 	if !u.cfg.auditing() {
 		return nil, nil //nolint:nilnil // no audit sink: no before record and no error
+	}
+
+	// Under the write guards the store judges first: the read below would
+	// otherwise answer not-found or stale-update before the rules do.
+	if err := checkTargetFirst(ctx, u.store, userID); err != nil {
+		return nil, err
 	}
 
 	got, err := u.store.GetUser(ctx, userID)
