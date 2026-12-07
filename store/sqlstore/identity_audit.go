@@ -58,6 +58,12 @@ var ErrNoAuditTransaction = errors.New("sqlstore: InAuditedTx needs a transactio
 // a transaction the store begins is READ COMMITTED; a caller's stronger
 // isolation is refused by the guarded writes that depend on it
 // (ErrIsolationTooStrong), as for any caller transaction.
+//
+// Limit, stated: a sink that detaches the context it was given (for instance
+// with context.WithoutCancel) and then blocks on a lock through the store keeps
+// the call waiting until that statement ends, since ending the transaction
+// waits for the statements in flight; the admin service's audit timeout bounds
+// only a sink that keeps the cancellation it was given.
 func (s *IdentityStore) InAuditedTx(ctx context.Context, fn func(ctx context.Context) error) error {
 	if fn == nil {
 		return failed(opInAuditedTx, errors.New("the function to run is nil"))

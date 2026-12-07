@@ -37,7 +37,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 - [x] 1.3 Implement `AuditInTx` in sqlstore through its caller-transaction support, so the guards and last-holder protection run inside the same transaction.
   - Red: conformance cases in `test/admin`, "audit failure undoes the write" and "audit timeout undoes the write", for a user, a role and an assignment write, run through `test/sqlstore`.
   - Verified by `(cd test && go test -race -count=1 -run TestAdminConformance ./sqlstore/...)`.
-- [ ] 1.4 Carry 1.3 over to pgxstore and gormstore. These are two lanes that can run in parallel.
+- [x] 1.4 Carry 1.3 over to pgxstore and gormstore. These are two lanes that can run in parallel.
   - Verified by the same run in `./pgxstore/...` and `./gormstore/...`.
 - [x] 1.5 Add `event.Event.Operation` (empty on every other event) and the `AdminAccessDenied` name.
   - Red: `TestEventOperationField` and the `Names` listing test updated.

@@ -43,6 +43,25 @@ func TestAdminConformance(t *testing.T) {
 	}
 
 	admintest.RunConformanceSuite(t, factory)
+
+	// The required-audit part, over a database of its own: its last-holder
+	// cases need no super-role holder the parts above leave behind. A failing,
+	// panicking or timed-out audit sink undoes the write, with the write
+	// guards and last-holder protection on or off.
+	t.Run("audit", func(t *testing.T) {
+		auditDB := migratedIdentity(t)
+		auditStore := newIdentityStore(t, auditDB.Pool)
+		guard := func(logger *slog.Logger) (adminfix.Store, error) {
+			return pgxstore.NewIdentityStore(auditDB.Pool, pgxstore.WithWriteGuards(), pgxstore.WithLogger(logger))
+		}
+		protect := func(logger *slog.Logger, ps ...admin.ProtectedPrivilege) (adminfix.Store, error) {
+			return pgxstore.NewIdentityStore(auditDB.Pool, pgxstore.WithProtectedPrivileges(ps...), pgxstore.WithLogger(logger))
+		}
+
+		admintest.RunAuditSuite(t, func(t *testing.T) admintest.Fixture {
+			return adminfix.Fixture{Store: auditStore, DB: auditDB.DB, T: t, Guard: guard, Protect: protect}
+		})
+	})
 }
 
 // TestAdminLastHolderConformance runs the administration conformance suite's

@@ -78,6 +78,12 @@
 // a savepoint, so a failure, an unexpected one included, undoes only the
 // store's own statements and leaves the caller's transaction usable.
 //
+// IdentityStore.InAuditedTx, which implements admin.AuditInTx, runs a function
+// and every store call it makes as one such unit: in a READ COMMITTED
+// transaction it begins, or, inside a caller's transaction, under a savepoint.
+// With a resolver that reports no transaction it refuses with
+// ErrNoAuditTransaction.
+//
 // # Logging
 //
 // gorm's loggers print each statement with its bound values, which here are

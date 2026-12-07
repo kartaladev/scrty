@@ -45,6 +45,19 @@
 // and releases whether the unit succeeds or fails, so their failure leaves the
 // caller's transaction usable and no savepoint open.
 //
+// IdentityStore.InAuditedTx, which implements admin.AuditInTx, runs a function
+// and every store call it makes as one such unit: in a READ COMMITTED
+// transaction it begins, or, inside a caller's transaction, under a savepoint.
+// With a resolver that reports no transaction it refuses with
+// ErrNoAuditTransaction. The transaction a statement finds through the context
+// during the call admits one statement at a time and refuses any after the
+// call has ended, with pgx.ErrTxClosed, so a sink the audit timeout abandoned
+// cannot race the rollback. As in pgx itself, a QueryRow left unscanned or
+// Rows left unclosed keep the transaction's turn, so its Commit or Rollback
+// waits until the row is read or the rows are closed; the stores' own reads
+// always scan or close. A transaction a resolver reports is the consumer's own
+// and is not guarded.
+//
 // Isolation: every transaction a store begins for itself is begun at READ
 // COMMITTED, the isolation carried in its BEGIN, and AddStreakFailure and the limiter's
 // record each run in a READ COMMITTED transaction of their own, so

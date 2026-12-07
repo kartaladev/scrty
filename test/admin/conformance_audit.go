@@ -244,6 +244,10 @@ type auditSinkKind struct {
 	assert func(t *testing.T, err error)
 }
 
+// auditBoundCeiling is how long the timeout case's sink waits for the audit
+// deadline before giving up, having found the bound broken.
+const auditBoundCeiling = 30 * time.Second
+
 func auditSinkKinds() []auditSinkKind {
 	failing := func(fn func(ctx context.Context) error) func() admin.AuditSink {
 		return func() admin.AuditSink {
@@ -252,6 +256,11 @@ func auditSinkKinds() []auditSinkKind {
 	}
 
 	errSinkDown := errors.New("the audit store is down")
+
+	// boundBroken is set by the timeout case's sink when it waited out its
+	// ceiling. The service answers a late sink with the deadline error whatever
+	// the sink returned, so the answer alone cannot show it.
+	var boundBroken atomic.Bool
 
 	return []auditSinkKind{
 		{
@@ -267,13 +276,25 @@ func auditSinkKinds() []auditSinkKind {
 			name:    "audit timeout undoes the write",
 			timeout: time.Second,
 			sink: failing(func(ctx context.Context) error {
-				<-ctx.Done()
+				// The sink waits for the deadline the service passes it. Were
+				// the audit timeout's bound broken, it would wait for ever and
+				// the case would hang until go test's own timeout; after a
+				// generous ceiling it gives up with an error that does not
+				// flag it, so the case fails fast and says why.
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(auditBoundCeiling):
+					boundBroken.Store(true)
 
-				return ctx.Err()
+					return errSinkDown
+				}
 			}),
 			assert: func(t *testing.T, err error) {
 				t.Helper()
 				assert.ErrorIs(t, err, context.DeadlineExceeded, "the error must wrap the passed deadline")
+				assert.False(t, boundBroken.Load(),
+					"the audit timeout never reached the sink: it waited out its %s ceiling for a deadline", auditBoundCeiling)
 			},
 		},
 		{

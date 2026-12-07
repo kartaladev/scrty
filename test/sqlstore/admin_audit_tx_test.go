@@ -208,7 +208,7 @@ func TestIdentityStore_InAuditedTx(t *testing.T) {
 		{
 			name: "inside a caller's transaction an error undoes the function's writes only",
 			run: func(t *testing.T, e *env) (err error) {
-				inCallerTx(t, withTx, func(ctx context.Context, tx *sql.Tx) {
+				inCallerTx(t, withTx, func(ctx context.Context, _ *sql.Tx) {
 					earlier := &env{store: e.store, role: e.role + "-earlier"}
 					require.NoError(t, create(ctx, earlier))
 
@@ -357,7 +357,7 @@ func TestIdentityStore_InAuditedTx(t *testing.T) {
 				var nilTx *sql.Tx
 				ctx := context.WithValue(t.Context(), faultTxKey{}, sqlstore.DBTX(nilTx))
 
-				return e.store.InAuditedTx(ctx, func(ctx context.Context) error {
+				return e.store.InAuditedTx(ctx, func(context.Context) error {
 					e.calls++
 
 					return nil
@@ -518,7 +518,11 @@ func TestIdentityStore_AuditedGuardedWriteReleasesItsLocks(t *testing.T) {
 // Nothing depends on a sleep: the first case's sink blocks until the test
 // releases it after the call returned, which is after the store rolled back
 // (InAuditedTx undoes the write synchronously before it returns), and the
-// second reads until the first failure.
+// second reads until a read fails with sql.ErrTxDone, within a ceiling. A read
+// that straddles the rollback, its row fetched before and scanned after, fails
+// on the rows the rollback closed instead; it is not the answer the case
+// checks, so the reads go on past it, and no read after a failure may succeed
+// or find the role absent.
 func TestIdentityStore_AbandonedAuditSink(t *testing.T) {
 	t.Parallel()
 
@@ -532,6 +536,17 @@ func TestIdentityStore_AbandonedAuditSink(t *testing.T) {
 		firstLate bool
 		// panicked is what the sink's reads panicked with, nil when they did not.
 		panicked any
+		// notFound counts reads that found no role, and staleAfterFailure the
+		// reads that succeeded after an earlier read had failed: either means a
+		// read was answered from outside the transaction, or by it after its end.
+		notFound, staleAfterFailure int
+		// otherFailures counts reads that failed with neither sql.ErrTxDone nor
+		// an absent role, and outOfSequence the reads that followed such a
+		// failure with anything but sql.ErrTxDone. database/sql's rollback
+		// closes the rows of a read that straddles it, which fails that one
+		// read ("sql: Rows are closed"), and the next read meets the finished
+		// transaction: at most one such failure, directly before sql.ErrTxDone.
+		otherFailures, outOfSequence int
 	}
 
 	type testCase struct {
@@ -546,6 +561,11 @@ func TestIdentityStore_AbandonedAuditSink(t *testing.T) {
 
 	// ceiling bounds how long a sink keeps reading for a failure.
 	const ceiling = 10 * time.Second
+
+	// boundCeiling is how long a sink that blocks until released waits for the
+	// call to return before the test releases it itself, having found the
+	// audit timeout's hard bound broken.
+	const boundCeiling = 30 * time.Second
 
 	// requireTxDone requires err to be the store's answer for a read through a
 	// finished transaction: sql.ErrTxDone, neither the audit deadline nor a
@@ -578,7 +598,13 @@ func TestIdentityStore_AbandonedAuditSink(t *testing.T) {
 		{
 			name: "reads in flight while the timeout fires and the write rolls back",
 			sink: func(live, read context.Context, store *sqlstore.IdentityStore, role string, _ <-chan struct{}) outcome {
-				var o outcome
+				var (
+					o outcome
+					// failed is whether an earlier read failed, and afterOther
+					// whether the previous read failed with something other than
+					// sql.ErrTxDone.
+					failed, afterOther bool
+				)
 
 				for deadline := time.Now().Add(ceiling); time.Now().Before(deadline); {
 					late := live.Err() != nil
@@ -589,7 +615,31 @@ func TestIdentityStore_AbandonedAuditSink(t *testing.T) {
 					}
 
 					o.last, o.reads = err, o.reads+1
-					if err != nil {
+
+					switch {
+					case errors.Is(err, admin.ErrNotFound):
+						o.notFound++
+					case err == nil && failed:
+						o.staleAfterFailure++
+					}
+
+					other := err != nil && !errors.Is(err, sql.ErrTxDone) && !errors.Is(err, admin.ErrNotFound)
+					if other {
+						o.otherFailures++
+					}
+
+					if afterOther && !errors.Is(err, sql.ErrTxDone) {
+						o.outOfSequence++
+					}
+
+					afterOther = other
+					failed = failed || err != nil
+
+					// A read that fetched its row before the rollback and scans
+					// it after finds the rows closed under it: a store failure,
+					// but not sql.ErrTxDone. The next read meets the finished
+					// transaction, so the loop reads on until it does.
+					if errors.Is(err, sql.ErrTxDone) {
 						break
 					}
 				}
@@ -598,6 +648,10 @@ func TestIdentityStore_AbandonedAuditSink(t *testing.T) {
 			},
 			assert: func(t *testing.T, o outcome) {
 				assert.Nil(t, o.panicked, "reads racing the rollback must not panic")
+				assert.Zero(t, o.notFound, "no read may find the role absent: the write is visible until the transaction ends, and a read after it fails")
+				assert.Zero(t, o.staleAfterFailure, "no read may succeed once a read has failed on the ending transaction")
+				assert.LessOrEqual(t, o.otherFailures, 1, "at most one read, the one the rollback straddled, may fail with anything but sql.ErrTxDone")
+				assert.Zero(t, o.outOfSequence, "a failure other than sql.ErrTxDone must be followed directly by sql.ErrTxDone")
 
 				if o.firstLate {
 					t.Logf("inconclusive: the first read began after the audit timeout (error: %v)", o.first)
@@ -644,10 +698,26 @@ func TestIdentityStore_AbandonedAuditSink(t *testing.T) {
 				admin.WithAudit(sink), admin.WithAuditRequired(), admin.WithAuditTimeout(time.Second))
 			require.NoError(t, err)
 
+			// If the audit timeout's hard bound did not hold, the call would wait for a
+			// sink that blocks until released, and the test would hang until go test's
+			// own timeout. The fallback releases the sink after a generous ceiling, so
+			// the test fails fast and says why.
+			var boundBroken atomic.Bool
+
+			fallback := time.AfterFunc(boundCeiling, func() {
+				boundBroken.Store(true)
+				release()
+			})
+
 			_, err = roles.Create(ctx, admin.Role{Name: role, DisplayName: "Abandoned"})
+
+			fallback.Stop()
 
 			// The call has returned, so the store has rolled the write back.
 			release()
+
+			require.False(t, boundBroken.Load(),
+				"the audit timeout's hard bound did not hold: the call waited for its sink until the %s fallback released it", boundCeiling)
 
 			require.ErrorIs(t, err, admin.ErrAuditFailed)
 			require.ErrorIs(t, err, context.DeadlineExceeded, "the timeout's error stays matchable")
