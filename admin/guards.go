@@ -31,8 +31,11 @@ type GuardReport struct {
 //
 // Default: a store that does not implement it reports the zero GuardReport,
 // guards off. A wrapper type that embeds a guarded store inherits WriteGuards
-// and must report what it really does: if it overrides writes and does not
-// judge them, it must not report Enabled.
+// and must report what it really does. If it overrides a write and does not
+// judge it, it must override WriteGuards too and must not report Enabled: the
+// library trusts the report and cannot see the wrapper's writes. A wrapper
+// that reports Enabled while its overridden writes are unjudged leaves those
+// writes unguarded with nothing to show it.
 type GuardReporter interface {
 	// WriteGuards returns the store's report. It must be cheap and safe for
 	// concurrent use, and may share Protected with the store: the services

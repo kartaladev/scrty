@@ -99,15 +99,18 @@ func (e AlreadyExistsError) Error() string { return "admin: already exists: " + 
 func (e AlreadyExistsError) Is(target error) bool { return target == ErrAlreadyExists }
 
 // ErrLastHolder reports a change refused by last-holder protection: at least
-// one user held a protected privilege before the change, and none would after
-// it. Nothing was written. The concrete error, from LastHolderError, names the
-// protected privilege as group/resource/privilege and never a user, so a
-// refused deactivation does not reveal who the last holder is.
+// one user held a protected privilege, or with the write guards on a super
+// role, before the change, and none would after it. Nothing was written. The
+// concrete error from LastHolderError names the protected privilege as
+// group/resource/privilege; the one from LastSuperHolderError has a fixed text
+// naming neither a role nor a user. Neither reveals who the last holder is.
 //
-// Protection is configured on the identity store (the shipped stores'
-// WithProtectedPrivileges), not on the services, which pass the error through
-// unchanged. With no protection configured, which is the default, no call
-// returns it. Map it to 409 Conflict.
+// It comes from two settings. Protection of privileges is configured
+// on the identity store (the shipped stores' WithProtectedPrivileges), not on
+// the services, which pass the error through unchanged. The write guards'
+// last-super protection (WithWriteGuards) returns it for a change that would
+// remove the last super-role holder. With neither configured, which is the
+// default, no call returns it. Map it to 409 Conflict.
 //
 // The guarantee has stated limits: it covers only writes made through a store
 // configured with the protection (several instances configured differently
