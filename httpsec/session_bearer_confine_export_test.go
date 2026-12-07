@@ -6,9 +6,8 @@ import "net/url"
 // a chain's endpoint inventory, answers: the built-in half of what a confined
 // session reference is accepted on (WithSessionBearerRequests).
 //
-// The path is the decoded path; its escaped form is taken to be the same
-// path escaped by net/url, which AcceptedBuiltInEscaped replaces with the form
-// a test gives.
+// The path is the decoded path; the escaped form is derived from it by
+// net/url. Use AcceptedBuiltInEscaped to give the form a client sent.
 func AcceptedBuiltIn(eps []Endpoint, method, path string) bool {
 	return newAcceptedRequests(eps).match(method, path, (&url.URL{Path: path}).EscapedPath())
 }
@@ -22,10 +21,9 @@ func AcceptedBuiltInEscaped(eps []Endpoint, method, path, escaped string) bool {
 
 // WithTemplateTestEndpoint declares a template endpoint at path on the
 // test-only built-in, answering methods and passing every other method
-// through. It is the shared test hook, moved to sit after the
-// session-reference authenticator (OrderSessionRenewal), as the built-ins a
-// session reference is presented to do, so a confined reference is judged
-// before the endpoint answers.
+// through. It registers at OrderSessionRenewal, after the session-reference
+// authenticator, so a confined reference is judged before the endpoint
+// answers.
 func WithTemplateTestEndpoint(id, path string, methods ...string) Option {
 	return withTestFeature(OrderSessionRenewal, &templateTestFeature{},
 		declare("EnableTemplateTest", "WithTemplateTestPath", id, path,

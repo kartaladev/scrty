@@ -56,11 +56,15 @@ func TestTemplatePaths(t *testing.T) {
 
 	cases := []testCase{
 		{"plain path", "/things/42/archive", sees("/things/42/archive", "/things/42/archive")},
-		{"encoded slash in the last segment", "/things/x%2Farchive", sees("/things/x%2Farchive", "/things/x/archive")},
-		{"encoded slash inside a parameter segment", "/things/a%2Fb/archive", sees("/things/a%2Fb/archive", "/things/a/b/archive")},
-		{"lower-case encoded slash", "/things/a%2fb/archive", sees("/things/a%2fb/archive", "/things/a/b/archive")},
+		{"encoded slash in the last segment", "/things/x%2Farchive",
+			sees("/things/x%2Farchive", "/things/x/archive")},
+		{"encoded slash inside a parameter segment", "/things/a%2Fb/archive",
+			sees("/things/a%2Fb/archive", "/things/a/b/archive")},
+		{"lower-case encoded slash", "/things/a%2fb/archive",
+			sees("/things/a%2fb/archive", "/things/a/b/archive")},
 		{"encoded space", "/things/a%20b/archive", sees("/things/a%20b/archive", "/things/a b/archive")},
-		{"encoded slash after a raw quote", "/things/x\"%2Farchive", sees("/things/x\"%2Farchive", "/things/x\"/archive")},
+		{"encoded slash after a raw quote", "/things/x\"%2Farchive",
+			sees("/things/x\"%2Farchive", "/things/x\"/archive")},
 		{"encoded slash after a raw UTF-8 byte", "/things/x\xc3\xa9%2Farchive",
 			sees("/things/x\xc3\xa9%2Farchive", "/things/x\u00e9/archive")},
 	}
@@ -71,7 +75,8 @@ func TestTemplatePaths(t *testing.T) {
 
 			var seen templateSeen
 
-			chain := newChain(t, httpsec.RegisterInterceptor(templateRecorder(&seen), httpsec.After(httpsec.OrderLogout)))
+			recorder := httpsec.RegisterInterceptor(templateRecorder(&seen), httpsec.After(httpsec.OrderLogout))
+			chain := newChain(t, recorder)
 
 			e := gin.New()
 			e.Use(ginsec.Middleware(chain))

@@ -12,9 +12,9 @@ import (
 //
 // A request belongs to it when its decoded path is an endpoint's, compared as
 // the built-ins compare it: exactly, with a path parameter standing for one
-// non-empty segment and a subtree for its path and everything beneath it, except
-// that a template endpoint's path is compared as sent (percent-encoded), each of
-// its parameters one non-empty segment holding no encoded slash; and
+// non-empty segment and a subtree for its path and everything beneath it,
+// except that a template endpoint's path is compared as sent (percent-encoded),
+// each of its parameters one non-empty segment holding no encoded slash; and
 // when its method is one that endpoint lists, or the endpoint answers every
 // other method 405 itself (OtherMethodsRefused). HEAD counts only where it is
 // listed. A spelling no built-in answers, such as "//sessions" or a trailing
@@ -168,17 +168,17 @@ func (e prefixedEndpoint) matches(path string) bool {
 // the methods it does not answer on to the consumer's handler
 // (OtherMethodsPassThrough) does not answer such a request: GET of the
 // form-login path, the consumer's own sign-in page, and HEAD of the session
-// listing are refused. An endpoint the chain does not enable is not in the set. The consumer cannot
-// remove a built-in from it, because each one that needs a session would
-// break silently; leave an endpoint disabled instead.
+// listing are refused. An endpoint the chain does not enable is not in the
+// set. The consumer cannot remove a built-in from it, because each one that
+// needs a session would break silently; leave an endpoint disabled instead.
 //
 // matcher adds the consumer's requests: AnyRequest().Not() admits none, so
 // references are confined to the chain's own endpoints, and
 // RequestWithPathPrefix("/api/v1") admits that API too (on fiber with its
 // default settings, also "/API/V1": the built-in path matchers follow the
-// app's routing, see RouteFolding). AnyRequest() admits
-// every request, which is the default in effect. A consumer route that calls
-// SwitchActiveRole with a session reference must be admitted here.
+// app's routing, see RouteFolding). AnyRequest() admits every request, which
+// is the default in effect. A consumer route that calls SwitchActiveRole with
+// a session reference must be admitted here.
 //
 // A reference outside the accepted requests is refused with
 // ErrSessionReferenceNotAccepted (401), before its source is checked, its

@@ -285,7 +285,7 @@ func TestCheckDeclaredTemplate(t *testing.T) {
 		assert func(t *testing.T, err error)
 	}
 
-	ok := func(t *testing.T, err error) {
+	accepted := func(t *testing.T, err error) {
 		t.Helper()
 		assert.NoError(t, err)
 	}
@@ -301,9 +301,9 @@ func TestCheckDeclaredTemplate(t *testing.T) {
 	const rule = "a well-formed template path"
 
 	cases := []testCase{
-		{"valid", MatchTemplate, "/things/{id}/archive", ok},
-		{"valid parameter only", MatchTemplate, "/{id}", ok},
-		{"valid two parameters", MatchTemplate, "/a/{x}/b/{y2}", ok},
+		{"valid", MatchTemplate, "/things/{id}/archive", accepted},
+		{"valid parameter only", MatchTemplate, "/{id}", accepted},
+		{"valid two parameters", MatchTemplate, "/a/{x}/b/{y2}", accepted},
 		{"no parameter", MatchTemplate, "/things/archive", refused(rule)},
 		{"duplicate name", MatchTemplate, "/a/{id}/b/{id}", refused(rule)},
 		{"mixed segment", MatchTemplate, "/a/x{id}", refused(rule)},
@@ -322,7 +322,7 @@ func TestCheckDeclaredTemplate(t *testing.T) {
 		{"no leading slash", MatchTemplate, "a/{id}", refused(rule)},
 		{"extra closing brace", MatchTemplate, "/{a}}", refused(rule)},
 		{"exact still refuses a placeholder", MatchExact, "/a/{id}", refused("a literal path for an exact match")},
-		{"segment keeps its rules", MatchSegment, "/a/{id}", ok},
+		{"segment keeps its rules", MatchSegment, "/a/{id}", accepted},
 	}
 
 	for _, tc := range cases {
@@ -367,7 +367,31 @@ func TestEndpointsListTemplate(t *testing.T) {
 func TestWithTemplate(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "/admin/users/{id}/archive", withTemplate("/admin/users", "{id}", "archive"))
-	assert.Equal(t, "/admin/users/{id}/archive", withTemplate("/admin/users/", "{id}", "archive"))
-	assert.Equal(t, "/admin/users/{id}", withTemplate("/admin/users", "{id}"))
+	type testCase struct {
+		name   string
+		base   string
+		parts  []string
+		assert func(t *testing.T, got string)
+	}
+
+	equals := func(want string) func(t *testing.T, got string) {
+		return func(t *testing.T, got string) {
+			t.Helper()
+			assert.Equal(t, want, got)
+		}
+	}
+
+	cases := []testCase{
+		{"base and two parts", "/admin/users", []string{"{id}", "archive"}, equals("/admin/users/{id}/archive")},
+		{"base with a trailing slash", "/admin/users/", []string{"{id}", "archive"}, equals("/admin/users/{id}/archive")},
+		{"base and one part", "/admin/users", []string{"{id}"}, equals("/admin/users/{id}")},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t, withTemplate(tc.base, tc.parts...))
+		})
+	}
 }

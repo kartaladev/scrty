@@ -293,7 +293,10 @@ func TestCheckStaleRoutes(t *testing.T) {
 			assert:  accepted,
 		},
 		{
-			name: "cool-down: template, a route at another template's current path", base: "/auth", endpoints: []Endpoint{at("/auth/things/{id}/archive", MatchTemplate, http.MethodPost), at("/things/{id}/archive", MatchTemplate, http.MethodPost)},
+			name: "cool-down: template, a route at another template's current path", base: "/auth", endpoints: []Endpoint{
+				at("/auth/things/{id}/archive", MatchTemplate, http.MethodPost),
+				at("/things/{id}/archive", MatchTemplate, http.MethodPost),
+			},
 			options: cooldown(Route{http.MethodPost, "/things/42/archive"}),
 			assert:  accepted,
 		},

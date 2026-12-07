@@ -19,8 +19,16 @@ type templateOutcome struct {
 }
 
 // serveTemplate builds a chain over f, declaring eps, with opts, and serves
-// one request to it.
-func serveTemplate(t *testing.T, f *templateTestFeature, eps []Endpoint, opts []Option, method, target string) templateOutcome {
+// one request to it. Its six parameters are spelled out one per line because
+// the test files that call it share it as it stands.
+func serveTemplate(
+	t *testing.T,
+	f *templateTestFeature,
+	eps []Endpoint,
+	opts []Option,
+	method string,
+	target string,
+) templateOutcome {
 	t.Helper()
 
 	c, err := New(append([]Option{withTestFeature(OrderFormLogin, f, eps...)}, opts...)...)
@@ -71,6 +79,9 @@ func refusedBadRequest(t *testing.T, got templateOutcome) {
 	assert.Empty(t, got.calls, "the built-in answered")
 }
 
+// TestTemplateEndpointDispatch drives requests through a chain whose only
+// built-in declares template endpoints, and pins which requests the built-in
+// answers, which it refuses and which pass through to the consumer.
 func TestTemplateEndpointDispatch(t *testing.T) {
 	t.Parallel()
 
@@ -82,7 +93,7 @@ func TestTemplateEndpointDispatch(t *testing.T) {
 		name   string
 		eps    []Endpoint
 		opts   []Option
-		handle func(ex *Exchange, operationID string, values []string) error
+		handle templateHandler
 		method string
 		target string
 		assert func(t *testing.T, got templateOutcome)

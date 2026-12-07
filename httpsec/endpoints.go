@@ -103,8 +103,9 @@ const (
 	// segment boundary.
 	//
 	// A value whose decoded form holds "/" (such as a%2Fb) is refused as
-	// malformed (400), whatever the method. Ids containing "/" therefore
-	// cannot be addressed by template endpoints.
+	// malformed (400), whatever the method. So is a value that decodes to "."
+	// or "..". Ids containing "/" therefore cannot be addressed by template
+	// endpoints.
 	//
 	// An encoded request whose decoded path has a template's shape, which the
 	// path as sent does not match ("/things/x%2Farchive" against
@@ -114,11 +115,13 @@ const (
 	// of the same shape whose parameter carries "%2F" is refused too, in every
 	// method; place such a route at a different shape, or move the built-in
 	// with [WithBasePath]. One trailing slash is dropped before the backstop
-	// compares, so "/things/x%2Farchive/" is refused too. For a request that
-	// declares [RouteFolding] with Case, as fiber's does by default, this
-	// refusal compares the template's literals ignoring the case of the ASCII letters A to Z, as its router
-	// routes, so "/THINGS/x%2Farchive" is refused too, while the endpoint
-	// itself still answers only its own spelling.
+	// compares, so "/things/x%2Farchive/" is refused too.
+	//
+	// For a request that declares [RouteFolding] with Case, as fiber's does
+	// by default, this refusal compares the template's literals ignoring the
+	// case of the ASCII letters A to Z, as its router routes, so
+	// "/THINGS/x%2Farchive" is refused too, while the endpoint itself still
+	// answers only its own spelling.
 	MatchTemplate
 )
 
@@ -593,13 +596,13 @@ func wellFormedTemplate(path string) bool {
 			continue
 		}
 
-		name, isParam := strings.CutPrefix(seg, "{")
-		if !isParam {
+		name, hasOpen := strings.CutPrefix(seg, "{")
+		if !hasOpen {
 			return false
 		}
 
-		name, isParam = strings.CutSuffix(name, "}")
-		if !isParam || !validParamName(name) || slices.Contains(names, name) {
+		name, hasClose := strings.CutSuffix(name, "}")
+		if !hasClose || !validParamName(name) || slices.Contains(names, name) {
 			return false
 		}
 
@@ -616,7 +619,7 @@ func validParamName(name string) bool {
 		return false
 	}
 
-	for i := 0; i < len(name); i++ {
+	for i := range len(name) {
 		c := name[i]
 
 		isLetter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'

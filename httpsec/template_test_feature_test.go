@@ -13,16 +13,22 @@ type templateCall struct {
 	values      []string
 }
 
+// templateHandler answers a request the test built-in matched, given the
+// operation it was declared as and the parameter values read from the path.
+type templateHandler func(ex *Exchange, operationID string, values []string) error
+
 // templateTestFeature is a built-in stand-in that declares template
 // endpoints, so the template kind can be driven end to end before any real
-// built-in uses it. It exists only in test files and never ships.
+// built-in uses it. It exists only in test files and never ships. It is a
+// hand-written stateful fake, not a generated mock: it drives dispatch end to
+// end, and an expectation mock cannot express the matching.
 type templateTestFeature struct {
 	declared []endpointPath
 	eps      []Endpoint
 
 	// handle, when set, answers a dispatched request after it is recorded;
 	// unset, the request is answered 204.
-	handle func(ex *Exchange, operationID string, values []string) error
+	handle templateHandler
 
 	mu    sync.Mutex
 	calls []templateCall
@@ -101,6 +107,8 @@ func (f *templateTestFeature) resolvePaths(base string) {
 	}
 }
 
+// endpoints returns the declared entries with each path as declared, resolved
+// under the base path when resolvePaths has run.
 func (f *templateTestFeature) endpoints() []Endpoint {
 	out := make([]Endpoint, len(f.eps))
 	for i, e := range f.eps {
@@ -113,7 +121,7 @@ func (f *templateTestFeature) endpoints() []Endpoint {
 
 // templateEndpoint is a complete test entry at path, answering POST.
 func templateEndpoint(id, path string) Endpoint {
-	return declare("EnableTemplateTest", "WithTemplateTestPath", id, path, MatchTemplate,
+	return declare(testFeature, testSetting, id, path, MatchTemplate,
 		OtherMethodsPassThrough, RequiresNothing, http.MethodPost)
 }
 
@@ -131,7 +139,7 @@ func withTestFeature(order Order, f *templateTestFeature, eps ...Endpoint) Optio
 		f.eps = append(f.eps, eps...)
 		for _, e := range eps {
 			var p endpointPath
-			p.give("WithTemplateTestPath", e.Path)
+			p.give(testSetting, e.Path)
 			f.declared = append(f.declared, p)
 		}
 

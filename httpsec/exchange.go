@@ -208,8 +208,8 @@ type Request interface {
 // The chain forwards the declaration through the request it wraps to resolve
 // the client (EnableTrustedProxies, WithHTTPSDeployment). A consumer who wraps
 // a Request in its own type must forward FoldsRoutes too: a wrapper that
-// embeds Request hides it, and the matchers and the template-endpoint backstop then compare
-// exactly behind it.
+// embeds Request hides it, and the matchers and the template-endpoint
+// backstop then compare exactly behind it.
 type RouteFolding interface {
 	FoldsRoutes() RouteFold
 }

@@ -33,7 +33,8 @@ func serveTemplateFolded(t *testing.T, f *templateTestFeature, eps []Endpoint, o
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequestWithContext(t.Context(), method, target, nil)
-	ex := NewExchange(r.Context(), routeFoldedRequest{Request: NewHTTPRequest(r), fold: fold}, NewHTTPResponseWriter(rec))
+	req := routeFoldedRequest{Request: NewHTTPRequest(r), fold: fold}
+	ex := NewExchange(r.Context(), req, NewHTTPResponseWriter(rec))
 
 	run := c.Assemble(func(*Exchange) error {
 		out.consumer = true

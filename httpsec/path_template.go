@@ -8,6 +8,16 @@ import (
 	"github.com/kartaladev/scrty/internal/ascii"
 )
 
+// A path parameter holds one segment's value. These are the refusals a value
+// earns when, once decoded, it could be read as more than that: as a separator
+// or as a dot segment that a path resolver would remove or climb with. Both
+// wrap ErrMalformedRequest; they are preallocated, so the walk that finds them
+// stays allocation-free.
+var (
+	errParamHoldsSlash = fmt.Errorf("%w: a path parameter decodes to a value holding a slash", ErrMalformedRequest)
+	errParamDotSegment = fmt.Errorf("%w: a path parameter decodes to a dot segment", ErrMalformedRequest)
+)
+
 // templateMatch reports whether escapedPath, a request path as the client
 // sent it (Request.EscapedPath), is answered by tmpl, a resolved template path
 // of literal segments and {name} parameters (MatchTemplate), and returns the
@@ -22,13 +32,18 @@ import (
 // and an encoded letter in a literal ("%61rchive") does not match it.
 //
 // A value is decoded once only, so "%25" gives "%" and "%252F" gives "%2F".
-// One that decodes to a string holding "/" ("%2F" or "%2f") is refused with
-// an error wrapping ErrMalformedRequest, since a parameter is one segment and
-// may not carry another. An empty or undecodable value does not match.
+// Of a path that otherwise matches, two kinds of value are refused with an
+// error wrapping ErrMalformedRequest rather than reported as a mismatch, since
+// a parameter is one segment and may stand for nothing else: one that decodes
+// to a string holding "/" ("%2F" or "%2f"), and one that decodes to the dot
+// segment "." or ".." ("%2E", "%2e%2E", or the dots sent plainly). The chain
+// refuses dot segments before any template is judged (refuseDotSegments); the
+// matcher refuses them too so that it is safe on its own. An empty or
+// undecodable value does not match.
 //
 // It allocates at most the values slice and the decoded values.
 func templateMatch(tmpl, escapedPath string) (values []string, ok bool, err error) {
-	ok, slash := walkTemplate(tmpl, escapedPath, true, func(raw string) bool {
+	ok, refusal := walkTemplate(tmpl, escapedPath, true, func(raw string) bool {
 		v, decodeErr := url.PathUnescape(raw)
 		if decodeErr != nil {
 			// walkTemplate let through only segments whose escapes are well
@@ -43,8 +58,8 @@ func templateMatch(tmpl, escapedPath string) (values []string, ok bool, err erro
 	})
 
 	switch {
-	case slash:
-		return nil, false, fmt.Errorf("%w: a path parameter decodes to a value holding a slash", ErrMalformedRequest)
+	case refusal != nil:
+		return nil, false, refusal
 	case !ok:
 		return nil, false, nil
 	}
@@ -53,9 +68,10 @@ func templateMatch(tmpl, escapedPath string) (values []string, ok bool, err erro
 }
 
 // templateMatches reports whether templateMatch would report a match with no
-// error: false for a path of another shape, an empty or undecodable value, and
-// a value holding an encoded slash. It runs the same walk, collects no values
-// and allocates nothing, so it suits checks run on every request.
+// error: false for a path of another shape, an empty or undecodable value, a
+// value holding an encoded slash and a value that is a dot segment. It runs
+// the same walk, collects no values and allocates nothing, so it suits checks
+// run on every request.
 func templateMatches(tmpl, escapedPath string) bool {
 	ok, _ := walkTemplate(tmpl, escapedPath, true, nil)
 
@@ -68,8 +84,10 @@ func templateMatches(tmpl, escapedPath string) bool {
 //
 // First, the path as sent has the template's shape and one of its parameters
 // decodes to a value holding "/" ("/things/a%2Fb/archive" against
-// "/things/{id}/archive"). That is refused whatever the method, so a template
-// that passes other methods through never hands such a path to the consumer.
+// "/things/{id}/archive") or to a dot segment ("/things/%2E%2E/archive"), the
+// values templateMatch refuses. That is refused whatever the method, so a
+// template that passes other methods through never hands such a path to the
+// consumer.
 //
 // Second, the path once decoded has the template's shape while the path as
 // sent does not match it: "/things/x%2Farchive" or "/things/42/%61rchive".
@@ -111,14 +129,16 @@ func refuseTemplateLookalike(templates []string, escapedPath string, foldCase bo
 	decoded = strings.TrimSuffix(decoded, "/")
 
 	for _, tmpl := range templates {
-		matches, slash := walkTemplateFold(tmpl, escapedPath, true, foldCase, nil)
-		if slash {
-			return fmt.Errorf("%w: a path parameter decodes to a value holding a slash", ErrMalformedRequest)
+		matches, refusal := walkTemplateFold(tmpl, escapedPath, true, foldCase, nil)
+		if refusal != nil {
+			return refusal
 		}
 
 		if shape, _ := walkTemplateFold(tmpl, decoded, false, foldCase, nil); shape && !matches {
-			return fmt.Errorf("%w: the decoded path has the shape of a built-in endpoint the path as sent does not match",
-				ErrMalformedRequest)
+			return fmt.Errorf(
+				"%w: the decoded path has the shape of a built-in endpoint the path as sent does not match",
+				ErrMalformedRequest,
+			)
 		}
 	}
 
@@ -128,22 +148,23 @@ func refuseTemplateLookalike(templates []string, escapedPath string, foldCase bo
 // walkTemplate walks tmpl and path together, segment by segment, in place:
 // it never splits either path into a slice. It reports whether every segment
 // matches (ok) and, for an escaped path whose segments otherwise all match,
-// whether a parameter's segment holds an encoded slash (slash). When slash is
-// true ok is false, so no caller can take such a path for a match. A path of
-// another shape reports neither, whatever its segments hold.
+// the refusal the first refused parameter value earns (scanEscapes): a value
+// holding an encoded slash, or one that decodes to a dot segment. When refusal
+// is non-nil ok is false, so no caller can take such a path for a match. A path
+// of another shape reports neither, whatever its segments hold.
 //
 // Literal segments must be equal byte for byte. A parameter segment must be
 // non-empty. When escaped is true it must also hold only well-formed escapes
-// ("%" and two hex digits), and one holding an encoded slash sets slash.
+// ("%" and two hex digits), and its decoded value is judged for a refusal.
 // When escaped is false the path is already decoded: a parameter segment is
 // taken as it is and never decoded again, so a decoded "%" or "%2F" is plain
 // text there.
 //
 // visit, when non-nil, is called with each parameter's raw segment in path
-// order, once the segment has passed those checks and while no encoded slash
-// has been seen; returning false stops the walk as a mismatch. With visit nil
+// order, once the segment has passed those checks and while no value has been
+// refused; returning false stops the walk as a mismatch. With visit nil
 // the walk allocates nothing.
-func walkTemplate(tmpl, path string, escaped bool, visit func(raw string) bool) (ok, slash bool) {
+func walkTemplate(tmpl, path string, escaped bool, visit func(raw string) bool) (ok bool, refusal error) {
 	return walkTemplateFold(tmpl, path, escaped, false, visit)
 }
 
@@ -152,52 +173,59 @@ func walkTemplate(tmpl, path string, escaped bool, visit func(raw string) bool) 
 // (ascii.EqualFold). Parameter segments are judged the same either way. Only
 // the backstop (refuseTemplateLookalike) folds; it allocates no more than
 // walkTemplate.
-func walkTemplateFold(tmpl, path string, escaped, foldCase bool, visit func(raw string) bool) (ok, slash bool) {
-	t, tok := strings.CutPrefix(tmpl, "/")
-	p, pok := strings.CutPrefix(path, "/")
+func walkTemplateFold(
+	tmpl, path string,
+	escaped, foldCase bool,
+	visit func(raw string) bool,
+) (ok bool, refusal error) {
+	tmplRest, tok := strings.CutPrefix(tmpl, "/")
+	pathRest, pok := strings.CutPrefix(path, "/")
 
 	if !tok || !pok {
-		return false, false
+		return false, nil
 	}
 
 	for {
-		tseg, trest, tmore := strings.Cut(t, "/")
-		pseg, prest, pmore := strings.Cut(p, "/")
+		tseg, tmplNext, tmore := strings.Cut(tmplRest, "/")
+		pseg, pathNext, pmore := strings.Cut(pathRest, "/")
 
 		if isTemplateParam(tseg) {
 			if pseg == "" {
-				return false, false
+				return false, nil
 			}
 
 			if escaped {
-				wellFormed, encodedSlash := scanEscapes(pseg)
+				wellFormed, segRefusal := scanEscapes(pseg)
 				if !wellFormed {
-					return false, false
+					return false, nil
 				}
 
 				// Judged only once the whole path is known to have the
-				// template's shape: an encoded slash in a request with another
+				// template's shape: a refused value in a request with another
 				// shape is that shape's mismatch, not this template's value.
-				slash = slash || encodedSlash
+				if refusal == nil {
+					refusal = segRefusal
+				}
 			}
 
-			if !slash && visit != nil && !visit(pseg) {
-				return false, false
+			shouldVisit := refusal == nil && visit != nil
+			if shouldVisit && !visit(pseg) {
+				return false, nil
 			}
 		} else if !literalEqual(tseg, pseg, foldCase) {
-			return false, false
+			return false, nil
 		}
 
 		// One path ends where the other goes on: their segment counts differ.
 		if tmore != pmore {
-			return false, false
+			return false, nil
 		}
 
 		if !tmore {
-			return !slash, slash
+			return refusal == nil, refusal
 		}
 
-		t, p = trest, prest
+		tmplRest, pathRest = tmplNext, pathNext
 	}
 }
 
@@ -220,32 +248,56 @@ func isTemplateParam(seg string) bool {
 }
 
 // scanEscapes reports whether every "%" in seg starts a well-formed escape of
-// two hex digits, as url.PathUnescape requires, and whether one of them
-// encodes a slash ("%2F" or "%2f"). Escapes are read in order, so the "2F" in
-// "%252F" is part of "%25" and not an encoded slash. It allocates nothing.
-func scanEscapes(seg string) (wellFormed, encodedSlash bool) {
+// two hex digits, as url.PathUnescape requires, and, for a segment that is
+// well formed, the refusal its decoded value earns as a path parameter:
+// errParamHoldsSlash for a value holding "/" ("%2F" or "%2f"),
+// errParamDotSegment for a value that is "." or ".." however its dots are sent
+// ("%2E", "%2e.", ".."), and nil otherwise. Escapes are read in order, so the
+// "2F" in "%252F" is part of "%25" and not an encoded slash. It decodes without
+// allocating.
+func scanEscapes(seg string) (wellFormed bool, refusal error) {
+	decodedLen, dots := 0, 0
+	holdsSlash := false
+
 	for i := 0; i < len(seg); i++ {
-		if seg[i] != '%' {
-			continue
+		c := seg[i]
+
+		if c == '%' {
+			if i+2 >= len(seg) {
+				return false, nil
+			}
+
+			hi, isHexHi := unhex(seg[i+1])
+			lo, isHexLo := unhex(seg[i+2])
+
+			if !isHexHi || !isHexLo {
+				return false, nil
+			}
+
+			c = hi<<4 | lo
+			i += 2
 		}
 
-		if i+2 >= len(seg) || !isHexDigit(seg[i+1]) || !isHexDigit(seg[i+2]) {
-			return false, false
-		}
+		decodedLen++
 
-		if seg[i+1] == '2' && (seg[i+2] == 'F' || seg[i+2] == 'f') {
-			encodedSlash = true
+		switch c {
+		case '/':
+			holdsSlash = true
+		case '.':
+			dots++
 		}
-
-		i += 2
 	}
 
-	return true, encodedSlash
-}
+	isDotSegment := (decodedLen == 1 || decodedLen == 2) && dots == decodedLen
 
-// isHexDigit reports whether c is an ASCII hex digit, in either case.
-func isHexDigit(c byte) bool {
-	return ('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F')
+	switch {
+	case holdsSlash:
+		return true, errParamHoldsSlash
+	case isDotSegment:
+		return true, errParamDotSegment
+	}
+
+	return true, nil
 }
 
 // templatePaths returns the path of every template endpoint among eps, in

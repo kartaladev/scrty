@@ -61,12 +61,12 @@ func (h *httpRequest) Query(n string) string  { return h.r.URL.Query().Get(n) }
 // into x%22/archive, an encoded slash into a real one.
 //
 // The sent path is used only while the URL is untouched: URL.RawPath is the
-// sent path decoding to URL.Path, or is empty and the sent path is exactly the default encoding of
-// URL.Path, which is what net/http leaves a parsed request-target with. A
-// handler in front of the chain that changed either one, such as clearing
-// URL.RawPath so an encoded slash routes as a separator, is obeyed rather than
-// overruled by the request-target. When the URL was touched, the first of these
-// that applies is used:
+// sent path decoding to URL.Path, or is empty and the sent path is exactly the
+// default encoding of URL.Path, which is what net/http leaves a parsed
+// request-target with. A handler in front of the chain that changed either
+// one, such as clearing URL.RawPath so an encoded slash routes as a separator,
+// is obeyed rather than overruled by the request-target. When the URL was
+// touched, the first of these that applies is used:
 //
 //   - URL.RawPath when it decodes to URL.Path, which http.StripPrefix trims
 //     along with URL.Path, and which a handler that rewrites the URL must keep
@@ -83,7 +83,7 @@ func (h *httpRequest) EscapedPath() string {
 	u := h.r.URL
 	sent := requestTargetPath(h.r.RequestURI)
 
-	if sent != "" && untouched(sent, u) {
+	if sent != "" && isUntouched(sent, u) {
 		return sent
 	}
 
@@ -98,10 +98,10 @@ func (h *httpRequest) EscapedPath() string {
 	return u.EscapedPath()
 }
 
-// untouched reports whether u still holds the request-target path sent, as
-// net/http parsed it: RawPath is sent and decodes to Path, or is empty and sent is the default
-// encoding of Path. It allocates nothing.
-func untouched(sent string, u *url.URL) bool {
+// isUntouched reports whether u still holds the request-target path sent, as
+// net/http parsed it: RawPath is sent and decodes to Path, or is empty and
+// sent is the default encoding of Path. It allocates nothing.
+func isUntouched(sent string, u *url.URL) bool {
 	if u.RawPath != "" {
 		return u.RawPath == sent && decodesTo(sent, u.Path)
 	}
@@ -121,7 +121,12 @@ func isDefaultPathEncoding(escaped, path string) bool {
 		c := path[j]
 
 		if pathByteEscaped(c) {
-			if i+2 >= len(escaped) || escaped[i] != '%' || escaped[i+1] != upperHex[c>>4] || escaped[i+2] != upperHex[c&15] {
+			if i+2 >= len(escaped) {
+				return false
+			}
+
+			isEscapeOfC := escaped[i] == '%' && escaped[i+1] == upperHex[c>>4] && escaped[i+2] == upperHex[c&15]
+			if !isEscapeOfC {
 				return false
 			}
 
@@ -184,7 +189,15 @@ func sentSuffix(sent, path string) (string, bool) {
 		n++
 	}
 
-	if n != len(path) || i == 0 || sent[i] != '/' || !decodesTo(sent[i:], path) {
+	// The loop ran at least once, since path is not empty, so i < len(sent).
+	countedWholePath := n == len(path)
+	isProperSuffix := i > 0
+
+	if !countedWholePath || !isProperSuffix {
+		return "", false
+	}
+
+	if sent[i] != '/' || !decodesTo(sent[i:], path) {
 		return "", false
 	}
 

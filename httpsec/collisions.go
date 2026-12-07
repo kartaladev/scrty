@@ -162,8 +162,11 @@ func collideTemplate(a, b Endpoint, ca, cb pathClaim) bool {
 		return !declaredSharers(a, b) || shareMethod(a, b)
 	}
 
-	if a.feature != b.feature && claimsMeet(ca, cb) &&
-		(ca.match == MatchTemplate && isPrefixKind(cb) || cb.match == MatchTemplate && isPrefixKind(ca)) {
+	otherFeature := a.feature != b.feature
+	templateAgainstPrefix := ca.match == MatchTemplate && isPrefixKind(cb) ||
+		cb.match == MatchTemplate && isPrefixKind(ca)
+
+	if otherFeature && templateAgainstPrefix && claimsMeet(ca, cb) {
 		return true
 	}
 

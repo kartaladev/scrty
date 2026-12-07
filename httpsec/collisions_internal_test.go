@@ -253,12 +253,13 @@ func testOp(feature, setting, id, path string, match PathMatch, methods ...strin
 	return declare(feature, setting, id, path, match, OtherMethodsPassThrough, RequiresNothing, methods...)
 }
 
-// mine is an operation of the first test feature; theirs of the second.
-func mine(id, path string, match PathMatch, methods ...string) Endpoint {
+// featureOp is an operation of the first test feature.
+func featureOp(id, path string, match PathMatch, methods ...string) Endpoint {
 	return testOp(testFeature, testSetting, id, path, match, methods...)
 }
 
-func theirs(id, path string, match PathMatch, methods ...string) Endpoint {
+// otherFeatureOp is an operation of the second test feature.
+func otherFeatureOp(id, path string, match PathMatch, methods ...string) Endpoint {
 	return testOp(otherFeature, otherSetting, id, path, match, methods...)
 }
 
@@ -302,13 +303,13 @@ func TestCollisionsTemplate(t *testing.T) {
 	sharer := func(e Endpoint) Endpoint { return shared(e, testFeature, "/users/{id}") }
 
 	cases := []testCase{
-		// D3's examples, judged under /admin.
+		// Operations on user ids, one feature's and across two, judged under /admin.
 		{
 			name:     "a template beside its parent, different segment counts",
 			basePath: "/admin",
 			eps: []Endpoint{
-				mine("scrty.test.get", "/users/{id}", MatchTemplate, get),
-				mine("scrty.test.deactivate", "/users/{id}/deactivate", MatchTemplate, post),
+				featureOp("scrty.test.get", "/users/{id}", MatchTemplate, get),
+				featureOp("scrty.test.deactivate", "/users/{id}/deactivate", MatchTemplate, post),
 			},
 			assert: built,
 		},
@@ -316,9 +317,9 @@ func TestCollisionsTemplate(t *testing.T) {
 			name:     "one template shared by method within one feature",
 			basePath: "/admin",
 			eps: []Endpoint{
-				sharer(mine("scrty.test.get", "/users/{id}", MatchTemplate, get)),
-				sharer(mine("scrty.test.patch", "/users/{id}", MatchTemplate, http.MethodPatch)),
-				sharer(mine("scrty.test.delete", "/users/{id}", MatchTemplate, http.MethodDelete)),
+				sharer(featureOp("scrty.test.get", "/users/{id}", MatchTemplate, get)),
+				sharer(featureOp("scrty.test.patch", "/users/{id}", MatchTemplate, http.MethodPatch)),
+				sharer(featureOp("scrty.test.delete", "/users/{id}", MatchTemplate, http.MethodDelete)),
 			},
 			assert: built,
 		},
@@ -326,8 +327,8 @@ func TestCollisionsTemplate(t *testing.T) {
 			name:     "a template beside a deeper template",
 			basePath: "/admin",
 			eps: []Endpoint{
-				mine("scrty.test.roles", "/users/{id}/roles", MatchTemplate, get),
-				mine("scrty.test.revoke", "/users/{id}/roles/{grantID}", MatchTemplate, http.MethodDelete),
+				featureOp("scrty.test.roles", "/users/{id}/roles", MatchTemplate, get),
+				featureOp("scrty.test.revoke", "/users/{id}/roles/{grantID}", MatchTemplate, http.MethodDelete),
 			},
 			assert: built,
 		},
@@ -335,8 +336,8 @@ func TestCollisionsTemplate(t *testing.T) {
 			name:     "the same template shape in two features",
 			basePath: "/admin",
 			eps: []Endpoint{
-				mine("scrty.test.primary", "/users/{id}/roles/{grantID}/primary", MatchTemplate, post),
-				theirs("scrty.other.primary", "/users/{id}/roles/{x}/primary", MatchTemplate, post),
+				featureOp("scrty.test.primary", "/users/{id}/roles/{grantID}/primary", MatchTemplate, post),
+				otherFeatureOp("scrty.other.primary", "/users/{id}/roles/{x}/primary", MatchTemplate, post),
 			},
 			assert: refused(testSetting, otherSetting, "scrty.test.primary", "scrty.other.primary",
 				`"/admin/users/{id}/roles/{grantID}/primary"`, `"/admin/users/{id}/roles/{x}/primary"`),
@@ -345,8 +346,8 @@ func TestCollisionsTemplate(t *testing.T) {
 			name:     "a template parameter against another feature's literal",
 			basePath: "/admin",
 			eps: []Endpoint{
-				mine("scrty.test.deactivate", "/users/{id}/deactivate", MatchTemplate, post),
-				theirs("scrty.other.deactivate", "/users/me/deactivate", MatchExact, post),
+				featureOp("scrty.test.deactivate", "/users/{id}/deactivate", MatchTemplate, post),
+				otherFeatureOp("scrty.other.deactivate", "/users/me/deactivate", MatchExact, post),
 			},
 			assert: refused(testSetting, otherSetting, `"/admin/users/{id}/deactivate"`,
 				`"/admin/users/me/deactivate"`, "would answer the other's requests"),
@@ -355,8 +356,8 @@ func TestCollisionsTemplate(t *testing.T) {
 			name:     "a template under another feature's subtree",
 			basePath: "/admin",
 			eps: []Endpoint{
-				mine("scrty.test.get", "/users/{id}", MatchTemplate, get),
-				theirs("scrty.other.all", "/users/{rest...}", MatchSubtree, get),
+				featureOp("scrty.test.get", "/users/{id}", MatchTemplate, get),
+				otherFeatureOp("scrty.other.all", "/users/{rest...}", MatchSubtree, get),
 			},
 			assert: refused(testSetting, otherSetting, `"/admin/users/{id}"`, `everything beneath "/admin/users"`),
 		},
@@ -365,41 +366,47 @@ func TestCollisionsTemplate(t *testing.T) {
 		{
 			name: "nested beside its parent",
 			eps: []Endpoint{
-				mine("scrty.test.get", "/things/{id}", MatchTemplate, get),
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
+				featureOp("scrty.test.get", "/things/{id}", MatchTemplate, get),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
 			},
 			assert: built,
 		},
 		{
 			name: "same shape in two features",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
-				theirs("scrty.other.archive", "/things/{key}/archive", MatchTemplate, post),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
+				otherFeatureOp("scrty.other.archive", "/things/{key}/archive", MatchTemplate, post),
 			},
 			assert: refused(testSetting, otherSetting, `"/things/{id}/archive"`, `"/things/{key}/archive"`),
 		},
 		{
 			name: "literal against a parameter",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
-				theirs("scrty.other.archive", "/things/all/archive", MatchExact, post),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
+				otherFeatureOp("scrty.other.archive", "/things/all/archive", MatchExact, post),
 			},
 			assert: refused(testSetting, otherSetting),
 		},
 		{
 			name: "under another feature's subtree",
 			eps: []Endpoint{
-				theirs("scrty.other.all", "/things/{rest...}", MatchSubtree, post),
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
+				otherFeatureOp("scrty.other.all", "/things/{rest...}", MatchSubtree, post),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
 			},
 			assert: refused(testSetting, otherSetting),
 		},
 		{
 			name: "declared sharing by method",
 			eps: []Endpoint{
-				shared(mine("scrty.test.get", "/things/{id}", MatchTemplate, get), testFeature, "/things/{id}"),
-				shared(mine("scrty.test.patch", "/things/{id}", MatchTemplate, http.MethodPatch), testFeature, "/things/{id}"),
-				shared(mine("scrty.test.delete", "/things/{id}", MatchTemplate, http.MethodDelete), testFeature, "/things/{id}"),
+				shared(featureOp("scrty.test.get", "/things/{id}", MatchTemplate, get), testFeature, "/things/{id}"),
+				shared(
+					featureOp("scrty.test.patch", "/things/{id}", MatchTemplate, http.MethodPatch),
+					testFeature, "/things/{id}",
+				),
+				shared(
+					featureOp("scrty.test.delete", "/things/{id}", MatchTemplate, http.MethodDelete),
+					testFeature, "/things/{id}",
+				),
 			},
 			assert: built,
 		},
@@ -408,48 +415,51 @@ func TestCollisionsTemplate(t *testing.T) {
 		{
 			name: "a template whose first segment is another feature's exact path",
 			eps: []Endpoint{
-				theirs("scrty.other.things", "/things", MatchExact, post),
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
+				otherFeatureOp("scrty.other.things", "/things", MatchExact, post),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
 			},
 			assert: built,
 		},
 		{
 			name: "one template shape without declared sharing, told apart only by method",
 			eps: []Endpoint{
-				mine("scrty.test.get", "/things/{id}", MatchTemplate, get),
-				mine("scrty.test.patch", "/things/{id}", MatchTemplate, http.MethodPatch),
+				featureOp("scrty.test.get", "/things/{id}", MatchTemplate, get),
+				featureOp("scrty.test.patch", "/things/{id}", MatchTemplate, http.MethodPatch),
 			},
 			assert: refused("told apart only by method"),
 		},
 		{
 			name: "one template shape in two features declaring the same shared path, different methods",
 			eps: []Endpoint{
-				shared(mine("scrty.test.get", "/things/{id}", MatchTemplate, get), testFeature, "/things/{id}"),
-				shared(theirs("scrty.other.patch", "/things/{id}", MatchTemplate, http.MethodPatch), otherFeature, "/things/{id}"),
+				shared(featureOp("scrty.test.get", "/things/{id}", MatchTemplate, get), testFeature, "/things/{id}"),
+				shared(
+					otherFeatureOp("scrty.other.patch", "/things/{id}", MatchTemplate, http.MethodPatch),
+					otherFeature, "/things/{id}",
+				),
 			},
 			assert: refused(testSetting, otherSetting, "told apart only by method"),
 		},
 		{
 			name: "declared sharers of one template shape answering one method",
 			eps: []Endpoint{
-				shared(mine("scrty.test.a", "/things/{id}", MatchTemplate, post), testFeature, "/things/{id}"),
-				shared(mine("scrty.test.b", "/things/{id}", MatchTemplate, post), testFeature, "/things/{id}"),
+				shared(featureOp("scrty.test.a", "/things/{id}", MatchTemplate, post), testFeature, "/things/{id}"),
+				shared(featureOp("scrty.test.b", "/things/{id}", MatchTemplate, post), testFeature, "/things/{id}"),
 			},
 			assert: refused("scrty.test.a", "scrty.test.b"),
 		},
 		{
 			name: "a template of the same shape as another feature's segment, different methods",
 			eps: []Endpoint{
-				theirs("scrty.other.one", "/things/{name}", MatchSegment, get),
-				mine("scrty.test.one", "/things/{id}", MatchTemplate, post),
+				otherFeatureOp("scrty.other.one", "/things/{name}", MatchSegment, get),
+				featureOp("scrty.test.one", "/things/{id}", MatchTemplate, post),
 			},
 			assert: refused(testSetting, otherSetting, "told apart only by method"),
 		},
 		{
 			name: "a template against a literal, different methods",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
-				theirs("scrty.other.archive", "/things/all/archive", MatchExact, get),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
+				otherFeatureOp("scrty.other.archive", "/things/all/archive", MatchExact, get),
 			},
 			assert: built,
 		},
@@ -458,15 +468,15 @@ func TestCollisionsTemplate(t *testing.T) {
 			eps: []Endpoint{
 				declare(testFeature, testSetting, "scrty.test.archive", "/things/{id}/archive", MatchTemplate,
 					OtherMethodsRefused, RequiresNothing, post),
-				theirs("scrty.other.archive", "/things/all/archive", MatchExact, get),
+				otherFeatureOp("scrty.other.archive", "/things/all/archive", MatchExact, get),
 			},
 			assert: refused(testSetting, otherSetting, "answering 405"),
 		},
 		{
 			name: "a template under another feature's subtree, different methods",
 			eps: []Endpoint{
-				mine("scrty.test.get", "/things/{id}", MatchTemplate, get),
-				theirs("scrty.other.all", "/things/{rest...}", MatchSubtree, post),
+				featureOp("scrty.test.get", "/things/{id}", MatchTemplate, get),
+				otherFeatureOp("scrty.other.all", "/things/{rest...}", MatchSubtree, post),
 			},
 			assert: refused(testSetting, otherSetting, `"/things/{id}"`, `everything beneath "/things"`,
 				"told apart only by method"),
@@ -474,104 +484,104 @@ func TestCollisionsTemplate(t *testing.T) {
 		{
 			name: "a deeper template under another feature's subtree, different methods",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, get),
-				theirs("scrty.other.all", "/things/{rest...}", MatchSubtree, post),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, get),
+				otherFeatureOp("scrty.other.all", "/things/{rest...}", MatchSubtree, post),
 			},
 			assert: refused(testSetting, otherSetting, "told apart only by method"),
 		},
 		{
 			name: "a template beside another feature's subtree, in the other order",
 			eps: []Endpoint{
-				theirs("scrty.other.all", "/things/{rest...}", MatchSubtree, post),
-				mine("scrty.test.get", "/things/{id}", MatchTemplate, get),
+				otherFeatureOp("scrty.other.all", "/things/{rest...}", MatchSubtree, post),
+				featureOp("scrty.test.get", "/things/{id}", MatchTemplate, get),
 			},
 			assert: refused(testSetting, otherSetting),
 		},
 		{
 			name: "a template under its own feature's subtree, different methods",
 			eps: []Endpoint{
-				mine("scrty.test.get", "/things/{id}", MatchTemplate, get),
-				mine("scrty.test.all", "/things/{rest...}", MatchSubtree, post),
+				featureOp("scrty.test.get", "/things/{id}", MatchTemplate, get),
+				featureOp("scrty.test.all", "/things/{rest...}", MatchSubtree, post),
 			},
 			assert: built,
 		},
 		{
 			name: "a template against its own feature's segment, sharing the path, different methods",
 			eps: []Endpoint{
-				shared(mine("scrty.test.get", "/things/{id}", MatchTemplate, get), testFeature, "/things/{id}"),
-				shared(mine("scrty.test.one", "/things/{x}", MatchSegment, post), testFeature, "/things/{id}"),
+				shared(featureOp("scrty.test.get", "/things/{id}", MatchTemplate, get), testFeature, "/things/{id}"),
+				shared(featureOp("scrty.test.one", "/things/{x}", MatchSegment, post), testFeature, "/things/{id}"),
 			},
 			assert: built,
 		},
 		{
 			name: "a template against another feature's segment, different methods",
 			eps: []Endpoint{
-				mine("scrty.test.get", "/things/{id}", MatchTemplate, get),
-				theirs("scrty.other.one", "/things/{x}", MatchSegment, post),
+				featureOp("scrty.test.get", "/things/{id}", MatchTemplate, get),
+				otherFeatureOp("scrty.other.one", "/things/{x}", MatchSegment, post),
 			},
 			assert: refused(testSetting, otherSetting, "told apart only by method"),
 		},
 		{
 			name: "a deeper template against another feature's segment, claims apart",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, get),
-				theirs("scrty.other.one", "/things/{x}", MatchSegment, post),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, get),
+				otherFeatureOp("scrty.other.one", "/things/{x}", MatchSegment, post),
 			},
 			assert: built,
 		},
 		{
 			name: "a template against another feature's subtree rooted deeper, different methods",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, get),
-				theirs("scrty.other.all", "/things/42/archive/x/{rest...}", MatchSubtree, post),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, get),
+				otherFeatureOp("scrty.other.all", "/things/42/archive/x/{rest...}", MatchSubtree, post),
 			},
 			assert: built,
 		},
 		{
 			name: "a template above another feature's deeper subtree",
 			eps: []Endpoint{
-				mine("scrty.test.get", "/things/{id}", MatchTemplate, get),
-				theirs("scrty.other.all", "/things/x/y/{rest...}", MatchSubtree, get),
+				featureOp("scrty.test.get", "/things/{id}", MatchTemplate, get),
+				otherFeatureOp("scrty.other.all", "/things/x/y/{rest...}", MatchSubtree, get),
 			},
 			assert: built,
 		},
 		{
 			name: "a template whose path the subtree's root is",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, get),
-				theirs("scrty.other.all", "/things/x/archive/{rest...}", MatchSubtree, get),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, get),
+				otherFeatureOp("scrty.other.all", "/things/x/archive/{rest...}", MatchSubtree, get),
 			},
 			assert: refused(testSetting, otherSetting),
 		},
 		{
 			name: "templates differing in a literal",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
-				theirs("scrty.other.restore", "/things/{id}/restore", MatchTemplate, post),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
+				otherFeatureOp("scrty.other.restore", "/things/{id}/restore", MatchTemplate, post),
 			},
 			assert: built,
 		},
 		{
 			name: "templates whose literals differ only in case",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
-				theirs("scrty.other.archive", "/things/{id}/Archive", MatchTemplate, post),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
+				otherFeatureOp("scrty.other.archive", "/things/{id}/Archive", MatchTemplate, post),
 			},
 			assert: built,
 		},
 		{
 			name: "templates of different shapes whose paths meet",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
-				theirs("scrty.other.any", "/{kind}/{id}/archive", MatchTemplate, post),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
+				otherFeatureOp("scrty.other.any", "/{kind}/{id}/archive", MatchTemplate, post),
 			},
 			assert: refused(testSetting, otherSetting, `"/things/{id}/archive"`, `"/{kind}/{id}/archive"`),
 		},
 		{
 			name: "templates of different shapes whose paths meet, different methods",
 			eps: []Endpoint{
-				mine("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
-				theirs("scrty.other.any", "/{kind}/{id}/archive", MatchTemplate, get),
+				featureOp("scrty.test.archive", "/things/{id}/archive", MatchTemplate, post),
+				otherFeatureOp("scrty.other.any", "/{kind}/{id}/archive", MatchTemplate, get),
 			},
 			assert: built,
 		},
@@ -634,7 +644,10 @@ func TestClaimsMeetEveryKindPair(t *testing.T) {
 		{"exact and template, a different literal", exact("/a/x/c"), template("/a/{id}/b"), apart},
 		{"exact and template, an empty segment for the parameter", exact("/a/"), template("/a/{id}"), apart},
 		{"exact and template, the template's first segment", exact("/things"), template("/things/{id}/archive"), apart},
-		{"exact and template, fewer segments than the template", exact("/things/x"), template("/things/{id}/archive"), apart},
+		{
+			"exact and template, fewer segments than the template",
+			exact("/things/x"), template("/things/{id}/archive"), apart,
+		},
 		{"segment and segment, one prefix", segment("/a/{n}"), segment("/a/{m}"), meet},
 		{"segment and segment, different prefixes", segment("/a/{n}"), segment("/a/b/{m}"), apart},
 		{"segment and subtree, the segment beneath", segment("/a/b/{n}"), subtree("/a/{rest...}"), meet},
@@ -647,8 +660,14 @@ func TestClaimsMeetEveryKindPair(t *testing.T) {
 		{"subtree and subtree, separate", subtree("/a/{rest...}"), subtree("/ab/{rest...}"), apart},
 		{"subtree and template, the template beneath", subtree("/a/{rest...}"), template("/a/{id}/b"), meet},
 		{"subtree and template, the root everything", subtree("/{rest...}"), template("/a/{id}"), meet},
-		{"subtree and template, the root the template's path", subtree("/a/x/b/{rest...}"), template("/a/{id}/b"), meet},
-		{"subtree and template, the root deeper than the template", subtree("/a/x/b/c/{rest...}"), template("/a/{id}/b"), apart},
+		{
+			"subtree and template, the root the template's path",
+			subtree("/a/x/b/{rest...}"), template("/a/{id}/b"), meet,
+		},
+		{
+			"subtree and template, the root deeper than the template",
+			subtree("/a/x/b/c/{rest...}"), template("/a/{id}/b"), apart,
+		},
 		{"subtree and template, the root beside", subtree("/b/{rest...}"), template("/a/{id}/b"), apart},
 		{"template and template, the same shape", template("/a/{id}/b"), template("/a/{x}/b"), meet},
 		{"template and template, a parameter for a literal", template("/a/{id}/b"), template("/{x}/{y}/b"), meet},
@@ -663,8 +682,15 @@ func TestClaimsMeetEveryKindPair(t *testing.T) {
 			t.Parallel()
 
 			ca, cb := claimOf(tc.a), claimOf(tc.b)
-			tc.assert(t, claimsMeet(ca, cb))
-			tc.assert(t, claimsMeet(cb, ca))
+
+			t.Run("a,b", func(t *testing.T) {
+				t.Parallel()
+				tc.assert(t, claimsMeet(ca, cb))
+			})
+			t.Run("b,a", func(t *testing.T) {
+				t.Parallel()
+				tc.assert(t, claimsMeet(cb, ca))
+			})
 		})
 	}
 }
