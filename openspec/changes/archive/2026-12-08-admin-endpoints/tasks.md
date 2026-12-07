@@ -163,7 +163,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 10. Integration
 
-- [ ] 10.1 Run the scoped verification in full, then `make check` and `make spec-check`. The main session reads the output.
+- [x] 10.1 Run the scoped verification in full, then `make check` and `make spec-check`. The main session reads the output.
   - Verified by both passing after the last code edit.
 
 ## Workflow follow-up
