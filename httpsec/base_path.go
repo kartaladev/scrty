@@ -231,6 +231,7 @@ var (
 	_ pathOwner = (*reauthInterceptor)(nil)
 	_ pathOwner = (*oidcInterceptor)(nil)
 	_ pathOwner = (*oidcOuterRouter)(nil)
+	_ pathOwner = (*adminFeature)(nil)
 )
 
 // endpointAnswering names the Enable options that answer a built-in endpoint. A
@@ -253,6 +254,7 @@ var endpointAnswering = map[string]bool{
 	"EnableReauthentication":   true,
 	"EnableOIDCLogin":          true,
 	optionOIDCProvider:         true,
+	optionAdmin:                true,
 }
 
 // answersEndpoint reports whether the chain enables a built-in that answers a

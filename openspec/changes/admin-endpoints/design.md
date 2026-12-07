@@ -299,7 +299,7 @@ Authorization runs either way. There is no trusted-network bypass (ASVS 5.0 8.4.
 - A `FromProvider` source covering the admin prefix with `WithUnboundTokens` (D3); already refused by `FromProvider` itself, and pinned here.
 - A resource server whose `FromProvider` source covers only part of the admin prefix does not count as an admissible credential (decided 2026-12-07).
 - `WithAdminSessionBearer()` without `EnableSessionBearer` or `EnableBearerToken`, or on a chain that confines session references (decision C). A chain cannot carry both bearer modes (the chain refuses `EnableSessionBearer` beside `EnableBearerToken`), so a confining chain never has a signed bearer the opt-in could admit; such a chain uses cookies or provider tokens for administration (corrected 2026-12-07).
-- A `WithCSRFExemption` whose path, once percent-decoded segment by segment, meets an admin route: the admin routes match the decoded path, so an exemption spelled with escapes (`/admin/%75sers`) is refused like the plain spelling (decided 2026-12-07, after a reproduced bypass).
+- A `WithCSRFExemption` whose path, once percent-decoded segment by segment, meets an admin route: the fixed admin routes match the decoded path (and the router a consumer puts behind the chain may decode as well), so an exemption spelled with escapes (`/admin/%75sers`) is refused like the plain spelling (decided 2026-12-07, after a reproduced bypass).
 - A chain with no admissible admin credential: neither a cookie session nor a `FromProvider` resource server covering the prefix, nor an admitted session bearer.
 - `WithAdminAuditRequired()` over services built without `admin.WithAuditRequired()`.
 - `WithAdminTokenScope("")` or a value that is not a single RFC 6749 scope token, a recency or list window below one second, a non-positive body limit, a nil value given to an option (a nil charger or requirement; a nil `AdminOption` itself is skipped, as every option list of the package does), or both `WithAdminListLimiter` and `WithoutAdminListLimit`.
@@ -362,6 +362,7 @@ Decided earlier:
 | Added requirement needing the authorizer on a chain without `EnableAuthorization` | Accepted, documented (D5) | 403: the requirement refuses |
 | Role demoted after the HTTP check, before the write | Handled by the store (`admin-write-guards` D2); tested in the route table | 403; nothing written |
 | CSRF token missing on a cookie write (POST, PATCH, DELETE) | Handled, tested (existing layer, each method) | 403 |
+| An origin the consumer trusts for CSRF (`WithCSRFTrustedOrigins`, or a CORS origin trusted for CSRF by default) sends a cookie write to an admin route | Accepted, documented (decided 2026-12-07): the consumer's trust statement covers every cookie write on the chain, admin included (library-design rule 5); a consumer who wants a narrower admin surface uses the isolation pattern (D12) | Admitted, then judged by every other admin check |
 | CSRF exemption covering an admin operation | Handled, tested (D13) | `ErrConfig` at `New` |
 | Unknown id | Handled, tested | 404 |
 | Super administrator edits themselves | Handled, tested (`self`); `AdminAccessDenied` emitted | 403 |

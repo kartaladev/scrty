@@ -77,6 +77,7 @@ func TestEndpointAnswering_ClassifiesEveryEnableOption(t *testing.T) {
 		"EnableReauthentication":   true,
 		"EnableOIDCLogin":          true,
 		"EnableOIDCProvider":       true,
+		"EnableAdminEndpoints":     true,
 
 		"EnableAPIKey":              false,
 		"EnableAuthorization":       false,

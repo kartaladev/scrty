@@ -54,13 +54,13 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 3. The option and construction checks
 
-- [ ] 3.1 Add the skeleton:
+- [x] 3.1 Add the skeleton:
   - `EnableAdminEndpoints`, `AdminDeps`, the option set (`WithAdminPrefix`, `WithAdminOperation(operationID string, requirement authorize.Requirement)`, `WithAdminTokenScope`, `WithAdminRecency`, `WithAdminBodyLimit`, `WithAdminListLimiter`, `WithoutAdminListLimit`, `WithAdminSessionBearer`, `WithAdminAuditRequired`);
   - the `Endpoint` declarations for D2's table with `MatchTemplate`, the `scrty.admin.*` operation ids, shared paths for `users`, `users/{id}`, `roles`, `roles/{name}` and `users/{id}/roles`, and the `Requires` value (D2);
   - the interceptor at the session-management slot (D1), the `no-store` marker, and registration in `collectEndpoints`.
   - Red: `TestAdminEndpointsListed`: `Chain.Endpoints()` holds every operation id at the D2 paths, under a base path and a consumer prefix, and `New` succeeds (no collision among the admin routes).
   - Verified by `go test -run TestAdminEndpointsListed ./httpsec/`.
-- [ ] 3.2 Add every D13 refusal.
+- [x] 3.2 Add every D13 refusal.
   - Red: `TestAdminEndpointsConstruction` (table), one row per refusal:
     - CSRF off; headers off; a CSRF exemption matching an admin operation;
     - a missing service; each of the three services over an unguarded store;
@@ -75,7 +75,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
     Add one valid row per chain kind, including one with no `EnableAuthorization` (not required) and one with an unbound external source on another prefix (not refused).
   - Verified by `go test -run TestAdminEndpointsConstruction ./httpsec/`.
-- [ ] 3.3 Pin the slot, and that authorization rules never judge a built-in:
+- [x] 3.3 Pin the slot, and that authorization rules never judge a built-in:
   - a consumer authorization rule over `/admin/**` never judges a built-in admin route (rule denies; the route serves);
   - a session owing a second factor, a password change, an enrolment or a recovery gets the gate's refusal on `GET /admin/users`.
   - Red: `TestAdminRoutesBeforeRules` and `TestAdminRoutesInsideGates` (table).

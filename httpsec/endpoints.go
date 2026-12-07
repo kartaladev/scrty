@@ -216,6 +216,13 @@ const (
 	// client sends only its identifier, and at the token endpoint its PKCE
 	// verifier; a confidential client authenticates.
 	RequiresClientAuthentication
+
+	// RequiresSessionOrBearer serves a request carrying either a session or
+	// an access token the provider issued, and no other credential: an API
+	// key or Basic credentials do not meet it. The administration endpoints
+	// (EnableAdminEndpoints) declare it; which sessions and which tokens they
+	// admit is stated there.
+	RequiresSessionOrBearer
 )
 
 // String names the requirement as its constant does.
@@ -235,6 +242,8 @@ func (r Requirement) String() string {
 		return "RequiresBearer"
 	case RequiresClientAuthentication:
 		return "RequiresClientAuthentication"
+	case RequiresSessionOrBearer:
+		return "RequiresSessionOrBearer"
 	default:
 		return fmt.Sprintf("Requirement(%d)", uint8(r))
 	}
@@ -399,6 +408,41 @@ const (
 	// OperationOAuth2DeviceEntry is where a browser enters a user code, listed
 	// only when the provider enabled the device grant.
 	OperationOAuth2DeviceEntry = "scrty.oauth2.device-entry"
+
+	// OperationAdminUsersList lists users (EnableAdminEndpoints).
+	OperationAdminUsersList = "scrty.admin.users.list"
+	// OperationAdminUsersCreate creates a user.
+	OperationAdminUsersCreate = "scrty.admin.users.create"
+	// OperationAdminUsersGet reads one user.
+	OperationAdminUsersGet = "scrty.admin.users.get"
+	// OperationAdminUsersUpdate changes a user's profile fields.
+	OperationAdminUsersUpdate = "scrty.admin.users.update"
+	// OperationAdminUsersDeactivate deactivates a user.
+	OperationAdminUsersDeactivate = "scrty.admin.users.deactivate"
+	// OperationAdminUsersReactivate reactivates a user.
+	OperationAdminUsersReactivate = "scrty.admin.users.reactivate"
+	// OperationAdminUsersDelete deletes a user.
+	OperationAdminUsersDelete = "scrty.admin.users.delete"
+	// OperationAdminRolesList lists roles.
+	OperationAdminRolesList = "scrty.admin.roles.list"
+	// OperationAdminRolesCreate creates a role.
+	OperationAdminRolesCreate = "scrty.admin.roles.create"
+	// OperationAdminRolesGet reads one role.
+	OperationAdminRolesGet = "scrty.admin.roles.get"
+	// OperationAdminRolesUpdate changes a role.
+	OperationAdminRolesUpdate = "scrty.admin.roles.update"
+	// OperationAdminRolesDelete deletes a role.
+	OperationAdminRolesDelete = "scrty.admin.roles.delete"
+	// OperationAdminAssignmentsList lists a user's role assignments.
+	OperationAdminAssignmentsList = "scrty.admin.assignments.list"
+	// OperationAdminAssignmentsAdd assigns a role to a user.
+	OperationAdminAssignmentsAdd = "scrty.admin.assignments.add"
+	// OperationAdminAssignmentsRemove removes one of a user's role
+	// assignments.
+	OperationAdminAssignmentsRemove = "scrty.admin.assignments.remove"
+	// OperationAdminAssignmentsPrimary marks one of a user's role assignments
+	// primary.
+	OperationAdminAssignmentsPrimary = "scrty.admin.assignments.primary"
 )
 
 // Endpoints lists every operation of every built-in endpoint the chain
@@ -522,7 +566,7 @@ func checkDeclared(e Endpoint) error {
 		missing = append(missing, "an other-method policy")
 	}
 
-	if e.Requires < RequiresNothing || e.Requires > RequiresClientAuthentication {
+	if e.Requires < RequiresNothing || e.Requires > RequiresSessionOrBearer {
 		missing = append(missing, "a requirement")
 	}
 
