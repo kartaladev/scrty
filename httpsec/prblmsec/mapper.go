@@ -7,6 +7,7 @@ import (
 
 	"github.com/kartaladev/prblm"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authenticate/mfa"
 	"github.com/kartaladev/scrty/authenticate/passkey"
@@ -44,6 +45,7 @@ const (
 	subChallengeRequired = "challenge-required"
 	subInsufficientAuth  = "insufficient-user-authentication"
 	subInsufficientScope = "insufficient-scope"
+	subAdminEscalation   = "admin-escalation"
 )
 
 // method is one entry of the methods member. Its json tags name the members in
@@ -134,6 +136,21 @@ var selectors = map[string]selector{
 		lockout.ErrAccountLocked,
 		lockout.ErrAccountHeld,
 	}},
+	// The administration types. Each shares its status with a default or
+	// another specific type, except admin-stale (412), admin-precondition-required
+	// (428) and admin-unsupported-media-type (415), which are the only types of
+	// their status and so are its default.
+	"admin-not-found":            {targets: []error{admin.ErrNotFound}},
+	subAdminEscalation:           {targets: []error{admin.ErrEscalation}},
+	"admin-last-holder":          {targets: []error{admin.ErrLastHolder}},
+	"admin-still-assigned":       {targets: []error{admin.ErrStillAssigned}},
+	"admin-conflict":             {targets: []error{admin.ErrAlreadyExists}},
+	"admin-invalid":              {targets: []error{admin.ErrInvalidInput, httpsec.ErrAdminFieldRefused}},
+	"admin-malformed":            {targets: []error{httpsec.ErrAdminMalformed}},
+	"admin-no-actor":             {targets: []error{admin.ErrNoActor}},
+	"admin-sessions-not-revoked": {targets: []error{admin.ErrSessionsNotRevoked}},
+	"admin-body-too-large":       {targets: []error{httpsec.ErrAdminBodyTooLarge}},
+	"admin-list-limited":         {targets: []error{httpsec.ErrAdminListThrottled}},
 }
 
 // candidate is one type and how it is chosen.
@@ -370,6 +387,14 @@ func (p *Problems) specificProblem(c candidate, chain errwalk.Chain, err error) 
 		if found && len(r.Scopes) > 0 {
 			set(prob, memberScope, strings.Join(r.Scopes, " "))
 		}
+	case subAdminEscalation:
+		rule, abort := escalationRule(chain)
+		if abort != nil {
+			return nil //nolint:nilerr // see above
+		}
+		if rule != "" {
+			set(prob, memberRule, string(rule))
+		}
 	case subPasswordRejected:
 		rule, abort := ruleOf(chain)
 		if abort != nil {
@@ -380,6 +405,36 @@ func (p *Problems) specificProblem(c candidate, chain errwalk.Chain, err error) 
 		}
 	}
 	return prob
+}
+
+// escalationRule is the rule the chain's escalation error names, in either
+// the value or the pointer form, when it is one the admin package defines.
+// Any other value is not echoed: the member would otherwise repeat text a
+// consumer's store or guard put in the error. A chain walk that gives up
+// returns the abort.
+func escalationRule(chain errwalk.Chain) (admin.EscalationRule, error) {
+	esc, found, abort := errwalk.As[admin.EscalationError](chain)
+	if abort != nil {
+		return "", abort
+	}
+
+	rule := esc.Rule
+	if !found {
+		ptr, foundPtr, abort := errwalk.As[*admin.EscalationError](chain)
+		if abort != nil {
+			return "", abort
+		}
+		if foundPtr {
+			rule = ptr.Rule
+		}
+	}
+
+	switch rule {
+	case admin.RuleSuperActor, admin.RuleSelf:
+		return rule, nil
+	default:
+		return "", nil
+	}
 }
 
 func (p *Problems) challengeProblem(c candidate, ch *httpsec.ChallengeError, err error) *prblm.Problem {

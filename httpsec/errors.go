@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authenticate/apikey"
 	"github.com/kartaladev/scrty/authenticate/factor"
@@ -419,6 +420,29 @@ var statusTable = []statusRow{
 	{policy.ErrInsufficientUserAuthentication, http.StatusUnauthorized},
 	{authenticate.ErrAuthenticationFailed, http.StatusUnauthorized},
 	{policy.ErrSessionIdle, http.StatusUnauthorized},
+
+	// The administration endpoints' refusals. They stand ahead of the general
+	// rows: the list budget's error also matches ratelimit.ErrThrottled, whose
+	// row below answers 401, and a spent budget must never read as an
+	// authentication refusal.
+	{ErrAdminListThrottled, http.StatusTooManyRequests},
+	{admin.ErrNotFound, http.StatusNotFound},
+	{admin.ErrEscalation, http.StatusForbidden},
+	{admin.ErrLastHolder, http.StatusConflict},
+	{admin.ErrStillAssigned, http.StatusConflict},
+	{admin.ErrAlreadyExists, http.StatusConflict},
+	// 412 here, where identity.ErrNotUpdated keeps 409: the administration
+	// write carries the caller's If-Match, and RFC 9110 names 412 for a failed
+	// precondition.
+	{admin.ErrStaleUpdate, http.StatusPreconditionFailed},
+	{ErrAdminPreconditionRequired, http.StatusPreconditionRequired},
+	{admin.ErrInvalidInput, http.StatusUnprocessableEntity},
+	{ErrAdminFieldRefused, http.StatusUnprocessableEntity},
+	{ErrAdminMalformed, http.StatusBadRequest},
+	{admin.ErrNoActor, http.StatusUnauthorized},
+	{admin.ErrSessionsNotRevoked, http.StatusInternalServerError},
+	{ErrAdminBodyTooLarge, http.StatusRequestEntityTooLarge},
+	{ErrAdminMediaType, http.StatusUnsupportedMediaType},
 
 	// A browser endpoint of the OpenID Provider that will not hear its source. It wraps
 	// ratelimit.ErrThrottled, so its row must stand ahead of the one below.

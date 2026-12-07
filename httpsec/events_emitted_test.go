@@ -74,6 +74,11 @@ var reportedElsewhere = map[string]string{
 	event.OrganizationCreated:         administrationEventsPinned,
 	event.OrganizationUpdated:         administrationEventsPinned,
 	event.OrganizationDeleted:         administrationEventsPinned,
+
+	// Nothing emits this yet: the administration endpoints that refuse on who may administer
+	// arrive with task 7.1 of the admin-endpoints change, which replaces this entry with a row
+	// that provokes the refusal and asserts the event.
+	event.AdminAccessDenied: "task 7.1 of admin-endpoints, which adds the emitting row",
 }
 
 // administrationEventsPinned is where the administration services' events are pinned.

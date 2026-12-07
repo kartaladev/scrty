@@ -70,7 +70,8 @@
 // error, whichever type is chosen; a type is chosen only among those whose
 // status the core gave. A recognised status with no type of its own is
 // answered about:blank, with that status and no detail, and a recognised 500
-// is always about:blank with no detail.
+// is about:blank with no detail, except the administration's
+// sessions-not-revoked refusal, which has its own type.
 //
 //	Sub-type                       Status  What it answers
 //	authentication-required        401     authentication required, an idle or expired session, a re-authentication refusal from the provider
@@ -97,6 +98,20 @@
 //	password-rejected              422     the status default
 //	account-locked                 429     the disclosed account lock
 //	limit-reached                  429     the status default
+//	admin-not-found                404     administration: no such record; names no identifier
+//	admin-escalation               403     administration: a write guard refused the change; the rule member names the guard
+//	admin-last-holder              409     administration: the change would leave no holder of a protected privilege
+//	admin-still-assigned           409     administration: the record is still assigned
+//	admin-conflict                 409     administration: the record already exists
+//	admin-stale                    412     administration: the If-Match version is not the stored one
+//	admin-precondition-required    428     administration: a write without If-Match
+//	admin-invalid                  422     administration: input outside what the service accepts, or a refused field
+//	admin-malformed                400     administration: a body or If-Match that cannot be read
+//	admin-no-actor                 401     administration: a write with no administrator
+//	admin-sessions-not-revoked     500     administration: the change committed but the user's sign-ins were not ended
+//	admin-body-too-large           413     administration: a body over the size the endpoint reads
+//	admin-unsupported-media-type   415     administration: a body that is not JSON
+//	admin-list-limited             429     administration: the administrator's list budget is spent
 //
 // Where the core gives several refusals one status to conceal which of them
 // occurred, the problem does not tell them apart either: a concealed account
