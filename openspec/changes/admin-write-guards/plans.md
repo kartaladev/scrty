@@ -112,6 +112,28 @@
 - [ ] **Step 2: Run** `go test -run Example ./admin/...` and `go vet ./admin/...`. Expect PASS.
 - [ ] **Step 3: Hand back to commit:** `docs(admin): write guards`.
 
+### Task 8 (tasks 8.1–8.3): review follow-ups
+
+**Files:** `admin/guards.go`, `admin/users.go`, `admin/roles.go`, `admin/assignments.go`, `admin/grants.go` (and any other service with a pre-read, found with gopls), their `_test.go` files and regenerated `targetchecker_mock_test.go`; `internal/pgschema/guards.go` (an unlocked actor-flag statement); `store/{sqlstore,pgxstore,gormstore}/identity_guards.go` and their `identity_guards_test.go`; `test/{sqlstore,pgxstore,gormstore}/write_guards_test.go`; a new `test/sqlstore/admin_services_guards_test.go`.
+
+**Interfaces:**
+- Consumes: Tasks 1–5 (`TargetChecker`, `CheckTarget`, the stores' guarded path, `ActorRoleSuper`).
+- Produces:
+  - `type TargetChecker interface { CheckTarget(ctx context.Context, user identity.UserID) error; CheckActor(ctx context.Context) error }`
+  - `CheckActor`: no actor → `admin.ErrNoActor`; principal → `EscalationError{RuleSuperActor}` unless the stored role of exactly `ActiveRole.Name` has the super flag (no row lock, no holder count; unbindable name → `super-actor`; other storage error → that error); system actor → nil.
+  - `pgschema.ActorRoleSuperUnlocked()` (or a `LockNone` mode of `ActorRoleSuper`): `SELECT super_role FROM scrty_roles WHERE name = $1::text`, used by `CheckTarget` and `CheckActor`.
+  - Every service constructor (`NewUsers`, `NewRoles`, `NewAssignments`, `NewGrants`, `NewGroups`, `NewOrganizations`, `NewImporter`) returns `ErrConfig` for a store reporting guards on without `TargetChecker`.
+
+- [ ] **Step 1 (8.1): Write** `CheckActor` rows in `TestUsersCheckTarget` (no actor → `ErrNoActor` before the port is called; port refuses `super-actor` → passed through; system actor → nil; guards off → nil), every-service rows in `TestServicesReportGuards`, and `CheckActor` cases in each store's `TestIdentityStore_WriteGuards` (non-super, look-alike `OPS`, unknown role, NUL name → `super-actor`; super → nil; system actor → nil; no actor → `ErrNoActor`).
+- [ ] **Step 2: Run** `go test -run 'TestUsersCheckTarget|TestServicesReportGuards' -count=1 ./admin/` and the store cases; expect assertion failures against compiling stubs.
+- [ ] **Step 3: Implement** `CheckActor` in the port and the three stores; switch `CheckTarget`'s actor read to the unlocked flag statement.
+- [ ] **Step 4 (8.2): Write** service tests (mockgen): with an audit sink, a non-super actor deactivating an unknown id and a stale version → `super-actor`, the store's pre-read never called; a super actor renaming or deactivating themselves with a stale version → `self`; a non-super actor updating a role with an audit sink → `super-actor`; a guarded refusal emits no event. Write `TestAdminServicesWithGuards` in `test/sqlstore` over a real guarded store with an audit sink: "Audited service call", "Own email", "Own password" (password history unchanged).
+- [ ] **Step 5: Run** them; expect `not found` / `stale update` where `super-actor` / `self` is asserted.
+- [ ] **Step 6: Implement**: under `Guards().Enabled`, each pre-reading call runs `CheckTarget(ctx, user)` (user targets) or `CheckActor(ctx)` (role and grant targets) before its first read.
+- [ ] **Step 7 (8.3): Add** the session store and every other constructor to sqlstore's and gormstore's `TestWithWriteGuardsOnlyOnIdentityStore`; show one row failing when pointed at `NewIdentityStore`, then restore.
+- [ ] **Step 8: Run** the commands in tasks 8.1–8.3 plus the scoped verification above. Expect PASS.
+- [ ] **Step 9: Hand back to commit:** `fix(admin): judge before service pre-reads under the guards`.
+
 ### Task 7 (task 7.1): integration gate (main session)
 
 - [ ] **Step 1: Run** every scoped command in `tasks.md`, then `make check` and `make spec-check`. Expect PASS, with the output read after the last edit.

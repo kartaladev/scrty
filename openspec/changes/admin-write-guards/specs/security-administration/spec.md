@@ -80,7 +80,7 @@ Under the guards, a write of the administration store ports with neither a princ
 - **THEN** the call fails with the no-actor error and the user stays active
 
 ### Requirement: Only an actor whose active role is a super role administers under the guards
-Under the guards, a change SHALL be refused with the escalation reason naming `super-actor` unless the actor's principal has an active role whose name is not blank after trimming, and the role of that name is stored with the super flag at the time of the change. Other roles the actor holds SHALL NOT count. The rule SHALL be judged before the change's existence and version checks.
+Under the guards, a change SHALL be refused with the escalation reason naming `super-actor` unless the actor's principal has an active role whose name is not blank after trimming, and the role of that name is stored with the super flag at the time of the change. Other roles the actor holds SHALL NOT count. The rule SHALL be judged before the change's existence and version checks, including any read of the target the service makes before writing.
 
 #### Scenario: Super administrator
 - **WHEN** `root`'s active role is the super role `ops` and `root` deactivates `carol`
@@ -106,6 +106,10 @@ Under the guards, a change SHALL be refused with the escalation reason naming `s
 - **WHEN** an actor whose active role is not super deactivates an identifier no user has
 - **THEN** the call fails with the escalation reason naming `super-actor`
 
+#### Scenario: Audited service call
+- **WHEN** the user service records audit entries, and an actor whose active role is not super deactivates an identifier no user has, or a user with a stale version
+- **THEN** both calls fail with the escalation reason naming `super-actor`
+
 ### Requirement: The actor's role is matched exactly and read as stored
 Under the guards, the actor's active role SHALL be matched to a stored role only by an exactly equal name; a name that differs in letter case or surrounding whitespace SHALL NOT match. A storage failure while reading the role SHALL fail the change with that failure, matching no administration reason, and SHALL change nothing.
 
@@ -122,7 +126,7 @@ Under the guards, the actor's active role SHALL be matched to a stored role only
 - **THEN** the call fails with a storage error that matches no administration reason, and `carol` stays active
 
 ### Requirement: No administrative change to one's own record or assignments
-Under the guards, an update, password set, activation change, deletion, assignment change or import whose target is the actor SHALL be refused with the escalation reason naming `self`. A non-super actor SHALL be refused with `super-actor` first. The rule SHALL be judged before the change's existence and version checks. A refused password set SHALL hash nothing and record nothing in the password history.
+Under the guards, an update, password set, activation change, deletion, assignment change or import whose target is the actor SHALL be refused with the escalation reason naming `self`, after the super-actor rule and before any existence or version check, the service's own reads included. A password set refused before it reaches the store SHALL hash nothing and record nothing in the password history.
 
 #### Scenario: Own email
 - **WHEN** `root`, a super administrator, updates his own email through the administration service under the guards
