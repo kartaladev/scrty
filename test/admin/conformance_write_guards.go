@@ -54,11 +54,11 @@ import (
 //	func TestMyStoreWriteGuards(t *testing.T) {
 //	    admintest.RunWriteGuardSuite(t, newMyAdminFixture(t))
 //	}
-func RunWriteGuardSuite(t *testing.T, f Fixture) {
+func RunWriteGuardSuite(t *testing.T, fixture Fixture) {
 	t.Helper()
 
-	groups := requireGuards(t, f)
-	runWriteGuardSuite(t, f, groups)
+	groups := requireGuards(t, fixture)
+	runWriteGuardSuite(t, fixture, groups)
 }
 
 // requireGuards fails the run, before any case, when f cannot build a guarded

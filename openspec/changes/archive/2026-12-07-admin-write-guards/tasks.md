@@ -155,7 +155,7 @@ These two can run as parallel lanes after 4.2, because they share no files.
 
 ## 7. Integration
 
-- [ ] 7.1 Run the scoped verification above in full, then the change's final gate, `make check` and `make spec-check`. The main session reads the output.
+- [x] 7.1 Run the scoped verification above in full, then the change's final gate, `make check` and `make spec-check`. The main session reads the output.
   - Verified by both commands passing, with their output read after the last code edit.
 
 ## Workflow follow-up
