@@ -26,6 +26,7 @@ func runUserSuite(t *testing.T, newFixture Factory) {
 	t.Run("UnknownUser", func(t *testing.T) { runUnknownUserCases(t, newFixture) })
 	t.Run("UpdateKeepsUnnamedFields", func(t *testing.T) { runUpdateKeepsUnnamedFieldsCase(t, newFixture) })
 	t.Run("UpdateEmailVerification", func(t *testing.T) { runUpdateEmailVerificationCases(t, newFixture) })
+	t.Run("EmailChangedAt", func(t *testing.T) { runEmailChangedAtCases(t, newFixture) })
 	t.Run("SetActive", func(t *testing.T) { runSetActiveCase(t, newFixture) })
 	t.Run("InactiveUserLoads", func(t *testing.T) { runInactiveUserLoadsCase(t, newFixture) })
 	t.Run("CreateRace", func(t *testing.T) { runCreateRaceCases(t, newFixture) })

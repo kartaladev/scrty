@@ -22,10 +22,11 @@
 - **Cool-down:** 24h default (`WithEmailChangeCooldown`, positive only) or `WithoutEmailChangeCooldown()`; both given is `ErrConfig`. Refused when `now - EmailChangedAt < cooldown`, `now` from the `Resets` clock. Zero `EmailChangedAt` never blocks.
 - **Budgets:** `WithTriggerActorLimit(charger, window)` 30/h, charged first; `WithTriggerTargetLimit(charger, window)` 3/h. Keys `admin-trigger-actor:<id>`, `admin-trigger-target:<id>`. `Charge` only, never `Refund`. Nil charger or window below 1 s is `ErrConfig`. Charger error: `ErrTriggerUnavailable`. Retry time = window.
 - **Token purpose:** `password-reset-admin`, reset lifetime, redeemed like `password-reset`; expiry task `password-reset-admin-tokens`. `Request`'s `IssueWithin` never counts it.
-- **Queueing:** `Send` error (`notify.ErrQueueFull`, or a synchronous sender's failure) revokes the token and returns `ErrTriggerUnavailable` wrapping it. Failures after queueing are the sender's to log.
+- **Queueing:** `Send` error (`notify.ErrQueueFull`, or a synchronous sender's failure) revokes the token and returns `ErrTriggerUnavailable` wrapping it; the error text never carries the sender's text, `errors.Is` reaches both. Failures after queueing are the sender's to log.
+- **Loader contract:** a loaded user with an empty username is a contract violation (logged, error returned), as in `Request` and `Redeem`.
 - **Response:** 202 `{"queued":"reset"|"invitation","expires_at":"<RFC 3339>"}`, never a link. 409 `admin-reset-refused` with `reason`; 429 `admin-reset-limited` with `Retry-After`; 503 `admin-reset-unavailable`.
-- **Email change time:** stamped only on a change beyond letter case, by admin update, identity `Update` and import; a create leaves it null.
-- **Notice:** only `Users.Update`; previous address from the record read at the caller's version; detached and bounded like the changed-password notice; fail-open, logged at Error without addresses.
+- **Email change time:** stamped only on a change beyond letter case (compared `COALESCE(lower(email), '')`, so adding or removing an email counts), by admin update and import; a create leaves it null. The shipped stores write no email through the identity port, so that path records nothing.
+- **Notice:** only `Users.Update`; previous address from the record read at the caller's version; changed when `strings.ToLower` of the two differs; runs after the rename's session revocation; detached and bounded like the changed-password notice; fail-open, logged at Error without addresses (`email-change-notifier`, `-timeout`, `-panicked`).
 - **Migration:** `20261205000000_email_changed_at.sql`, after `20261203000000`; nullable, no default; Down `DROP COLUMN IF EXISTS`.
 - Test-first. Git is the main session's job. Prerequisite: `admin-endpoints` archived.
 
@@ -45,9 +46,9 @@
 
 **Interfaces (produces):** `identity.Details.EmailChangedAt time.Time` (zero = unknown).
 
-- [ ] **Step 1: Write the tests:** `TestDetailsEmailChangedAtZeroIsUnknown`; migration rows in `TestIdentityMigrations_Schema` (column after Up, existing rows null, gone after Down); conformance cases "email change stamps", "letter case does not stamp", "create leaves zero", Review Focus 2 and 3; `TestIdentityStore_EmailChangedAt` for the identity-port and import paths.
+- [ ] **Step 1: Write the tests:** `TestDetailsEmailChangedAtZeroIsUnknown`; `TestIdentityMigration_EmailChangedAt` and the column row in `TestIdentityMigrations_Schema` (column after Up, existing rows null, gone after Down); conformance cases `Users/EmailChangedAt` and `Import/ImportEmailChangedAt` ("email change stamps", "letter case does not stamp", "create leaves zero", "email added stamps", Review Focus 2 and 3); `TestIdentityStore_EmailChangedAt` pinning every load path, import stamping, and that an identity-port email records nothing; a rollback-bound case for the new migration.
 - [ ] **Step 2: Run** `go test -run TestDetailsEmailChangedAt ./identity/` and `(cd test && go test -count=1 -run 'TestIdentityMigrations_Schema|TestIdentityQueriesMatchSchema|TestAdminConformance|TestIdentityStore_EmailChangedAt' . ./sqlstore/...)`. Expect FAIL on assertions.
-- [ ] **Step 3: Implement** in sqlstore: `email_changed_at = CASE WHEN lower(new) <> lower(old) THEN now() ELSE email_changed_at END`, using the store clock as the other timestamps do.
+- [ ] **Step 3: Implement** in `internal/pgschema` and sqlstore: `email_changed_at = CASE WHEN COALESCE(lower(email), '') <> COALESCE(lower(new), '') THEN <store clock now> ELSE email_changed_at END`; never the database's `now()`.
 - [ ] **Step 4: Run** the same commands. Expect PASS. Then dispatch 1.4 for pgxstore and gormstore with the same runs in `./pgxstore/...` and `./gormstore/...`.
 - [ ] **Step 5: Hand back to commit:** `feat(store): record when a user's email changed`.
 
@@ -60,7 +61,7 @@
 - `func WithEmailChangeNotice(n EmailChangeNotifier) UsersOption`; `func (u *Users) SendsEmailChangeNotice() bool`
 - `func (r *Resets) EmailChangeNotifier() admin.EmailChangeNotifier`; `func WithEmailChangeNoticeRenderer(renderer NoticeRenderer) Option`
 
-- [ ] **Step 1: Write the tests:** `TestUsersEmailChangeNotice` (table): changed; case only; from no email; to empty (Review Focus 3); fails; hangs past the bound; panics; caller cancels after commit (still called); import changes the email (not called); no notifier. `TestEmailChangeNotifierRendersAndSends`: recipient forced to `previous`, consumer renderer used.
+- [ ] **Step 1: Write the tests:** `TestUsersEmailChangeNotice` (table): changed; case only; same address; from no email; to empty (Review Focus 3); `ſ` versus `s` (a change); fails; hangs past the bound (`-timeout` reason); panics; caller cancels after commit (still called); revocation runs first and its failure does not suppress the notice; stale version, store error, not found and rolled-back audit (not called); audit and notice together; import changes the email (not called); no notifier. `TestEmailChangeNotifierRendersAndSends`: recipient forced to `previous`, consumer renderer used.
 - [ ] **Step 2: Run** `go test -run TestUsersEmailChangeNotice ./admin/` and `go test -run TestEmailChangeNotifier ./authenticate/passwordreset/`. Expect FAIL.
 - [ ] **Step 3: Implement.** Detach with `detach.Bounded` and the changed-password notice's bound; recover a panic and log it.
 - [ ] **Step 4: Run** the same commands. Expect PASS.
@@ -78,8 +79,8 @@
 - `ErrTriggerLimited` (`*TriggerLimited{RetryAfter time.Duration}`), `ErrTriggerUnavailable`
 - `WithEmailChangeCooldown`, `WithoutEmailChangeCooldown`, `WithTriggerActorLimit`, `WithTriggerTargetLimit`
 
-- [ ] **Step 1 (3.1): Write** `TestRedeemAdminPurpose`, `TestExpiryTasksIncludeAdminPurpose`, `TestRequestNotLimitedByTriggers`; **run** them (FAIL); **implement** the third token set; **run** (PASS).
-- [ ] **Step 2 (3.2): Write** `TestTrigger` (table) per `tasks.md` 3.2, plus Review Focus 4. **Run** `go test -run 'TestTrigger$' ./authenticate/passwordreset/` (FAIL). **Implement** the D1 steps. **Run** (PASS).
+- [ ] **Step 1 (3.1): Write** rows in the existing tables (`table-test`): `TestRedeem` "administrator-triggered purpose redeems like a reset"; `TestExpiryTasks` (three tasks; admin-purpose tokens removed by their own task); `TestRequest` "administrator-triggered tokens do not spend the user's own issuance limit". **Run** `go test -run 'TestRedeem$|TestExpiryTasks|TestRequest$' ./authenticate/passwordreset/` (FAIL); **implement** the third token set; **run** (PASS).
+- [ ] **Step 2 (3.2): Write** `TestTrigger` (table) per `tasks.md` 3.2, plus Review Focus 4, an empty username, a token-store failure at issue (plain error, nothing sent), a renderer redirecting `To` (still the user's address), and a sender error quoting the address (absent from the returned error). **Run** `go test -run 'TestTrigger$' ./authenticate/passwordreset/` (FAIL). **Implement** the D1 steps. **Run** (PASS).
 - [ ] **Step 3 (3.3): Write** `TestTriggerCooldown` per 3.3, plus Review Focus 1 and 3. **Run** (FAIL), **implement**, **run** (PASS).
 - [ ] **Step 4 (3.4): Write** `TestTriggerBudgets` per 3.4, plus Review Focus 5. **Run** `go test -race -run TestTriggerBudgets ./authenticate/passwordreset/` (FAIL), **implement**, **run** (PASS).
 - [ ] **Step 5: Hand back to commit** after each step's green: `feat(passwordreset): administrator-triggered reset`.

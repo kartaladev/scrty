@@ -48,7 +48,7 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 **Choice.** `func (r *Resets) Trigger(ctx context.Context, user identity.UserID) (TriggerOutcome, error)`:
 
 1. **Actor.** Read with `admin.ActorFrom(ctx)`. No actor returns `admin.ErrNoActor`, before anything is loaded.
-2. **Load** the user by id, with the same sanitising and loader-contract checks as `loadInvitee`. An unknown user returns `identity.ErrUserNotFound`.
+2. **Load** the user by id, with the same sanitising and loader-contract checks as `loadInvitee`. An unknown user returns `identity.ErrUserNotFound`. A loaded user with an empty username is also a loader-contract violation (decided 2026-12-08, while implementing): redemption keys its write on the username, so such a link could never redeem and "queued" would be untrue. `Invite` is unchanged.
 3. **Refuse** with `ErrTriggerNotAllowed`, wrapped with a reason constant, judged in this order, first match wins:
    1. `inactive`;
    2. `email-recently-changed` (D3);
@@ -58,7 +58,7 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
    The cool-down is judged before verification on purpose: an administrator's email change clears verification, so the other order would hide the reason the owner most needs reported.
 4. **Charge** the actor budget, then the target budget (D2). The actor first, so one administrator past their own budget cannot spend other users' target budgets. A spent budget returns `ErrTriggerLimited` carrying the retry time. A charger that cannot decide returns `ErrTriggerUnavailable`; nothing is issued.
 5. **Issue.** A user with a password gets a token of the new purpose `password-reset-admin` (D6). A user without one gets an invitation token (`password-invitation`).
-6. **Queue** the message through the `Resets` value's own sender, which is non-blocking by construction. If `Send` returns an error (`notify.ErrQueueFull`, or a synchronous sender's failure under `WithSynchronousDelivery`), revoke the issued token and return `ErrTriggerUnavailable` wrapping it. A delivery failure after the message is queued is logged by the sender and reported to nobody; the token expires unused (accepted, see failure modes).
+6. **Queue** the message through the `Resets` value's own sender, which is non-blocking by construction. If `Send` returns an error (`notify.ErrQueueFull`, or a synchronous sender's failure under `WithSynchronousDelivery`), revoke the issued token and return `ErrTriggerUnavailable` wrapping it. The returned error's text never includes the sender's text, which may quote the address; `errors.Is` still reaches the cause (decided 2026-12-08, from the 3.2 review). A delivery failure after the message is queued is logged by the sender and reported to nobody; the token expires unused (accepted, see failure modes).
 7. **Return** `TriggerOutcome{Kind: TriggerReset | TriggerInvitation, ExpiresAt}`.
 
 **Why a new method:**
@@ -77,18 +77,19 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 - Keys are prefixed, `admin-trigger-actor:<id>` and `admin-trigger-target:<id>`, so a consumer passing one shared charger for both, or one shared with other budgets, never mixes counts.
 - Both use `Charge`. A refusal after a charge is not refunded, so a burst cannot overshoot.
 - The retry time is the window: `Charge` reports no remaining time, and the window is the safe upper bound.
-- A charger error fails closed: `ErrTriggerUnavailable`, logged, nothing issued.
+- A charger error fails closed: `ErrTriggerUnavailable`, logged, nothing issued. Its text never quotes the charger's error (which may quote the key); `errors.Is` still reaches the cause.
 - The in-memory defaults count per process; a deployment with several replicas passes shared chargers. The godoc says so.
 - Both budgets are independent of `Request`'s per-user issuance count and of the chain's per-source limits. Separate token purposes (D6) make the independence hold at the token store too.
 - Invitations sent through `Trigger` are capped by the target budget. `Invite` itself keeps no per-user limit (T2).
 
-**Override:** each option. A nil charger or a window below one second is `ErrConfig`.
+**Override:** each option. A nil charger or a window below one second is `ErrConfig`. A charger that reports its own policy (`Policy() (limit int, window time.Duration)`, as `ratelimit.MemoryLimiter` does) with a window other than the one given is `ErrConfig` too, so `Retry-After` cannot contradict the charger (decided 2026-12-08, from the 3.4 review).
 
 ### D3. The email-change cool-down
 
 **Choice.**
 - **Column.** A migration adds `scrty_users.email_changed_at timestamptz NULL`.
-- **Writes.** The three stores set it to the store clock's now on every user write whose email changes by more than letter case: admin `UpdateUser`, the identity port's `Update`, and import when it changes an existing user's email. A create leaves it null.
+- **Writes.** The three stores set it to the store clock's now on every user write whose email changes by more than letter case: admin `UpdateUser`, and import when it changes an existing user's email. Adding an email to a user who had none, and removing one, count as changes (compared as `COALESCE(lower(email), '')`), so an edit-then-reset on an account that had no address is held too. A create leaves it null.
+- **The identity port** (corrected 2026-12-08, while implementing): the shipped stores never write an email given through the identity port's `Provision` or `Update`, so that path changes no email and records nothing. A consumer store that does write it should record the time; the godoc says so.
 - **Reads.** `identity.Details.EmailChangedAt time.Time` carries it, zero when null.
 - **The refusal.** `Trigger` refuses with reason `email-recently-changed` when `now - EmailChangedAt < cooldown`.
   - The default is 24 hours, set by `WithEmailChangeCooldown(d)`. A zero or negative `d` is `ErrConfig`.
@@ -111,7 +112,9 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 - `admin.WithEmailChangeNotice(n admin.EmailChangeNotifier)`, where `type EmailChangeNotifier func(ctx context.Context, user identity.UserID, previous string, changedAt time.Time) error`.
 - After a committed email change through `Users.Update`, the service calls it with the previous address, taken from the record `Update` reads at the caller's version before its conditional write. Letter-case-only changes, and changes from no email, call nothing.
 - The call is detached from the caller's cancellation and bounded, as the changed-password notice is (`notify.go:68-78`). A failure, timeout or panic is logged at Error, without the address, and the change stays. The notice is fail-open, like the audit port's default, so no new error reason enters the administration error contract. The cool-down still applies, because the email-change time is recorded by the store, not by the notifier.
-- **Only `Users.Update` notifies.** An email changed through import or the identity port (for example an OIDC sync) is stamped by the store, so the cool-down applies, but no notice is sent: those paths have no `admin.Users` call to hang it on. Accepted and documented; a consumer syncing emails from a provider relies on the provider's own notice.
+- **Order and bound** (decided 2026-12-08, from the 2.1 review): the notice runs after the rename's session revocation, so a slow notice never delays a security action. The bound is the context's: a notifier that ignores its context is not cut, the same accepted limit as the revokers (`Update` godoc).
+- **What counts as a change:** the previous and committed addresses compared lower-cased (`strings.ToLower`), the rule the stores use in SQL (`lower(email)`), so the store's stamp and the notice agree on what changed. SQL `lower()` follows the database's `lc_ctype`; under a C locale a non-ASCII case-only change (`É` to `é`) is stamped by the store but not noticed. Accepted: it is the same rule the unique email index uses.
+- **Only `Users.Update` notifies.** An email changed through import is stamped by the store, so the cool-down applies, but no notice is sent: import has no `admin.Users` call to hang it on. (The shipped stores write no email through the identity port.) Accepted and documented; a consumer syncing emails from a provider relies on the provider's own notice.
 - `passwordreset` gains `Resets.EmailChangeNotifier()`, a ready notifier that renders and sends through the `Resets` value's sender, with a replaceable renderer (`WithEmailChangeNoticeRenderer`). Consumers who use password reset get the notice with no new wiring.
 
 **Default:** none. `admin.Users` sends no notice, as today.
@@ -196,12 +199,19 @@ Decided earlier:
 | Burst overshoots a budget | Handled, tested: Charge only | 429 at the limit exactly |
 | Budget's store unreachable | Handled, tested (D2) | 503; nothing issued |
 | Shared charger for both budgets | Handled, tested (key prefixes) | Counts stay separate |
-| In-memory budgets across replicas | Accepted, documented (D2) | Budgets per process |
+| In-memory budgets across replicas | Accepted, documented (D2) | Budgets per process, and per `Resets` value within a process |
+| Queue or token store down while triggers keep failing | Accepted, documented, tested (D2: never refunded) | Each failed trigger spends the budgets; after three 503s for one user the next answers 429 for the window |
+| Default limiter full (its key bound reached) | Handled, tested: fails closed (D2) | 503; nothing issued; logged |
+| Caller hangs up before or during the charge | Handled, tested | 503 (`ErrTriggerUnavailable`); logged at Debug, not Error |
+| An email change time after the `Resets` clock's now | Handled, tested: refused as recent (D3) | 409 `email-recently-changed` until the cool-down passes |
 | Queue full, or a synchronous sender fails | Handled, tested (D1 step 6) | 503; the token revoked; nothing outstanding |
 | Token revocation after a failed queue also fails | Accepted, logged | 503; the token expires unused at its lifetime |
 | Delivery fails after the message was queued | Accepted, documented: logged by the queued sender; no event | 202 was answered; the token expires unused; the admin can trigger again within the budget |
 | Notice to the old address fails, hangs or panics after an email change | Accepted, logged (D4); bounded; the cool-down still applies | The update succeeds; an Error log record names the user id |
-| Email changed through import or the identity port | Accepted, documented (D4): stamped, not noticed | Cool-down applies; no notice |
+| Email-change notifier ignores its context and blocks | Accepted, documented (D4), as for the revokers | `Update` waits for it; the change is already committed and sessions already revoked |
+| Email changed through import | Accepted, documented (D4): stamped, not noticed | Cool-down applies; no notice |
+| A build with this change deployed before the migration is applied | Accepted, documented (Migration Plan, `store/migrate` godoc) | Every user load fails (`email_changed_at` does not exist) until the migration is applied; apply it first, as for earlier identity migrations |
+| Email added to a user who had none | Handled, tested (D3) | Stamped; cool-down applies; no notice (no previous address) |
 | Email changed before the migration, or by a store that does not record it | Accepted, documented (D3) | No cool-down for that change |
 | Clock skew between store and `Resets` beyond the cool-down | Accepted, documented (D3) | Cool-down shortened by the skew |
 | Redeem finds no verification slot | Accepted (settled spec) | The user gets 503 with `Retry-After`; the link stays unspent |
@@ -217,7 +227,7 @@ Decided earlier:
 
 ## Migration Plan
 
-1. Release after `admin-endpoints`. Apply the identity migration (`20261205000000_email_changed_at.sql`, after `20261203000000_username_case_insensitive.sql`).
+1. Release after `admin-endpoints`. Apply the identity migration (`20261205000000_email_changed_at.sql`, after `20261203000000_username_case_insensitive.sql`) before deploying the new build: the stores read the column on every user load.
 2. To adopt:
    - give `admin.Users` the notifier from `resets.EmailChangeNotifier()`;
    - add `WithAdminPasswordReset(resets)`.

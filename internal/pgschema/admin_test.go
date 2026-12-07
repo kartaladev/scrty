@@ -63,8 +63,10 @@ func TestUpdateAdminUserQuery(t *testing.T) {
 			values:  []any{"n", "e"},
 			assert: func(t *testing.T, query string, args []any, panicked bool) {
 				require.False(t, panicked)
-				assert.Equal(t, "UPDATE scrty_users SET name = $1, email = $2, updated_at = $3, "+
-					"version = version + 1 WHERE id = $4", query)
+				assert.Equal(t, "UPDATE scrty_users SET name = $1, email = $2, "+
+					"email_changed_at = CASE WHEN COALESCE(lower(email), '') <> COALESCE(lower($2::text), '') "+
+					"THEN $3::timestamptz ELSE email_changed_at END, "+
+					"updated_at = $3, version = version + 1 WHERE id = $4", query)
 				assert.Equal(t, []any{"n", "e", "now", "uid"}, args)
 			},
 		},
@@ -75,9 +77,20 @@ func TestUpdateAdminUserQuery(t *testing.T) {
 			assert: func(t *testing.T, query string, args []any, panicked bool) {
 				require.False(t, panicked)
 				assert.Equal(t, "UPDATE scrty_users SET email = $1, "+
+					"email_changed_at = CASE WHEN COALESCE(lower(email), '') <> COALESCE(lower($1::text), '') "+
+					"THEN $3::timestamptz ELSE email_changed_at END, "+
 					"email_verified_at = CASE WHEN lower(email) = lower($2::text) THEN email_verified_at END, "+
 					"updated_at = $3, version = version + 1 WHERE id = $4", query)
 				assert.Equal(t, []any{"E", "E", "now", "uid"}, args)
+			},
+		},
+		{
+			name:    "a write naming no email never touches the email change time",
+			columns: []string{pgschema.ColumnName, pgschema.ColumnEmailVerifiedAt},
+			values:  []any{"n", "v"},
+			assert: func(t *testing.T, query string, _ []any, panicked bool) {
+				require.False(t, panicked)
+				assert.NotContains(t, query, "email_changed_at")
 			},
 		},
 		{
@@ -106,6 +119,25 @@ func TestUpdateAdminUserQuery(t *testing.T) {
 			}()
 			tc.assert(t, query, args, panicked)
 		})
+	}
+}
+
+// TestUpdateImportedUserStampsEmailChange pins that an import's update stamps
+// the email change time from the store clock ($11) only when the email differs
+// beyond letter case, and that the user and record loads read the column.
+func TestUpdateImportedUserStampsEmailChange(t *testing.T) {
+	t.Parallel()
+
+	assert.Contains(t, pgschema.UpdateImportedUser,
+		"email_changed_at = CASE WHEN COALESCE(lower(email), '') <> COALESCE(lower($4::text), '') "+
+			"THEN $11::timestamptz ELSE email_changed_at END")
+
+	for name, query := range map[string]string{
+		"UserRecordByUsername":      pgschema.UserRecordByUsername,
+		"UserRecordByID":            pgschema.UserRecordByID,
+		"UserRecordByVerifiedEmail": pgschema.UserRecordByVerifiedEmail,
+	} {
+		assert.Contains(t, query, "email, email_verified_at, email_changed_at", name)
 	}
 }
 

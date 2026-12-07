@@ -180,6 +180,21 @@ const (
 	defectPurgeIgnoresCutoff defect = "purge-ignores-cutoff"
 	// A purge accepts a zero cutoff instead of refusing it.
 	defectPurgeAcceptsZeroCutoff defect = "purge-accepts-zero-cutoff"
+
+	// A creation stamps the email change time of the email it stores.
+	defectStampsEmailOnCreate defect = "stamps-email-on-create"
+	// A write stamps the email change time when the email differs in case only.
+	defectStampsEmailOnCaseChange defect = "stamps-email-on-case-change"
+	// A write naming an email stamps the time even when it re-sends the stored one.
+	defectStampsEmailOnResent defect = "stamps-email-on-resent"
+	// A write that removes the email never stamps.
+	defectNoStampOnEmailRemoval defect = "no-stamp-on-email-removal"
+	// The stamp reads the wall clock, not the store's own clock.
+	defectStampsEmailByWallClock defect = "stamps-email-by-wall-clock"
+	// An import that changes an existing user's email never stamps.
+	defectImportNeverStampsEmail defect = "import-never-stamps-email"
+	// A write that names an email stamps nothing, whatever it changes.
+	defectNeverStampsEmail defect = "never-stamps-email"
 )
 
 // defectDeletedWritable is the defect under which one operation, named after
@@ -352,8 +367,11 @@ type toyUser struct {
 	updated    time.Time
 	hash       []byte
 	changedAt  time.Time
-	history    [][]byte
-	grants     []*identity.AssignedRole // in position order
+	// emailChangedAt is when the email last changed by more than letter case,
+	// zero when no change is recorded.
+	emailChangedAt time.Time
+	history        [][]byte
+	grants         []*identity.AssignedRole // in position order
 }
 
 // toyReservation is a released username kept for the user who released it
@@ -662,8 +680,36 @@ func (s *toyStore) details(u *toyUser) *identity.Details {
 	return &identity.Details{
 		ID: u.id, Name: u.name, Username: u.username, Password: bytes.Clone(u.hash), Active: u.active,
 		Roles: sortedGrants(u, true), Organization: s.org(u.org), PasswordChangedAt: u.changedAt,
-		Email: u.email, EmailVerifiedAt: u.verifiedAt,
+		Email: u.email, EmailVerifiedAt: u.verifiedAt, EmailChangedAt: u.emailChangedAt,
 	}
+}
+
+// stampEmail records the time the email of the stored user u changes to to, by
+// this view's clock, when the change is beyond letter case.
+func (s *toyStore) stampEmail(u *toyUser, to string) {
+	changed := fold(u.email) != fold(to)
+
+	switch s.d {
+	case defectStampsEmailOnCaseChange:
+		changed = u.email != to
+	case defectStampsEmailOnResent:
+		changed = true
+	case defectNoStampOnEmailRemoval:
+		changed = changed && to != ""
+	case defectNeverStampsEmail:
+		changed = false
+	}
+
+	if !changed {
+		return
+	}
+
+	at := s.clock()
+	if s.d == defectStampsEmailByWallClock {
+		at = now()
+	}
+
+	u.emailChangedAt = at
 }
 
 func listKey(u *toyUser, d defect) string {
@@ -857,6 +903,9 @@ func (s *toyStore) CreateUser(ctx context.Context, in admin.NewUser) (admin.User
 		id: in.ID, username: in.Username, name: in.Name, email: in.Email, verifiedAt: in.EmailVerifiedAt,
 		active: true, attrs: maps.Clone(in.Attributes), org: org, version: 1, created: t, updated: t,
 	}
+	if s.d == defectStampsEmailOnCreate && in.Email != "" {
+		u.emailChangedAt = s.clock()
+	}
 	s.users[in.ID] = u
 
 	s.signalWritten(defectUnlockedOrganizationDelete, named)
@@ -896,6 +945,7 @@ func (s *toyStore) applyChange(u *toyUser, c admin.UserChange) error {
 			u.verifiedAt = time.Time{}
 		}
 
+		s.stampEmail(u, *c.Email)
 		u.email = *c.Email
 	}
 
@@ -1379,6 +1429,10 @@ func (s *toyStore) ImportUser(
 
 	if exists && u.username != in.Username {
 		s.renameReservations(in.Username, u.username, u.id, release)
+	}
+
+	if exists && s.d != defectImportNeverStampsEmail {
+		s.stampEmail(u, in.Email)
 	}
 
 	u.username, u.name, u.email, u.verifiedAt = in.Username, in.Name, in.Email, in.EmailVerifiedAt

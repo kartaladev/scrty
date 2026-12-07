@@ -39,7 +39,9 @@ func TestIdentitySet(t *testing.T) {
 		"20261201000000_identity.sql",
 		"20261202000000_group_organization_versions.sql",
 		"20261203000000_username_case_insensitive.sql",
-	}, names, "the identity set is the baseline, the version migration, then the case-insensitive username migration")
+		"20261205000000_email_changed_at.sql",
+	}, names, "the identity set is the baseline, the version migration, the case-insensitive username migration, "+
+		"then the email change time")
 
 	later, err := fs.ReadFile(sub, "20261202000000_group_organization_versions.sql")
 	require.NoError(t, err)
@@ -83,6 +85,20 @@ func TestIdentitySet(t *testing.T) {
 		"DROP INDEX IF EXISTS scrty_username_reservations_folded",
 	)
 	assert.NotContains(t, down, "scrty_users_username_lower", "the rollback leaves the baseline's list index alone")
+
+	changed, err := fs.ReadFile(sub, "20261205000000_email_changed_at.sql")
+	require.NoError(t, err)
+	up, down, found = strings.Cut(string(changed), "-- +goose Down")
+	require.True(t, found, "the email change time migration has a Down section")
+	assertInOrder(t, up,
+		"SET LOCAL lock_timeout = '5s'",
+		// The statement ends at NULL: no default, so no row is rewritten.
+		"ALTER TABLE scrty_users ADD COLUMN email_changed_at timestamptz NULL;",
+	)
+	assertInOrder(t, down,
+		"SET LOCAL lock_timeout = '5s'",
+		"ALTER TABLE scrty_users DROP COLUMN IF EXISTS email_changed_at;",
+	)
 
 	for _, name := range names {
 		data, err := fs.ReadFile(sub, name)

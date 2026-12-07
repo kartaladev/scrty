@@ -75,6 +75,16 @@ func TestMigrationRollback_LockBound(t *testing.T) {
 			present: func(t *testing.T, db *sql.DB) bool { return indexDef(t, db, foldedUsernameIndex) != "" },
 		},
 		{
+			name: "identity email change time",
+			open: func(t *testing.T) (*sql.DB, *goose.Provider, string) {
+				db, p := identityAt(t)
+
+				return db, p, migrate.IdentityVersionTable
+			},
+			version: versionIdentityEmailChangedAt,
+			locked:  "scrty_users", present: hasColumn("scrty_users", "email_changed_at"),
+		},
+		{
 			name: "security-state baseline",
 			open: func(t *testing.T) (*sql.DB, *goose.Provider, string) {
 				set := migrate.SecurityState()
@@ -169,6 +179,16 @@ func TestMigrationUp_LockBound(t *testing.T) {
 			hold: `LOCK TABLE scrty_groups IN ACCESS SHARE MODE`,
 			present: func(t *testing.T, db *sql.DB) bool {
 				return len(tableColumns(t, db, "scrty_groups", []string{"version"})) > 0
+			},
+		},
+		{
+			name: "email change time",
+			from: versionIdentityUsernameFolded, version: versionIdentityEmailChangedAt,
+			// A reader mid-transaction holds ACCESS SHARE, which the ALTER
+			// TABLE's ACCESS EXCLUSIVE lock waits behind.
+			hold: `LOCK TABLE scrty_users IN ACCESS SHARE MODE`,
+			present: func(t *testing.T, db *sql.DB) bool {
+				return len(tableColumns(t, db, "scrty_users", []string{"email_changed_at"})) > 0
 			},
 		},
 		{

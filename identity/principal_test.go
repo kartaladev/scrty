@@ -739,6 +739,63 @@ func TestDetails_EmailVerified(t *testing.T) {
 	}
 }
 
+// TestDetailsEmailChangedAtZeroIsUnknown pins that a record naming no email
+// change time reads as unknown (the zero time), that a recorded time is carried
+// as given, and that the time stays on Details and never reaches the outward
+// principal.
+func TestDetailsEmailChangedAtZeroIsUnknown(t *testing.T) {
+	t.Parallel()
+
+	changed := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name    string
+		details identity.Details
+		assert  func(t *testing.T, d identity.Details)
+	}{
+		{
+			name:    "no change recorded is unknown",
+			details: identity.Details{Username: "ada", Email: "ada@example.com"},
+			assert: func(t *testing.T, d identity.Details) {
+				assert.True(t, d.EmailChangedAt.IsZero(), "a record with no change time reads as unknown")
+			},
+		},
+		{
+			name:    "a recorded change is carried as given",
+			details: identity.Details{Username: "ada", Email: "ada@example.com", EmailChangedAt: changed},
+			assert: func(t *testing.T, d identity.Details) {
+				assert.True(t, d.EmailChangedAt.Equal(changed))
+			},
+		},
+		{
+			name:    "an unrecorded change does not read as verified or as a password change",
+			details: identity.Details{Username: "ada", Email: "ada@example.com"},
+			assert: func(t *testing.T, d identity.Details) {
+				assert.True(t, d.EmailVerifiedAt.IsZero())
+				assert.True(t, d.PasswordChangedAt.IsZero())
+			},
+		},
+		{
+			name:    "the principal does not carry it",
+			details: identity.Details{Username: "ada", EmailChangedAt: changed},
+			assert: func(t *testing.T, d identity.Details) {
+				p := identity.PrincipalFromDetails(&d)
+				require.NotNil(t, p)
+				_, leaked := reflect.TypeFor[identity.Principal]().FieldByName("EmailChangedAt")
+				assert.False(t, leaked, "the email change time is record-keeping for the library's call paths")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tt.assert(t, tt.details)
+		})
+	}
+}
+
 func TestPrincipalFromDetailsAt(t *testing.T) {
 	at := time.Date(2030, 3, 1, 12, 0, 0, 0, time.UTC)
 	day := 24 * time.Hour

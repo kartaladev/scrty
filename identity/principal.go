@@ -165,6 +165,18 @@ type Details struct {
 	// EmailVerifiedAt is when the email was verified, zero when unknown or not
 	// verified. The email is never treated as verified unless this is set.
 	EmailVerifiedAt time.Time
+
+	// EmailChangedAt is when the email last changed by more than letter case,
+	// as the store records it. Zero means unknown: no change is recorded, which
+	// is also what a store that does not record it returns, and what an email
+	// changed before the store began recording reads as. A reader treats zero
+	// as unknown, never as a recent change. A consumer store should record it
+	// whenever a write changes the email beyond letter case, or the
+	// recently-changed-email protection of an administrator-triggered password
+	// reset has nothing to judge. A user created with an email carries zero.
+	//
+	// Like PasswordChangedAt it stays on Details and never reaches Principal.
+	EmailChangedAt time.Time
 }
 
 // EmailVerified reports whether the email carries a verification time. A nil

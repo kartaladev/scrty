@@ -29,16 +29,16 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 1. The email change time
 
-- [ ] 1.1 Add `identity.Details.EmailChangedAt`, with godoc: zero means unknown.
+- [x] 1.1 Add `identity.Details.EmailChangedAt`, with godoc: zero means unknown.
   - Red: `TestDetailsEmailChangedAtZeroIsUnknown`.
   - Verified by `go test -run TestDetailsEmailChangedAt ./identity/`.
-- [ ] 1.2 Add the migration `20261205000000_email_changed_at.sql`, ordered after `20261203000000`: a nullable column with no default, and a Down that drops it with `IF EXISTS`.
+- [x] 1.2 Add the migration `20261205000000_email_changed_at.sql`, ordered after `20261203000000`: a nullable column with no default, and a Down that drops it with `IF EXISTS`.
   - Red: the migration test asserts the column after Up with existing rows reading null, and its absence after Down (the `schema-migrations` scenarios).
   - Verified by `(cd test && go test -count=1 -run 'TestIdentityMigrations_Schema|TestIdentityQueriesMatchSchema' .)`.
-- [ ] 1.3 In sqlstore, stamp the column on every email change beyond letter case (admin `UpdateUser`, identity `Update`, import), and return it in `Details`.
+- [x] 1.3 In sqlstore, stamp the column on every email change beyond letter case, adding and removing an email included (admin `UpdateUser`, import), and return it in `Details`. The identity port writes no email in the shipped stores; pin that it records nothing.
   - Red: new cases in the `test/admin` conformance suite, plus `TestIdentityStore_EmailChangedAt` in `test/sqlstore` for the identity-port and import paths, one per spec scenario.
   - Verified by `(cd test && go test -race -count=1 -run 'TestAdminConformance|TestIdentityStore_EmailChangedAt' ./sqlstore/...)`.
-- [ ] 1.4 Carry 1.3 over to pgxstore and gormstore. These are two lanes that can run in parallel.
+- [x] 1.4 Carry 1.3 over to pgxstore and gormstore. These are two lanes that can run in parallel.
   - Verified by the same run in `./pgxstore/...` and `./gormstore/...`.
 
 ## 2. The email-change notice
@@ -53,8 +53,8 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 ## 3. `Trigger`
 
 - [ ] 3.1 Add the purpose `password-reset-admin` (D6): a third token set with the reset lifetime, accepted by redemption, and a third expiry task `password-reset-admin-tokens`.
-  - Red: `TestRedeemAdminPurpose` (a triggered token redeems; a magic-link token still refused) and `TestExpiryTasksIncludeAdminPurpose`; and `TestRequestNotLimitedByTriggers`, which issues three admin-purpose tokens for a user and asserts a public `Request` still issues.
-  - Verified by `go test -run 'TestRedeemAdminPurpose|TestExpiryTasks|TestRequestNotLimitedByTriggers' ./authenticate/passwordreset/`.
+  - Red, as rows of the existing tables (`table-test`): a `TestRedeem` row (a triggered token redeems; a magic-link token still refused), `TestExpiryTasks` rows (three tasks; expired admin-purpose tokens removed by their own task), and a `TestRequest` row that issues three admin-purpose tokens for a user and asserts a public `Request` still issues.
+  - Verified by `go test -run 'TestRedeem$|TestExpiryTasks|TestRequest$' ./authenticate/passwordreset/`.
 - [ ] 3.2 Add `Trigger`, `TriggerOutcome`, `ErrTriggerNotAllowed` with reason constants, `ErrTriggerLimited` (carrying the retry time) and `ErrTriggerUnavailable`. Implement the D1 order: actor, load, refuse in the stated order, charge, issue, queue, revoke on a refused queue.
   - Red: `TestTrigger` (table) covers:
     - reset (purpose `password-reset-admin`); invitation;

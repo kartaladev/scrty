@@ -268,11 +268,13 @@ type userRow struct {
 	UpdatedAt         time.Time  `gorm:"column:updated_at;type:timestamptz;autoUpdateTime:false"`
 	// The administration columns are read-only here ("->"): no insert or update
 	// of this store writes them, so each keeps what the migration gave it (NULL
-	// for the email, its verification time and the deletion time, 1 for the
-	// version) and a zero value is never written over it. A later change wires
-	// them.
+	// for the email, its verification time, the time the email last changed and
+	// the deletion time, 1 for the version) and a zero value is never written
+	// over it. The administration store writes them by its own statements, never
+	// through this model.
 	Email           *string    `gorm:"column:email;type:text;->"`
 	EmailVerifiedAt *time.Time `gorm:"column:email_verified_at;type:timestamptz;->"`
+	EmailChangedAt  *time.Time `gorm:"column:email_changed_at;type:timestamptz;->"`
 	DeletedAt       *time.Time `gorm:"column:deleted_at;type:timestamptz;->"`
 	Version         int64      `gorm:"column:version;type:bigint;->"`
 }
