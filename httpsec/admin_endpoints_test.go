@@ -59,8 +59,8 @@ func TestAdminEndpointsListed(t *testing.T) {
 		name     string
 		basePath string
 		opts     []httpsec.AdminOption
-		// prefix is where the operations are expected, base path included.
-		prefix string
+		// assert names, through listsEveryOperation, where the operations
+		// are expected, base path included.
 		assert func(t *testing.T, c *httpsec.Chain, err error)
 	}
 

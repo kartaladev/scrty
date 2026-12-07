@@ -43,7 +43,7 @@ var (
 	// error that carries the window also matches ratelimit.ErrThrottled, which
 	// answers 401 elsewhere: this row stands first, so a spent budget is never
 	// an authentication refusal.
-	ErrAdminListThrottled = errors.New("httpsec: the administrator's list budget is spent")
+	ErrAdminListThrottled = errors.New(textAdminListThrottled)
 
 	// ErrAdminListUnavailable reports a list budget the limiter could not
 	// decide: the charger returned an error. The listing fails closed and
@@ -67,8 +67,12 @@ func newAdminListThrottled(window time.Duration) error {
 	return adminListThrottledError{window: window}
 }
 
+// textAdminListThrottled is the fixed text of ErrAdminListThrottled and of the
+// error that carries the window: it names no administrator.
+const textAdminListThrottled = "httpsec: the administrator's list budget is spent"
+
 // Error returns fixed text: it names no administrator.
-func (adminListThrottledError) Error() string { return ErrAdminListThrottled.Error() }
+func (adminListThrottledError) Error() string { return textAdminListThrottled }
 
 // Unwrap returns the sentinels the error matches.
 func (adminListThrottledError) Unwrap() []error {

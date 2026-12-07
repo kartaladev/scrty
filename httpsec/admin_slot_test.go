@@ -94,6 +94,9 @@ func TestAdminRoutesBeforeRules(t *testing.T) {
 				httpsec.EnableCSRFProtection(),
 				httpsec.EnableSecurityHeaders(),
 				httpsec.EnableAdminEndpoints(adminDeps(t)),
+				// The real handlers would call the strict store mocks; the recorder
+				// answers in their place, so the test judges only the slot.
+				(&adminServed{}).option(),
 				httpsec.EnableAuthorization(NewMockAuthorizer(gomock.NewController(t)), denyAdmin),
 			)
 			require.NoError(t, err)

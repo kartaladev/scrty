@@ -111,28 +111,28 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
   - the `force` query parameter: `true` or `false`, else 422.
   - Red: `TestAdminRequestHelpers` (table).
   - Verified by `go test -run TestAdminRequestHelpers ./httpsec/`.
-- [ ] 4.5 Pin the D4 check order.
+- [x] 4.5 Pin the D4 check order.
   - Red: `TestAdminCheckOrder` (table), one row per adjacent pair the interceptor observes. Each row is a request failing both steps; it asserts the earlier step's answer. Include "super role before body" (403, not 413) and "own record before version" (403).
   - Verified by `go test -run TestAdminCheckOrder ./httpsec/`.
 
 ## 5. User routes
 
-- [ ] 5.1 Add list: filters, paging, the 422 cases against the service maxima, the budget.
+- [x] 5.1 Add list: filters, paging, the 422 cases against the service maxima, the budget.
   - Red: `TestAdminUsersList`.
   - Verified by `go test -run TestAdminUsersList ./httpsec/`.
-- [ ] 5.2 Add create (D6 allowlist), get with `ETag`, and update via PATCH (allowlist, `If-Match`, `ETag` on the 200, the email verification cleared by the service).
+- [x] 5.2 Add create (D6 allowlist), get with `ETag`, and update via PATCH (allowlist, `If-Match`, `ETag` on the 200, the email verification cleared by the service).
   - Red: `TestAdminUsersCreate`, `TestAdminUsersGet`, `TestAdminUsersUpdate` (tables), each holding the spec's scenarios.
   - Verified by `go test -run 'TestAdminUsers(Create|Get|Update)' ./httpsec/`.
-- [ ] 5.3 Add deactivate and reactivate, and delete that always deactivates first (D10). Cover the retry after a failed revocation for both, and a concurrent write between the delete's two steps (412, user inactive and not deleted, retry with the new `ETag` deletes).
+- [x] 5.3 Add deactivate and reactivate, and delete that always deactivates first (D10). Cover the retry after a failed revocation for both, and a concurrent write between the delete's two steps (412, user inactive and not deleted, retry with the new `ETag` deletes).
   - Red: `TestAdminUsersLifecycle`.
   - Verified by `go test -run TestAdminUsersLifecycle ./httpsec/`.
 
 ## 6. Role and assignment routes
 
-- [ ] 6.1 Add the role routes: list with user counts and the budget, create (422 for a name containing `/`), get, PATCH (including the super flag, judged by last-super protection), and delete with `If-Match` and `?force=`.
+- [x] 6.1 Add the role routes: list with user counts and the budget, create (422 for a name containing `/`), get, PATCH (including the super flag, judged by last-super protection), and delete with `If-Match` and `?force=`.
   - Red: `TestAdminRoles` (table).
   - Verified by `go test -run TestAdminRoles ./httpsec/`.
-- [ ] 6.2 Add the assignment routes: list, add (dates), remove and primary, each conditional on the user's version and answering the user's `ETag`.
+- [x] 6.2 Add the assignment routes: list, add (dates), remove and primary, each conditional on the user's version and answering the user's `ETag`.
   - Red: `TestAdminAssignments` (table).
   - Verified by `go test -run TestAdminAssignments ./httpsec/`.
 

@@ -261,7 +261,7 @@ func adminRouteFor(t *testing.T, op string) adminRoute {
 
 // adminCSRFToken is the CSRF token the sessions of adminSessionOf hold, and
 // that adminRequest presents.
-const adminCSRFToken = "csrf-admin-0123456789"
+const adminCSRFToken = "csrf-admin-0123456789" //nolint:gosec // G101: a fixed CSRF token of a test session, guarding nothing real
 
 // adminRequest is method on path, from the address adminGet uses, presenting
 // adminCSRFToken in the default CSRF header, as a page of the application

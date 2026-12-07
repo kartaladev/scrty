@@ -1,6 +1,7 @@
 package httpsec
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -318,13 +319,17 @@ type adminCall struct {
 // writes the answer and returns nil, or returns the refusal.
 type adminHandler func(ex *Exchange, call adminCall) error
 
-// operationHandlers is the handler of every operation. A later route replaces
-// its stub here.
+// operationHandlers is the handler of every operation: the routes written so
+// far (users, roles, assignments), and a stub answering 501 for the rest.
 func (a *adminFeature) operationHandlers() map[string]adminHandler {
 	handlers := make(map[string]adminHandler, len(adminOperations))
 	for _, op := range adminOperations {
 		handlers[op.id] = adminNotImplemented
 	}
+
+	maps.Copy(handlers, a.userHandlers())
+	maps.Copy(handlers, a.roleHandlers())
+	maps.Copy(handlers, a.assignmentHandlers())
 
 	return handlers
 }
