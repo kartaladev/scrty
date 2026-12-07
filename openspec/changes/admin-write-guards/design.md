@@ -252,6 +252,7 @@ All decided 2026-12-06:
 | Identifier generator fails on `CreateRole` or `AddAssignment` | Handled, tested: the identifier is minted inside the write, after judging | A refused call never reaches the generator; an allowed call gets the generator error, with nothing written. Without the guards, a database outage now surfaces before the generator error |
 | A role named by a principal's write is created after the ordered role locks | Handled, tested: a role absent at the ordered pass is reported not found to that write, as if the write ran first | `ErrNotFound`; no role-row lock outside the ordered pass |
 | Write inside a caller's READ COMMITTED transaction holding earlier locks | Accepted, documented, as in `admin-last-holder` | Possible `40P01` as a storage error |
+| A consumer-registered gorm callback alters a guard statement's result (gormstore) | Accepted: the super-holder read refuses an empty result rather than reading it as "no holder" (fail closed), as the existing protection does; a consumer callback that rewrites the store's statements is outside what the store can defend | The write fails with a storage error |
 | An identity database not in UTF8 | Handled (existing) | Storage error naming the encoding |
 | A consumer store without the guard port | Accepted: `Guards()` reports disabled; `admin-endpoints` refuses it at construction | `ErrConfig` there |
 

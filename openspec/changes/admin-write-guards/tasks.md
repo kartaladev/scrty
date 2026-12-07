@@ -127,14 +127,14 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 These two can run as parallel lanes after 4.2, because they share no files.
 
-- [ ] 5.1 pgxstore: carry 4.1–4.4 over to `store/pgxstore`, with its wrappers `TestAdminWriteGuardConformance`, `TestAdminLastHolderWithGuardsConformance` and `TestIdentityStore_WriteGuards`.
+- [x] 5.1 pgxstore: carry 4.1–4.4 over to `store/pgxstore`, with its wrappers `TestAdminWriteGuardConformance`, `TestAdminLastHolderWithGuardsConformance` and `TestIdentityStore_WriteGuards`.
   - Verified by `(cd test && go test -race -count=1 -run 'TestAdminWriteGuardConformance|TestAdminLastHolder|TestIdentityStore_WriteGuards' ./pgxstore/...)` and `(cd store/pgxstore && go test -race -count=1 ./...)`.
-- [ ] 5.2 gormstore: the same for `store/gormstore`, tracing the `writeAssignment` callers first so every assignment path is judged.
+- [x] 5.2 gormstore: the same for `store/gormstore`, tracing the `writeAssignment` callers first so every assignment path is judged.
   - Verified by `(cd test && go test -race -count=1 -run 'TestAdminWriteGuardConformance|TestAdminLastHolder|TestIdentityStore_WriteGuards' ./gormstore/...)` and `(cd store/gormstore && go test -race -count=1 ./...)`.
 
 ## 6. Documentation
 
-- [ ] 6.1 Write the godoc:
+- [x] 6.1 Write the godoc:
   - each option names its default (off) and what it judges;
   - `admin` package doc: who the actor is, the super-only rule and why, exact role-name matching, `self`, last-super protection and recovery under a system actor, what is not judged (reads, purge, identity port), the D1 two-instance pattern, the accepted gaps from the failure table, that removing the guards is the only way to loosen them, and that `admin-delegation` will add non-super administrators;
   - correct `ErrLastHolder`'s godoc (`admin/errors.go:101-119`) for the last-super refusal;
