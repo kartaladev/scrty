@@ -300,6 +300,11 @@ func WithAdminSessionBearer() AdminOption {
 // nothing written, when the services' audit sink fails. It changes nothing
 // itself: the services carry it, so all three must be built with
 // admin.WithAuditRequired, and construction refuses this option otherwise.
+// Construction also refuses it when a service's store reports, through
+// admin.AuditTxOpener, that it cannot open its own audited transaction, as a
+// sqlstore, pgxstore or gormstore identity store configured with a transaction
+// resolver does: the administration endpoints never open a transaction for the
+// store, so every audited write would fail.
 //
 // The delivery runs while the write's row and advisory locks are held, so
 // it is bounded by admin.WithAuditTimeout on the services, 5 seconds by

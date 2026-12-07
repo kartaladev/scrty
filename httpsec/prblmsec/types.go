@@ -117,7 +117,7 @@ var typeTable = []typeRow{
 		"The write has no authenticated administrator to attribute it to."},
 	{"admin-sessions-not-revoked", 500, "Sign-ins not ended",
 		"The change was saved but the user's sign-ins were not ended.",
-		"The account change committed, but ending the user's sessions or grants failed, so they may still be live. Repeat the request to retry."},
+		"The account change was made, but ending the user's sessions or grants failed, so sign-ins may still be live. Repeat the request with the ETag of this answer to end them; a deletion that was made is not repeated."},
 	{"admin-body-too-large", 413, "Administration request too large",
 		"The request body is too large.",
 		"The body exceeds the size the administration endpoint reads."},

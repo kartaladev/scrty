@@ -1161,3 +1161,10 @@ func userWrite(userID identity.UserID, version int64) error {
 // delivers its audit record inside its own transaction and fails when the
 // delivery fails. Default: false, audit is fail-open.
 func (u *Users) AuditRequired() bool { return u.cfg.auditRequired }
+
+// CanOpenAuditedTx reports whether the store behind Users opens a transaction
+// of its own for a write under WithAuditRequired when the caller has none
+// (AuditTxOpener). A store that finds its transactions only through a
+// consumer's transaction manager cannot, and every such write would fail.
+// Default: true, for a store that does not implement AuditTxOpener.
+func (u *Users) CanOpenAuditedTx() bool { return opensAuditedTx(u.store) }

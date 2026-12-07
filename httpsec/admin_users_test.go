@@ -1042,6 +1042,26 @@ func TestAdminUsersUpdate(t *testing.T) {
 			assert: func(t *testing.T, _ *adminUsersWorld, out adminUsersOutcome) {
 				require.ErrorIs(t, out.err, admin.ErrSessionsNotRevoked)
 				assert.Equal(t, http.StatusInternalServerError, out.status)
+				assert.Equal(t, `"4"`, out.header.Get("ETag"), "the change committed: the 500 carries its new version")
+			},
+		},
+		{
+			name:    "a rename committed at a version below one whose revocation fails is 500 with no ETag",
+			body:    `{"username":"ada.king"}`,
+			ifMatch: []string{`"3"`},
+			expect: func(_ *testing.T, w *adminUsersWorld) {
+				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(nil)
+				w.store.EXPECT().GetUser(gomock.Any(), adminAda).Return(adminAdaAt(3, true), nil)
+
+				renamed := adminAdaAt(0, true)
+				renamed.Username = "ada.king"
+				w.store.EXPECT().UpdateUser(gomock.Any(), adminAda, int64(3), gomock.Any(), gomock.Any()).Return(renamed, true, nil)
+				w.sessions.EXPECT().DeleteByUser(gomock.Any(), adminAda).Return(adminStoreOutage)
+			},
+			assert: func(t *testing.T, _ *adminUsersWorld, out adminUsersOutcome) {
+				require.ErrorIs(t, out.err, admin.ErrSessionsNotRevoked)
+				assert.Equal(t, http.StatusInternalServerError, out.status)
+				assert.Empty(t, out.header.Get("ETag"), "a version no client can echo is never sent as a tag")
 			},
 		},
 		{
@@ -1189,6 +1209,7 @@ func TestAdminUsersLifecycle(t *testing.T) {
 			assert: func(t *testing.T, w *adminUsersWorld, outs []adminUsersOutcome) {
 				require.ErrorIs(t, outs[0].err, admin.ErrSessionsNotRevoked)
 				assert.Equal(t, http.StatusInternalServerError, outs[0].status)
+				assert.Equal(t, `"4"`, outs[0].header.Get("ETag"), "the deactivation committed: the repeat carries the new version")
 				ok(t, outs[1], http.StatusOK, `"4"`)
 				events(t, w, 1, 0)
 			},
@@ -1266,6 +1287,7 @@ func TestAdminUsersLifecycle(t *testing.T) {
 			assert: func(t *testing.T, w *adminUsersWorld, outs []adminUsersOutcome) {
 				require.ErrorIs(t, outs[0].err, admin.ErrSessionsNotRevoked)
 				assert.Equal(t, http.StatusInternalServerError, outs[0].status)
+				assert.Equal(t, `"4"`, outs[0].header.Get("ETag"), "the deactivation committed, the deletion did not: repeat at its version")
 				ok(t, outs[1], http.StatusNoContent, "")
 				events(t, w, 1, 1)
 			},
@@ -1300,6 +1322,7 @@ func TestAdminUsersLifecycle(t *testing.T) {
 			assert: func(t *testing.T, w *adminUsersWorld, outs []adminUsersOutcome) {
 				require.ErrorIs(t, outs[0].err, admin.ErrSessionsNotRevoked)
 				assert.Equal(t, http.StatusInternalServerError, outs[0].status)
+				assert.Empty(t, outs[0].header.Get("ETag"), "a deletion that committed has no record to tag and is not repeated")
 				events(t, w, 1, 1)
 			},
 		},
@@ -1379,5 +1402,120 @@ func TestAdminUsersLifecycle(t *testing.T) {
 
 			tc.assert(t, w, outs)
 		})
+	}
+}
+
+// TestAdminUsersSessionsNotRevokedWrappingRefusal pins that a change that
+// committed and whose sign-ins could not be ended answers 500 whatever the
+// revoker's error wraps: a revoker error that wraps one of the store's own
+// refusals must not read as that refusal (404, 412, 403), must not suppress
+// or add an ETag the design does not give, and must never emit
+// AdminAccessDenied, since the change took effect.
+func TestAdminUsersSessionsNotRevokedWrappingRefusal(t *testing.T) {
+	t.Parallel()
+
+	type step func(w *adminUsersWorld, revokeErr error)
+
+	type testCase struct {
+		name     string
+		request  adminUsersRequest
+		expect   step
+		etag     string // "" when the answer must carry none
+		archived int
+		deleted  int
+	}
+
+	setActive := func(w *adminUsersWorld, version int64, stored int64) *gomock.Call {
+		return w.store.EXPECT().SetActive(gomock.Any(), adminAda, version, false).
+			Return(adminAdaAt(stored, false), true, nil).Call
+	}
+	revoke := func(w *adminUsersWorld, err error) *gomock.Call {
+		return w.sessions.EXPECT().DeleteByUser(gomock.Any(), adminAda).Return(err).Call
+	}
+
+	operations := []testCase{
+		{
+			name: "rename",
+			request: adminUsersRequest{
+				method: http.MethodPatch, path: adminAdaPath, body: `{"username":"ada.king"}`,
+				contentType: "application/json", ifMatch: []string{`"3"`},
+			},
+			expect: func(w *adminUsersWorld, revokeErr error) {
+				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(nil)
+				w.store.EXPECT().GetUser(gomock.Any(), adminAda).Return(adminAdaAt(3, true), nil)
+
+				renamed := adminAdaAt(4, true)
+				renamed.Username = "ada.king"
+				w.store.EXPECT().UpdateUser(gomock.Any(), adminAda, int64(3), gomock.Any(), gomock.Any()).Return(renamed, true, nil)
+				revoke(w, revokeErr)
+			},
+			etag: `"4"`,
+		},
+		{
+			name:    "deactivation",
+			request: adminUsersRequest{method: http.MethodPost, path: adminAdaPath + "/deactivate", ifMatch: []string{`"3"`}},
+			expect: func(w *adminUsersWorld, revokeErr error) {
+				gomock.InOrder(setActive(w, 3, 4), revoke(w, revokeErr))
+			},
+			etag:     `"4"`,
+			archived: 1,
+		},
+		{
+			name:    "deletion, first step",
+			request: adminUsersRequest{method: http.MethodDelete, path: adminAdaPath, ifMatch: []string{`"3"`}},
+			expect: func(w *adminUsersWorld, revokeErr error) {
+				gomock.InOrder(setActive(w, 3, 4), revoke(w, revokeErr))
+			},
+			etag:     `"4"`,
+			archived: 1,
+		},
+		{
+			name:    "deletion, second step",
+			request: adminUsersRequest{method: http.MethodDelete, path: adminAdaPath, ifMatch: []string{`"3"`}},
+			expect: func(w *adminUsersWorld, revokeErr error) {
+				gomock.InOrder(
+					setActive(w, 3, 4), revoke(w, nil),
+					w.store.EXPECT().DeleteUser(gomock.Any(), adminAda, int64(4)).Return(nil).Call,
+					revoke(w, revokeErr),
+				)
+			},
+			etag:     "",
+			archived: 1,
+			deleted:  1,
+		},
+	}
+
+	sentinels := []struct {
+		name string
+		err  error
+	}{
+		{"not found", admin.ErrNotFound},
+		{"stale update", admin.ErrStaleUpdate},
+		{"escalation", admin.ErrEscalation},
+		{"escalation naming a rule", admin.EscalationError{Rule: admin.RuleSelf}},
+	}
+
+	for _, op := range operations {
+		for _, s := range sentinels {
+			t.Run(op.name+" whose revoker error wraps "+s.name, func(t *testing.T) {
+				t.Parallel()
+
+				w := newAdminUsersWorld(t, adminUsersSetup{})
+				op.expect(w, fmt.Errorf("session backend: %w", s.err))
+
+				out := w.send(t, op.request)
+
+				// Uniform invariant of every row: the change committed, so the
+				// answer is the one 500 naming sessions not revoked, with the
+				// row's ETag (none for a committed deletion), the events of the
+				// writes that committed, and no AdminAccessDenied.
+				require.ErrorIs(t, out.err, admin.ErrSessionsNotRevoked)
+				assert.Equal(t, http.StatusInternalServerError, out.status)
+				assert.Equal(t, op.etag, out.header.Get("ETag"))
+				assert.Empty(t, w.deniedEvents(), "a change that committed is never an access denial")
+				assert.Len(t, w.events.named(event.UserArchived), op.archived)
+				assert.Len(t, w.events.named(event.UserDeleted), op.deleted)
+			})
+		}
 	}
 }

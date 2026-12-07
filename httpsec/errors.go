@@ -440,7 +440,6 @@ var statusTable = []statusRow{
 	{ErrAdminFieldRefused, http.StatusUnprocessableEntity},
 	{ErrAdminMalformed, http.StatusBadRequest},
 	{admin.ErrNoActor, http.StatusUnauthorized},
-	{admin.ErrSessionsNotRevoked, http.StatusInternalServerError},
 	{ErrAdminBodyTooLarge, http.StatusRequestEntityTooLarge},
 	{ErrAdminMediaType, http.StatusUnsupportedMediaType},
 	// The list limiter could not decide; the listing fails closed.
@@ -916,11 +915,14 @@ func lookup(err error) (status int, ok bool, abort error) {
 	return unrecognised(nil)
 }
 
-// unavailableSentinels are the dependency failures answered 500 before a
-// challenge or the status table is read, whatever their own errors wrap: a
-// challenge verifier that could not answer, and a failed dependency of the
-// OpenID Provider or of a recovery.
-var unavailableSentinels = []error{ErrChallengeUnavailable, oidcprovider.ErrDependency, recovery.ErrDependency}
+// unavailableSentinels are the failures answered 500 before a challenge or the
+// status table is read, whatever their own errors wrap: a challenge verifier
+// that could not answer, a failed dependency of the OpenID Provider or of a
+// recovery, and an administration change that committed but whose sign-ins
+// could not be ended (admin.ErrSessionsNotRevoked). The last wraps the
+// revoker's own error, which may match a refusal the table answers (404, 412,
+// 403); that refusal describes the revoker, not the change, which took effect.
+var unavailableSentinels = []error{ErrChallengeUnavailable, oidcprovider.ErrDependency, recovery.ErrDependency, admin.ErrSessionsNotRevoked}
 
 // unavailableTargets, statusTargets and dependencyTargets are the sentinel
 // lists lookup matches, prepared once for errwalk.Index in their tables' own

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/kartaladev/scrty/event"
@@ -192,7 +193,10 @@ type assignmentChange struct {
 // change reads the before record when an audit sink will receive it, makes
 // the change and reads the after record, every store call with ctx. A before
 // record at a version other than the one named is ErrStaleUpdate, and nothing
-// is written.
+// is written. Under WithAuditRequired an after-read that fails, or answers a
+// version other than the one written, is returned as the error, so the
+// audited transaction rolls back before the sink is called; fail-open, the
+// change is reported without its after record and the miss is logged.
 func (a *Assignments) change(ctx context.Context, actor string, userID identity.UserID, version int64, field string,
 	change func(ctx context.Context) (int64, error),
 ) (assignmentChange, error) {
@@ -232,15 +236,34 @@ func (a *Assignments) change(ctx context.Context, actor string, userID identity.
 
 		// A version other than the one written means another write landed
 		// in between: that record is not this change's after.
-		if roles, v, err := a.store.ListAssignments(ctx, userID); err != nil || v != next {
+		roles, v, err := a.store.ListAssignments(ctx, userID)
+
+		switch {
+		case a.cfg.auditRequired && err != nil:
+			// Inside the audited transaction: failing here rolls the write
+			// back before the sink is called. Delivering instead would hand
+			// the sink a change whose commit then fails, as PostgreSQL fails
+			// the commit of a transaction one of whose statements failed.
+			return assignmentChange{}, fmt.Errorf("admin: assignment: read the record after the change: %w", err)
+		case a.cfg.auditRequired && v != next:
+			return assignmentChange{}, fmt.Errorf("admin: assignment: %w (wrote %d, read %d)", errAfterVersion, next, v)
+		case err != nil || v != next:
 			a.cfg.afterUnread(ctx, report)
-		} else {
+		default:
 			report.after = assignedValues(roles)
 		}
 	}
 
 	return assignmentChange{version: next, report: report}, nil
 }
+
+// errAfterVersion refuses a write under required audit whose record, read
+// again inside the write's own transaction, is at a version other than the
+// one the write returned. The transaction holds the record, so this is a
+// store breaking its contract, not a concurrent write: the change is rolled
+// back rather than delivered without its after record. It is not
+// ErrStaleUpdate, since the caller's version was the current one.
+var errAfterVersion = errors.New("the record after the change was read at a version other than the one written")
 
 // assignedValues copies role grants into values an audit sink may keep.
 func assignedValues(roles []*identity.AssignedRole) []identity.AssignedRole {
@@ -265,3 +288,10 @@ func (a *Assignments) Guards() GuardReport { return reportGuards(a.store) }
 // delivers its audit record inside its own transaction and fails when the
 // delivery fails. Default: false, audit is fail-open.
 func (a *Assignments) AuditRequired() bool { return a.cfg.auditRequired }
+
+// CanOpenAuditedTx reports whether the store behind Assignments opens a transaction
+// of its own for a write under WithAuditRequired when the caller has none
+// (AuditTxOpener). A store that finds its transactions only through a
+// consumer's transaction manager cannot, and every such write would fail.
+// Default: true, for a store that does not implement AuditTxOpener.
+func (a *Assignments) CanOpenAuditedTx() bool { return opensAuditedTx(a.store) }

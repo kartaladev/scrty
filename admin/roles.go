@@ -391,3 +391,10 @@ func (r *Roles) Guards() GuardReport { return reportGuards(r.store) }
 // delivers its audit record inside its own transaction and fails when the
 // delivery fails. Default: false, audit is fail-open.
 func (r *Roles) AuditRequired() bool { return r.cfg.auditRequired }
+
+// CanOpenAuditedTx reports whether the store behind Roles opens a transaction
+// of its own for a write under WithAuditRequired when the caller has none
+// (AuditTxOpener). A store that finds its transactions only through a
+// consumer's transaction manager cannot, and every such write would fail.
+// Default: true, for a store that does not implement AuditTxOpener.
+func (r *Roles) CanOpenAuditedTx() bool { return opensAuditedTx(r.store) }

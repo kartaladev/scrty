@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/ratelimit"
@@ -344,6 +345,21 @@ func TestAdminEndpointsConstruction(t *testing.T) {
 			build:  onCookieChain(withSetup(adminSetup{auditRequired: true, auditRequiredExceptAssignments: true}), httpsec.WithAdminAuditRequired()),
 			assert: refused(option, "WithAdminAuditRequired", "AdminDeps.Assignments"),
 		},
+		{
+			name:   "audit required over users whose store cannot open its own transaction",
+			build:  onCookieChain(auditedOpening(adminOpening{users: false, roles: true, assignments: true}), httpsec.WithAdminAuditRequired()),
+			assert: refused(option, "WithAdminAuditRequired", "AdminDeps.Users", "transaction"),
+		},
+		{
+			name:   "audit required over roles whose store cannot open its own transaction",
+			build:  onCookieChain(auditedOpening(adminOpening{users: true, roles: false, assignments: true}), httpsec.WithAdminAuditRequired()),
+			assert: refused(option, "WithAdminAuditRequired", "AdminDeps.Roles", "transaction"),
+		},
+		{
+			name:   "audit required over assignments whose store cannot open its own transaction",
+			build:  onCookieChain(auditedOpening(adminOpening{users: true, roles: true, assignments: false}), httpsec.WithAdminAuditRequired()),
+			assert: refused(option, "WithAdminAuditRequired", "AdminDeps.Assignments", "transaction"),
+		},
 
 		// Added requirements.
 		{
@@ -537,8 +553,20 @@ func TestAdminEndpointsConstruction(t *testing.T) {
 			assert: accepted,
 		},
 		{
+			// The stores do not implement admin.AuditTxOpener: taken at their word.
 			name:   "audit required over services requiring it",
 			build:  onCookieChain(withSetup(adminSetup{auditRequired: true}), httpsec.WithAdminAuditRequired()),
+			assert: accepted,
+		},
+		{
+			name:   "audit required over stores that open their own transaction",
+			build:  onCookieChain(auditedOpening(adminOpening{users: true, roles: true, assignments: true}), httpsec.WithAdminAuditRequired()),
+			assert: accepted,
+		},
+		{
+			// Without the option the capability is not asked.
+			name:   "fail-open audit over stores that cannot open their own transaction",
+			build:  onCookieChain(failOpenOpening),
 			assert: accepted,
 		},
 		{
@@ -568,4 +596,106 @@ func TestAdminEndpointsConstruction(t *testing.T) {
 			tc.assert(t, c, err)
 		})
 	}
+}
+
+// adminOpening is what each service's store answers to
+// admin.AuditTxOpener.CanOpenAuditedTx.
+type adminOpening struct {
+	users, roles, assignments bool
+}
+
+// The stores of auditedOpening: a guarded, audited store double that also
+// reports whether it can open its own audited transaction.
+type (
+	openingUserStore struct {
+		adminUserStore
+		admin.AuditTxOpener
+	}
+	openingRoleStore struct {
+		adminRoleStore
+		admin.AuditTxOpener
+	}
+	openingAssignmentStore struct {
+		adminAssignmentStore
+		admin.AuditTxOpener
+	}
+)
+
+// auditedOpening builds the three services with admin.WithAuditRequired, each
+// over a store implementing admin.AuditTxOpener with the answer o gives it.
+func auditedOpening(o adminOpening) func(t *testing.T) httpsec.AdminDeps {
+	return func(t *testing.T) httpsec.AdminDeps {
+		t.Helper()
+
+		return adminDepsOpening(t, o, true)
+	}
+}
+
+// failOpenOpening builds the three services with fail-open audit, over stores
+// that each answer they cannot open their own transaction.
+func failOpenOpening(t *testing.T) httpsec.AdminDeps {
+	t.Helper()
+
+	return adminDepsOpening(t, adminOpening{}, false)
+}
+
+// adminDepsOpening builds the three services over stores reporting o, with
+// required audit when required is set.
+func adminDepsOpening(t *testing.T, o adminOpening, required bool) httpsec.AdminDeps {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+
+	opener := func(can bool) admin.AuditTxOpener {
+		m := NewMockAdminAuditTxOpener(ctrl)
+		m.EXPECT().CanOpenAuditedTx().Return(can).AnyTimes()
+
+		return m
+	}
+
+	opts := []admin.RequiredAuditOption{}
+	if required {
+		opts = append(opts, admin.WithAuditRequired())
+	}
+
+	sink := admin.WithAudit(func(context.Context, admin.Change) error { return nil })
+
+	sessions, err := session.New()
+	require.NoError(t, err)
+
+	userOpts := []admin.UsersOption{sink, admin.WithSessionRevocation(sessions)}
+	roleOpts := []admin.RolesOption{sink}
+	assignmentOpts := []admin.AssignmentsOption{sink}
+
+	for _, opt := range opts {
+		userOpts = append(userOpts, opt)
+		roleOpts = append(roleOpts, opt)
+		assignmentOpts = append(assignmentOpts, opt)
+	}
+
+	users, err := admin.NewUsers(openingUserStore{adminUserStore{
+		UserStore:     NewMockAdminUserStore(ctrl),
+		GuardReporter: adminReporter(t, true),
+		TargetChecker: NewMockAdminTargetChecker(ctrl),
+		AuditInTx:     NewMockAdminAuditInTx(ctrl),
+	}, opener(o.users)}, userOpts...)
+	require.NoError(t, err)
+
+	roles, err := admin.NewRoles(openingRoleStore{adminRoleStore{
+		RoleStore:     NewMockAdminRoleStore(ctrl),
+		GuardReporter: adminReporter(t, true),
+		TargetChecker: NewMockAdminTargetChecker(ctrl),
+		AuditInTx:     NewMockAdminAuditInTx(ctrl),
+	}, opener(o.roles)}, roleOpts...)
+	require.NoError(t, err)
+
+	assignments, err := admin.NewAssignments(openingAssignmentStore{adminAssignmentStore{
+		AssignmentStore: NewMockAdminAssignmentStore(ctrl),
+		GuardReporter:   adminReporter(t, true),
+		TargetChecker:   NewMockAdminTargetChecker(ctrl),
+		AuditInTx:       NewMockAdminAuditInTx(ctrl),
+	}, opener(o.assignments)}, assignmentOpts...)
+	require.NoError(t, err)
+
+	return httpsec.AdminDeps{Users: users, Roles: roles, Assignments: assignments}
 }

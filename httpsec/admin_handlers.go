@@ -58,18 +58,27 @@ const escalationCause = "escalation"
 // storeRefusal returns the service's refusal of call unchanged, after
 // reporting a refusal by the store's rules (admin.ErrEscalation) as an
 // AdminAccessDenied. The cause is the rule an admin.EscalationError names, as
-// a value or as a pointer, cleaned as a target is (eventTarget); a store that
-// answers the sentinel without such an error, or one whose rule is blank, is
-// reported all the same, with the cause "escalation", so the event never
-// depends on a consumer's store keeping the documented error shape. The error
-// may come from a consumer's store, so it is read through one bounded walk;
-// one the walk gives up on emits nothing and is returned as it came. Any
-// other error passes through untouched.
+// a value or as a pointer, when it is one of the library's own
+// (admin.RuleSuperActor, admin.RuleSelf); a store that answers the sentinel
+// without such an error, one whose rule is blank, or one that names a rule of
+// its own is reported all the same, with the cause "escalation", so the event
+// never depends on a consumer's store keeping the documented error shape and
+// never carries a consumer's text. The error may come from a consumer's store,
+// so it is read through one bounded walk; one the walk gives up on emits
+// nothing and is returned as it came. An error that matches
+// admin.ErrSessionsNotRevoked also emits nothing, whatever it wraps: the
+// change committed and only ending the sign-ins failed, so a refusal its
+// revoker's error happens to wrap is no access denial. Any other error passes
+// through untouched.
 func (a *adminFeature) storeRefusal(ex *Exchange, call adminCall, err error) error {
 	var buf [walkBuffer]error
 
 	chain, abort := errwalk.FlattenInto(buf[:], err)
 	if abort != nil {
+		return err
+	}
+
+	if committed, abort := errwalk.Is(chain, admin.ErrSessionsNotRevoked); abort != nil || committed {
 		return err
 	}
 
@@ -80,10 +89,41 @@ func (a *adminFeature) storeRefusal(ex *Exchange, call adminCall, err error) err
 	return err
 }
 
+// committedRefusal is storeRefusal for a write that answered the record it
+// committed alongside its error. When the error is admin.ErrSessionsNotRevoked
+// the change took effect and only ending the user's sign-ins failed, so the
+// 500 carries the record's ETag: the client repeats the request with it, since
+// its own If-Match names a version that no longer exists. A version below one
+// is no ETag (checkVersion), and any other error leaves the answer as the
+// store's refusal makes it. The error is read through one bounded walk; one
+// the walk gives up on carries no tag. A committed change is answered without
+// storeRefusal, so it never emits an AdminAccessDenied.
+func (a *adminFeature) committedRefusal(ex *Exchange, call adminCall, u *admin.User, err error) error {
+	var buf [walkBuffer]error
+
+	if chain, abort := errwalk.FlattenInto(buf[:], err); abort == nil {
+		if revoked, abort := errwalk.Is(chain, admin.ErrSessionsNotRevoked); abort == nil && revoked {
+			// The change committed: the tag is set, and the answer is the 500
+			// as it came, with no access denial whatever the revoker's error
+			// wraps.
+			if checkVersion(u.Version) == nil {
+				ex.Writer.SetHeader("ETag", adminETag(u.Version))
+			}
+
+			return err
+		}
+	}
+
+	return a.storeRefusal(ex, call, err)
+}
+
 // escalationOf is the cause of the escalation chain holds, and whether it
 // holds one: the rule of the first admin.EscalationError in it, a value or a
 // pointer, else "escalation" when the chain only matches admin.ErrEscalation.
-// A walk that aborts is no escalation.
+// Only the library's own rules, admin.RuleSuperActor and admin.RuleSelf, are
+// reported by name; any other rule a consumer's store names is "escalation", so
+// the event's cause is one of a fixed set and a consumer's text never reaches
+// it. A walk that aborts is no escalation.
 func escalationOf(chain errwalk.Chain) (cause string, refused bool) {
 	rule := ""
 
@@ -93,8 +133,13 @@ func escalationOf(chain errwalk.Chain) (cause string, refused bool) {
 		rule = string(esc.Rule)
 	}
 
-	if cause = eventTarget(rule); cause != "" {
-		return cause, true
+	switch admin.EscalationRule(rule) {
+	case admin.RuleSuperActor, admin.RuleSelf:
+		return rule, true
+	}
+
+	if rule != "" {
+		return escalationCause, true
 	}
 
 	if matched, abort := errwalk.Is(chain, admin.ErrEscalation); abort == nil && matched {

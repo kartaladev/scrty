@@ -10,7 +10,7 @@ import (
 	"github.com/kartaladev/scrty/ratelimit"
 )
 
-//go:generate mockgen -destination=adminports_mock_test.go -package=httpsec_test -typed -mock_names=UserStore=MockAdminUserStore,RoleStore=MockAdminRoleStore,AssignmentStore=MockAdminAssignmentStore,GuardReporter=MockAdminGuardReporter,TargetChecker=MockAdminTargetChecker,GrantRevoker=MockAdminGrantRevoker,AuditInTx=MockAdminAuditInTx github.com/kartaladev/scrty/admin UserStore,RoleStore,AssignmentStore,GuardReporter,TargetChecker,GrantRevoker,AuditInTx
+//go:generate mockgen -destination=adminports_mock_test.go -package=httpsec_test -typed -mock_names=UserStore=MockAdminUserStore,RoleStore=MockAdminRoleStore,AssignmentStore=MockAdminAssignmentStore,GuardReporter=MockAdminGuardReporter,TargetChecker=MockAdminTargetChecker,GrantRevoker=MockAdminGrantRevoker,AuditInTx=MockAdminAuditInTx,AuditTxOpener=MockAdminAuditTxOpener github.com/kartaladev/scrty/admin UserStore,RoleStore,AssignmentStore,GuardReporter,TargetChecker,GrantRevoker,AuditInTx,AuditTxOpener
 
 // optionAdmin names EnableAdminEndpoints in configuration errors and as the
 // endpoints' feature.

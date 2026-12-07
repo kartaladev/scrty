@@ -167,6 +167,18 @@ func TestAdminAccessDeniedEvent(t *testing.T) {
 			assert: denied(adminSelf, http.StatusForbidden, "u-ada", "escalation", httpsec.OperationAdminUsersUpdate),
 		},
 		{
+			name:   "a consumer store's own rule is reported as escalation, never as its text",
+			req:    update,
+			expect: expectUpdateError(admin.EscalationError{Rule: "tenant-boundary"}),
+			assert: denied(adminSelf, http.StatusForbidden, "u-ada", "escalation", httpsec.OperationAdminUsersUpdate),
+		},
+		{
+			name:   "a consumer store's own rule on a pointer is reported as escalation",
+			req:    update,
+			expect: expectUpdateError(&admin.EscalationError{Rule: "tenant-boundary"}),
+			assert: denied(adminSelf, http.StatusForbidden, "u-ada", "escalation", httpsec.OperationAdminUsersUpdate),
+		},
+		{
 			name:   "a stale version is 412 and emits no event",
 			req:    update,
 			expect: expectUpdateError(admin.ErrStaleUpdate),

@@ -1083,3 +1083,250 @@ func TestAuditRequired_EveryWrite(t *testing.T) {
 		})
 	}
 }
+
+// TestAuditRequired_AssignmentAfterRead pins the after-read of an assignment
+// write. Under required audit a failed after-read, or one at a version other
+// than the write's, fails the write inside the transaction, so it rolls back
+// before the sink is called: a commit failing after it (as PostgreSQL fails
+// the commit of a transaction whose statement failed) cannot leave the sink
+// holding a record of a change that was not made. Fail-open audit delivers the
+// change without an after record and logs, as before.
+func TestAuditRequired_AssignmentAfterRead(t *testing.T) {
+	t.Parallel()
+
+	errRead := errors.New("current transaction is aborted")
+	errCommit := errors.New("commit failed: transaction aborted")
+
+	type outcome struct {
+		err     error
+		run     *auditTxRun
+		changes []admin.Change
+		events  []event.Event
+		logs    string
+	}
+
+	type testCase struct {
+		name     string
+		required bool
+		// afterVersion and afterErr are the after-read's answer.
+		afterVersion int64
+		afterErr     error
+		assert       func(t *testing.T, o outcome)
+	}
+
+	refused := func(match error) func(t *testing.T, o outcome) {
+		return func(t *testing.T, o outcome) {
+			require.Error(t, o.err)
+			if match != nil {
+				require.ErrorIs(t, o.err, match)
+			}
+			assert.NotErrorIs(t, o.err, admin.ErrStaleUpdate)
+			assert.NotErrorIs(t, o.err, errCommit, "the write rolls back: the commit is never reached")
+			assert.True(t, o.run.rolledBack)
+			assert.Empty(t, o.changes, "the sink receives no record of a change that was not made")
+			assert.Empty(t, o.events)
+		}
+	}
+
+	cases := []testCase{
+		{
+			name: "required: a failed after-read rolls back before delivery", required: true,
+			afterErr: errRead, assert: refused(errRead),
+		},
+		{
+			name: "required: an after-read at another version rolls back before delivery", required: true,
+			afterVersion: 6, assert: refused(nil),
+		},
+		{
+			name: "fail-open: a failed after-read delivers without an after record", afterErr: errRead,
+			assert: func(t *testing.T, o outcome) {
+				require.NoError(t, o.err)
+				require.Len(t, o.changes, 1)
+				assert.NotNil(t, o.changes[0].Before)
+				assert.Nil(t, o.changes[0].After)
+				assert.Len(t, o.events, 1)
+				assert.Contains(t, o.logs, "delivered without an after record")
+			},
+		},
+		{
+			name: "fail-open: an after-read at another version delivers without an after record", afterVersion: 6,
+			assert: func(t *testing.T, o outcome) {
+				require.NoError(t, o.err)
+				require.Len(t, o.changes, 1)
+				assert.Nil(t, o.changes[0].After)
+				assert.Len(t, o.events, 1)
+				assert.Contains(t, o.logs, "delivered without an after record")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			s := NewMockAssignmentStore(ctrl)
+
+			var afterRoles []*identity.AssignedRole
+			if tc.afterErr == nil {
+				afterRoles = []*identity.AssignedRole{{ID: "g-1", Name: "editor"}}
+			}
+
+			gomock.InOrder(
+				s.EXPECT().ListAssignments(gomock.Any(), ada).Return(nil, int64(4), nil),
+				s.EXPECT().AddAssignment(gomock.Any(), ada, int64(4), gomock.Any()).Return(int64(5), nil),
+				s.EXPECT().ListAssignments(gomock.Any(), ada).Return(afterRoles, tc.afterVersion, tc.afterErr),
+			)
+
+			run := &auditTxRun{}
+
+			var store admin.AssignmentStore = s
+
+			var (
+				mu      sync.Mutex
+				changes []admin.Change
+			)
+
+			events := &eventRecorder{}
+
+			var logs bytes.Buffer
+
+			opts := []admin.AssignmentsOption{
+				admin.WithAudit(func(_ context.Context, c admin.Change) error {
+					mu.Lock()
+					defer mu.Unlock()
+
+					changes = append(changes, c)
+
+					return nil
+				}),
+				admin.WithEventSink(events.sink),
+				admin.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))),
+			}
+
+			if tc.required {
+				tx := NewMockAuditInTx(ctrl)
+				// The commit's failure stands in for PostgreSQL refusing to
+				// commit a transaction whose after-read failed.
+				fakeTx(tx, run, errCommit)
+
+				store = auditedAssignmentStore{s, tx}
+				opts = append(opts, admin.WithAuditRequired())
+			}
+
+			svc, err := admin.NewAssignments(store, opts...)
+			require.NoError(t, err)
+
+			_, err = svc.Add(principalCtx(t, root), ada, 4, admin.Assignment{Role: "editor"})
+
+			mu.Lock()
+			o := outcome{err: err, run: run, changes: changes, events: events.all(), logs: logs.String()}
+			mu.Unlock()
+
+			tc.assert(t, o)
+		})
+	}
+}
+
+// TestCanOpenAuditedTx pins how each service reports its store's
+// AuditTxOpener: the store's answer when it implements the capability, and
+// true, the store taken at its word, when it does not.
+func TestCanOpenAuditedTx(t *testing.T) {
+	t.Parallel()
+
+	type opener interface{ CanOpenAuditedTx() bool }
+
+	type (
+		openerUserStore struct {
+			*MockUserStore
+			*MockAuditTxOpener
+		}
+		openerRoleStore struct {
+			*MockRoleStore
+			*MockAuditTxOpener
+		}
+		openerAssignmentStore struct {
+			*MockAssignmentStore
+			*MockAuditTxOpener
+		}
+	)
+
+	// build makes one service; a nil o builds over a store without the
+	// capability.
+	builds := map[string]func(ctrl *gomock.Controller, o *MockAuditTxOpener) (opener, error){
+		"users": func(ctrl *gomock.Controller, o *MockAuditTxOpener) (opener, error) {
+			var s admin.UserStore = NewMockUserStore(ctrl)
+			if o != nil {
+				s = openerUserStore{NewMockUserStore(ctrl), o}
+			}
+
+			return admin.NewUsers(s)
+		},
+		"roles": func(ctrl *gomock.Controller, o *MockAuditTxOpener) (opener, error) {
+			var s admin.RoleStore = NewMockRoleStore(ctrl)
+			if o != nil {
+				s = openerRoleStore{NewMockRoleStore(ctrl), o}
+			}
+
+			return admin.NewRoles(s)
+		},
+		"assignments": func(ctrl *gomock.Controller, o *MockAuditTxOpener) (opener, error) {
+			var s admin.AssignmentStore = NewMockAssignmentStore(ctrl)
+			if o != nil {
+				s = openerAssignmentStore{NewMockAssignmentStore(ctrl), o}
+			}
+
+			return admin.NewAssignments(s)
+		},
+	}
+
+	type testCase struct {
+		name string
+		// capability is whether the store implements AuditTxOpener, and
+		// answer what it answers.
+		capability, answer bool
+		assert             func(t *testing.T, got bool)
+	}
+
+	cases := []testCase{
+		{
+			name: "a store without the capability is taken at its word",
+			assert: func(t *testing.T, got bool) {
+				assert.True(t, got)
+			},
+		},
+		{
+			name: "a store that can open its own transaction", capability: true, answer: true,
+			assert: func(t *testing.T, got bool) {
+				assert.True(t, got)
+			},
+		},
+		{
+			name: "a store that cannot open its own transaction", capability: true, answer: false,
+			assert: func(t *testing.T, got bool) {
+				assert.False(t, got)
+			},
+		},
+	}
+
+	for svc, build := range builds {
+		for _, tc := range cases {
+			t.Run(svc+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctrl := gomock.NewController(t)
+
+				var o *MockAuditTxOpener
+				if tc.capability {
+					o = NewMockAuditTxOpener(ctrl)
+					o.EXPECT().CanOpenAuditedTx().Return(tc.answer).AnyTimes()
+				}
+
+				s, err := build(ctrl, o)
+				require.NoError(t, err)
+
+				tc.assert(t, s.CanOpenAuditedTx())
+			})
+		}
+	}
+}

@@ -257,8 +257,17 @@ func (o RequiredAuditOption) applyAssignments(c *common) error { return o.apply(
 // transaction.
 //
 // The whole service call is one transaction, so a connection is held for all
-// of it, a password hashed by Users.SetPassword included, and a failed
-// after-read can fail the commit: writes are slower under the option.
+// of it, a password hashed by Users.SetPassword included: writes are slower
+// under the option. An after-read of an Assignments write that fails, or
+// answers a version other than the one written, fails the call with that
+// error and rolls the write back before the sink is called, rather than
+// deliver a record without its after-state (fail-open audit delivers it
+// without one).
+//
+// The delivery precedes the commit, so that a failed delivery can undo the
+// write. The converse is not covered: when the sink accepts the record and
+// the commit then fails, the call fails and nothing is written, but the sink
+// holds a record of a change that was not made, as it may for a late sink.
 //
 // The event of a committed write is reported after the commit, and the
 // revocations of Users after that, as without the option.
@@ -294,13 +303,13 @@ func WithAuditRequired() RequiredAuditOption {
 //
 // Default: DefaultAuditTimeout, 5 seconds; at least MinAuditTimeout, one
 // second.
-func WithAuditTimeout(d time.Duration) RequiredAuditOption {
+func WithAuditTimeout(timeout time.Duration) RequiredAuditOption {
 	return func(c *common) error {
-		if d < MinAuditTimeout {
+		if timeout < MinAuditTimeout {
 			return fmt.Errorf("%w: the audit timeout must be at least %s", ErrConfig, MinAuditTimeout)
 		}
 
-		c.auditTimeout = d
+		c.auditTimeout = timeout
 		c.auditTimeoutGiven++
 
 		return nil

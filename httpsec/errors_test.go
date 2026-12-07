@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authenticate/apikey"
 	"github.com/kartaladev/scrty/authenticate/factor"
@@ -345,6 +346,26 @@ func TestStatusForError(t *testing.T) {
 		{
 			name: "a provider dependency failure outranks a challenge it arrives with",
 			err:  errors.Join(&httpsec.ChallengeError{Kind: policy.ChallengePasswordChange}, oidcprovider.ErrDependency),
+			want: 500,
+		},
+		{
+			name: "sessions not revoked is 500 whatever the revoker's error wraps",
+			err:  fmt.Errorf("%w: %w", admin.ErrSessionsNotRevoked, fmt.Errorf("session backend: %w", admin.ErrNotFound)),
+			want: 500,
+		},
+		{
+			name: "sessions not revoked outranks a stale update its cause wraps",
+			err:  fmt.Errorf("%w: %w", admin.ErrSessionsNotRevoked, fmt.Errorf("session backend: %w", admin.ErrStaleUpdate)),
+			want: 500,
+		},
+		{
+			name: "sessions not revoked outranks an escalation its cause wraps",
+			err:  fmt.Errorf("%w: %w", admin.ErrSessionsNotRevoked, fmt.Errorf("session backend: %w", admin.ErrEscalation)),
+			want: 500,
+		},
+		{
+			name: "sessions not revoked joined with a refusal it does not wrap is still 500",
+			err:  errors.Join(admin.EscalationError{Rule: admin.RuleSelf}, admin.ErrSessionsNotRevoked),
 			want: 500,
 		},
 		{

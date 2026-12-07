@@ -249,7 +249,9 @@ func (a *adminFeature) getUser(ex *Exchange, call adminCall) error {
 // names. A body that names nothing changes nothing: once the store's rules
 // and If-Match have been judged against the current record, it answers that
 // record and its ETag, the version unchanged, since the service refuses an empty
-// change.
+// change. A change that committed but whose sign-ins could not be ended
+// (admin.ErrSessionsNotRevoked) answers 500 with the updated record's ETag,
+// to be repeated with it.
 func (a *adminFeature) updateUser(ex *Exchange, call adminCall) error {
 	var body adminUserBody
 	if err := decodeAdminBody(ex, a.cfg.bodyLimit, &body, adminUserFields); err != nil {
@@ -279,7 +281,7 @@ func (a *adminFeature) updateUser(ex *Exchange, call adminCall) error {
 
 	updated, err := a.deps.Users.Update(ex.Context(), id, version, body.change())
 	if err != nil {
-		return a.storeRefusal(ex, call, err)
+		return a.committedRefusal(ex, call, &updated, err)
 	}
 
 	return answerUser(ex, http.StatusOK, &updated)
@@ -287,7 +289,9 @@ func (a *adminFeature) updateUser(ex *Exchange, call adminCall) error {
 
 // deactivateUser clears the active flag and ends the user's sign-ins. A user
 // already inactive is not written, but the revocations run again, so
-// repeating a deactivation whose revocation failed (500) retries it.
+// repeating a deactivation whose revocation failed (500) retries it. That 500
+// carries the ETag of the committed record (committedRefusal), so the repeat
+// is made at the version now stored, not at the one If-Match named.
 func (a *adminFeature) deactivateUser(ex *Exchange, call adminCall) error {
 	return a.setUserActive(ex, call, false)
 }
@@ -310,7 +314,7 @@ func (a *adminFeature) setUserActive(ex *Exchange, call adminCall, active bool) 
 
 	u, err := set(ex.Context(), adminUserID(call), version)
 	if err != nil {
-		return a.storeRefusal(ex, call, err)
+		return a.committedRefusal(ex, call, &u, err)
 	}
 
 	return answerUser(ex, http.StatusOK, &u)
@@ -322,14 +326,16 @@ func (a *adminFeature) setUserActive(ex *Exchange, call adminCall, active bool) 
 // inactive); the deletion is then made at the version the deactivation
 // returned.
 //
-//   - A revocation that fails in the first step answers 500 and deletes
-//     nothing; repeating the deletion, at the user's version now, revokes
-//     again and then deletes.
+//   - A revocation that fails in the first step answers 500, with the ETag of
+//     the deactivated user, and deletes nothing; repeating the deletion with
+//     that ETag revokes again and then deletes.
 //   - A write between the two steps makes the deletion stale: 412, with the
 //     user inactive, revoked and not deleted; repeating it with the new ETag
 //     deletes.
-//   - A revocation that fails after the deletion committed answers 500: the
-//     first step already revoked, so sessions live only if created in between.
+//   - A revocation that fails after the deletion committed answers 500 with no
+//     ETag, since no record remains to tag and the deletion is not repeated
+//     (a repeat is 404): the first step already revoked, so sessions live only
+//     if created in between.
 //   - A deactivation that answers a version below 1 is an outage: the user is
 //     deactivated and revoked, nothing is deleted, and the answer is 500
 //     (checkVersion), since no record can have that version to delete at.
@@ -343,7 +349,7 @@ func (a *adminFeature) deleteUser(ex *Exchange, call adminCall) error {
 
 	inactive, err := a.deps.Users.Deactivate(ex.Context(), id, version)
 	if err != nil {
-		return a.storeRefusal(ex, call, err)
+		return a.committedRefusal(ex, call, &inactive, err)
 	}
 
 	// The deletion is not attempted at a version no record can have.

@@ -567,8 +567,12 @@ const (
 	// Nothing was written. Actor is the caller's identifier; Target is the
 	// user's identifier or the role's name when the operation names one, and
 	// empty otherwise; Cause is the rule that refused it, a fixed word
-	// ("super-actor", "self" or "requirement"); Operation is the operation's
-	// identifier. It never carries a username, an email or a value.
+	// ("super-actor", "self", "requirement" or "escalation", the last standing
+	// for every store refusal that names neither library rule, whatever its
+	// text: a rule of the consumer's own, a blank rule, or a bare
+	// admin.ErrEscalation);
+	// Operation is the operation's identifier. It never carries a username, an
+	// email or a value.
 	AdminAccessDenied = "scrty_admin_access_denied"
 )
 

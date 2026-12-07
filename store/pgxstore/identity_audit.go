@@ -9,7 +9,10 @@ import (
 	"github.com/kartaladev/scrty/admin"
 )
 
-var _ admin.AuditInTx = (*IdentityStore)(nil)
+var (
+	_ admin.AuditInTx     = (*IdentityStore)(nil)
+	_ admin.AuditTxOpener = (*IdentityStore)(nil)
+)
 
 // opInAuditedTx names InAuditedTx in the errors it returns.
 const opInAuditedTx = "InAuditedTx"
@@ -142,3 +145,13 @@ func (s *IdentityStore) joinAuditedTx(ctx context.Context, q DBTX, fn func(ctx c
 
 	return s.underSavepoint(ctx, g, opInAuditedTx, func(DBTX) error { return fn(WithTx(ctx, g)) })
 }
+
+// CanOpenAuditedTx implements admin.AuditTxOpener: it reports whether
+// InAuditedTx opens a transaction of the store's own when the context carries
+// none of the caller's. It is false when the store is configured with a
+// TxResolver, since InAuditedTx then refuses such a call with an error
+// wrapping ErrNoAuditTransaction, and true otherwise. An administration
+// chain that requires audit refuses a store that answers false at
+// construction (httpsec.WithAdminAuditRequired), rather than answer every
+// write with an error.
+func (s *IdentityStore) CanOpenAuditedTx() bool { return s.c.resolver == nil }

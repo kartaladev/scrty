@@ -47,6 +47,7 @@ func (a *adminFeature) check(c *config) error {
 type adminService interface {
 	Guards() admin.GuardReport
 	AuditRequired() bool
+	CanOpenAuditedTx() bool
 }
 
 // adminNamedService is one service of AdminDeps and the field that holds it.
@@ -113,7 +114,12 @@ func (a *adminFeature) checkRevocation(c *config) error {
 }
 
 // checkAudit refuses WithAdminAuditRequired over a service that delivers its
-// audit fail-open, where the option would promise what nothing enforces.
+// audit fail-open, where the option would promise what nothing enforces, and
+// over a service whose store cannot open its own audited transaction
+// (admin.AuditTxOpener): the endpoints never run inside a caller's
+// transaction, so such a store, one answering through a consumer's
+// transaction resolver, would refuse every write. A store that does not
+// implement the capability is taken at its word.
 func (a *adminFeature) checkAudit(*config) error {
 	if !a.cfg.auditRequired {
 		return nil
@@ -124,6 +130,15 @@ func (a *adminFeature) checkAudit(*config) error {
 			return newConfigError("%s was given WithAdminAuditRequired, and AdminDeps.%s is built without "+
 				"admin.WithAuditRequired, so its audit failures would not undo its writes; build all three "+
 				"services with it", optionAdmin, s.name)
+		}
+	}
+
+	for _, s := range a.services() {
+		if !s.service.CanOpenAuditedTx() {
+			return newConfigError("%s was given WithAdminAuditRequired, and AdminDeps.%s is over a store that "+
+				"cannot open its own audited transaction (admin.AuditTxOpener), such as one configured with a "+
+				"transaction resolver; the endpoints never run inside a caller's transaction, so every write "+
+				"would fail: build the service over a store without the resolver", optionAdmin, s.name)
 		}
 	}
 

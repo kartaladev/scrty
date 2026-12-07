@@ -104,6 +104,26 @@ func TestAdminProblemTypes(t *testing.T) {
 			sub: "admin-sessions-not-revoked", status: http.StatusInternalServerError, assert: noMembers,
 		},
 		{
+			name: "sessions not revoked whose cause wraps not found",
+			err:  named(fmt.Errorf("%w: %w", admin.ErrSessionsNotRevoked, fmt.Errorf("session backend: %w", admin.ErrNotFound))),
+			sub:  "admin-sessions-not-revoked", status: http.StatusInternalServerError, assert: noMembers,
+		},
+		{
+			name: "sessions not revoked whose cause wraps stale update",
+			err:  named(fmt.Errorf("%w: %w", admin.ErrSessionsNotRevoked, fmt.Errorf("session backend: %w", admin.ErrStaleUpdate))),
+			sub:  "admin-sessions-not-revoked", status: http.StatusInternalServerError, assert: noMembers,
+		},
+		{
+			name: "sessions not revoked whose cause wraps escalation",
+			err:  named(fmt.Errorf("%w: %w", admin.ErrSessionsNotRevoked, fmt.Errorf("session backend: %w", admin.ErrEscalation))),
+			sub:  "admin-sessions-not-revoked", status: http.StatusInternalServerError, assert: noMembers,
+		},
+		{
+			name: "sessions not revoked whose cause wraps escalation naming a rule",
+			err:  named(fmt.Errorf("%w: %w", admin.ErrSessionsNotRevoked, fmt.Errorf("session backend: %w", admin.EscalationError{Rule: admin.RuleSelf}))),
+			sub:  "admin-sessions-not-revoked", status: http.StatusInternalServerError, assert: noMembers,
+		},
+		{
 			name: "body too large", err: httpsec.ErrAdminBodyTooLarge,
 			sub: "admin-body-too-large", status: http.StatusRequestEntityTooLarge, assert: noMembers,
 		},
@@ -143,6 +163,29 @@ func TestAdminProblemTypes(t *testing.T) {
 			tc.assert(t, extensions(doc))
 		})
 	}
+}
+
+// TestAdminSessionsNotRevokedDescription pins what the type tells a client: one
+// problem type serves a committed update and a committed deletion alike, so
+// the text sends the client back with the answer's ETag and says a deletion
+// that was made is not repeated.
+func TestAdminSessionsNotRevokedDescription(t *testing.T) {
+	t.Parallel()
+
+	p := newProblems(t)
+
+	var found string
+
+	for _, ty := range p.Types() {
+		if strings.HasSuffix(ty.Subtype(), "/admin-sessions-not-revoked") {
+			found = ty.Description()
+		}
+	}
+
+	require.NotEmpty(t, found)
+	assert.Contains(t, found, "ETag of this answer", "the repeat carries the answer's tag, not the old If-Match")
+	assert.Contains(t, found, "a deletion that was made is not repeated")
+	assert.Contains(t, found, "may still be live")
 }
 
 // joinThrottles is the list budget's error as the endpoint raises it: the

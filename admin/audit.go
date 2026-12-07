@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+
+	"github.com/kartaladev/scrty/internal/nilcheck"
 )
 
 // Change is one committed administration change, as WithAudit delivers it.
@@ -16,7 +18,9 @@ import (
 // Before, since the import store does not return the record it replaced, and
 // with the imported values as After, as a User without the hash. After is nil
 // too when the record after a grant or assignment change could not be read,
-// or was read at a later version than the change wrote. They are copies: an audit sink
+// or was read at a later version than the change wrote; under
+// WithAuditRequired such an assignment change is refused and rolled back
+// instead, so a required delivery always carries the after record. They are copies: an audit sink
 // may keep or change them without touching what the caller received.
 type Change struct {
 	// Actor is who made the change, as ActorFrom reads it.
@@ -63,7 +67,49 @@ type AuditInTx interface {
 	// InAuditedTx runs fn inside one READ COMMITTED transaction of the
 	// store. Every store call fn makes with the ctx it is given joins that
 	// transaction. A non-nil error from fn rolls it back and is returned.
+	//
+	// fn must have returned before InAuditedTx returns: the service reads
+	// what fn recorded as soon as InAuditedTx returns, so a store that runs
+	// fn on another goroutine and returns early races the service, with an
+	// undefined outcome. scrty's stores run fn synchronously, on the
+	// calling goroutine.
 	InAuditedTx(ctx context.Context, fn func(ctx context.Context) error) error
+}
+
+//go:generate mockgen -destination=audittxopener_mock_test.go -package=admin_test -typed github.com/kartaladev/scrty/admin AuditTxOpener
+
+// AuditTxOpener is an optional capability of a store that implements
+// AuditInTx. CanOpenAuditedTx reports whether InAuditedTx, called on a
+// context that carries no transaction of the caller's, opens a transaction of
+// the store's own and runs the write in it. A store that finds its
+// transactions only through a transaction manager of the consumer's (such as
+// a store configured with a transaction resolver) cannot: it refuses such a
+// call and runs nothing, so every write under WithAuditRequired would fail
+// unless the caller opened the transaction first. The administration
+// endpoints never do, and refuse such a store at construction
+// (httpsec.WithAdminAuditRequired).
+//
+// scrty's stores implement it, answering false when a transaction resolver is
+// configured and true otherwise.
+//
+// Default: a store that does not implement it is taken at its word, as able
+// to open its own transaction.
+type AuditTxOpener interface {
+	// CanOpenAuditedTx reports whether InAuditedTx opens a transaction of
+	// the store's own when the context carries none. The answer is fixed at
+	// the store's construction.
+	CanOpenAuditedTx() bool
+}
+
+// opensAuditedTx reports what store answers through AuditTxOpener, and true
+// for a store that does not implement it.
+func opensAuditedTx(store any) bool {
+	o, ok := store.(AuditTxOpener)
+	if !ok || nilcheck.IsNil(o) {
+		return true
+	}
+
+	return o.CanOpenAuditedTx()
 }
 
 // writeFn is one service write: the before-read, the store write and the
