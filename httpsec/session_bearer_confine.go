@@ -12,7 +12,9 @@ import (
 //
 // A request belongs to it when its decoded path is an endpoint's, compared as
 // the built-ins compare it: exactly, with a path parameter standing for one
-// non-empty segment and a subtree for its path and everything beneath it; and
+// non-empty segment and a subtree for its path and everything beneath it, except
+// that a template endpoint's path is compared as sent (percent-encoded), each of
+// its parameters one non-empty segment holding no encoded slash; and
 // when its method is one that endpoint lists, or the endpoint answers every
 // other method 405 itself (OtherMethodsRefused). HEAD counts only where it is
 // listed. A spelling no built-in answers, such as "//sessions" or a trailing
@@ -28,6 +30,16 @@ type acceptedRequests struct {
 
 	// prefixed holds the segment and subtree endpoints.
 	prefixed []prefixedEndpoint
+
+	// templates holds the template endpoints, matched against the escaped path.
+	templates []acceptedTemplate
+}
+
+// acceptedTemplate is a template endpoint: its resolved path of literal
+// segments and {name} parameters, and the methods it is accepted in.
+type acceptedTemplate struct {
+	path    string
+	methods acceptedMethods
 }
 
 // prefixedEndpoint is a segment or subtree endpoint: the path every request
@@ -85,6 +97,8 @@ func newAcceptedRequests(eps []Endpoint) acceptedRequests {
 				subtree:   claim.match == MatchSubtree,
 				methods:   acceptedMethods{}.with(e),
 			})
+		case MatchTemplate:
+			a.templates = append(a.templates, acceptedTemplate{path: claim.base, methods: acceptedMethods{}.with(e)})
 		}
 	}
 
@@ -92,13 +106,24 @@ func newAcceptedRequests(eps []Endpoint) acceptedRequests {
 }
 
 // match reports whether a request in method to path is one the chain answers.
-func (a acceptedRequests) match(method, path string) bool {
+// path is the decoded path, which exact, segment and subtree endpoints
+// compare; escaped is the path as sent (Request.EscapedPath), which template
+// endpoints compare, as dispatch does, so a value with an encoded slash is not
+// taken for the endpoint's.
+func (a acceptedRequests) match(method, path, escaped string) bool {
+
 	if a.exact[path].has(method) {
 		return true
 	}
 
 	for _, e := range a.prefixed {
 		if e.matches(path) && e.methods.has(method) {
+			return true
+		}
+	}
+
+	for _, e := range a.templates {
+		if e.methods.has(method) && templateMatches(e.path, escaped) {
 			return true
 		}
 	}
@@ -138,8 +163,10 @@ func (e prefixedEndpoint) matches(path string) bool {
 // endpoints, is matched in every method, so its 405 stands rather than a 401.
 // The path is compared as the endpoints compare it: decoded and exact, a path
 // parameter standing for one non-empty segment, a subtree for its path and
-// everything beneath it. A built-in that passes the methods it does not answer
-// on to the consumer's handler (OtherMethodsPassThrough) does not answer such
+// everything beneath it, except a template path with parameters in the middle
+// ("/things/{id}/archive"), which is compared as the client sent it, so an
+// encoded slash in a value does not match. A built-in that passes the methods it does not
+// answer on to the consumer's handler (OtherMethodsPassThrough) does not answer such
 // a request: GET of the form-login path, the consumer's own sign-in page, and
 // HEAD of the session listing are refused. An
 // endpoint the chain does not enable is not in the set. The consumer cannot
@@ -194,7 +221,7 @@ func (b *sessionBearer) confine(c *Chain) {
 	admitted := b.admitted
 
 	b.accepts = func(r Request) bool {
-		return builtIns.match(r.Method(), r.Path()) || admitted(r)
+		return builtIns.match(r.Method(), r.Path(), r.EscapedPath()) || admitted(r)
 	}
 }
 
