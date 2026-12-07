@@ -94,7 +94,7 @@ Table tests follow the `table-test` skill. The spec's "test operation" is a test
 
 ## 7. Integration
 
-- [ ] 7.1 Run the scoped verification above in full, then the final gate, `make check` and `make spec-check`. The main session reads the output.
+- [x] 7.1 Run the scoped verification above in full, then the final gate, `make check` and `make spec-check`. The main session reads the output.
   - Verified by both passing after the last code edit.
 
 ## Workflow follow-up
