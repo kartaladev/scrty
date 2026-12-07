@@ -241,6 +241,25 @@ func (o RequiredAuditOption) applyAssignments(c *common) error { return o.apply(
 // that transaction stays open, so the late record may commit with it though
 // the change was undone.
 //
+// A sink that detaches the context it was given and then blocks on a lock
+// through the store is outside the bound too: the call returns when that
+// statement ends, not at the timeout (the store's rollback waits for a
+// statement in flight, as database/sql's does; pgxstore cancels it on its own
+// transaction but waits on a caller's). The result is still ErrAuditFailed
+// with nothing written.
+//
+// Inside a caller's own transaction an audit failure undoes the write through
+// a savepoint, and a sink abandoned at the bound that is still reading
+// through that transaction can make the savepoint's rollback fail. A caller
+// that receives ErrAuditFailed inside its own transaction must roll that
+// transaction back, as after any error inside it; until it does, the change
+// sits in it. The administration endpoints never run inside a caller's
+// transaction.
+//
+// The whole service call is one transaction, so a connection is held for all
+// of it, a password hashed by Users.SetPassword included, and a failed
+// after-read can fail the commit: writes are slower under the option.
+//
 // The event of a committed write is reported after the commit, and the
 // revocations of Users after that, as without the option.
 //
@@ -266,7 +285,15 @@ func WithAuditRequired() RequiredAuditOption {
 // below MinAuditTimeout, the option given twice, or the option given without
 // WithAuditRequired, fails the constructor with an error matching ErrConfig.
 //
-// Default: DefaultAuditTimeout.
+// The bound is hard: the call stops waiting for a sink at the timeout, even
+// one that ignores its context, so the write's locks are released then. A
+// sink that detaches its context (context.WithoutCancel) and then blocks on a
+// lock through the store is outside the bound; see WithAuditRequired. The
+// administration endpoints rely on it: their 500 for a hung sink arrives at
+// this timeout (httpsec.WithAdminAuditRequired).
+//
+// Default: DefaultAuditTimeout, 5 seconds; at least MinAuditTimeout, one
+// second.
 func WithAuditTimeout(d time.Duration) RequiredAuditOption {
 	return func(c *common) error {
 		if d < MinAuditTimeout {

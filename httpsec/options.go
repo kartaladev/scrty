@@ -1095,6 +1095,12 @@ func WithLogger(logger *slog.Logger) Option {
 // an outage of the shared store each replica still bounds guessing on its own,
 // and users are not locked out of sign-in.
 //
+// The namespaces are fixed, so two chains built from one factory over shared
+// storage (PostgreSQL, Redis) share their per-source counters: a source's
+// failures on either chain count on both. Give a chain that must count on its
+// own, such as an isolated administration chain, a factory of its own. The
+// in-memory factory keeps each chain's counters apart.
+//
 // A nil factory, including an interface holding a nil pointer, is refused. An
 // error from factory fails New, naming the option and the namespace. Given
 // twice, New refuses the chain.

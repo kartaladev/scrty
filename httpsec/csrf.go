@@ -690,7 +690,12 @@ var errCSRFNotJudged = newConfigError("CheckCSRFToken was called on a request CS
 // session is that very session, so hand on the session passed here, not a
 // copy. An error records nothing. Only a CookieAuthenticator calls it: a
 // non-cookie authenticator that calls it makes its session count as a cookie
-// caller on the administration endpoints.
+// caller on the administration endpoints, still under the token check on
+// writes. The mark is one per request, so an inner chain serving the
+// administration endpoints also admits a session the cookie authenticator of
+// an outer chain marked, including one built with WithoutCSRFProtection,
+// where the inner chain's own CSRF layer judges Fetch Metadata and Origin but
+// no token.
 //
 // It fails closed, with an error wrapping ErrConfig (answered 500), when the
 // CSRF layer has not judged the request: the authenticator runs outside the

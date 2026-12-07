@@ -138,24 +138,24 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 7. Events and audit
 
-- [ ] 7.1 Emit `AdminAccessDenied` on every refusal of who may administer: the super check and the store's `super-actor`, the store's `self`, and an added requirement's denial (`requirement`). `Actor`, `Target` when the route names one, `Cause` = rule, `Operation` = operation id; no username or value.
+- [x] 7.1 Emit `AdminAccessDenied` on every refusal of who may administer: the super check and the store's `super-actor`, the store's `self`, and an added requirement's denial (`requirement`). `Actor`, `Target` when the route names one, `Cause` = rule, `Operation` = operation id; no username or value.
   - Red: `TestAdminAccessDeniedEvent` (table), one row per rule.
   - Verified by `go test -run TestAdminAccessDeniedEvent ./httpsec/`.
-- [ ] 7.2 Wire `WithAdminAuditRequired()` to `admin.WithAuditRequired()` on the three services.
+- [x] 7.2 Wire `WithAdminAuditRequired()` to `admin.WithAuditRequired()` on the three services.
   - Red: `TestAdminAuditRequired`: audit failure answers 500 and nothing is written.
   - Verified by `go test -run TestAdminAuditRequired ./httpsec/`.
 
 ## 8. Integration on real stores and every adapter
 
-- [ ] 8.1 Add the route table on three adapters. Every route's success and main refusals run against sqlstore with guards, through net/http, gin and fiber, and each answer (status, headers including `Cache-Control: no-store`, body) is compared with net/http's. Main refusals: non-super 403, self 403, last super 409, a role demoted between the HTTP check and the write (403), store outage (500), CSRF missing on POST, PATCH and DELETE (403).
+- [x] 8.1 Add the route table on three adapters. Every route's success and main refusals run against sqlstore with guards, through net/http, gin and fiber, and each answer (status, headers including `Cache-Control: no-store`, body) is compared with net/http's. Main refusals: non-super 403, self 403, last super 409, a role demoted between the HTTP check and the write (403), store outage (500), CSRF missing on POST, PATCH and DELETE (403).
   - Red: the suite runs before the routes exist.
   - Verified by `(cd test && go test -race -count=1 -run TestAdminEndpointsAdapters .)`.
-- [ ] 8.2 Settle the shared limiter factory question (UNREPRODUCED): two chains sharing one rate-limiter factory. Write the test that shows whether per-source counters merge. Record the result in design.md. The example follows it.
+- [x] 8.2 Settle the shared limiter factory question (UNREPRODUCED): two chains sharing one rate-limiter factory. Write the test that shows whether per-source counters merge. Record the result in design.md. The example follows it.
   - Verified by `go test -run TestTwoChainsShareLimiterFactory ./httpsec/`. The outcome is recorded either way.
 
 ## 9. Documentation
 
-- [ ] 9.1 Amend the README and the `admin` package doc from "never as endpoints" to "never without `EnableAdminEndpoints`".
+- [x] 9.1 Amend the README and the `admin` package doc from "never as endpoints" to "never without `EnableAdminEndpoints`".
   - Say in the `httpsec` and `admin` docs that only super administrators are served, why, and that `admin-delegation` will add others.
   - Add the `httpsec` godoc for every option, naming its default, including: the token path needs a covering `FromProvider` resource server, has no switched role, and `scrty:admin` should be registered only on first-party clients; the in-memory list budget is per process; `admin.WithAuditTimeout`.
   - Add an `Example` for the default single-chain wiring, and an `Example` for the isolation pattern: own cookie name, TLS, headers, its own limiter factory (D12).

@@ -330,6 +330,9 @@ func (a *adminFeature) setUserActive(ex *Exchange, call adminCall, active bool) 
 //     deletes.
 //   - A revocation that fails after the deletion committed answers 500: the
 //     first step already revoked, so sessions live only if created in between.
+//   - A deactivation that answers a version below 1 is an outage: the user is
+//     deactivated and revoked, nothing is deleted, and the answer is 500
+//     (checkVersion), since no record can have that version to delete at.
 func (a *adminFeature) deleteUser(ex *Exchange, call adminCall) error {
 	version, err := writeVersion(a, ex, call, a.userRecord(adminUserID(call)))
 	if err != nil {

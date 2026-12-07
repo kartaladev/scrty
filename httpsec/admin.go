@@ -46,7 +46,16 @@ type AdminDeps struct {
 
 // EnableAdminEndpoints serves the administration of users, roles and role
 // assignments over HTTP, from deps, under DefaultAdminPrefix ("/admin") unless
-// WithAdminPrefix replaces it, at OrderAdminEndpoints. It is off until called.
+// WithAdminPrefix replaces it, at OrderAdminEndpoints. It is off until called:
+// scrty serves no administration endpoint without it.
+//
+// Only super administrators are served. Installations are run by one
+// governance team, and a caller whose active role is not a super role would be
+// refused by the identity store's write guard anyway, so no option admits one:
+// WithAdminOperation can narrow who is served, never widen it. A later change,
+// admin-delegation, will add other administrators, with privileges per
+// operation. The routes share the application's chain, frontend and sign-in
+// by default.
 //
 //	GET    /admin/users                              list users            (OperationAdminUsersList)
 //	POST   /admin/users                              create a user         (OperationAdminUsersCreate)
@@ -71,6 +80,12 @@ type AdminDeps struct {
 // no-store, whatever answers it, refusals included: administration responses
 // carry personal data. A consumer route of its own under the prefix is marked
 // too.
+//
+// After the chain's own layers, the endpoints judge a request in this order:
+// the method (405), the caller and, for a token, its scope, the super role,
+// the added requirements, recency on a write, the list budget on a list route,
+// the query, the body, If-Match, and then the store's rules, existence and
+// version, and last-holder protection. The first refusal is the answer.
 //
 // Only these callers are served, each refused otherwise before anything of
 // the request is read:
@@ -132,6 +147,48 @@ type AdminDeps struct {
 // origins trusted for CSRF by default) are trusted for administration writes
 // too. A narrower administration surface is the isolation pattern: serve it
 // from a second chain that trusts fewer origins.
+//
+// # The token path
+//
+// An access token reaches the routes only where a resource server with a
+// FromProvider source covers the whole administration prefix; elsewhere the
+// token is refused as it is for any route, and without such coverage the
+// token path is simply unavailable. A FromProvider source is key-bound
+// (FromProvider refuses WithUnboundTokens), and construction pins that. The
+// token path has no switched role: the active role is the user's primary
+// grant. The administration scope (WithAdminTokenScope, "scrty:admin" by
+// default) is obtained by a client whose registration at the provider lists
+// it, which scrty does not check at construction: register it on first-party
+// administration clients only, because a super administrator's consent to
+// any other client that holds it grants that client the routes.
+//
+// # Composed chains
+//
+// The marks that identify a cookie caller and a session-bearer caller are one
+// per request. When one chain is composed inside another, the inner chain
+// admits the session the outer chain's built-in bearer authenticated (see
+// WithAdminSessionBearer), and one the outer chain's cookie authenticator
+// marked after an outer WithoutCSRFProtection: the inner chain's own CSRF
+// layer still judges Fetch Metadata and Origin on an unsafe request, but no
+// token. Whoever composes the chains has opted in to both.
+//
+// # The isolation pattern
+//
+// The routes can instead run on a second chain the application mounts on an
+// internal listener, which scrty does not provide as an API. That chain
+// serves TLS, because the __Host- cookie is Secure and is never sent over
+// plain HTTP; signs administrators in under its own cookie name
+// (WithSessionCookieName), because ports do not separate cookies on one host;
+// sets framing-forbidding security headers; and builds its limiters from a
+// factory of its own. A factory over shared storage (PostgreSQL, Redis) keys
+// its counters by namespace alone, so two chains built from one such factory
+// merge their per-source counters; the in-memory default gives each chain its
+// own. Authorization runs on either chain: network location is no
+// credential, and there is no trusted-network bypass. See
+// ExampleEnableAdminEndpoints_isolated.
+//
+// The user and role listings are charged to a per-administrator budget, which
+// by default counts in this process only (WithAdminListLimiter).
 func EnableAdminEndpoints(deps AdminDeps, opts ...AdminOption) Option {
 	return func(c *config) error {
 		a := &adminFeature{deps: deps, cfg: newAdminConfig()}
@@ -192,8 +249,7 @@ func EnableAdminEndpoints(deps AdminDeps, opts ...AdminOption) Option {
 //
 // and only then hands the request to the operation's handler, which reads the
 // body and If-Match and calls the service. Steps 2 to 5 are judge's
-// (admin_gate.go); step 6 is the listing handlers' own. Until a route is
-// written, its handler is a stub answering 501.
+// (admin_gate.go); step 6 is the listing handlers' own.
 type adminFeature struct {
 	deps AdminDeps
 	cfg  adminConfig
@@ -319,27 +375,18 @@ type adminCall struct {
 // writes the answer and returns nil, or returns the refusal.
 type adminHandler func(ex *Exchange, call adminCall) error
 
-// operationHandlers is the handler of every operation: the routes written so
-// far (users, roles, assignments), and a stub answering 501 for the rest.
+// operationHandlers is the handler of every operation, by operation id: the
+// user, role and assignment handlers together. That they cover every id of
+// adminOperations, once each, is pinned by TestAdminHandlersCoverEveryOperation;
+// an operation without a handler is a programming error, not a runtime case.
 func (a *adminFeature) operationHandlers() map[string]adminHandler {
 	handlers := make(map[string]adminHandler, len(adminOperations))
-	for _, op := range adminOperations {
-		handlers[op.id] = adminNotImplemented
-	}
 
 	maps.Copy(handlers, a.userHandlers())
 	maps.Copy(handlers, a.roleHandlers())
 	maps.Copy(handlers, a.assignmentHandlers())
 
 	return handlers
-}
-
-// adminNotImplemented is the stub every operation answers with until its
-// route is written: 501, with nothing read and nothing called.
-func adminNotImplemented(ex *Exchange, _ adminCall) error {
-	ex.Writer.WriteHeader(http.StatusNotImplemented)
-
-	return nil
 }
 
 // resolvePaths places the endpoints under base and builds the paths they

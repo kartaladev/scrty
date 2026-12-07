@@ -1,6 +1,10 @@
 // Package admin offers the administration of users, roles, grants, role
-// assignments, groups and organizations as services an application calls. scrty serves no administration
-// endpoint: the application decides which of its routes reach a service.
+// assignments, groups and organizations as services an application calls.
+// scrty serves no administration endpoint without httpsec.EnableAdminEndpoints:
+// until the application enables it, the application decides which of its
+// routes reach a service. EnableAdminEndpoints serves Users, Roles and
+// Assignments as REST routes, and only to super administrators; see "Over
+// HTTP" below.
 //
 // # Services
 //
@@ -136,6 +140,27 @@
 //
 // A later release may add delegated, non-super administration; until then
 // every administrator is a super-role holder.
+//
+// # Over HTTP
+//
+// httpsec.EnableAdminEndpoints serves the users, roles and role assignments
+// of Users, Roles and Assignments as routes under /admin (the endpoints'
+// godoc lists them), off until it is called. It needs the guards above on the
+// stores behind all three services and refuses construction without them.
+//
+// Only super administrators are served: a caller whose active role is not a
+// super role is refused with 403 and ErrEscalation (RuleSuperActor), and no
+// option widens that. Installations are run by one governance team, and a
+// non-super caller would be refused by the store's guard in any case, so
+// serving one at the HTTP layer would only be a configuration that silently
+// does not work. A later change, admin-delegation, will add other
+// administrators with per-operation privileges; an application can narrow who
+// is served now (httpsec.WithAdminOperation), never widen it.
+//
+// An application that wants the audit of every administrative write to be a
+// condition of the write sets WithAuditRequired (and, if the 5 second default
+// does not suit, WithAuditTimeout) on the three services and
+// httpsec.WithAdminAuditRequired on the endpoints.
 //
 // # Usernames and reservations
 //

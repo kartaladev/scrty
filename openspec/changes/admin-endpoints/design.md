@@ -286,7 +286,7 @@ The add-on routes (`admin-password-reset-trigger`, `admin-session-view`) state t
 
 Authorization runs either way. There is no trusted-network bypass (ASVS 5.0 8.4.2).
 
-**Accepted, unverified (shared limiter factory):** two chains sharing one rate-limiter factory may merge per-source counters, because the namespaces are fixed. The example therefore gives each chain its own factory until a test settles it. A task here writes that test.
+**Settled (shared limiter factory, task 8.2, 2026-12-08):** a factory over shared storage (PostgreSQL, Redis) keys its counters by namespace only, and the namespaces are fixed, so two chains built from one such factory merge per-source counters; the in-memory factory gives each chain its own (`TestTwoChainsShareLimiterFactory`). The example therefore gives the isolated chain its own factory, and says why.
 
 ### D13. Construction refusals (`ErrConfig` at `New`)
 
@@ -431,7 +431,7 @@ Decided earlier:
 | Store outage | Handled, tested | 500; nothing written |
 | Unsafe or contradictory wiring (D13) | Handled, tested, one case per refusal | `ErrConfig` at `New` |
 | Third-party client obtains `scrty:admin` | Accepted, documented (D3): the provider's client registration decides | A super administrator's consent to that client grants it |
-| Two chains sharing a rate-limiter factory | Pending test (UNREPRODUCED, task 8.2); the example avoids it | Possibly merged counters |
+| Two chains sharing a rate-limiter factory | Settled by test (task 8.2, 2026-12-08: `TestTwoChainsShareLimiterFactory`, with a namespace-keyed shared-storage double; a one-off run on `sqlstore.NewLimiterFactory` against PostgreSQL agreed): the in-memory factory gives each chain its own counters; a factory over shared storage (PostgreSQL, Redis) keys counters by namespace only, so two chains built from it merge them. Accepted, documented: sharing counts is what shared storage is for. The isolation pattern's example (D12) builds its chain with its own factory, and its godoc says why | In-memory: separate counters. Shared storage: one source's failures on either chain count on both |
 | Admin route inside a consumer's transaction | Accepted: routes never run inside one | — |
 | Authorization rules see a built-in admin path | Handled, tested: rules run after built-ins (pinned here) | Rules never judge admin routes |
 | A cached admin response | Handled, tested (`no-store`, D1) | Never stored by a shared cache |

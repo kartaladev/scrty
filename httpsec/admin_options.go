@@ -154,6 +154,12 @@ func WithAdminOperation(operationID string, requirement authorize.Requirement) A
 // quote, a backslash or a character outside printable ASCII, is refused with a
 // configuration error, since no token could carry it. Given twice, the last
 // one applies.
+//
+// A token reaches the endpoints only through a resource server with a
+// FromProvider source covering the administration prefix, and has no switched
+// role: its active role is the user's primary grant. Who may obtain the scope
+// is the provider's client registration, not checked here: register it on
+// first-party administration clients only.
 func WithAdminTokenScope(scope string) AdminOption {
 	return func(c *adminConfig) error {
 		if !validScopeToken(scope) {
@@ -294,6 +300,13 @@ func WithAdminSessionBearer() AdminOption {
 // nothing written, when the services' audit sink fails. It changes nothing
 // itself: the services carry it, so all three must be built with
 // admin.WithAuditRequired, and construction refuses this option otherwise.
+//
+// The delivery runs while the write's row and advisory locks are held, so
+// it is bounded by admin.WithAuditTimeout on the services, 5 seconds by
+// default and at least one second. The bound is hard: at the timeout the
+// call stops waiting for the sink, rolls back and answers 500, even when the
+// sink ignores its context. A sink that detaches its context
+// (context.WithoutCancel) is outside it; see admin.WithAuditRequired.
 //
 // Default: audit is fail-open; an audit failure is logged and the write
 // stands.
