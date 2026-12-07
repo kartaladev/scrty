@@ -151,8 +151,8 @@ func staleRouteError(setting, route string, m movedEndpoint) error {
 // no trailing slash) is one the endpoint matches at its declared path: the
 // declared path itself for an exact endpoint; it or a path beneath it for a
 // subtree; the declared path followed by one segment for a segment endpoint; a
-// path of the declared segments with a non-empty segment, holding no encoded
-// slash, for each parameter of a template endpoint.
+// path of the declared segments with a non-empty segment for each parameter of a
+// template endpoint (compared by shape, since the path is already decoded).
 func (m movedEndpoint) coversNormalised(path string) bool {
 	declared := strings.ToLower(strings.TrimSuffix(m.declared, "/"))
 
@@ -164,7 +164,10 @@ func (m movedEndpoint) coversNormalised(path string) bool {
 
 		return ok
 	case MatchTemplate:
-		return templateMatches(declared, path)
+		// The operand is the cool-down's decoded path, so only its shape is compared.
+		ok, _ := walkTemplate(declared, path, false, nil)
+
+		return ok
 	default:
 		return path == declared
 	}

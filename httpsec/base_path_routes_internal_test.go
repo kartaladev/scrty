@@ -276,9 +276,16 @@ func TestCheckStaleRoutes(t *testing.T) {
 			assert:  accepted,
 		},
 		{
+			// The cool-down compares the decoded path, so a route is judged by
+			// its shape alone: the percent sequence is just characters in a value.
 			name: "cool-down: template, an encoded slash in the value", base: "/auth", endpoints: []Endpoint{template},
 			options: cooldown(Route{http.MethodPost, "/things/a%2Fb/archive"}),
-			assert:  accepted,
+			assert:  refused("EnableRecoveryCooldown", "POST /things/a%2Fb/archive", "/auth/things/{id}/archive"),
+		},
+		{
+			name: "cool-down: template, a lone percent sign in the value", base: "/auth", endpoints: []Endpoint{template},
+			options: cooldown(Route{http.MethodPost, "/things/100%/archive"}),
+			assert:  refused("EnableRecoveryCooldown", "POST /things/100%/archive", "/auth/things/{id}/archive"),
 		},
 		{
 			name: "cool-down: template, another method", base: "/auth", endpoints: []Endpoint{template},

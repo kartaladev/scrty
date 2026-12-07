@@ -22,23 +22,20 @@ func AcceptedBuiltInEscaped(eps []Endpoint, method, path, escaped string) bool {
 
 // WithTemplateTestEndpoint declares a template endpoint at path on the
 // test-only built-in, answering methods and passing every other method
-// through. The built-in sits after the session-reference authenticator
-// (OrderSessionRenewal), as the built-ins a session reference is presented to
-// do, so a confined reference is judged before the endpoint answers.
+// through. It is the shared test hook, moved to sit after the
+// session-reference authenticator (OrderSessionRenewal), as the built-ins a
+// session reference is presented to do, so a confined reference is judged
+// before the endpoint answers.
 func WithTemplateTestEndpoint(id, path string, methods ...string) Option {
-	f := &templateTestFeature{}
-	e := declare("EnableTemplateTest", "WithTemplateTestPath", id, path, MatchTemplate,
-		OtherMethodsPassThrough, RequiresNothing, methods...)
+	hook := withTestFeature(&templateTestFeature{}, declare("EnableTemplateTest", "WithTemplateTestPath", id, path,
+		MatchTemplate, OtherMethodsPassThrough, RequiresNothing, methods...))
 
 	return func(c *config) error {
-		f.eps = append(f.eps, e)
+		if err := hook(c); err != nil {
+			return err
+		}
 
-		var p endpointPath
-		p.give("WithTemplateTestPath", e.Path)
-		f.declared = append(f.declared, p)
-
-		c.enable("EnableFormLogin", func() error { return nil })
-		c.register(f, OrderSessionRenewal)
+		c.registrations[len(c.registrations)-1].order = OrderSessionRenewal
 
 		return nil
 	}

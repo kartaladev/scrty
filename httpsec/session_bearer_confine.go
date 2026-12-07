@@ -111,7 +111,6 @@ func newAcceptedRequests(eps []Endpoint) acceptedRequests {
 // endpoints compare, as dispatch does, so a value with an encoded slash is not
 // taken for the endpoint's.
 func (a acceptedRequests) match(method, path, escaped string) bool {
-
 	if a.exact[path].has(method) {
 		return true
 	}

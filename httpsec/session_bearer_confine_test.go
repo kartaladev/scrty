@@ -92,9 +92,9 @@ func TestSessionBearerAcceptedRequests(t *testing.T) {
 	// archive is a template built-in answering POST at /things/{id}/archive and
 	// passing other methods through; archiveGet answers GET there, and
 	// archiveRefusing answers POST and 405s every other method itself.
-	template := func(other httpsec.MethodPolicy, method string) []httpsec.Endpoint {
+	template := func(other httpsec.MethodPolicy, methods ...string) []httpsec.Endpoint {
 		return []httpsec.Endpoint{{
-			Methods:      []string{method},
+			Methods:      methods,
 			Path:         "/things/{id}/archive",
 			Match:        httpsec.MatchTemplate,
 			OtherMethods: other,
@@ -195,6 +195,7 @@ func TestSessionBearerAcceptedRequests(t *testing.T) {
 		{name: "a template, a method it does not list", eps: archive, method: get, path: "/things/42/archive", assert: refused},
 		{name: "a template, HEAD on a POST one", eps: archive, method: head, path: "/things/42/archive", assert: refused},
 		{name: "a template passing others through, HEAD on a GET one", eps: archiveGet, method: head, path: "/things/42/archive", assert: refused},
+		{name: "a template listing HEAD, HEAD on it", eps: template(httpsec.OtherMethodsPassThrough, get, head), method: head, path: "/things/42/archive", assert: accepted},
 		{name: "a template answering 405 itself, HEAD on a GET one", eps: template(httpsec.OtherMethodsRefused, get), method: head, path: "/things/42/archive", assert: accepted},
 		{name: "a template answering 405 itself, another method", eps: archiveRefusing, method: put, path: "/things/42/archive", assert: accepted},
 		{name: "a template answering 405 itself, a path of another shape", eps: archiveRefusing, method: put, path: "/things/42", assert: refused},
@@ -414,6 +415,18 @@ func TestSessionBearerConfinement(t *testing.T) {
 			opts:   []httpsec.SessionBearerOption{confinedToBuiltIns()},
 			chain:  []httpsec.Option{httpsec.WithTemplateTestEndpoint("scrty.test.archive", "/things/{id}/archive", http.MethodPost)},
 			method: http.MethodPost, path: "/things/42/archive", header: live,
+			wire: (*authHarness).expectLiveReference,
+			assert: func(t *testing.T, s served) {
+				t.Helper()
+				require.NoError(t, s.err)
+				assert.Equal(t, http.StatusNoContent, s.rec.Code, "the template endpoint answered")
+			},
+		},
+		{
+			name:   "confined to built-ins: a live reference on a template endpoint, a percent sign escaped in its value",
+			opts:   []httpsec.SessionBearerOption{confinedToBuiltIns()},
+			chain:  []httpsec.Option{httpsec.WithTemplateTestEndpoint("scrty.test.archive", "/things/{id}/archive", http.MethodPost)},
+			method: http.MethodPost, path: "/things/100%25/archive", header: live,
 			wire: (*authHarness).expectLiveReference,
 			assert: func(t *testing.T, s served) {
 				t.Helper()

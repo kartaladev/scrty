@@ -35,7 +35,7 @@ Table tests follow the `table-test` skill. The spec's "test operation" is a test
 
 ## 2. The matcher
 
-- [ ] 2.1 Add `templateMatch` in `path_template.go` (D2). It splits the escaped path, compares literals byte for byte, decodes each parameter on its own, refuses an empty value, and refuses a value that decodes to `/` with `ErrMalformedRequest`.
+- [x] 2.1 Add `templateMatch` in `path_template.go` (D2). It splits the escaped path, compares literals byte for byte, decodes each parameter on its own, refuses an empty value, and refuses a value that decodes to `/` with `ErrMalformedRequest`.
   - Red: `TestTemplateMatch` (table) covers:
     - equal;
     - deeper;
@@ -48,33 +48,33 @@ Table tests follow the `table-test` skill. The spec's "test operation" is a test
     - an empty value;
     - two parameters.
   - Verified by `go test -run TestTemplateMatch ./httpsec/`.
-- [ ] 2.2 Add a benchmark, `BenchmarkTemplateMatch`, for a miss on the first literal and for a full match, and `TestTemplateMatchesAllocatesNothing` (`testing.AllocsPerRun` is 0 for `templateMatches`).
+- [x] 2.2 Add a benchmark, `BenchmarkTemplateMatch`, for a miss on the first literal and for a full match, and `TestTemplateMatchesAllocatesNothing` (`testing.AllocsPerRun` is 0 for `templateMatches`).
   - Verified by `go test -run TestTemplateMatchesAllocatesNothing ./httpsec/` and `go test -run '^$' -bench TemplateMatch ./httpsec/`. Times are recorded in the task's report, not gated.
-- [ ] 2.3 Dispatch the test-only built-in through `templateMatch`, under the base path. Cover the spec's first requirement scenarios and the 400 for an encoded slash inside a value.
+- [x] 2.3 Dispatch the test-only built-in through `templateMatch`, under the base path. Cover the spec's first requirement scenarios and the 400 for an encoded slash inside a value.
   - Verified by `go test -run TestTemplateEndpointDispatch ./httpsec/`.
-- [ ] 2.4 Add the decoded-shape backstop (D2) at the chain's entry beside `refuseDotSegments`: only when the escaped path holds a `%`, refuse with `ErrMalformedRequest` a decoded path that matches a template's shape its escaped path does not match.
+- [x] 2.4 Add the decoded-shape backstop (D2) at the chain's entry beside `refuseDotSegments`: only when the escaped path holds a `%`, refuse with `ErrMalformedRequest` a decoded path that matches a template's shape its escaped path does not match.
   - Red: `TestTemplateDecodedShapeBackstop` (table): `x%2Farchive` (400, consumer handler not called); `42/%61rchive` (400); `GET` with no credentials on a POST-only, authenticated template (400, not 405 or 401); a `%20` value that matches (served); an encoded path under a segment endpoint (unchanged, N2); a path with no `%` (backstop not run); zero allocations for the no-`%` case.
   - Verified by `go test -run TestTemplateDecodedShapeBackstop ./httpsec/`.
 
 ## 3. Collisions
 
-- [ ] 3.1 Replace the claim with a segment list, the same-shape test for pairs involving a template, and the segment-wise `claimsMeet` (D3). Keep `onePath` for pairs with no template. Update `placement` and `consequence`.
+- [x] 3.1 Replace the claim with a segment list, the same-shape test for pairs involving a template, and the segment-wise `claimsMeet` (D3). Keep `onePath` for pairs with no template. Update `placement` and `consequence`.
   - Red: `TestCollisionsTemplate` (table) contains D3's examples and each spec scenario.
   - Every existing case in `TestChainPathCollisions` must stay green unchanged, the MFA listing at the verify prefix (`collisions_test.go:388-398`) included.
   - Verified by `go test -run 'TestCollisionsTemplate|TestChainPathCollisions' ./httpsec/`.
-- [ ] 3.2 Add `TestClaimsMeetEveryKindPair`. It is a table over every pair of {exact, segment, subtree, template}, with meeting and non-meeting paths for each pair.
+- [x] 3.2 Add `TestClaimsMeetEveryKindPair`. It is a table over every pair of {exact, segment, subtree, template}, with meeting and non-meeting paths for each pair.
   - Verified by `go test -run TestClaimsMeetEveryKindPair ./httpsec/`.
 
 ## 4. Confinement and stale checks
 
-- [ ] 4.1 Add template endpoints to `newAcceptedRequests` and `match` (D4).
+- [x] 4.1 Add template endpoints to `newAcceptedRequests` and `match` (D4).
   - Red: new rows in `TestSessionBearerAcceptedRequests` and `TestSessionBearerConfinement` for the spec's confinement scenarios.
   - `TestSessionBearerAcceptedRequests_MatchAllocatesNothing` gains a template endpoint and must stay at zero allocations. Confinement uses `templateMatches`, which collects no values (D2).
   - Verified by `go test -run 'TestSessionBearerAcceptedRequests|TestSessionBearerConfinement' ./httpsec/`.
-- [ ] 4.2 Handle `MatchTemplate` in `coversNormalised` (D4), so that a template endpoint moved by the base path is checked.
+- [x] 4.2 Handle `MatchTemplate` in `coversNormalised` (D4), so that a template endpoint moved by the base path is checked.
   - Red: rows in `TestCheckStaleRoutes` (`base_path_routes_internal_test.go`) for the cool-down.
   - Verified by `go test -run 'TestCheckStaleRoutes|TestBasePathRouteCheck' ./httpsec/`.
-- [ ] 4.3 Handle `MatchTemplate` in `overlaps` (D4).
+- [x] 4.3 Handle `MatchTemplate` in `overlaps` (D4).
   - Red: rows in `TestCheckStaleRoutes` for the CSRF exemptions: wildcard over a parameter, literal mismatch, deeper, shallower.
   - Verified by `go test -run 'TestCheckStaleRoutes' ./httpsec/`.
 
