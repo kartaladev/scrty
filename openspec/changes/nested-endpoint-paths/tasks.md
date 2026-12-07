@@ -85,7 +85,7 @@ Table tests follow the `table-test` skill. The spec's "test operation" is a test
 
 ## 6. Documentation
 
-- [ ] 6.1 Update the godoc:
+- [x] 6.1 Update the godoc:
   - `MatchTemplate`: what a parameter matches, the escaped-path rule, and that a `/` inside a value is refused;
   - `PathMatch`: kinds can be added, so a switch needs a default;
   - `Chain.Endpoints()`: template paths are listed with `{name}`;
