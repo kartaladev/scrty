@@ -75,7 +75,11 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 
 ### D4. The event
 
-**Choice.** Every successful listing emits `SessionsListedByAdmin`, in `Actor` and `Target` (the user id). `event.Event` has no count field and none is added. It never carries a handle, IP or user agent. A refused listing emits `AdminAccessDenied` through the `admin-endpoints` path.
+**Choice.** Every successful listing emits `SessionsListedByAdmin`, in `Actor` and `Target` (the user id). `event.Event` has no count field and none is added. It never carries a listed sign-in's handle, client address or user agent, nor a count. Its `User`, `ClientIP`, `Factor` and `Session` (a digest) describe the administrator's own request, as on `AdminAccessDenied`. A refused listing emits `AdminAccessDenied` through the `admin-endpoints` path.
+
+**When (decided 2026-12-08).** The event is emitted once `ListSignIns` returns the list, before the answer is written, so it records the disclosure to the library's or the consumer's writer: a consumer responder that fails after writing part of the list still leaves the record. A refusal, a store outage, or a listing that failed because the caller hung up emits no `SessionsListedByAdmin`. A caller that hangs up after `ListSignIns` returned still leaves the record: the list was obtained. The event goes through the chain's event path, so a panicking sink is recovered and logged and the answer is unaffected. Delivery is synchronous, as for every chain event, so a slow sink delays the answer (accepted: the consumer owns the sink).
+
+**Override:** the consumer's `event.Sink` decides what is kept; the library adds no option to suppress the event, because the record is the route's accountability guarantee.
 
 ## Decided
 
@@ -111,6 +115,7 @@ Decided earlier:
 | A user with very many live sign-ins | Accepted: the size is bounded by the session manager's own limits, as in the self-service view; the list budget bounds how often | One large answer |
 | Stolen sign-in must be ended now | Accepted gap against ASVS 7.4.5 (decided view only) | The admin deactivates, which ends all sessions, then reactivates |
 | Event sink panics | Handled (existing recovery) | 200; logged |
+| Event sink is slow | Accepted (synchronous delivery, as for every chain event) | The answer is delayed by the sink |
 | Administrator demoted between check and list | Accepted (D3) | Listed once |
 
 ## Risks / Trade-offs

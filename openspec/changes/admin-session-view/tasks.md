@@ -36,7 +36,7 @@ Table tests follow the `table-test` skill. Each task states how completion is ve
 
 ## 2. The event
 
-- [ ] 2.1 Add `event.SessionsListedByAdmin` and emit it on success (D4), with `Actor` and `Target`. It carries no handle, IP or user agent.
+- [x] 2.1 Add `event.SessionsListedByAdmin` and emit it on success (D4), with `Actor` and `Target`. It carries no handle, IP or user agent.
   - Red: `TestAdminSessionViewEvent`.
   - Verified by `go test -run TestAdminSessionViewEvent ./httpsec/ ./event/`.
 

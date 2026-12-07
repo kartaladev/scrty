@@ -838,6 +838,10 @@ func (c *Chain) statusQuietly(ctx context.Context, err error) int {
 // fault, and the named dependency sentinels. Each list of sentinels is matched
 // with one errwalk.Index scan, which answers exactly as one errwalk.Is per
 // sentinel in the list's order would.
+//
+// A forced dependency may fix its own status (forcedStatus), as the
+// administration session view's outage does with 503; every other forced
+// dependency answers 500.
 func lookup(err error) (status int, ok bool, abort error) {
 	unrecognised := func(stop error) (int, bool, error) {
 		return http.StatusInternalServerError, false, stop

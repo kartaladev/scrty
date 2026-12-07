@@ -40,7 +40,7 @@ The administration endpoints SHALL NOT serve any request that ends one or all of
 - **THEN** the response is 405 and no sign-in ends
 
 ### Requirement: Every session listing is recorded
-Each successful listing SHALL emit an event naming the administrator and the user's identifier, and never a handle, client address or user agent.
+Each successful listing SHALL emit an event naming the administrator and the user's identifier, and never a listed sign-in's handle, client address or user agent.
 
 #### Scenario: Listing recorded
 - **WHEN** an administrator lists `ada`'s two sign-ins

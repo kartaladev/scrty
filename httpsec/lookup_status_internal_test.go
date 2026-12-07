@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/authenticate/oidc"
 	"github.com/kartaladev/scrty/authenticate/password"
@@ -112,6 +113,16 @@ func TestLookupStatus(t *testing.T) {
 		{
 			name:   "recovery dependency",
 			err:    fmt.Errorf("%w: %w", recovery.ErrDependency, errConn),
+			assert: recognised(http.StatusInternalServerError),
+		},
+		{
+			name:   "session view outage wrapping a not-found: its own 503, not the table's 404",
+			err:    &adminSessionsOutage{err: fmt.Errorf("store: %w: %w", session.ErrListUnavailable, admin.ErrNotFound)},
+			assert: recognised(http.StatusServiceUnavailable),
+		},
+		{
+			name:   "another forced dependency wrapping a not-found: 500, the forced status is the outage's own",
+			err:    dependencyOf(fmt.Errorf("store: %w", admin.ErrNotFound), "fixed"),
 			assert: recognised(http.StatusInternalServerError),
 		},
 		{

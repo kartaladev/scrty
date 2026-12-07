@@ -23,6 +23,7 @@ import (
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/eventsink"
 	"github.com/kartaladev/scrty/internal/must"
 	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/ratelimit"
@@ -565,13 +566,18 @@ func TestAdminSessionViewResponse(t *testing.T) {
 		{
 			name:   "a listing failure that is no outage, the caller hanging up: 500, not 503",
 			hangUp: true,
-			assert: func(t *testing.T, _ *adminSessionsWorld, out adminUsersOutcome, _ *received) {
+			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome, _ *received) {
 				t.Helper()
 
 				require.Error(t, out.err)
 				assert.NotErrorIs(t, out.err, session.ErrListUnavailable)
 				assert.Equal(t, http.StatusInternalServerError, out.status)
 				assert.Empty(t, out.body)
+
+				for _, r := range w.logs.records() {
+					assert.NotEqual(t, "httpsec: the administration session view could not list the user's sign-ins", r.Message,
+						"a hang-up is no outage and writes no outage record")
+				}
 			},
 		},
 		{
@@ -853,6 +859,242 @@ func TestAdminSessionViewTarget(t *testing.T) {
 			}
 
 			tc.assert(t, w, w.send(t.Context(), t, http.MethodGet, path))
+		})
+	}
+}
+
+// TestAdminSessionViewEvent pins the listing's record (D4): one
+// SessionsListedByAdmin for each listing the session store returns, written
+// before the answer so a responder that fails still leaves it, naming the
+// administrator as Actor and the listed user as Target and nothing a sign-in
+// holds; none for a refusal or a failed listing; and a sink that panics
+// changes neither the answer nor the log's silence about the event.
+func TestAdminSessionViewEvent(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name      string
+		principal *identity.Principal
+		list      func(ctx context.Context, user identity.UserID) ([]*session.Session, error)
+		admin     []httpsec.AdminOption
+		// charger, when set, is the list budget's charger.
+		charger func(t *testing.T) ratelimit.Charger
+		// check is what the target check answers; nil means it must not run.
+		check func() error
+		// panics makes the event sink panic on every delivery.
+		panics bool
+		// hangUp makes the caller hang up inside the store's listing, which then fails with the
+		// caller's own cancellation.
+		hangUp bool
+		assert func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome)
+	}
+
+	proceed := func() error { return nil }
+
+	refuse := func(err error) func() error { return func() error { return err } }
+
+	// listed asserts exactly one SessionsListedByAdmin, naming the
+	// administrator and ada, and carrying nothing of ada's sign-ins.
+	listed := func(t *testing.T, w *adminSessionsWorld) {
+		t.Helper()
+
+		got := w.events.named(event.SessionsListedByAdmin)
+		require.Len(t, got, 1, "one event for the listing")
+
+		e := got[0]
+		assert.Equal(t, event.OutcomeSuccess, e.Outcome)
+		assert.Equal(t, string(adminSelf), e.Actor)
+		assert.Equal(t, string(adminAda), e.Target)
+		assert.Empty(t, e.Cause)
+		assert.Empty(t, e.Operation)
+		assert.Empty(t, e.Changed)
+
+		// Every field, rendered: nothing a listed sign-in holds is in it.
+		rendered := fmt.Sprintf("%+v", e)
+
+		for _, held := range []string{
+			adminAdaLaptop.String(), adminAdaPhone.String(), "s-" + adminAdaLaptop.String(), "s-" + adminAdaPhone.String(),
+			"198.51.100.9", "203.0.113.5", "Phone/1.0", "Laptop/2.0",
+		} {
+			assert.NotContains(t, rendered, held)
+		}
+	}
+
+	// none asserts no SessionsListedByAdmin was reported.
+	none := func(status int) func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome) {
+		return func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome) {
+			t.Helper()
+
+			require.Error(t, out.err)
+			assert.Equal(t, status, out.status)
+			assert.Empty(t, w.events.named(event.SessionsListedByAdmin), "nothing was listed for the caller")
+		}
+	}
+
+	cases := []testCase{
+		{
+			name: "two sign-ins: one event with the actor and the target, and nothing of the sign-ins",
+			list: adminListing(
+				adminStoredSignIn(adminAdaPhone, 3*time.Hour, "198.51.100.9", "Phone/1.0"),
+				adminStoredSignIn(adminAdaLaptop, time.Minute, "203.0.113.5", "Laptop/2.0"),
+			),
+			check: proceed,
+			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome) {
+				t.Helper()
+
+				require.Len(t, adminSessionDocs(t, out), 2)
+				listed(t, w)
+			},
+		},
+		{
+			name:  "no sign-ins: 200 with an empty list, and still one event",
+			list:  adminListing(),
+			check: proceed,
+			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome) {
+				t.Helper()
+
+				require.NoError(t, out.err)
+				assert.Equal(t, http.StatusOK, out.status)
+				assert.JSONEq(t, `{"sessions":[]}`, string(out.body))
+				listed(t, w)
+			},
+		},
+		{
+			name: "a consumer's responder that answers: one event",
+			list: adminListing(adminStoredSignIn(adminAdaLaptop, time.Minute, "203.0.113.5", "Laptop/2.0")),
+			admin: []httpsec.AdminOption{httpsec.WithAdminSessionListResponder(
+				func(ex *httpsec.Exchange, _ identity.UserID, _ []session.SignIn) error {
+					ex.Writer.WriteHeader(http.StatusAccepted)
+
+					return nil
+				})},
+			check: proceed,
+			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome) {
+				t.Helper()
+
+				require.NoError(t, out.err)
+				assert.Equal(t, http.StatusAccepted, out.status)
+				listed(t, w)
+			},
+		},
+		{
+			name: "a consumer's responder that fails: 500, and still one event (the listing was read)",
+			list: adminListing(adminStoredSignIn(adminAdaLaptop, time.Minute, "203.0.113.5", "Laptop/2.0")),
+			admin: []httpsec.AdminOption{httpsec.WithAdminSessionListResponder(
+				func(*httpsec.Exchange, identity.UserID, []session.SignIn) error { return errAdminResponder })},
+			check: proceed,
+			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome) {
+				t.Helper()
+
+				require.Error(t, out.err)
+				assert.Equal(t, http.StatusInternalServerError, out.status)
+				listed(t, w)
+			},
+		},
+		{
+			name: "the session store cannot list: 503, and no event",
+			list: func(context.Context, identity.UserID) ([]*session.Session, error) {
+				return nil, errors.New("connection refused")
+			},
+			check:  proceed,
+			assert: none(http.StatusServiceUnavailable),
+		},
+		{
+			// Every other store failure is an outage (the row above), so a hang-up is the one listing
+			// failure of another kind; it is no more listed than an outage is.
+			name:   "the caller hangs up during the listing: 500, and no event",
+			check:  proceed,
+			hangUp: true,
+			assert: none(http.StatusInternalServerError),
+		},
+		{
+			name: "a caller who is not a super administrator: 403, and no listing event",
+			principal: func() *identity.Principal {
+				roles := adminOpsRoles()
+
+				return &identity.Principal{ID: "u-admin", Username: "root@example.com", Roles: roles, ActiveRole: roles[0]}
+			}(),
+			assert: none(http.StatusForbidden),
+		},
+		{
+			name:   "an unknown user: 404, and no event",
+			check:  refuse(admin.ErrNotFound),
+			assert: none(http.StatusNotFound),
+		},
+		{
+			name: "the list budget is spent: 429, and no event",
+			charger: func(t *testing.T) ratelimit.Charger {
+				t.Helper()
+
+				c := httpsec.NewMockCharger(gomock.NewController(t))
+				c.EXPECT().Charge(gomock.Any(), "u-admin").Return(ratelimit.Receipt{}, true, nil)
+
+				return c
+			},
+			assert: none(http.StatusTooManyRequests),
+		},
+		{
+			name:    "the list budget cannot be decided: 503, and no event",
+			charger: func(t *testing.T) ratelimit.Charger { t.Helper(); return roleChargerDown(t) },
+			assert:  none(http.StatusServiceUnavailable),
+		},
+		{
+			name:   "the event sink panics: still 200, the panic recovered and logged without the event",
+			list:   adminListing(adminStoredSignIn(adminAdaLaptop, time.Minute, "203.0.113.5", "Laptop/2.0")),
+			check:  proceed,
+			panics: true,
+			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome) {
+				t.Helper()
+
+				require.Len(t, adminSessionDocs(t, out), 1)
+
+				var recovered int
+
+				for _, r := range w.logs.records() {
+					if r.Message == eventsink.MsgSinkPanicked {
+						recovered++
+
+						assert.Zero(t, r.NumAttrs(), "nothing of the event reaches the log")
+					}
+				}
+
+				assert.Equal(t, 1, recovered, "the recovered panic is logged once")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := tc.admin
+			if tc.charger != nil {
+				opts = append(opts, httpsec.WithAdminListLimiter(tc.charger(t), time.Minute))
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			list := tc.list
+			if tc.hangUp {
+				list = func(context.Context, identity.UserID) ([]*session.Session, error) {
+					cancel()
+
+					return nil, context.Canceled
+				}
+			}
+
+			w := newAdminSessionsWorld(t, adminSessionsSetup{principal: tc.principal, list: list, admin: opts})
+
+			if tc.panics {
+				w.events.before = func(context.Context, event.Event) { panic("sink down") }
+			}
+
+			if tc.check != nil {
+				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(tc.check())
+			}
+
+			tc.assert(t, w, w.send(ctx, t, http.MethodGet, adminSessionsListPath))
 		})
 	}
 }

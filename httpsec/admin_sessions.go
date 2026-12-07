@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/errwalk"
@@ -80,6 +81,14 @@ var adminSessionsOperation = adminOperation{
 // Pass the same *session.Sessions the chain and admin.Users use: a different
 // manager lists from its own store, and its answer is not the one the user's
 // sign-ins were kept in.
+//
+// Every listing the session store returns, one for a user with no sign-in
+// included, is reported as event.SessionsListedByAdmin, naming the
+// administrator as Actor and the listed user as Target and carrying nothing
+// a listed sign-in holds (its User, ClientIP, Factor and Session describe the
+// administrator's own request, as on event.AdminAccessDenied). It is
+// reported before the answer is written, so a consumer's responder that fails
+// (500) still leaves the one event. A refusal or a failed listing reports none.
 //
 // Default: off; the path is not an administration route and reaches the
 // application. A nil sessions is refused with a configuration error. Given
@@ -171,6 +180,10 @@ func (a *adminFeature) listSessions(ex *Exchange, call adminCall) error {
 		return a.sessionsFailure(ex, err)
 	}
 
+	// The sign-ins were read, so the listing is reported before the answer is
+	// written: an answer that then fails still leaves its record.
+	a.emitListed(ex, user)
+
 	if a.cfg.sessionList == nil {
 		return answerAdmin(ex, http.StatusOK, nil, signInListDocument{Sessions: signInDocuments(list, false)})
 	}
@@ -180,6 +193,26 @@ func (a *adminFeature) listSessions(ex *Exchange, call adminCall) error {
 	}
 
 	return nil
+}
+
+// emitListed reports a SessionsListedByAdmin for a listing that was read: the
+// administrator as Actor and the listed user as Target (cleaned and bounded,
+// eventTarget), and no listed sign-in's handle, address or user agent, nor a
+// count; the event's User, ClientIP, Factor and Session are the
+// administrator's own request's (callerEvent). It runs once
+// ListSignIns has returned and before the answer is written, so a listing
+// whose answer then fails, a consumer's responder's failure included, still
+// reports one; and a sink that panics changes nothing the caller sees
+// (emitEvent recovers it).
+func (a *adminFeature) emitListed(ex *Exchange, user identity.UserID) {
+	e := callerEvent(event.SessionsListedByAdmin, event.OutcomeSuccess, ex)
+	e.Target = eventTarget(string(user))
+
+	if p, ok := identity.PrincipalFromContext(ex.Context()); ok && p != nil {
+		e.Actor = string(p.ID)
+	}
+
+	emitEvent(ex.Context(), e)
 }
 
 // forcedStatus is a forcedDependency that answers a status of its own where
