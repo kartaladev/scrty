@@ -168,13 +168,15 @@ func (a *adminFeature) triggerRefusal(ex *Exchange, call adminCall, err error) e
 		return passwordreset.ErrTriggerUnavailable
 	}
 
-	if refusal, found, abort := errwalk.As[*passwordreset.TriggerRefusal](chain); abort == nil && found && refusal != nil {
+	refusal, refused, abort := errwalk.As[*passwordreset.TriggerRefusal](chain)
+	if abort == nil && refused && refusal != nil {
 		a.emitTriggered(ex, call, event.OutcomeFailure, "", adminResetReason(refusal.Reason))
 
 		return refusal
 	}
 
-	if limited, found, abort := errwalk.As[*passwordreset.TriggerLimited](chain); abort == nil && found && limited != nil {
+	limited, wasLimited, abort := errwalk.As[*passwordreset.TriggerLimited](chain)
+	if abort == nil && wasLimited && limited != nil {
 		ex.Writer.SetHeader("Retry-After", retryAfterSeconds(limited.RetryAfter))
 		a.emitTriggered(ex, call, event.OutcomeFailure, "", adminResetCauseLimited)
 

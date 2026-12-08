@@ -87,6 +87,7 @@ var (
 // TriggerRefusal is Trigger's refusal of a user, with the reason: one of the
 // Reason constants. It matches ErrTriggerNotAllowed.
 type TriggerRefusal struct {
+	// Reason is one of the Reason constants.
 	Reason string
 }
 
@@ -218,7 +219,7 @@ func (r *Resets) Trigger(ctx context.Context, user identity.UserID) (TriggerOutc
 			msgTriggerLoadFailed)
 	}
 
-	if reason := r.triggerRefusal(ctx, details); reason != "" {
+	if reason := r.refusalReason(ctx, details); reason != "" {
 		return TriggerOutcome{}, &TriggerRefusal{Reason: reason}
 	}
 
@@ -271,9 +272,9 @@ func dependencyFault(err error, text string) error {
 	return diag.Wrap(err, text, depfault.ErrFailed)
 }
 
-// triggerRefusal returns the first reason details may not be triggered for,
+// refusalReason returns the first reason details may not be triggered for,
 // or "" when none applies.
-func (r *Resets) triggerRefusal(ctx context.Context, details *identity.Details) string {
+func (r *Resets) refusalReason(ctx context.Context, details *identity.Details) string {
 	switch {
 	case !details.Active:
 		return ReasonInactive

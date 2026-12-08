@@ -42,7 +42,9 @@ func (r *noticeRecorder) notify(ctx context.Context, user identity.UserID, previ
 	_, has := ctx.Deadline()
 
 	r.mu.Lock()
-	r.calls = append(r.calls, noticeCall{user: user, previous: previous, changedAt: at, ctxErr: ctx.Err(), hasDeadline: has})
+	r.calls = append(r.calls, noticeCall{
+		user: user, previous: previous, changedAt: at, ctxErr: ctx.Err(), hasDeadline: has,
+	})
 	r.mu.Unlock()
 
 	if r.act == nil {
@@ -93,6 +95,8 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 		// viaImport changes the email through the Importer instead of Update.
 		viaImport bool
 		act       func(ctx context.Context) error
+		// ctx modifies the caller's context; nil leaves it unchanged.
+		ctx func(ctx context.Context) context.Context
 		// cancelOnCommit cancels the caller's context as the store commits.
 		cancelOnCommit bool
 		// version is the version the caller sends; 0 means the stored one, 3.
@@ -140,12 +144,24 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 	}
 
 	cases := []testCase{
-		{name: "changed address notifies the previous one", stored: noticeOld, newEmail: noticeNew, assert: called(noticeOld, stamp)},
-		{name: "the Users clock stands in for a missing update time", stored: noticeOld, newEmail: noticeNew, zeroStamp: true, assert: called(noticeOld, testNow)},
+		{
+			name:   "changed address notifies the previous one",
+			stored: noticeOld, newEmail: noticeNew,
+			assert: called(noticeOld, stamp),
+		},
+		{
+			name:   "the Users clock stands in for a missing update time",
+			stored: noticeOld, newEmail: noticeNew, zeroStamp: true,
+			assert: called(noticeOld, testNow),
+		},
 		{name: "case-only change is not noticed", stored: noticeOld, newEmail: "OLD@Example.com", assert: notCalled},
 		{name: "same address re-sent is not noticed", stored: noticeOld, newEmail: noticeOld, assert: notCalled},
 		{name: "change from no email is not noticed", stored: "", newEmail: noticeNew, assert: notCalled},
-		{name: "change to empty notifies the previous address", stored: noticeOld, newEmail: "", assert: called(noticeOld, stamp)},
+		{
+			name:   "change to empty notifies the previous address",
+			stored: noticeOld, newEmail: "",
+			assert: called(noticeOld, stamp),
+		},
 		{name: "no notifier does nothing", stored: noticeOld, newEmail: noticeNew, noNotifier: true, assert: notCalled},
 		{
 			name: "import changing the email does not notify", stored: noticeOld, newEmail: noticeNew, viaImport: true,
@@ -180,7 +196,19 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 			assert:         called(noticeOld, stamp),
 		},
 		{
-			name: "notifier that hangs is cut at the bound and logged as a timeout", stored: noticeOld, newEmail: noticeNew,
+			name:   "caller cancelled before the call still sends the notice on a live context",
+			stored: noticeOld, newEmail: noticeNew,
+			ctx: func(ctx context.Context) context.Context {
+				cctx, cancel := context.WithCancel(ctx)
+				cancel()
+
+				return cctx
+			},
+			assert: called(noticeOld, stamp),
+		},
+		{
+			name:   "notifier that hangs is cut at the bound and logged as a timeout",
+			stored: noticeOld, newEmail: noticeNew,
 			act: func(ctx context.Context) error {
 				<-ctx.Done()
 
@@ -200,18 +228,22 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 			},
 		},
 		{
-			name: "letters that fold only under Unicode case folding are a change", stored: "u\u017fer@example.com", newEmail: "user@example.com",
-			assert: called("u\u017fer@example.com", stamp),
+			name:     "letters that fold only under Unicode case folding are a change",
+			stored:   "u\u017fer@example.com",
+			newEmail: "user@example.com",
+			assert:   called("u\u017fer@example.com", stamp),
 		},
 		{
 			// strings.ToLower maps U+0130 to "i", but IDNA sends mail for
 			// the edited domain elsewhere.
-			name: "a dotted capital I folding to the stored address under Unicode is a change", stored: "alice@icorp.example",
+			name:     "a dotted capital I folding to the stored address under Unicode is a change",
+			stored:   "alice@icorp.example",
 			newEmail: "alice@\u0130corp.example",
 			assert:   called("alice@icorp.example", stamp),
 		},
 		{
-			name: "a Kelvin sign folding to the stored address under Unicode is a change", stored: "alice@kcorp.example",
+			name:     "a Kelvin sign folding to the stored address under Unicode is a change",
+			stored:   "alice@kcorp.example",
 			newEmail: "alice@\u212Acorp.example",
 			assert:   called("alice@kcorp.example", stamp),
 		},
@@ -241,7 +273,8 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 			},
 		},
 		{
-			name: "a stale version is refused and nothing is noticed", stored: noticeOld, newEmail: noticeNew, version: 2,
+			name:   "a stale version is refused and nothing is noticed",
+			stored: noticeOld, newEmail: noticeNew, version: 2,
 			assert: func(t *testing.T, r result) {
 				require.ErrorIs(t, r.err, admin.ErrStaleUpdate)
 				assert.Empty(t, r.calls)
@@ -264,7 +297,8 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 			},
 		},
 		{
-			name: "a required audit that fails rolls the change back and nothing is noticed", stored: noticeOld, newEmail: noticeNew,
+			name:   "a required audit that fails rolls the change back and nothing is noticed",
+			stored: noticeOld, newEmail: noticeNew,
 			txFail: true,
 			assert: func(t *testing.T, r result) {
 				require.Error(t, r.err)
@@ -273,7 +307,8 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 			},
 		},
 		{
-			name: "with an audit sink the before record is delivered and the notice is sent", stored: noticeOld, newEmail: noticeNew,
+			name:   "with an audit sink the before record is delivered and the notice is sent",
+			stored: noticeOld, newEmail: noticeNew,
 			audit: true,
 			assert: func(t *testing.T, r result) {
 				require.NoError(t, r.err)
@@ -301,6 +336,10 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 				ctx, cancel := context.WithCancel(principalCtx(t, root))
 				defer cancel()
 
+				if tc.ctx != nil {
+					ctx = tc.ctx(ctx)
+				}
+
 				before := admin.User{ID: ada, Username: "ada", Active: true, Version: 3, Email: tc.stored}
 				after := before
 				after.Version, after.Email, after.UpdatedAt = 4, tc.newEmail, stamp
@@ -315,18 +354,22 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 					store.EXPECT().GetUser(gomock.Any(), ada).Return(before, nil).AnyTimes()
 				}
 
-				store.EXPECT().UpdateUser(gomock.Any(), ada, int64(3), gomock.Any(), gomock.Any()).DoAndReturn(
-					func(context.Context, identity.UserID, int64, admin.UserChange, admin.UsernameRelease) (admin.User, bool, error) {
-						if tc.updateErr != nil {
-							return admin.User{}, false, tc.updateErr
-						}
+				update := func(
+					context.Context, identity.UserID, int64, admin.UserChange, admin.UsernameRelease,
+				) (admin.User, bool, error) {
+					if tc.updateErr != nil {
+						return admin.User{}, false, tc.updateErr
+					}
 
-						if tc.cancelOnCommit {
-							cancel()
-						}
+					if tc.cancelOnCommit {
+						cancel()
+					}
 
-						return after, tc.rename, nil
-					}).AnyTimes()
+					return after, tc.rename, nil
+				}
+
+				store.EXPECT().UpdateUser(gomock.Any(), ada, int64(3), gomock.Any(), gomock.Any()).
+					DoAndReturn(update).AnyTimes()
 
 				var (
 					omu   sync.Mutex
@@ -365,12 +408,13 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 
 				if tc.rename {
 					revoker := NewMockSessionRevoker(ctrl)
-					revoker.EXPECT().DeleteByUser(gomock.Any(), ada).DoAndReturn(func(context.Context, identity.UserID) error {
+					revoke := func(context.Context, identity.UserID) error {
 						mark("revoke")
 						revokeAt = time.Since(start)
 
 						return tc.revokeErr
-					})
+					}
+					revoker.EXPECT().DeleteByUser(gomock.Any(), ada).DoAndReturn(revoke)
 					opts = append(opts, admin.WithSessionRevocation(revoker))
 				}
 
@@ -388,10 +432,10 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 					tx := NewMockAuditInTx(ctrl)
 					fakeTx(tx, run, nil)
 
+					failingSink := func(context.Context, admin.Change) error { return errors.New("audit store down") }
+
 					ustore = auditedUserStore{store, tx}
-					opts = append(opts,
-						admin.WithAudit(func(context.Context, admin.Change) error { return errors.New("audit store down") }),
-						admin.WithAuditRequired())
+					opts = append(opts, admin.WithAudit(failingSink), admin.WithAuditRequired())
 				}
 
 				users := newUsers(t, ustore, opts...)
@@ -465,6 +509,8 @@ func TestUsersEmailChangeNoticeOption(t *testing.T) {
 		assert func(t *testing.T, u *admin.Users, err error)
 	}
 
+	noop := func(context.Context, identity.UserID, string, time.Time) error { return nil }
+
 	cases := []testCase{
 		{
 			name: "no option reports no notice",
@@ -475,7 +521,7 @@ func TestUsersEmailChangeNoticeOption(t *testing.T) {
 		},
 		{
 			name: "a notifier reports a notice",
-			opts: []admin.UsersOption{admin.WithEmailChangeNotice(func(context.Context, identity.UserID, string, time.Time) error { return nil })},
+			opts: []admin.UsersOption{admin.WithEmailChangeNotice(noop)},
 			assert: func(t *testing.T, u *admin.Users, err error) {
 				require.NoError(t, err)
 				assert.True(t, u.SendsEmailChangeNotice())

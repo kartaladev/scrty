@@ -338,7 +338,8 @@ func assertQueued(t *testing.T, w *adminResetWorld, out adminResetOutcome, kind 
 
 	var raw map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out.body), &raw))
-	assert.ElementsMatch(t, []string{"queued", "expires_at"}, keysOf(raw), "the body names what was queued and when it expires, nothing else")
+	assert.ElementsMatch(t, []string{"queued", "expires_at"}, keysOf(raw),
+		"the body names what was queued and when it expires, nothing else")
 
 	var doc adminResetDoc
 	require.NoError(t, json.Unmarshal([]byte(out.body), &doc))
@@ -511,6 +512,40 @@ func TestAdminPasswordReset(t *testing.T) {
 	// oneByte is the body of the one-byte bound case.
 	oneByte := firstByteThenFail{}
 
+	// eventOne asserts exactly one trigger event, with outcome, factor and
+	// cause, naming the caller and ada and carrying no address.
+	eventOne := func(outcome, factorWord, cause string) func(t *testing.T, w *adminResetWorld, out adminResetOutcome) {
+		return func(t *testing.T, w *adminResetWorld, _ adminResetOutcome) {
+			t.Helper()
+
+			got := w.events.named(event.AdminPasswordResetTriggered)
+			require.Len(t, got, 1, "one trigger event")
+
+			e := got[0]
+			assert.Equal(t, outcome, e.Outcome)
+			assert.Equal(t, factorWord, string(e.Factor))
+			assert.Equal(t, cause, e.Cause)
+			assert.Equal(t, string(adminSelf), e.Actor)
+			assert.Equal(t, string(adminAda), e.Target)
+			assert.Empty(t, e.Changed)
+			assert.NotContains(t, fmt.Sprintf("%+v", e), adminResetEmail, "the event never carries the address")
+			assert.Empty(t, w.events.named(event.AdminAccessDenied))
+		}
+	}
+
+	eventRefused := func(cause string) func(t *testing.T, w *adminResetWorld, out adminResetOutcome) {
+		return eventOne(event.OutcomeFailure, "", cause)
+	}
+
+	withDetails := func(change func(d *identity.Details, now time.Time)) func(now time.Time) *identity.Details {
+		return func(now time.Time) *identity.Details {
+			d := adminAdaDetails(now, false)
+			change(d, now)
+
+			return d
+		}
+	}
+
 	cases := []testCase{
 		{
 			name:    "a reset is queued for a user with a password and a verified email",
@@ -523,7 +558,9 @@ func TestAdminPasswordReset(t *testing.T) {
 				// The link sent is a triggered reset's, redeemable under its
 				// own purpose.
 				tok := tokenOf(t, w.messages()[0])
-				m, err := onetime.New(passwordreset.PurposeAdminReset, onetime.WithStore(w.tokens), onetime.WithClock(w.clk))
+				m, err := onetime.New(
+					passwordreset.PurposeAdminReset, onetime.WithStore(w.tokens), onetime.WithClock(w.clk),
+				)
 				require.NoError(t, err)
 
 				_, err = m.Check(t.Context(), tok, "")
@@ -557,21 +594,25 @@ func TestAdminPasswordReset(t *testing.T) {
 			setup: adminResetSetup{principal: func() *identity.Principal {
 				ops := &identity.AssignedRole{ID: "g-ops", Name: "ops", Primary: true}
 
-				return &identity.Principal{ID: "u-ops", Username: "ops@example.com", Roles: []*identity.AssignedRole{ops}, ActiveRole: ops}
+				return &identity.Principal{
+					ID: "u-ops", Username: "ops@example.com", Roles: []*identity.AssignedRole{ops}, ActiveRole: ops,
+				}
 			}()},
 			assert: escalated(admin.RuleSuperActor),
 		},
 		{
 			name: "own account",
 			arrange: func(_ *testing.T, w *adminResetWorld) {
-				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(admin.EscalationError{Rule: admin.RuleSelf})
+				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).
+					Return(admin.EscalationError{Rule: admin.RuleSelf})
 			},
 			assert: escalated(admin.RuleSelf),
 		},
 		{
 			name: "a caller demoted since the HTTP check",
 			arrange: func(_ *testing.T, w *adminResetWorld) {
-				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(admin.EscalationError{Rule: admin.RuleSuperActor})
+				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).
+					Return(admin.EscalationError{Rule: admin.RuleSuperActor})
 			},
 			assert: escalated(admin.RuleSuperActor),
 		},
@@ -646,7 +687,9 @@ func TestAdminPasswordReset(t *testing.T) {
 			name: "a spent budget answers 429 with Retry-After in whole seconds, rounded up",
 			setup: adminResetSetup{resets: func(t *testing.T, _ *adminResetWorld) []passwordreset.Option {
 				return []passwordreset.Option{
-					passwordreset.WithTriggerTargetLimit(chargerAnswering(t, true, nil), 90*time.Minute+500*time.Millisecond),
+					passwordreset.WithTriggerTargetLimit(
+						chargerAnswering(t, true, nil), 90*time.Minute+500*time.Millisecond,
+					),
 				}
 			}},
 			arrange: queuesTo(ada, nil),
@@ -672,7 +715,9 @@ func TestAdminPasswordReset(t *testing.T) {
 				msgs := w.messages()
 				require.Len(t, msgs, 1, "the message was offered to the sender")
 
-				m, err := onetime.New(passwordreset.PurposeAdminReset, onetime.WithStore(w.tokens), onetime.WithClock(w.clk))
+				m, err := onetime.New(
+					passwordreset.PurposeAdminReset, onetime.WithStore(w.tokens), onetime.WithClock(w.clk),
+				)
 				require.NoError(t, err)
 
 				_, err = m.Check(t.Context(), tokenOf(t, msgs[0]), "")
@@ -870,7 +915,9 @@ func TestAdminPasswordReset(t *testing.T) {
 		{
 			name: "a token-store failure wrapping not-found is an outage, 500, not 404",
 			setup: adminResetSetup{tokens: func(store *onetime.MemoryStore) onetime.Store {
-				return failingInserts{MemoryStore: store, err: fmt.Errorf("insert failed: %w", identity.ErrUserNotFound)}
+				insertErr := fmt.Errorf("insert failed: %w", identity.ErrUserNotFound)
+
+				return failingInserts{MemoryStore: store, err: insertErr}
 			}},
 			arrange: queuesTo(ada, nil),
 			assert:  outage,
@@ -940,6 +987,91 @@ func TestAdminPasswordReset(t *testing.T) {
 				assertNothingSent(t, w)
 			},
 		},
+		// The rows below pin the event the trigger route reports: one
+		// AdminPasswordResetTriggered naming the administrator, the user's
+		// identifier and what was queued, or the refusal's cause, and never the
+		// address. A refusal of who may administer reports AdminAccessDenied
+		// instead.
+		{name: "event: reset queued", arrange: queuesTo(ada, nil), assert: eventOne(event.OutcomeSuccess, "reset", "")},
+		{
+			name:    "event: invitation queued",
+			arrange: queuesTo(func(now time.Time) *identity.Details { return adminAdaDetails(now, true) }, nil),
+			assert:  eventOne(event.OutcomeSuccess, "invitation", ""),
+		},
+		{
+			name:    "event: refused, inactive",
+			arrange: queuesTo(withDetails(func(d *identity.Details, _ time.Time) { d.Active = false }), nil),
+			assert:  eventRefused(passwordreset.ReasonInactive),
+		},
+		{
+			name: "event: refused, email recently changed",
+			arrange: queuesTo(withDetails(func(d *identity.Details, now time.Time) {
+				d.EmailChangedAt = now.Add(-time.Hour)
+			}), nil),
+			assert: eventRefused(passwordreset.ReasonEmailRecentlyChanged),
+		},
+		{
+			name: "event: refused, no verified email",
+			arrange: queuesTo(withDetails(func(d *identity.Details, _ time.Time) {
+				d.EmailVerifiedAt = time.Time{}
+			}), nil),
+			assert: eventRefused(passwordreset.ReasonNoVerifiedEmail),
+		},
+		{
+			name: "event: refused by a consumer check",
+			setup: adminResetSetup{resets: func(*testing.T, *adminResetWorld) []passwordreset.Option {
+				return []passwordreset.Option{passwordreset.WithChecks(func(context.Context, *identity.Details) error {
+					return errors.New("held")
+				})}
+			}},
+			arrange: queuesTo(ada, nil),
+			assert:  eventRefused(passwordreset.ReasonRefusedByCheck),
+		},
+		{
+			name: "event: refused, budget spent",
+			setup: adminResetSetup{resets: func(t *testing.T, _ *adminResetWorld) []passwordreset.Option {
+				charger := chargerAnswering(t, true, nil)
+
+				return []passwordreset.Option{passwordreset.WithTriggerActorLimit(charger, time.Hour)}
+			}},
+			arrange: queuesTo(ada, nil),
+			assert:  eventRefused("limited"),
+		},
+		{
+			name:    "event: refused, queue full",
+			arrange: queuesTo(ada, notify.ErrQueueFull),
+			assert:  eventRefused("unavailable"),
+		},
+		{
+			name: "event: own account reports an access denial, not a trigger",
+			arrange: func(_ *testing.T, w *adminResetWorld) {
+				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).
+					Return(admin.EscalationError{Rule: admin.RuleSelf})
+			},
+			assert: func(t *testing.T, w *adminResetWorld, _ adminResetOutcome) {
+				t.Helper()
+
+				assert.Empty(t, w.events.named(event.AdminPasswordResetTriggered))
+
+				denied := w.events.named(event.AdminAccessDenied)
+				require.Len(t, denied, 1)
+				assert.Equal(t, string(admin.RuleSelf), denied[0].Cause)
+				assert.Equal(t, httpsec.OperationAdminUsersPasswordReset, denied[0].Operation)
+				assert.Equal(t, string(adminAda), denied[0].Target)
+			},
+		},
+		{
+			name: "event: an unknown user reports nothing",
+			arrange: func(_ *testing.T, w *adminResetWorld) {
+				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(admin.ErrNotFound)
+			},
+			assert: func(t *testing.T, w *adminResetWorld, _ adminResetOutcome) {
+				t.Helper()
+
+				assert.Empty(t, w.events.named(event.AdminPasswordResetTriggered))
+				assert.Empty(t, w.events.named(event.AdminAccessDenied))
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -968,156 +1100,6 @@ func TestAdminPasswordReset(t *testing.T) {
 			}
 
 			tc.assert(t, w, w.post(t, method, path, tc.body))
-		})
-	}
-}
-
-// TestAdminPasswordResetEvent pins the event the trigger route reports: one
-// AdminPasswordResetTriggered naming the administrator, the user's
-// identifier and what was queued, or the refusal's cause, and never the
-// address. A refusal of who may administer reports AdminAccessDenied instead.
-func TestAdminPasswordResetEvent(t *testing.T) {
-	t.Parallel()
-
-	type testCase struct {
-		name    string
-		setup   adminResetSetup
-		arrange func(w *adminResetWorld)
-		assert  func(t *testing.T, w *adminResetWorld)
-	}
-
-	// arrange passes the target check, loads d, and sends with err.
-	arrange := func(d func(now time.Time) *identity.Details, err error) func(w *adminResetWorld) {
-		return func(w *adminResetWorld) {
-			w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(nil)
-			w.loads(d(w.clk.Now()), nil)
-			w.sends(err)
-		}
-	}
-
-	ada := func(now time.Time) *identity.Details { return adminAdaDetails(now, false) }
-
-	// one asserts exactly one trigger event, with outcome, factor and cause,
-	// naming the caller and ada and carrying no address.
-	one := func(outcome, factorWord, cause string) func(t *testing.T, w *adminResetWorld) {
-		return func(t *testing.T, w *adminResetWorld) {
-			t.Helper()
-
-			got := w.events.named(event.AdminPasswordResetTriggered)
-			require.Len(t, got, 1, "one trigger event")
-
-			e := got[0]
-			assert.Equal(t, outcome, e.Outcome)
-			assert.Equal(t, factorWord, string(e.Factor))
-			assert.Equal(t, cause, e.Cause)
-			assert.Equal(t, string(adminSelf), e.Actor)
-			assert.Equal(t, string(adminAda), e.Target)
-			assert.Empty(t, e.Changed)
-			assert.NotContains(t, fmt.Sprintf("%+v", e), adminResetEmail, "the event never carries the address")
-			assert.Empty(t, w.events.named(event.AdminAccessDenied))
-		}
-	}
-
-	refused := func(cause string) func(t *testing.T, w *adminResetWorld) {
-		return one(event.OutcomeFailure, "", cause)
-	}
-
-	withDetails := func(change func(d *identity.Details, now time.Time)) func(now time.Time) *identity.Details {
-		return func(now time.Time) *identity.Details {
-			d := adminAdaDetails(now, false)
-			change(d, now)
-
-			return d
-		}
-	}
-
-	cases := []testCase{
-		{name: "reset queued", arrange: arrange(ada, nil), assert: one(event.OutcomeSuccess, "reset", "")},
-		{
-			name:    "invitation queued",
-			arrange: arrange(func(now time.Time) *identity.Details { return adminAdaDetails(now, true) }, nil),
-			assert:  one(event.OutcomeSuccess, "invitation", ""),
-		},
-		{
-			name:    "refused, inactive",
-			arrange: arrange(withDetails(func(d *identity.Details, _ time.Time) { d.Active = false }), nil),
-			assert:  refused(passwordreset.ReasonInactive),
-		},
-		{
-			name: "refused, email recently changed",
-			arrange: arrange(withDetails(func(d *identity.Details, now time.Time) {
-				d.EmailChangedAt = now.Add(-time.Hour)
-			}), nil),
-			assert: refused(passwordreset.ReasonEmailRecentlyChanged),
-		},
-		{
-			name:    "refused, no verified email",
-			arrange: arrange(withDetails(func(d *identity.Details, _ time.Time) { d.EmailVerifiedAt = time.Time{} }), nil),
-			assert:  refused(passwordreset.ReasonNoVerifiedEmail),
-		},
-		{
-			name: "refused by a consumer check",
-			setup: adminResetSetup{resets: func(*testing.T, *adminResetWorld) []passwordreset.Option {
-				return []passwordreset.Option{passwordreset.WithChecks(func(context.Context, *identity.Details) error {
-					return errors.New("held")
-				})}
-			}},
-			arrange: arrange(ada, nil),
-			assert:  refused(passwordreset.ReasonRefusedByCheck),
-		},
-		{
-			name: "refused, budget spent",
-			setup: adminResetSetup{resets: func(t *testing.T, _ *adminResetWorld) []passwordreset.Option {
-				return []passwordreset.Option{passwordreset.WithTriggerActorLimit(chargerAnswering(t, true, nil), time.Hour)}
-			}},
-			arrange: arrange(ada, nil),
-			assert:  refused("limited"),
-		},
-		{
-			name:    "refused, queue full",
-			arrange: arrange(ada, notify.ErrQueueFull),
-			assert:  refused("unavailable"),
-		},
-		{
-			name: "own account reports an access denial, not a trigger",
-			arrange: func(w *adminResetWorld) {
-				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(admin.EscalationError{Rule: admin.RuleSelf})
-			},
-			assert: func(t *testing.T, w *adminResetWorld) {
-				t.Helper()
-
-				assert.Empty(t, w.events.named(event.AdminPasswordResetTriggered))
-
-				denied := w.events.named(event.AdminAccessDenied)
-				require.Len(t, denied, 1)
-				assert.Equal(t, string(admin.RuleSelf), denied[0].Cause)
-				assert.Equal(t, httpsec.OperationAdminUsersPasswordReset, denied[0].Operation)
-				assert.Equal(t, string(adminAda), denied[0].Target)
-			},
-		},
-		{
-			name: "an unknown user reports nothing",
-			arrange: func(w *adminResetWorld) {
-				w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(admin.ErrNotFound)
-			},
-			assert: func(t *testing.T, w *adminResetWorld) {
-				t.Helper()
-
-				assert.Empty(t, w.events.named(event.AdminPasswordResetTriggered))
-				assert.Empty(t, w.events.named(event.AdminAccessDenied))
-			},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			w := newAdminResetWorld(t, tc.setup)
-			tc.arrange(w)
-
-			w.post(t, http.MethodPost, adminResetPath, "")
-			tc.assert(t, w)
 		})
 	}
 }

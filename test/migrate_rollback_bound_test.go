@@ -82,7 +82,8 @@ func TestMigrationRollback_LockBound(t *testing.T) {
 				return db, p, migrate.IdentityVersionTable
 			},
 			version: versionIdentityEmailChangedAt,
-			locked:  "scrty_users", present: hasColumn("scrty_users", "email_changed_at"),
+			locked:  "scrty_users",
+			present: hasColumn("scrty_users", "email_changed_at"),
 		},
 		{
 			name: "security-state baseline",

@@ -68,6 +68,10 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 
 **Why queue, not wait** (decided 2026-12-06, revising T4): the sender is non-blocking by construction for the public form's timing guarantee. A blocking sender just for the trigger would mean a second sender, a second timeout and a request held for the mail server. "Queued" is what the admin can be told truthfully; whether the mail arrives was never knowable synchronously anyway.
 
+**Recorded exceptions to the Go skills** (from the Go-skills audit, 2026-12-08):
+- `TriggerRefusal` and `TriggerLimited` keep their names rather than the `…Error` suffix: they read as outcomes at the call site (`errors.As(err, &refusal)`), the plan and the route are written against them, and the package already mixes both forms (`SpentError`).
+- Where `Trigger` logs a dependency's failure and returns an error, the returned error has fixed text and the log has only the failure's type: logging plus returning is the package's established way to keep an address out of a returned error (`Request`, `Invite`), not a double handling of the same text.
+
 **Default and override:** none to configure beyond D2 and D3. The checks (`WithChecks`), renderers, sender and lifetimes are the `Resets` value's existing options and apply unchanged.
 
 ### D2. Separate budgets, charged and never refunded

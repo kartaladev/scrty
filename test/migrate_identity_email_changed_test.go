@@ -62,7 +62,11 @@ func TestIdentityMigration_EmailChangedAt(t *testing.T) {
 					"a nullable timestamptz with no default")
 				assert.Equal(t, []string{emailAda + "|null", emailBo + "|null", emailCarol + "|null"},
 					emailChangedAtRows(t, db), "every existing user, a deleted one too, has no change time")
-				assert.Len(t, userRows(t, db), len(before), "no row is added or removed")
+				// userRows now carries the new column, so compare without it:
+				// every other value of every row is as it was.
+				assert.Equal(t, before,
+					queryStrings(t, db, `SELECT (to_jsonb(u) - 'email_changed_at')::text FROM scrty_users u ORDER BY id`),
+					"no row is added, removed or changed, apart from the new column")
 
 				store, err := sqlstore.NewIdentityStore(db)
 				require.NoError(t, err)

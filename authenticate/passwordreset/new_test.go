@@ -172,7 +172,11 @@ func TestNew(t *testing.T) {
 		{name: "nil reset renderer", opts: opt(passwordreset.WithResetRenderer(nil)), assert: refused},
 		{name: "nil invitation renderer", opts: opt(passwordreset.WithInvitationRenderer(nil)), assert: refused},
 		{name: "nil notice renderer", opts: opt(passwordreset.WithChangedNoticeRenderer(nil)), assert: refused},
-		{name: "nil email-change notice renderer", opts: opt(passwordreset.WithEmailChangeNoticeRenderer(nil)), assert: refused},
+		{
+			name:   "nil email-change notice renderer",
+			opts:   opt(passwordreset.WithEmailChangeNoticeRenderer(nil)),
+			assert: refused,
+		},
 		{name: "nil logger", opts: opt(passwordreset.WithLogger(nil)), assert: refused},
 		{name: "nil clock", opts: opt(passwordreset.WithClock(nil)), assert: refused},
 		{name: "typed-nil clock", opts: opt(passwordreset.WithClock((*nilClock)(nil))), assert: refused},
@@ -197,8 +201,16 @@ func TestNew(t *testing.T) {
 			opts:   opt(passwordreset.WithEmailChangeCooldown(72 * time.Hour)),
 			assert: built,
 		},
-		{name: "email-change cool-down turned off", opts: opt(passwordreset.WithoutEmailChangeCooldown()), assert: built},
-		{name: "nil actor budget charger", opts: opt(passwordreset.WithTriggerActorLimit(nil, time.Hour)), assert: refused},
+		{
+			name:   "email-change cool-down turned off",
+			opts:   opt(passwordreset.WithoutEmailChangeCooldown()),
+			assert: built,
+		},
+		{
+			name:   "nil actor budget charger",
+			opts:   opt(passwordreset.WithTriggerActorLimit(nil, time.Hour)),
+			assert: refused,
+		},
 		{
 			name:   "typed-nil actor budget charger",
 			opts:   opt(passwordreset.WithTriggerActorLimit((*MockCharger)(nil), time.Hour)),
@@ -213,7 +225,11 @@ func TestNew(t *testing.T) {
 			},
 			assert: refused,
 		},
-		{name: "nil target budget charger", opts: opt(passwordreset.WithTriggerTargetLimit(nil, time.Hour)), assert: refused},
+		{
+			name:   "nil target budget charger",
+			opts:   opt(passwordreset.WithTriggerTargetLimit(nil, time.Hour)),
+			assert: refused,
+		},
 		{
 			name:   "typed-nil target budget charger",
 			opts:   opt(passwordreset.WithTriggerTargetLimit((*MockCharger)(nil), time.Hour)),

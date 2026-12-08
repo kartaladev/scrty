@@ -65,7 +65,11 @@ func TestIdentityStore_EmailChangedAt(t *testing.T) {
 	}
 
 	type testCase struct {
-		name   string
+		name string
+		// ctx modifies the context the case's assert receives; nil means the
+		// test's own. A case that cancels it keeps t.Context() for set-up and
+		// for reading the table back.
+		ctx    func(ctx context.Context) context.Context
 		assert func(t *testing.T, ctx context.Context, name string)
 	}
 
@@ -221,13 +225,46 @@ func TestIdentityStore_EmailChangedAt(t *testing.T) {
 				assert.True(t, third.Equal(stored(t, ctx, conn.DB, string(created.ID))), "removing the email stamps the store clock")
 			},
 		},
+		{
+			name: "an administrative update under a cancelled context fails and stamps nothing",
+			ctx: func(ctx context.Context) context.Context {
+				cctx, cancel := context.WithCancel(ctx)
+				cancel()
+
+				return cctx
+			},
+			assert: func(t *testing.T, ctx context.Context, name string) {
+				// WithoutCancel keeps the values and drops the cancellation: set-up and
+				// the read-back run live, only the write under test is cancelled.
+				live := context.WithoutCancel(ctx)
+				created, err := newIdentityStore(t, conn.DB, sqlstore.WithClock(storefix.NewClock(first))).
+					CreateUser(live, admin.NewUser{ID: identity.UserID(freshID(t)), Username: name, Email: name + "@example.com"})
+				require.NoError(t, err)
+
+				addr := "new-" + name + "@example.com"
+				_, _, err = newIdentityStore(t, conn.DB, sqlstore.WithClock(storefix.NewClock(second))).
+					UpdateUser(ctx, created.ID, created.Version, admin.UserChange{Email: &addr}, admin.UsernameRelease{})
+
+				require.ErrorIs(t, err, context.Canceled)
+				assert.True(t, stored(t, live, conn.DB, string(created.ID)).IsZero(), "the refused write stamps no change time")
+				got, err := newIdentityStore(t, conn.DB).LoadByUserID(live, created.ID)
+				require.NoError(t, err)
+				assert.Equal(t, name+"@example.com", got.Email, "the refused write leaves the email as it was")
+				assert.True(t, got.EmailChangedAt.IsZero(), "the change time stays unknown")
+			},
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			tc.assert(t, t.Context(), "ec-"+strings.ToLower(rand.Text()[:10]))
+			ctx := t.Context()
+			if tc.ctx != nil {
+				ctx = tc.ctx(ctx)
+			}
+
+			tc.assert(t, ctx, "ec-"+strings.ToLower(rand.Text()[:10]))
 		})
 	}
 }

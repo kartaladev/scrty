@@ -377,7 +377,10 @@ type EmailChangeNotifier func(ctx context.Context, user identity.UserID, previou
 func WithEmailChangeNotice(notify EmailChangeNotifier) UsersOption {
 	return usersOption(func(c *usersConfig) error {
 		if notify == nil {
-			return fmt.Errorf("%w: email change notifier is nil; leave admin.WithEmailChangeNotice out to send no notice", ErrConfig)
+			return fmt.Errorf(
+				"%w: email change notifier is nil; leave admin.WithEmailChangeNotice out to send no notice",
+				ErrConfig,
+			)
 		}
 
 		c.emailNotice = notify

@@ -431,13 +431,14 @@ func (u *Users) validateNew(nu NewUser) error {
 // time when the email equals the stored one ignoring ASCII letter case only,
 // so re-sending the current address does not unverify it, and clears it
 // otherwise, so a new or cleared address, or one equal to the stored one only
-// under Unicode case folding, is unverified until the caller says otherwise. The store
-// makes that comparison under its row lock (see UserStore.UpdateUser). The
-// event lists the fields the change names, except a username that renamed
-// nothing, and email_verified_at also when a named email leaves the user with
-// no verification time. A verification time named for a user with no email,
-// and an empty change, or a version below one, are ErrInvalidInput; a version
-// that differs from the stored one is ErrStaleUpdate and changes nothing.
+// under Unicode case folding, is unverified until the caller says otherwise.
+// The store makes that comparison under its row lock (see
+// UserStore.UpdateUser). The event lists the fields the change names, except a
+// username that renamed nothing, and email_verified_at also when a named email
+// leaves the user with no verification time. A verification time named for a
+// user with no email, and an empty change, or a version below one, are
+// ErrInvalidInput; a version that differs from the stored one is
+// ErrStaleUpdate and changes nothing.
 //
 // A change naming a username renames the user (see UserChange.Username); the
 // store writes it under the rules of creation, so a username another user has,
@@ -551,8 +552,8 @@ func (u *Users) Update(ctx context.Context, userID identity.UserID, version int6
 // record for the audit sink (nil without one), and the stored email for the
 // notifier (empty when no notifier is set, the change names no email, or the
 // user has no email; it is returned whenever the record was read, whatever
-// the reason). A read at a version other
-// than the caller's is ErrStaleUpdate, before anything is written.
+// the reason). A read at a version other than the caller's is ErrStaleUpdate,
+// before anything is written.
 //
 // A named username that differs from the stored one byte for byte is checked
 // against the username policy; one equal to it is not checked again. The
@@ -697,7 +698,9 @@ var errEmailNoticePanicked = errors.New("admin: the email-change notifier panick
 // errEmailNoticePanicked, so the failure is logged once, as a panic; the
 // panic's value, type and frames are dropped, since the value may quote an
 // address.
-func (u *Users) callEmailNotice(ctx context.Context, userID identity.UserID, previous string, at time.Time) (err error) {
+func (u *Users) callEmailNotice(
+	ctx context.Context, userID identity.UserID, previous string, at time.Time,
+) (err error) {
 	defer func() {
 		if value := recover(); value != nil {
 			err = errEmailNoticePanicked

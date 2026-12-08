@@ -505,7 +505,8 @@ func TestTrigger(t *testing.T) {
 
 				sent := e.sent.all()
 				require.Len(t, sent, 1)
-				assert.True(t, honouredAs(t, e.f, passwordreset.PurposeAdminReset, tokenFromLink(t, linkIn(t, sent[0]))),
+				token := tokenFromLink(t, linkIn(t, sent[0]))
+				assert.True(t, honouredAs(t, e.f, passwordreset.PurposeAdminReset, token),
 					"accepted: the token stays live until it expires")
 			},
 		},
@@ -1060,7 +1061,7 @@ func TestTriggerBudgets(t *testing.T) {
 			// A consumer's in-memory limiter at its key bound refuses a new
 			// key with an error wrapping ErrLimiterFull, together with
 			// exceeded: an outage to fail closed on, not a spent budget.
-			name: "consumer limiter full: the second user is unavailable, ErrLimiterFull reachable, logged, nothing issued",
+			name: "consumer limiter full: second user unavailable, ErrLimiterFull reachable, logged, nothing issued",
 			setup: func(t *testing.T, e *budgetEnv) []passwordreset.Option {
 				anyUser(t, e)
 

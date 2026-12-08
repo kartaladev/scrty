@@ -13,15 +13,15 @@ import (
 	"github.com/kartaladev/scrty/identity"
 )
 
-// The contract that every identity store records when a user's email last
-// changed by more than ASCII letter case, on the store's own clock, and returns it
-// with the user's details. A password reset an administrator triggers holds
-// back while that time is recent, so a store that stamps too rarely lets an
-// edit-then-reset takeover through, and one that stamps a re-sent address or a
-// letter-case edit locks the owner out of recovery for nothing. A user whose
-// email never changed, and a user created with one, read as unknown (the zero
-// time).
-
+// The email-change contract: every identity store records when a user's email
+// last changed by more than ASCII letter case, on the store's own clock, and
+// returns it with the user's details. A password reset an administrator
+// triggers holds back while that time is recent, so a store that stamps too
+// rarely lets an edit-then-reset takeover through, and one that stamps a
+// re-sent address or a letter-case edit locks the owner out of recovery for
+// nothing. A user whose email never changed, and a user created with one, read
+// as unknown (the zero time).
+//
 // The instants the email-change cases place the store's clock at. Both are
 // whole seconds, so a store that keeps less than a second still returns them
 // exactly.
