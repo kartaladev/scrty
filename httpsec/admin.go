@@ -496,9 +496,11 @@ type adminHandler func(ex *Exchange, call adminCall) error
 
 // operationHandlers is the handler of every operation, by operation id: the
 // user, role and assignment handlers together, and the session view's and the
-// reset trigger's when they are served. That they cover every id of adminOperations, once each, is
-// pinned by a test; an operation without a handler is a programming error, not
-// a runtime case, and construction refuses it.
+// reset trigger's when they are served. The inventory is pinned by
+// admin_handlers_cover_internal_test.go; the opt-in handlers by the
+// construction-time refusal and TestChainEndpoints_EveryEntryIsAnswered. An
+// operation without a handler is a programming error, not a runtime case, and
+// construction refuses it.
 func (a *adminFeature) operationHandlers() map[string]adminHandler {
 	handlers := make(map[string]adminHandler, len(adminOperations)+len(adminOptInOperations))
 
