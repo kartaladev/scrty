@@ -627,12 +627,7 @@ func TestAdminSessionViewResponse(t *testing.T) {
 		{
 			name: "a store error chain at the walk budget: still 503, outage logged once, no event",
 			list: func(context.Context, identity.UserID) ([]*session.Session, error) {
-				err := errors.New("dial tcp sessions.internal:5432: connection refused")
-				for range 999 {
-					err = fmt.Errorf("layer: %w", err)
-				}
-
-				return nil, err
+				return nil, adminDeepError(errors.New("dial tcp sessions.internal:5432: connection refused"))
 			},
 			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome, _ *received) {
 				t.Helper()

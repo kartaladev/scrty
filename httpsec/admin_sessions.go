@@ -317,7 +317,8 @@ func outageOfRoot(ex *Exchange, err error) bool {
 		return true
 	}
 
-	if fault, ok := err.(*diag.Fault); ok { //nolint:errorlint // the root only: the manager's own fault, never a wrapped one
+	// A typed-nil fault is no fault: Unwrap would dereference it, so it falls to the context's rule.
+	if fault, ok := err.(*diag.Fault); ok && fault != nil { //nolint:errorlint // the root only: the manager's own fault, never a wrapped one
 		parts := fault.Unwrap()
 
 		// The last part is the store's error; the ones ahead are the kinds.
