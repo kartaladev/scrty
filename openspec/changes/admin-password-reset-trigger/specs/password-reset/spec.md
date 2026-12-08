@@ -113,6 +113,10 @@ The reset manager SHALL issue its own one-time tokens over a consumer-given toke
 - **WHEN** a reset token is issued
 - **THEN** the token store holds a hash of its secret and not the secret
 
+#### Scenario: Link outlived an email change
+- **WHEN** a reset link is issued to `ada` at 10:00 and her email changes at 10:05
+- **THEN** redeeming the link is refused as invalid, as it would be after a password change
+
 #### Scenario: Administrator-triggered token redeemed
 - **WHEN** a reset token an administrator triggered for `ada` 10 minutes ago is redeemed with a new password
 - **THEN** the redemption succeeds and `ada`'s password is changed
