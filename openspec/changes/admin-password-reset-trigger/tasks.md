@@ -94,7 +94,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 5. Documentation
 
-- [ ] 5.1 Update the godoc for `Trigger` and every option, naming its default.
+- [x] 5.1 Update the godoc for `Trigger` and every option, naming its default.
   - The `passwordreset` package doc: trigger versus request versus invite; 202 means queued, and a failure after queueing is only logged; budgets are per process by default.
   - The `admin` package doc: the notice.
   - An `Example` for wiring the route with the notifier.

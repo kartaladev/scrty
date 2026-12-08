@@ -162,6 +162,19 @@
 // does not suit, WithAuditTimeout) on the three services and
 // httpsec.WithAdminAuditRequired on the endpoints.
 //
+// # Email change notice
+//
+// WithEmailChangeNotice makes Users.Update tell the previous address of an
+// account that its email was changed, through a notifier the application
+// gives; passwordreset.Resets.EmailChangeNotifier is a ready one, and the
+// cool-down on an administrator-triggered reset (httpsec.WithAdminPasswordReset)
+// protects an account only while its owner hears of the change. Only
+// Users.Update notifies: an email changed through the Importer, which stamps
+// the change time but sends no notice, or through the identity port, for
+// example by an OIDC sync, tells nobody. The notice is fail-open: a notifier
+// that fails, times out or panics is logged, naming the user and never an
+// address, and the update still succeeds. The default is no notice.
+//
 // # Usernames and reservations
 //
 // A username is unique ignoring letter case, over every user, deleted users

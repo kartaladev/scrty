@@ -43,6 +43,40 @@
 // The manager logs it. The user retries once the store is back, within the
 // source's allowance.
 //
+// # Trigger, Request and Invite
+//
+// Three calls issue a link, for three different askers. Request is the user's
+// own, for a forgotten password, and answers nothing. Invite is an
+// administrator's, for a user who has no password. Trigger is an
+// administrator's too, for a user chosen by reference: it issues a reset for a
+// user with a password and an invitation for one without, and tells the
+// administrator which, and until when (TriggerOutcome), never the link.
+// httpsec.WithAdminPasswordReset serves it as a route. Trigger refuses what
+// Request would answer with silence: an inactive user, one with no verified
+// email, one a consumer check refuses, and one whose email changed within the
+// cool-down, each with a *TriggerRefusal.
+//
+// A nil error from Trigger, and the 202 of the route, mean the message was
+// queued, not delivered. A failure after queueing is only logged by the
+// sender, and the token expires unused; the administrator triggers again.
+//
+// Trigger is charged to two budgets, per administrator (WithTriggerActorLimit,
+// 30 an hour by default) and per user (WithTriggerTargetLimit, 3 an hour by
+// default). The defaults count in memory, in this process and for this Resets
+// value only: with several replicas, or several Resets values, each lets an
+// administrator spend the full budget. Pass shared chargers, over a store
+// every replica reaches, to make the budget one.
+//
+// The email-change cool-down refuses Trigger for 24 hours after a user's email
+// changed (WithEmailChangeCooldown, WithoutEmailChangeCooldown), so an
+// administrator who sets a user's email to their own address cannot reset the
+// password to it at once. The identity stores record the time of the change:
+// apply the migration that adds the column (20261205000000) before upgrading,
+// or a change made before it is unknown and never refuses. A store of the
+// consumer's own must record it too (identity.Details.EmailChangedAt). Give
+// admin.WithEmailChangeNotice the Resets value's EmailChangeNotifier, so the
+// previous address hears of the change.
+//
 // # Clock skew
 //
 // A token issued before the user's last password change is refused by
