@@ -10,6 +10,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/depfault"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/errwalk"
 	"github.com/kartaladev/scrty/internal/hangup"
@@ -124,9 +125,15 @@ func refuseAdminBody(ex *Exchange) error {
 }
 
 // triggerRefusal is the answer to Trigger's error, read through one bounded
-// walk, unavailable first so that nothing inside the cause of an outage can
+// walk. Only Trigger's own outcomes choose the status, so the failures whose
+// cause is the consumer's are read first, and nothing inside such a cause can
 // pick the answer:
 //
+//   - a failure Trigger marks as its user loader's or token store's
+//     (depfault.ErrFailed, which no consumer can build) is an outage, answered
+//     500 behind fixed text with no event, whatever the consumer's error
+//     wraps: a refusal, a spent budget, ErrTriggerUnavailable, admin.ErrNoActor
+//     or identity.ErrUserNotFound;
 //   - passwordreset.ErrTriggerUnavailable (503) is returned bare and its cause
 //     logged: the cause, a sender's or a budget's error, is the consumer's, and
 //     one that wrapped a refusal, a spent budget or a 401 would otherwise
@@ -136,9 +143,10 @@ func refuseAdminBody(ex *Exchange) error {
 //   - a *passwordreset.TriggerLimited (429) sets Retry-After to its wait, in
 //     whole seconds rounded up (at most a day), and is returned as that value
 //     alone;
-//   - identity.ErrUserNotFound, a user deleted since the target check, is
-//     admin.ErrNotFound (404), and admin.ErrNoActor stays itself (401); neither
-//     reports an event;
+//   - identity.ErrUserNotFound, a user deleted since the target check (the
+//     loader's own answer, which Trigger returns bare), is admin.ErrNotFound
+//     (404), and admin.ErrNoActor stays itself (401); neither reports an
+//     event;
 //   - anything else, and a chain the walk gives up on, is an outage, answered
 //     500 behind fixed text whatever it wraps.
 func (a *adminFeature) triggerRefusal(ex *Exchange, call adminCall, err error) error {
@@ -146,6 +154,10 @@ func (a *adminFeature) triggerRefusal(ex *Exchange, call adminCall, err error) e
 
 	chain, abort := errwalk.FlattenInto(buf[:], err)
 	if abort != nil {
+		return dependencyOf(err, textAdminResetFailed)
+	}
+
+	if failed, abort := errwalk.Is(chain, depfault.ErrFailed); abort != nil || failed {
 		return dependencyOf(err, textAdminResetFailed)
 	}
 

@@ -138,7 +138,7 @@ type UserChange struct {
 	Email    *string
 	// EmailVerifiedAt is set when non-nil; a pointer to the zero time clears it.
 	// When Email is named and EmailVerifiedAt is nil, the store keeps the
-	// stored verification time if Email equals the stored email ignoring case,
+	// stored verification time if Email equals the stored email ignoring ASCII letter case,
 	// and clears it otherwise, so a new or cleared email is never verified by
 	// the old address's verification (see UserStore.UpdateUser). A non-zero
 	// time with no email to verify is ErrInvalidInput.

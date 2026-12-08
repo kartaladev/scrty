@@ -333,6 +333,17 @@ func TestTrigger(t *testing.T) {
 			},
 		},
 		{
+			name:  "user store failure quoting the address: the returned error does not carry its text",
+			setup: loads(nil, errQuotesAddress),
+			ctx:   asAdmin,
+			assert: func(t *testing.T, e *triggerEnv, out passwordreset.TriggerOutcome, err error) {
+				require.ErrorIs(t, err, errQuotesAddress, "the loader's error stays reachable")
+				failed(t, e, out, err)
+				assert.NotContains(t, err.Error(), adaEmail, "the loader's text may quote the address")
+				assert.NotContains(t, err.Error(), "smtp 550")
+			},
+		},
+		{
 			name:   "loader answers no user and no error",
 			setup:  loads(nil, nil),
 			ctx:    asAdmin,
@@ -427,6 +438,24 @@ func TestTrigger(t *testing.T) {
 				assert.Zero(t, out)
 				assert.Empty(t, e.sent.all(), "nothing may be queued")
 				assert.Contains(t, e.f.logs.String(), "level=ERROR")
+			},
+		},
+		{
+			name: "token store failure quoting the address: the returned error does not carry its text",
+			setup: func(t *testing.T, f *fixture) {
+				loads(ada(t), nil)(t, f)
+
+				store := NewMockTokenStore(f.ctrl)
+				store.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(errQuotesAddress).AnyTimes()
+				f.tokens = store
+			},
+			ctx: asAdmin,
+			assert: func(t *testing.T, e *triggerEnv, out passwordreset.TriggerOutcome, err error) {
+				require.ErrorIs(t, err, errQuotesAddress, "the store's error stays reachable")
+				assert.NotContains(t, err.Error(), adaEmail, "the store's text may quote the address")
+				assert.NotContains(t, err.Error(), "smtp 550")
+				assert.Zero(t, out)
+				assert.Empty(t, e.sent.all(), "nothing may be queued")
 			},
 		},
 		{

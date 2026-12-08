@@ -342,6 +342,67 @@ func TestRedeem(t *testing.T) {
 			},
 		},
 		{
+			// The link was sent to the address the user had then; a change
+			// of address since means the link is no longer the user's.
+			name: "email changed after the reset was issued",
+			setup: storeAdaWith(func(d *identity.Details) {
+				d.EmailChangedAt = epoch.Add(time.Second)
+			}),
+			token: issued(passwordreset.PurposeReset),
+			assert: func(t *testing.T, e *redeemEnv, _ passwordreset.Result, err error) {
+				kept(t, e, err)
+			},
+		},
+		{
+			name:  "email changed at the instant the reset was issued",
+			setup: storeAdaWith(func(d *identity.Details) { d.EmailChangedAt = epoch }),
+			token: issued(passwordreset.PurposeReset),
+			assert: func(t *testing.T, e *redeemEnv, _ passwordreset.Result, err error) {
+				kept(t, e, err)
+			},
+		},
+		{
+			name:  "email changed after the triggered reset was issued",
+			setup: storeAdaWith(func(d *identity.Details) { d.EmailChangedAt = epoch.Add(time.Second) }),
+			token: issued(passwordreset.PurposeAdminReset),
+			assert: func(t *testing.T, e *redeemEnv, _ passwordreset.Result, err error) {
+				kept(t, e, err)
+			},
+		},
+		{
+			name: "email changed after the invitation was issued",
+			setup: storeAdaWith(func(d *identity.Details) {
+				d.Password = nil
+				d.EmailChangedAt = epoch.Add(time.Second)
+			}),
+			token: issued(passwordreset.PurposeInvitation),
+			assert: func(t *testing.T, e *redeemEnv, _ passwordreset.Result, err error) {
+				kept(t, e, err)
+			},
+		},
+		{
+			name:  "email changed before the reset was issued",
+			setup: storeAdaWith(func(d *identity.Details) { d.EmailChangedAt = epoch.Add(-time.Hour) }),
+			token: issued(passwordreset.PurposeReset),
+			assert: func(t *testing.T, e *redeemEnv, _ passwordreset.Result, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, 1, e.row.writes, "the password was written")
+			},
+		},
+		{
+			name: "email changed before the invitation was issued",
+			setup: storeAdaWith(func(d *identity.Details) {
+				d.Password = nil
+				d.EmailChangedAt = epoch.Add(-time.Hour)
+			}),
+			token: issued(passwordreset.PurposeInvitation),
+			assert: func(t *testing.T, e *redeemEnv, res passwordreset.Result, err error) {
+				require.NoError(t, err)
+				assert.True(t, res.Invitation, "redeemed as an invitation")
+				assert.Equal(t, 1, e.row.writes, "the password was written")
+			},
+		},
+		{
 			name:  "invitation for a user who has a password",
 			token: issued(passwordreset.PurposeInvitation),
 			assert: func(t *testing.T, e *redeemEnv, _ passwordreset.Result, err error) {

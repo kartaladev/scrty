@@ -341,9 +341,13 @@ type EmailChangeNotifier func(ctx context.Context, user identity.UserID, previou
 // change of a user's email address, with the address the user held before and
 // the time of the change, so the owner of the old mailbox hears of it.
 //
-// It is called only when the email changes beyond letter case: a change that
-// differs from the stored address only in case, one that re-sends the stored
-// address, and one from no address at all call nothing. A change to an empty
+// It is called only when the email changes beyond ASCII letter case: a change
+// that differs from the stored address only in the case of the letters A-Z,
+// one that re-sends the stored address, and one from no address at all call
+// nothing. Every other difference is a change, including one that Unicode
+// case folding would ignore, such as a dotted capital I (U+0130) or the Kelvin
+// sign (U+212A) in place of "i" or "k": such an address reaches another
+// domain, so the old mailbox is told. A change to an empty
 // address from a stored one calls it with the previous address. The previous
 // address is the one Update reads at the caller's version before its
 // conditional write, so a concurrent change fails as ErrStaleUpdate rather

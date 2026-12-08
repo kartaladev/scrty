@@ -67,8 +67,8 @@ var ErrConfig = errors.New("passwordreset: invalid configuration")
 // ErrInvalidReset is the one error every refused redemption returns.
 //
 // A malformed, unknown, expired, spent or wrong-purpose token, a user who is
-// gone or inactive, a token issued before the user's last password change or
-// email verification, an invitation for a user who has a password, a consumer
+// gone or inactive, a token issued before the user's last password change,
+// email change or email verification, an invitation for a user who has a password, a consumer
 // check's refusal and a redemption that lost a race are all this error, the
 // same value. A caller cannot tell them apart, and neither can whoever holds
 // the token. Every one of them, except the lost race, leaves the token

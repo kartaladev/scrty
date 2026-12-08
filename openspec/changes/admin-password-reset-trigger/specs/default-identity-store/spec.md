@@ -3,11 +3,15 @@
 ## ADDED Requirements
 
 ### Requirement: The store records when a user's email changed
-The shipped identity stores SHALL record the store clock's time whenever a write changes a user's email by more than letter case, through administration or import, and SHALL return it with the user's details. Adding an email to a user who had none, and removing one, SHALL count as a change. Creating a user SHALL record none. The shipped stores never write an email given through the identity port, so that path records nothing; a consumer store that does write it SHOULD record the time.
+The shipped identity stores SHALL record the store clock's time whenever a write changes a user's email by more than ASCII letter case, through administration or import, and SHALL return it with the user's details. Adding an email to a user who had none, and removing one, SHALL count as a change. Creating a user SHALL record none. The shipped stores never write an email given through the identity port, so that path records nothing; a consumer store that does write it SHOULD record the time.
 
 #### Scenario: Administrative change
 - **WHEN** `ada`'s email is changed through the user administration service at 10:00 by the store clock
 - **THEN** her details carry 10:00 as the email change time
+
+#### Scenario: A Unicode variant that folds to the same address
+- **WHEN** `ada`'s email `ada@icorp.example` is changed to `ada@İcorp.example` at 10:00 by the store clock
+- **THEN** her details carry 10:00 as the email change time and her email is no longer verified
 
 #### Scenario: Letter case only
 - **WHEN** `ada`'s email changes only in letter case

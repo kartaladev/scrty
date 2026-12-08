@@ -263,11 +263,12 @@ func (r *Resets) admit(ctx context.Context, tok onetime.Token, invitation bool, 
 	}
 
 	if !issuedAfter(tok.IssuedAt, details.PasswordChangedAt) || !issuedAfter(tok.IssuedAt, details.EmailVerifiedAt) ||
-		!details.EmailVerified() {
+		!issuedAfter(tok.IssuedAt, details.EmailChangedAt) || !details.EmailVerified() {
 		// A reset that outlived a password change, or an email change, is no
-		// longer the user's to redeem.
+		// longer the user's to redeem: its link went to the address the user
+		// had then. An unknown change time (zero) refuses nothing.
 		r.logger.LogAttrs(ctx, slog.LevelDebug,
-			"passwordreset: the token predates the user's last password change or email verification")
+			"passwordreset: the token predates the user's last password change, email change or email verification")
 
 		return nil, ErrInvalidReset
 	}

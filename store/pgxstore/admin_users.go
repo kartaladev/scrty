@@ -341,9 +341,9 @@ func (s *IdentityStore) CreateUser(ctx context.Context, in admin.NewUser) (admin
 // reports false.
 //
 // A change naming an email that differs from the stored one by more than
-// letter case also records the store clock's time as the user's email change
+// ASCII letter case also records the store clock's time as the user's email change
 // time (pgschema.UpdateAdminUserQuery). Re-sending the address, or changing its
-// case only, leaves that time as it was.
+// ASCII letter case only, leaves that time as it was.
 //
 // A rename also locks the username it releases, read under the row lock, with
 // the new username and email, and refuses a new username a reservation live
@@ -715,9 +715,9 @@ func (s *IdentityStore) SetPassword(
 // ImportUser implements admin.ImportStore.
 //
 // An import that updates an existing user and changes the email by more than
-// letter case records the store clock's time as the user's email change time
+// ASCII letter case records the store clock's time as the user's email change time
 // (pgschema.UpdateImportedUser); an import that creates a user, or leaves the
-// email as it was in all but case, leaves it.
+// email as it was in all but ASCII letter case, leaves it.
 //
 // It first takes the transaction-scoped advisory lock of the identifier
 // (pgschema.LockImportIdentifier, a two-key lock that no username or email

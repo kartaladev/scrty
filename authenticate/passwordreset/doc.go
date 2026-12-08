@@ -20,8 +20,9 @@
 //     token of neither;
 //  2. loads the user the token names, by reference, and refuses one who is
 //     unknown or inactive;
-//  3. refuses a token issued before the user's last password change or email
-//     verification, and an invitation for a user who has a password since;
+//  3. refuses a token issued before the user's last password change, email
+//     change or email verification, and an invitation for a user who has a
+//     password since;
 //  4. runs the consumer's checks (WithChecks);
 //  5. refuses a new password containing a NUL byte (RuleContainsNUL), which
 //     bcrypt would refuse only after the consume, and runs the password
@@ -79,10 +80,10 @@
 //
 // # Clock skew
 //
-// A token issued before the user's last password change is refused by
-// comparing the token's issue time with the stored change time, and the two
-// may be read from different replicas' clocks. A token issued within the
-// clock skew between those replicas of a password change may therefore still
+// A token issued before the user's last password change or email change is
+// refused by comparing the token's issue time with the stored change time, and
+// the two may be read from different replicas' clocks. A token issued within
+// the clock skew between those replicas of such a change may therefore still
 // redeem. Run the replicas on synchronised clocks (NTP); the residue is the
 // skew that remains, and is accepted.
 //

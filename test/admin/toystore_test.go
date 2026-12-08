@@ -195,6 +195,11 @@ const (
 	defectImportNeverStampsEmail defect = "import-never-stamps-email"
 	// A write that names an email stamps nothing, whatever it changes.
 	defectNeverStampsEmail defect = "never-stamps-email"
+	// The email-change stamp and the verification kept across an edit fold
+	// letters under Unicode rules (strings.ToLower), as lower() does under a
+	// UTF-8 ctype, so a dotted capital I or a Kelvin sign in place of "i" or
+	// "k" reads as the same address.
+	defectFoldsEmailUnicode defect = "folds-email-unicode"
 )
 
 // defectDeletedWritable is the defect under which one operation, named after
@@ -684,10 +689,23 @@ func (s *toyStore) details(u *toyUser) *identity.Details {
 	}
 }
 
+// sameEmail reports whether a and b are one address for the email-change stamp
+// and the verification kept across an edit: equal ignoring ASCII letter case
+// only, the rule every store applies.
+func (s *toyStore) sameEmail(a, b string) bool {
+	if s.d == defectFoldsEmailUnicode {
+		// The defect is lower()'s fold: strings.EqualFold does not fold U+0130.
+		//nolint:staticcheck // SA6005: the defect needs ToLower's mapping, not EqualFold's.
+		return strings.ToLower(a) == strings.ToLower(b)
+	}
+
+	return ascii.EqualFold(a, b)
+}
+
 // stampEmail records the time the email of the stored user u changes to to, by
-// this view's clock, when the change is beyond letter case.
+// this view's clock, when the change is beyond ASCII letter case.
 func (s *toyStore) stampEmail(u *toyUser, to string) {
-	changed := fold(u.email) != fold(to)
+	changed := !s.sameEmail(u.email, to)
 
 	switch s.d {
 	case defectStampsEmailOnCaseChange:
@@ -938,7 +956,7 @@ func (s *toyStore) applyChange(u *toyUser, c admin.UserChange) error {
 	}
 
 	if c.Email != nil {
-		sameAddress := strings.EqualFold(*c.Email, u.email) && u.email != ""
+		sameAddress := s.sameEmail(*c.Email, u.email) && u.email != ""
 		switch {
 		case c.EmailVerifiedAt != nil, s.d == defectKeepsVerificationOnNewEmail:
 		case s.d == defectClearsVerificationOnSameEmail, !sameAddress:

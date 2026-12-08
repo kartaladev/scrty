@@ -394,7 +394,11 @@ func WithAdminAuditRequired() AdminOption {
 //   - 503 for a message that could not be queued or a budget that could not
 //     decide (passwordreset.ErrTriggerUnavailable), returned bare: its cause
 //     is logged, never answered;
-//   - 500 for any other failure, behind fixed text.
+//   - 500 for any other failure, behind fixed text: a failure of the user
+//     loader or the token store is answered 500 whatever its error wraps,
+//     so a consumer's error that wraps a refusal, a spent budget or a 401
+//     never picks the status. Only the loader's own answer that the user is
+//     unknown (identity.ErrUserNotFound) is 404.
 //
 // A queued, refused (409), limited (429) or unavailable (503) answer reports
 // an event.AdminPasswordResetTriggered.

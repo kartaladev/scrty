@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"strings"
 	"time"
 
 	"github.com/kartaladev/scrty/authenticate/password"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/nilcheck"
@@ -428,9 +428,10 @@ func (u *Users) validateNew(nu NewUser) error {
 
 // Update changes the fields the change names, conditional on version. A change
 // that names the email but no verification time keeps the stored verification
-// time when the email equals the stored one ignoring case, so re-sending the
-// current address does not unverify it, and clears it otherwise, so a new or
-// cleared address is unverified until the caller says otherwise. The store
+// time when the email equals the stored one ignoring ASCII letter case only,
+// so re-sending the current address does not unverify it, and clears it
+// otherwise, so a new or cleared address, or one equal to the stored one only
+// under Unicode case folding, is unverified until the caller says otherwise. The store
 // makes that comparison under its row lock (see UserStore.UpdateUser). The
 // event lists the fields the change names, except a username that renamed
 // nothing, and email_verified_at also when a named email leaves the user with
@@ -641,19 +642,22 @@ const emailNoticeTimeout = 30 * time.Second
 const msgEmailNoticeFailed = "admin: the email-change notice could not be sent; the change is committed"
 
 // noticeEmailChange tells the previous address of a committed email change
-// when a notifier is configured and the address changed beyond letter case.
-// The addresses are compared lower-cased (strings.ToLower), the rule the stores
-// apply in SQL (lower(email)), so the store's stamp and the notice agree on
-// what changed; Unicode case folding is not used, since it would call
-// "u\u017fer" and "user" one address where the stores call them two.
+// when a notifier is configured and the address changed beyond ASCII letter
+// case. The addresses are compared with ascii.EqualFold, which folds only the
+// letters A-Z, the rule the shipped stores apply in SQL to the email-change
+// stamp and to the verification kept across an edit, so the stamp and the
+// notice agree on what changed. Unicode case folding (strings.ToLower,
+// strings.EqualFold) is never used: it calls "alice@\u0130corp.example" (a
+// dotted capital I), "alice@\u212Acorp.example" (the Kelvin sign) and
+// "u\u017fer@example.com" (a long s) the same as their ASCII look-alikes,
+// while IDNA and mail routing treat them as other addresses.
 // It runs the notifier on a context detached from ctx's cancellation and
 // bounded to emailNoticeTimeout; a failure, timeout or panic is logged and
 // changes nothing. updated is the record the store returned: the committed
 // email is read from it, and its update time, or else the Users clock, is the
 // time of the change.
 func (u *Users) noticeEmailChange(ctx context.Context, userID identity.UserID, previous string, updated User) {
-	//nolint:staticcheck // SA6005: EqualFold folds more than the stores do; see the godoc above.
-	if u.cfg.emailNotice == nil || previous == "" || strings.ToLower(previous) == strings.ToLower(updated.Email) {
+	if u.cfg.emailNotice == nil || previous == "" || ascii.EqualFold(previous, updated.Email) {
 		return
 	}
 

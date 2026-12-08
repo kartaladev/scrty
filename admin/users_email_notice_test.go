@@ -204,6 +204,18 @@ func TestUsersEmailChangeNotice(t *testing.T) {
 			assert: called("u\u017fer@example.com", stamp),
 		},
 		{
+			// strings.ToLower maps U+0130 to "i", but IDNA sends mail for
+			// the edited domain elsewhere.
+			name: "a dotted capital I folding to the stored address under Unicode is a change", stored: "alice@icorp.example",
+			newEmail: "alice@\u0130corp.example",
+			assert:   called("alice@icorp.example", stamp),
+		},
+		{
+			name: "a Kelvin sign folding to the stored address under Unicode is a change", stored: "alice@kcorp.example",
+			newEmail: "alice@\u212Acorp.example",
+			assert:   called("alice@kcorp.example", stamp),
+		},
+		{
 			name: "a slow notice does not delay the revocation after a rename", stored: noticeOld, newEmail: noticeNew,
 			rename: true,
 			act: func(ctx context.Context) error {

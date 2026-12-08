@@ -308,7 +308,7 @@ func runUpdateKeepsUnnamedFieldsCase(t *testing.T, newFixture Factory) {
 
 // runUpdateEmailVerificationCases checks how an update that names the email
 // treats the stored verification time: an address equal to the stored one,
-// ignoring case, keeps it, since it is the address that was verified; a
+// ignoring ASCII letter case only, keeps it, since it is the address that was verified; a
 // different or cleared address never inherits it. It also checks that a
 // verification time is refused, changing nothing, when the user has no email
 // to verify.
@@ -420,6 +420,26 @@ func runUpdateEmailVerificationCases(t *testing.T, newFixture Factory) {
 					"the refused update changed the verification time; got %v", after.EmailVerifiedAt)
 			},
 		},
+	}
+
+	for _, v := range unicodeFoldVariants {
+		cases = append(cases, testCase{
+			name:   "a Unicode variant that folds to the same address (" + v.label + ") clears the verification",
+			stored: func(t *testing.T) string { t.Helper(); return emailAt(t, v.stored) },
+			change: func(t *testing.T, _ string) admin.UserChange {
+				t.Helper()
+				changed := emailAt(t, v.changed)
+				return admin.UserChange{Email: &changed}
+			},
+			assert: func(t *testing.T, _ userState, after admin.User, err error) {
+				t.Helper()
+				require.NoError(t, err)
+				assert.Equal(t, emailAt(t, v.changed), after.Email)
+				assert.True(t, after.EmailVerifiedAt.IsZero(),
+					"an address equal to the stored one only under Unicode folding is a different address and "+
+						"never inherits its verification; got %v", after.EmailVerifiedAt)
+			},
+		})
 	}
 
 	for _, tc := range cases {

@@ -135,5 +135,5 @@ var typeTable = []typeRow{
 		"The administrator's or the user's reset trigger budget is spent. The Retry-After header says when to retry."},
 	{"admin-reset-unavailable", 503, "Reset not queued",
 		"The password reset could not be queued. Try again later.",
-		"The message could not be queued, or a reset trigger budget could not be decided. No link was left valid."},
+		"The message could not be queued, or a reset trigger budget could not be decided. A link issued for a message that was not queued is revoked; if the revocation fails too, the link expires unused."},
 }

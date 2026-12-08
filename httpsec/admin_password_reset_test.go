@@ -86,6 +86,10 @@ type adminResetSetup struct {
 
 	// resets are options of the reset manager on top of the world's own.
 	resets func(t *testing.T, w *adminResetWorld) []passwordreset.Option
+
+	// tokens, when set, is the token store the reset manager is given, built
+	// over the world's own.
+	tokens func(store *onetime.MemoryStore) onetime.Store
 }
 
 // adminAdaDetails is ada as the reset manager loads her: active, with a
@@ -138,10 +142,15 @@ func newAdminResetWorld(t *testing.T, setup adminResetSetup) *adminResetWorld {
 		resetOpts = append(resetOpts, setup.resets(t, w)...)
 	}
 
+	var tokens onetime.Store = w.tokens
+	if setup.tokens != nil {
+		tokens = setup.tokens(w.tokens)
+	}
+
 	resets, err := passwordreset.New(passwordreset.Deps{
 		Users:      w.loader,
 		Policy:     policy,
-		Tokens:     w.tokens,
+		Tokens:     tokens,
 		Sender:     nonBlockingSender{w.sender},
 		LinkOrigin: resetOrigin,
 		Sessions:   NewMockSessionEnder(ctrl),
@@ -395,6 +404,20 @@ func tokenOf(t *testing.T, m notify.Message) string {
 	return tok
 }
 
+// failingInserts is a token store whose every insert fails with err, as a
+// consumer's store may fail with an error of its own making.
+type failingInserts struct {
+	*onetime.MemoryStore
+
+	err error
+}
+
+func (s failingInserts) Insert(context.Context, onetime.Token) error { return s.err }
+
+func (s failingInserts) InsertWithin(context.Context, onetime.Token, time.Time, int) (bool, error) {
+	return false, s.err
+}
+
 // chargerAnswering is a trigger budget whose every charge answers exceeded and
 // err.
 func chargerAnswering(t *testing.T, exceeded bool, err error) ratelimit.Charger {
@@ -469,6 +492,20 @@ func TestAdminPasswordReset(t *testing.T) {
 			assert.Equal(t, http.StatusForbidden, out.status)
 			assertNothingSent(t, w)
 		}
+	}
+
+	// outage asserts a 500 behind fixed text, whatever the dependency's error
+	// wraps: no Retry-After, no trigger event, nothing sent and no leak.
+	outage := func(t *testing.T, w *adminResetWorld, out adminResetOutcome) {
+		t.Helper()
+
+		require.Error(t, out.err)
+		assert.Equal(t, http.StatusInternalServerError, out.status)
+		assert.Empty(t, out.header.Get("Retry-After"))
+		assert.Empty(t, w.events.named(event.AdminPasswordResetTriggered), "an outage reports no trigger event")
+		assert.NotContains(t, out.err.Error(), adminResetEmail)
+		assertNoBodyLeak(t, out)
+		assertNothingSent(t, w)
 	}
 
 	// oneByte is the body of the one-byte bound case.
@@ -764,6 +801,79 @@ func TestAdminPasswordReset(t *testing.T) {
 				assertNoBodyLeak(t, out)
 				assertNothingSent(t, w)
 			},
+		},
+		{
+			name: "a loader failure wrapping no actor is an outage, 500, not 401",
+			arrange: func(_ *testing.T, w *adminResetWorld) {
+				allowed(w)
+				w.loads(nil, fmt.Errorf("lookup failed: %w", admin.ErrNoActor))
+			},
+			assert: outage,
+		},
+		{
+			name: "a loader failure wrapping a trigger refusal is an outage, 500, not 409",
+			arrange: func(_ *testing.T, w *adminResetWorld) {
+				allowed(w)
+				w.loads(nil, fmt.Errorf("lookup failed: %w",
+					&passwordreset.TriggerRefusal{Reason: passwordreset.ReasonInactive}))
+			},
+			assert: outage,
+		},
+		{
+			name: "a loader failure that is a bare trigger refusal is an outage, 500, not 409",
+			arrange: func(_ *testing.T, w *adminResetWorld) {
+				allowed(w)
+				w.loads(nil, &passwordreset.TriggerRefusal{Reason: passwordreset.ReasonNoVerifiedEmail})
+			},
+			assert: outage,
+		},
+		{
+			name: "a loader failure wrapping a spent budget is an outage, 500, not 429",
+			arrange: func(_ *testing.T, w *adminResetWorld) {
+				allowed(w)
+				w.loads(nil, fmt.Errorf("lookup failed: %w", &passwordreset.TriggerLimited{RetryAfter: time.Hour}))
+			},
+			assert: outage,
+		},
+		{
+			name: "a loader failure wrapping an unavailable trigger is an outage, 500, not 503",
+			arrange: func(_ *testing.T, w *adminResetWorld) {
+				allowed(w)
+				w.loads(nil, fmt.Errorf("lookup failed: %w", passwordreset.ErrTriggerUnavailable))
+			},
+			assert: outage,
+		},
+		{
+			name: "a loader answering a wrapped not-found, as its contract allows, is 404",
+			arrange: func(_ *testing.T, w *adminResetWorld) {
+				allowed(w)
+				w.loads(nil, fmt.Errorf("no row: %w", identity.ErrUserNotFound))
+			},
+			assert: func(t *testing.T, w *adminResetWorld, out adminResetOutcome) {
+				t.Helper()
+
+				require.ErrorIs(t, out.err, admin.ErrNotFound)
+				assert.Equal(t, http.StatusNotFound, out.status)
+				assert.Empty(t, w.events.named(event.AdminPasswordResetTriggered))
+				assertNothingSent(t, w)
+			},
+		},
+		{
+			name: "a token-store failure wrapping a trigger refusal is an outage, 500, not 409",
+			setup: adminResetSetup{tokens: func(store *onetime.MemoryStore) onetime.Store {
+				return failingInserts{MemoryStore: store, err: fmt.Errorf("insert failed: %w",
+					&passwordreset.TriggerRefusal{Reason: passwordreset.ReasonInactive})}
+			}},
+			arrange: queuesTo(ada, nil),
+			assert:  outage,
+		},
+		{
+			name: "a token-store failure wrapping not-found is an outage, 500, not 404",
+			setup: adminResetSetup{tokens: func(store *onetime.MemoryStore) onetime.Store {
+				return failingInserts{MemoryStore: store, err: fmt.Errorf("insert failed: %w", identity.ErrUserNotFound)}
+			}},
+			arrange: queuesTo(ada, nil),
+			assert:  outage,
 		},
 		{
 			name: "a non-empty body is 422, before the target is checked",

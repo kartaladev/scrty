@@ -3,12 +3,12 @@ package passwordreset
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/depfault"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/token/onetime"
 )
@@ -147,9 +147,9 @@ func (e *triggerUnavailable) Unwrap() []error { return []error{ErrTriggerUnavail
 //  1. the actor is read with admin.ActorFrom; none is admin.ErrNoActor,
 //     before anything is loaded;
 //  2. the user is loaded by reference; an unknown user is
-//     identity.ErrUserNotFound, and a loader that answers no user, another
-//     user, or a user with no username (whose link could never be redeemed)
-//     is an error logged at ERROR;
+//     identity.ErrUserNotFound, returned bare. A loader that fails, or that
+//     answers no user, another user, or a user with no username (whose link
+//     could never be redeemed), is a dependency failure, logged at ERROR;
 //  3. the user is refused with a *TriggerRefusal, matching
 //     ErrTriggerNotAllowed, for the first reason that applies: inactive
 //     (ReasonInactive), email changed within the cool-down
@@ -168,8 +168,16 @@ func (e *triggerUnavailable) Unwrap() []error { return []error{ErrTriggerUnavail
 //     addressed to the user's verified email whatever the renderer returns.
 //
 // Nothing is issued on a refusal, a spent budget or an undecided one. A token
-// store that fails at issue is returned as it is and logged, not as
-// ErrTriggerUnavailable: nothing was handed over. When the sender refuses
+// store that fails at issue is a dependency failure, logged, not
+// ErrTriggerUnavailable: nothing was handed over.
+//
+// A dependency failure, the loader's or the token store's, is returned under
+// fixed text, which never quotes the dependency's own (it may carry what the
+// consumer's store holds), with the dependency's error reachable through
+// errors.Is and errors.As. Its outcome is none of Trigger's: the
+// administration route answers it 500 whatever the dependency's error wraps.
+// A caller that reads the chain itself should know that a consumer's error
+// wrapping, say, ErrTriggerNotAllowed is still reachable in it. When the sender refuses
 // the message (notify.ErrQueueFull from a queued sender, or a synchronous
 // sender's failure under WithSynchronousDelivery), the token is revoked and
 // the error matches ErrTriggerUnavailable and wraps the sender's, for
@@ -192,15 +200,22 @@ func (r *Resets) Trigger(ctx context.Context, user identity.UserID) (TriggerOutc
 		return TriggerOutcome{}, err
 	}
 
-	details, err := r.loadByID(ctx, user, "passwordreset: the user to trigger a reset for could not be loaded")
-	if err != nil {
+	details, err := r.loadByID(ctx, user, msgTriggerLoadFailed)
+	switch {
+	case errors.Is(err, identity.ErrUserNotFound):
+		// loadByID answers the bare sentinel, and only for the loader's
+		// answer that the user is unknown.
 		return TriggerOutcome{}, err
+	case err != nil:
+		return TriggerOutcome{}, dependencyFault(err, msgTriggerLoadFailed)
 	}
 
 	if details.Username == "" {
 		// Redemption writes keyed on the username, so the link could never
 		// be redeemed, and "queued" would be untrue.
-		return TriggerOutcome{}, r.loaderViolation(ctx, "passwordreset: the user loader answered a user with no username")
+		return TriggerOutcome{}, dependencyFault(
+			r.loaderViolation(ctx, "passwordreset: the user loader answered a user with no username"),
+			msgTriggerLoadFailed)
 	}
 
 	if reason := r.triggerRefusal(ctx, details); reason != "" {
@@ -224,9 +239,9 @@ func (r *Resets) Trigger(ctx context.Context, user identity.UserID) (TriggerOutc
 
 	presented, tok, err := tokens.Issue(ctx, string(details.ID))
 	if err != nil {
-		r.logFailure(ctx, err, "passwordreset: the triggered token could not be issued", "token-issue")
+		r.logFailure(ctx, err, msgTriggerIssueFailed, "token-issue")
 
-		return TriggerOutcome{}, fmt.Errorf("passwordreset: issue the triggered token: %w", err)
+		return TriggerOutcome{}, dependencyFault(err, msgTriggerIssueFailed)
 	}
 
 	if err := r.deliver(ctx, render(r.link(presented), tok.ExpiresAt), details.Email); err != nil {
@@ -236,6 +251,24 @@ func (r *Resets) Trigger(ctx context.Context, user identity.UserID) (TriggerOutc
 	}
 
 	return TriggerOutcome{Kind: kind, ExpiresAt: tok.ExpiresAt}, nil
+}
+
+// The fixed texts of Trigger's dependency failures, in its records and in the
+// errors it returns.
+const (
+	msgTriggerLoadFailed  = "passwordreset: the user to trigger a reset for could not be loaded"
+	msgTriggerIssueFailed = "passwordreset: the triggered token could not be issued"
+)
+
+// dependencyFault marks err, a failure of the user loader or the token store,
+// as one: text in place of err's own, which may quote what the consumer's
+// store holds, and a match for depfault.ErrFailed, which no consumer can build.
+// err stays reachable through errors.Is and errors.As. The mark is what lets
+// the administration route answer such a failure as an outage, whatever err
+// wraps: a consumer's error that wraps a *TriggerRefusal, a *TriggerLimited,
+// ErrTriggerUnavailable or admin.ErrNoActor is not Trigger's outcome.
+func dependencyFault(err error, text string) error {
+	return diag.Wrap(err, text, depfault.ErrFailed)
 }
 
 // triggerRefusal returns the first reason details may not be triggered for,

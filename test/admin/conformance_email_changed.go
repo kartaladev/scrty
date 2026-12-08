@@ -14,7 +14,7 @@ import (
 )
 
 // The contract that every identity store records when a user's email last
-// changed by more than letter case, on the store's own clock, and returns it
+// changed by more than ASCII letter case, on the store's own clock, and returns it
 // with the user's details. A password reset an administrator triggers holds
 // back while that time is recent, so a store that stamps too rarely lets an
 // edit-then-reset takeover through, and one that stamps a re-sent address or a
@@ -29,6 +29,29 @@ var (
 	emailChangeFirst  = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 	emailChangeSecond = emailChangeFirst.Add(36 * time.Hour)
 )
+
+// unicodeFoldVariants are edits of an address to one that Unicode case
+// folding calls the same (PostgreSQL's lower() under a UTF-8 ctype, Go's
+// strings.ToLower) while the bytes differ beyond ASCII letter case: IDNA maps
+// the edited domain to a different one, so the mail goes elsewhere. Every
+// store judges an email change with the ASCII-only fold, so each of these is
+// a change: stamped, and the old address's verification not inherited.
+var unicodeFoldVariants = []struct {
+	// label names the character in the case's name, in ASCII.
+	label string
+	// stored and changed are the domains before and after the edit.
+	stored, changed string
+}{
+	{label: "dotted capital I", stored: "icorp.example", changed: "\u0130corp.example"},
+	{label: "Kelvin sign", stored: "kcorp.example", changed: "\u212Acorp.example"},
+}
+
+// emailAt returns an address unique to the case and run, at domain.
+func emailAt(t *testing.T, domain string) string {
+	t.Helper()
+
+	return "m-" + tag(t) + "-0@" + domain
+}
 
 // emailChangeCase is one row of the email-change tables: act arranges the user
 // and makes the write under test, returning the user's identifier, and assert
@@ -257,6 +280,27 @@ func runEmailChangedAtCases(t *testing.T, newFixture Factory) {
 		},
 	}
 
+	for _, v := range unicodeFoldVariants {
+		cases = append(cases, emailChangeCase{
+			name: "a Unicode variant that folds to the same address (" + v.label + ") is a change",
+			act: func(ctx context.Context, t *testing.T, f Fixture) identity.UserID {
+				u := mustCreateUser(ctx, t, f, admin.NewUser{
+					Username: username(t, 0), Name: "Ada", Email: emailAt(t, v.stored), EmailVerifiedAt: verifiedAt,
+				})
+				_, err := changeAt(ctx, t, f, u.ID, emailChangeFirst, setEmail(emailAt(t, v.changed)))
+				require.NoError(t, err)
+
+				return u.ID
+			},
+			assert: func(t *testing.T, d *identity.Details) {
+				assert.Equal(t, emailAt(t, v.changed), d.Email, "the new spelling is stored")
+				requireEmailChangedAt(t, d, emailChangeFirst)
+				assert.True(t, d.EmailVerifiedAt.IsZero(),
+					"the edited address must not inherit the old one's verification; got %v", d.EmailVerifiedAt)
+			},
+		})
+	}
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -398,6 +442,28 @@ func runImportEmailChangedAtCases(t *testing.T, newFixture Factory) {
 			},
 			assert: func(t *testing.T, d *identity.Details) { requireEmailChangedAt(t, d, emailChangeFirst) },
 		},
+	}
+
+	for _, v := range unicodeFoldVariants {
+		cases = append(cases, emailChangeCase{
+			name: "an import with a Unicode variant that folds to the same address (" + v.label + ") stamps",
+			act: func(ctx context.Context, t *testing.T, f Fixture) identity.UserID {
+				in := importedUser(t, 0)
+				in.Email = emailAt(t, v.stored)
+				out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
+				require.NoError(t, err)
+				require.Equal(t, admin.ImportCreated, out)
+
+				in.Email = emailAt(t, v.changed)
+				reimportAt(ctx, t, f, emailChangeFirst, in)
+
+				return in.ID
+			},
+			assert: func(t *testing.T, d *identity.Details) {
+				assert.Equal(t, emailAt(t, v.changed), d.Email, "the new spelling is stored")
+				requireEmailChangedAt(t, d, emailChangeFirst)
+			},
+		})
 	}
 
 	for _, tc := range cases {
