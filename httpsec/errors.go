@@ -838,9 +838,22 @@ func (c *Chain) statusQuietly(ctx context.Context, err error) int {
 // fault, and the named dependency sentinels. Each list of sentinels is matched
 // with one errwalk.Index scan, which answers exactly as one errwalk.Is per
 // sentinel in the list's order would.
+//
+// A forced dependency may fix its own status (forcedStatus), as the
+// administration session view's outage does with 503; every other forced
+// dependency answers 500. The error itself is checked for it before the
+// chain is walked, in constant time, so the outage answers 503 whatever the
+// length of the chain it wraps.
 func lookup(err error) (status int, ok bool, abort error) {
 	unrecognised := func(stop error) (int, bool, error) {
 		return http.StatusInternalServerError, false, stop
+	}
+
+	// A root that fixes its own status answers it without a walk, so a chain
+	// longer than the walk budget never turns it into an aborted
+	// classification.
+	if fixed, ok := err.(forcedStatus); ok { //nolint:errorlint // the root only: the walk below reads the chain
+		return fixed.forcedStatus(), true, nil
 	}
 
 	// The chain is walked into this frame's own array, so a chain of up to
@@ -861,9 +874,15 @@ func lookup(err error) (status int, ok bool, abort error) {
 	// so it is answered before the challenge and the refusal table are read.
 	// So is a dependency a resource server's per-request policy consulted (*dependencyFailure): both
 	// mark themselves, so one scan finds either.
-	if _, found, stop := errwalk.As[forcedDependency](chain); stop != nil {
+	if forced, found, stop := errwalk.As[forcedDependency](chain); stop != nil {
 		return unrecognised(stop)
 	} else if found {
+		// One that fixes its own status (adminSessionsOutage) answers it, before
+		// any row or sentinel is read: what its cause wraps never changes it.
+		if fixed, ok := forced.(forcedStatus); ok {
+			return fixed.forcedStatus(), true, nil
+		}
+
 		return http.StatusInternalServerError, true, nil
 	}
 

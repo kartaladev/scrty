@@ -74,6 +74,10 @@ type AdminDeps struct {
 //	DELETE /admin/users/{id}/roles/{grantID}         remove an assignment  (OperationAdminAssignmentsRemove)
 //	POST   /admin/users/{id}/roles/{grantID}/primary mark it primary       (OperationAdminAssignmentsPrimary)
 //
+// With WithAdminSessionView, and only then, a user's sign-ins are listed too:
+//
+//	GET    /admin/users/{id}/sessions                list a user's sign-ins (OperationAdminSessionsList)
+//
 // Every route is listed by Chain.Endpoints, answers every method it does not
 // serve with 405 and an Allow header, and never reaches the application.
 // Every response to a request under the prefix carries Cache-Control:
@@ -187,8 +191,9 @@ type AdminDeps struct {
 // credential, and there is no trusted-network bypass. See
 // ExampleEnableAdminEndpoints_isolated.
 //
-// The user and role listings are charged to a per-administrator budget, which
-// by default counts in this process only (WithAdminListLimiter).
+// The user and role listings, and the sign-in listing of WithAdminSessionView,
+// are charged to a per-administrator budget, which by default counts in this
+// process only (WithAdminListLimiter).
 func EnableAdminEndpoints(deps AdminDeps, opts ...AdminOption) Option {
 	return func(c *config) error {
 		a := &adminFeature{deps: deps, cfg: newAdminConfig()}
@@ -474,8 +479,27 @@ func (a *adminFeature) operationHandlers() map[string]adminHandler {
 	maps.Copy(handlers, a.userHandlers())
 	maps.Copy(handlers, a.roleHandlers())
 	maps.Copy(handlers, a.assignmentHandlers())
+	maps.Copy(handlers, a.sessionHandlers())
 
 	return handlers
+}
+
+// operations is every operation the endpoints serve: the inventory
+// (adminOperations), then the opt-in ones the options turned on, in that
+// order. Construction, routing and the declaration all read it, so an opt-in
+// operation is served, declared and judged exactly as the inventory's are.
+func (a *adminFeature) operations() []*adminOperation {
+	ops := make([]*adminOperation, 0, len(adminOperations)+1)
+
+	for i := range adminOperations {
+		ops = append(ops, &adminOperations[i])
+	}
+
+	if a.cfg.sessions != nil {
+		ops = append(ops, &adminSessionsOperation)
+	}
+
+	return ops
 }
 
 // resolvePaths places the endpoints under base and builds the paths they
@@ -484,8 +508,7 @@ func (a *adminFeature) resolvePaths(base string) {
 	a.cfg.prefix.resolve(base)
 	a.paths = a.paths[:0]
 
-	for i := range adminOperations {
-		op := &adminOperations[i]
+	for _, op := range a.operations() {
 		path := withTemplate(a.cfg.prefix.at(), op.segments...)
 
 		j := slices.IndexFunc(a.paths, func(p adminPath) bool { return p.path == path })
@@ -502,13 +525,12 @@ func (a *adminFeature) resolvePaths(base string) {
 // declaredPaths reports the prefix the consumer set.
 func (a *adminFeature) declaredPaths() []declaredPath { return declarations(a.cfg.prefix) }
 
-// endpoints declares every administration operation.
+// endpoints declares every administration operation served (operations).
 func (a *adminFeature) endpoints() []Endpoint {
-	eps := make([]Endpoint, 0, len(adminOperations))
+	ops := a.operations()
+	eps := make([]Endpoint, 0, len(ops))
 
-	for i := range adminOperations {
-		op := &adminOperations[i]
-
+	for _, op := range ops {
 		e := declare(optionAdmin, "WithAdminPrefix", op.id, withTemplate(a.cfg.prefix.at(), op.segments...),
 			op.match(), OtherMethodsRefused, RequiresSessionOrBearer, op.method)
 		e.SharesPath = op.shares

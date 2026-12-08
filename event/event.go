@@ -62,15 +62,16 @@ type Event struct {
 
 	// Actor is who made an administration change: the identifier of the
 	// authenticated principal, or "system:" and the name of the system actor
-	// a job attached; on AdminAccessDenied, the refused caller's identifier.
-	// It is empty on the events of every other component,
-	// except ActiveRoleSwitched, whose Actor is the user, who changes their
-	// own session.
+	// a job attached; on AdminAccessDenied, the refused caller's identifier, and
+	// on SessionsListedByAdmin, the administrator's. It is empty on the events
+	// of every other component, except ActiveRoleSwitched, whose Actor is the
+	// user, who changes their own session.
 	Actor string
 
 	// Target is what an administration change concerns: a user's, a group's
 	// or an organization's identifier, or a role's name, on an AdminAccessDenied
-	// too when the refused operation names one; on AccessTokenRefused, the resource server's
+	// too when the refused operation names one, and on a SessionsListedByAdmin
+	// the listed user's identifier; on AccessTokenRefused, the resource server's
 	// identifier, or empty when the token was refused off every covered path.
 	// It is empty on the events of every other component, except ActiveRoleSwitched, whose Target is the role now active: the
 	// role switched to, or, when the selection is cleared, the primary
@@ -574,6 +575,21 @@ const (
 	// Operation is the operation's identifier. It never carries a username, an
 	// email or a value.
 	AdminAccessDenied = "scrty_admin_access_denied"
+
+	// SessionsListedByAdmin is a super administrator's listing of a user's
+	// sign-ins, reported by the administration session view once the session
+	// store has returned the list and before the answer is written, and once
+	// per listing, a user with no sign-in included. A listing whose answer
+	// then fails, a consumer's responder's failure included, is still
+	// reported; a refused or failed listing is not.
+	// Actor is the administrator's identifier and Target the listed user's
+	// identifier. It never carries a listed sign-in's handle, client address
+	// or user agent, nor a count of the sign-ins, and no cause or operation.
+	// User, ClientIP, Factor and Session describe the administrator's own
+	// request, as on AdminAccessDenied: the administrator's identifier, the
+	// address the request came from, the factor their session was signed in
+	// with and a digest of that session.
+	SessionsListedByAdmin = "scrty_sessions_listed_by_admin"
 )
 
 // Names returns every event name the library reports: the OWASP Logging
@@ -597,6 +613,6 @@ func Names() []string {
 		DeviceAuthorizationApproved, DeviceAuthorizationDenied, DeviceCodeExchanged, DeviceCodeReplayed,
 		UserCodeEntryThrottled, UserReactivated, UserImported, IdentifierConflict, ActiveRoleSwitched,
 		GroupCreated, GroupUpdated, GroupDeleted, OrganizationCreated, OrganizationUpdated, OrganizationDeleted,
-		SessionCookieConflict, AdminAccessDenied,
+		SessionCookieConflict, AdminAccessDenied, SessionsListedByAdmin,
 	}
 }

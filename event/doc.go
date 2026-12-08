@@ -196,6 +196,12 @@
 //     refused for who may administer, naming the actor, the target when the
 //     operation names one, the refusing rule and the operation; nothing was
 //     written.
+//   - scrty_sessions_listed_by_admin: a super administrator listed a user's
+//     sign-ins, once per listing the session store returned, before the answer
+//     is written; it names the administrator as the actor and the listed user
+//     as the target, and never a listed sign-in's handle, client address, user
+//     agent or count. Its user, client address, factor and session are the
+//     administrator's own request's, as on scrty_admin_access_denied.
 //
 // # What an event carries
 //

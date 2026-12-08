@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/internal/must"
+	"github.com/kartaladev/scrty/session"
 )
 
 // adminOperation is one administration operation as the inventory lists it,
@@ -20,9 +22,9 @@ type adminOperation struct {
 	shares      string
 }
 
-// adminOperations is D2's table: every administration operation, its method,
-// its path under the prefix, how the path is matched and the shared path its
-// methods declare.
+// adminOperations is D2's table, with the opt-in session view's operation
+// last: every administration operation, its method, its path under the
+// prefix, how the path is matched and the shared path its methods declare.
 func adminOperations() []adminOperation {
 	const (
 		exact    = httpsec.MatchExact
@@ -46,6 +48,8 @@ func adminOperations() []adminOperation {
 		{httpsec.OperationAdminAssignmentsAdd, "scrty.admin.assignments.add", http.MethodPost, "/users/{id}/roles", template, "scrty.admin.assignments"},
 		{httpsec.OperationAdminAssignmentsRemove, "scrty.admin.assignments.remove", http.MethodDelete, "/users/{id}/roles/{grantID}", template, ""},
 		{httpsec.OperationAdminAssignmentsPrimary, "scrty.admin.assignments.primary", http.MethodPost, "/users/{id}/roles/{grantID}/primary", template, ""},
+		// Opt-in: listed only with WithAdminSessionView.
+		{httpsec.OperationAdminSessionsList, "scrty.admin.sessions.list", http.MethodGet, "/users/{id}/sessions", template, ""},
 	}
 }
 
@@ -111,7 +115,10 @@ func TestAdminEndpointsListed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts := append(adminCookieChain(), httpsec.EnableAdminEndpoints(adminDeps(t), tc.opts...))
+			// Every operation, the opt-in session view's included.
+			adminOpts := append([]httpsec.AdminOption{httpsec.WithAdminSessionView(must.Must(session.New()))}, tc.opts...)
+
+			opts := append(adminCookieChain(), httpsec.EnableAdminEndpoints(adminDeps(t), adminOpts...))
 			if tc.basePath != "" {
 				opts = append(opts, httpsec.WithBasePath(tc.basePath))
 			}

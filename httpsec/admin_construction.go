@@ -32,12 +32,16 @@ func (a *adminFeature) check(c *config) error {
 		}
 	}
 
+	if err := a.checkOptIns(); err != nil {
+		return err
+	}
+
 	a.handlers = a.operationHandlers()
 
-	for i := range adminOperations {
-		if id := adminOperations[i].id; a.handlers[id] == nil {
+	for _, op := range a.operations() {
+		if a.handlers[op.id] == nil {
 			// The library's own invariant, not a consumer's mistake.
-			return newConfigError("%s: internal: the operation %s has no handler", optionAdmin, id)
+			return newConfigError("%s: internal: the operation %s has no handler", optionAdmin, op.id)
 		}
 	}
 
@@ -175,10 +179,11 @@ func (a *adminFeature) checkCookieChain(c *config) error {
 // operation: a cross-site request could then carry an administrator's cookie
 // to it.
 func (a *adminFeature) checkCSRFExemptions(c *config) error {
+	ops := a.operations()
+
 	return eachInterceptor(c, func(l *csrfLayer) error {
 		for _, e := range l.exemptions {
-			for i := range adminOperations {
-				op := &adminOperations[i]
+			for _, op := range ops {
 				path := withTemplate(a.cfg.prefix.at(), op.segments...)
 
 				if e.method != op.method {

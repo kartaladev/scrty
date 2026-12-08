@@ -30,7 +30,7 @@
 
 1. **A user with no sign-ins.** Expected: 200 with `{"sessions":[]}`, never `null`, and one event. Row in 1.2.
 2. **A refused listing (403, 404, 429).** Expected: `no-store` on the refusal too. Row in 1.3.
-3. **`HEAD` on the route.** Expected: as for other GET built-ins under `OtherMethodsRefused`, headers without a body, no event. Row in 1.1.
+3. **`HEAD` on the route.** Expected: as for other admin GET built-ins under `OtherMethodsRefused`, 405 with `Allow: GET`, no event (corrected 2026-12-08 to the behaviour the admin routes already pin). Row in 1.1.
 4. **A user agent with invalid UTF-8 or control characters stored before cleaning existed.** Expected: JSON-escaped and valid. Row in 1.2.
 5. **A listing whose event sink panics.** Expected: 200, the panic recovered and logged. Row in 2.1.
 
@@ -40,10 +40,10 @@
 
 **Files:**
 - Create: `httpsec/admin_sessions.go`, `httpsec/admin_sessions_test.go`.
-- Modify: `httpsec/admin_options.go`, `httpsec/endpoints.go` (operation id), `httpsec/session_management.go`: extract `signInDocuments(list []session.SignIn, current string, withCurrent bool) []signInDocument` with no behaviour change, so `TestSessionManagement` stays green.
+- Modify: `httpsec/admin_options.go`, `httpsec/endpoints.go` (operation id), `httpsec/session_management.go`: extract `signInDocuments(list []session.SignIn, withCurrent bool) []signInDocument` (`SignIn.Current` already carries the marker) with no behaviour change, so `TestSessionManagement` stays green.
 
 **Interfaces:**
-- Consumes (from `admin-endpoints`): the admin interceptor's gate, `chargeAdminList(ex) error`, `AdminDeps.Users.CheckTarget`, `emitAdminAccessDenied`.
+- Consumes (from `admin-endpoints`): the admin interceptor's gate, the list-budget charge (`chargeList`), `AdminDeps.Users.CheckTarget`, the refusal path that emits `AdminAccessDenied` (`storeRefusal`).
 - Produces: `func WithAdminSessionView(sessions *session.Sessions) AdminOption`; `func WithAdminSessionListResponder(fn AdminSessionListResponder) AdminOption`; `type AdminSessionListResponder func(ex *Exchange, user identity.UserID, list []session.SignIn) error`; `const OperationAdminSessionsList = "scrty.admin.sessions.list"`.
 
 - [ ] **Step 1: Write the tests.**

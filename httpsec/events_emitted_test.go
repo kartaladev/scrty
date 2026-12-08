@@ -733,6 +733,47 @@ func TestSecurityEvents_Emitted(t *testing.T) {
 		},
 	})
 
+	cases = append(cases, testCase{
+		// One successful listing of ada's two sign-ins. The event describes the administrator's own
+		// request (address, factor, session digest) and names the listed user only as Target; nothing
+		// the listed sign-ins hold may reach it.
+		name: event.SessionsListedByAdmin,
+		run: func(t *testing.T) emittedRun {
+			w := newAdminSessionsWorld(t, adminSessionsSetup{list: adminListing(
+				adminStoredSignIn(adminAdaPhone, 3*time.Hour, "198.51.100.9", "Phone/1.0"),
+				adminStoredSignIn(adminAdaLaptop, time.Minute, "203.0.113.5", "Laptop/2.0"),
+			)})
+			w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(nil)
+
+			out := w.send(t.Context(), t, http.MethodGet, adminSessionsListPath)
+			require.NoError(t, out.err)
+			require.Equal(t, http.StatusOK, out.status)
+
+			return emittedRun{
+				events:   w.events.all(),
+				clientIP: "203.0.113.7", user: adminSelf, factor: factor.Password,
+				session: adminSessionOf(adminSuperPrincipal(), time.Time{}).ID,
+				secrets: []string{
+					adminAdaLaptop.String(), adminAdaPhone.String(), "198.51.100.9", "203.0.113.5", "Phone/1.0", "Laptop/2.0",
+				},
+			}
+		},
+		assert: func(t *testing.T, run emittedRun) {
+			t.Helper()
+
+			emitted(event.SessionsListedByAdmin, event.OutcomeSuccess)(t, run)
+
+			for _, e := range run.events {
+				if e.Name == event.SessionsListedByAdmin {
+					assert.Equal(t, string(adminSelf), e.Actor, "the administrator")
+					assert.Equal(t, string(adminAda), e.Target, "the listed user")
+					assert.Empty(t, e.Cause)
+					assert.Empty(t, e.Operation)
+				}
+			}
+		},
+	})
+
 	covered := make([]string, 0, len(cases)+len(reportedElsewhere))
 	for _, tc := range cases {
 		covered = append(covered, tc.name)

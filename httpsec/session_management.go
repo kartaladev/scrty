@@ -444,21 +444,36 @@ type signInListDocument struct {
 	Sessions []signInDocument `json:"sessions"`
 }
 
-// signInDocument is one listed sign-in.
+// signInDocument is one listed sign-in. Current is set only where the
+// listing has a current sign-in, the self-service view's, and is then always
+// written; the administration view leaves it out (signInDocuments).
 type signInDocument struct {
 	Handle      string    `json:"handle"`
 	CreatedAt   time.Time `json:"created_at"`
 	LastUsedAt  time.Time `json:"last_used_at"`
 	FirstFactor string    `json:"first_factor"`
 	Pending     *string   `json:"pending"`
-	Current     bool      `json:"current"`
+	Current     *bool     `json:"current,omitempty"`
 	ClientIP    string    `json:"client_ip"`
 	UserAgent   string    `json:"user_agent"`
 }
 
 // writeSignInList is the default list responder.
 func writeSignInList(ex *Exchange, list []session.SignIn) error {
-	doc := signInListDocument{Sessions: make([]signInDocument, 0, len(list))}
+	return writeSuccessDocument(ex, signInListDocument{Sessions: signInDocuments(list, true)})
+}
+
+// signInDocuments is list as both sign-in views answer it, newest-used first,
+// never nil: the self-service view (withCurrent) marks each entry current or
+// not, and the administration view, for which no listed sign-in is the
+// caller's own, leaves the member out. Every other member is the same in
+// both, so the views cannot drift. The client address and user agent are
+// written as the session manager holds them, empty when it collects no
+// metadata. The administration view writes both times in UTC, as every other
+// administration route does; the self-service view writes them as the store
+// holds them. list is sorted in place.
+func signInDocuments(list []session.SignIn, withCurrent bool) []signInDocument {
+	docs := make([]signInDocument, 0, len(list))
 	sort.SliceStable(list, func(i, j int) bool { return list[i].LastUsedAt.After(list[j].LastUsedAt) })
 
 	for _, si := range list {
@@ -467,9 +482,15 @@ func writeSignInList(ex *Exchange, list []session.SignIn) error {
 			CreatedAt:   si.CreatedAt,
 			LastUsedAt:  si.LastUsedAt,
 			FirstFactor: string(si.FirstFactor),
-			Current:     si.Current,
 			ClientIP:    si.ClientIP,
 			UserAgent:   si.UserAgent,
+		}
+
+		if withCurrent {
+			current := si.Current
+			item.Current = &current
+		} else {
+			item.CreatedAt, item.LastUsedAt = item.CreatedAt.UTC(), item.LastUsedAt.UTC()
 		}
 
 		if si.Pending != session.MFANone {
@@ -477,10 +498,10 @@ func writeSignInList(ex *Exchange, list []session.SignIn) error {
 			item.Pending = &pending
 		}
 
-		doc.Sessions = append(doc.Sessions, item)
+		docs = append(docs, item)
 	}
 
-	return writeSuccessDocument(ex, doc)
+	return docs
 }
 
 // writeSignInsEnded is the default end responder: 204.

@@ -44,6 +44,12 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 
 **Override:** `WithAdminOperation("scrty.admin.sessions.list", req)` adds a requirement, which can only narrow (`admin-endpoints` D5).
 
+**Wiring refusals (decided 2026-12-08, `library-design.md` rule 6).** Each is `ErrConfig` at construction:
+- `WithAdminSessionListResponder` without `WithAdminSessionView`: a responder for a route that is not served;
+- `WithAdminOperation("scrty.admin.sessions.list", …)` without the view: a requirement on a route that is not served. The order of the two options does not matter.
+
+**Other methods.** `HEAD`, `POST`, `PUT` and `DELETE` answer 405 with `Allow: GET`, as every admin `GET` route under `OtherMethodsRefused` already does; nothing is listed and no event is emitted.
+
 ### D2. The response
 
 **Choice.**
@@ -53,7 +59,9 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 - The writer is shared with the self-service view: the document builder takes a flag that leaves `current` out, so the two cannot drift in any other field.
 - **Override:** `WithAdminSessionListResponder(fn func(ex *Exchange, user identity.UserID, list []session.SignIn) error)` replaces the answer, as `WithSignInListResponder` does for self-service. A nil function is `ErrConfig`. The godoc says a replacement owns keeping session identifiers out.
 - `Cache-Control: no-store`.
-- `ErrListUnavailable` answers 503. Other store errors answer 500.
+- Times are written in UTC, as on every other admin route; the self-service view keeps writing them as the store returns them (decided 2026-12-08, branch review).
+- `ErrListUnavailable` answers 503. Other failures (in practice a caller that hung up, since `ListSignIns` reports every store failure as `ErrListUnavailable`) answer 500.
+  - The self-service view keeps answering `ErrListUnavailable` with 500, as its spec says. The 503 is the admin view's alone: the handler wraps the error in an unexported admin outage marker that forces 503 before the status table is read (in the existing forced-dependency scan), so the answer is 503 whatever the store's error wraps — an `admin.ErrNotFound` or `admin.ErrEscalation` from a shared store never becomes 404 or 403. `errors.Is(err, session.ErrListUnavailable)` still holds for a consumer's error handler, and the store's text is never carried.
 
 **Why no `current`:** it means "the session making this request", which is meaningless when an admin lists another user's sign-ins.
 
@@ -64,11 +72,19 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 - 403 for a caller demoted since the HTTP check (`super-actor`);
 - 403 for the admin's own id (`self`, S1).
 
+`CheckTarget` always judges the target on this route: `EnableAdminEndpoints` already refuses construction unless the user service's store reports its write guards on.
+
+**Adapter coverage (decided 2026-12-08).** The three-adapter script pins the success, list-budget 429, non-super 403 and target-store 500 answers. The 405 on other methods and the forced 503 of a session-store outage are pinned in `httpsec` only: the method gate and the status mapping run in the core chain, below any adapter.
+
 **Accepted:** the check and the listing are not atomic (`admin-write-guards` D7). An administrator demoted in between lists once more.
 
 ### D4. The event
 
-**Choice.** Every successful listing emits `SessionsListedByAdmin`, in `Actor` and `Target` (the user id). `event.Event` has no count field and none is added. It never carries a handle, IP or user agent. A refused listing emits `AdminAccessDenied` through the `admin-endpoints` path.
+**Choice.** Every successful listing emits `SessionsListedByAdmin`, in `Actor` and `Target` (the user id). `event.Event` has no count field and none is added. It never carries a listed sign-in's handle, client address or user agent, nor a count. Its `User`, `ClientIP`, `Factor` and `Session` (a digest) describe the administrator's own request, as on `AdminAccessDenied`. A refused listing emits `AdminAccessDenied` through the `admin-endpoints` path.
+
+**When (decided 2026-12-08).** The event is emitted once `ListSignIns` returns the list, before the answer is written, so it records the disclosure to the library's or the consumer's writer: a consumer responder that fails after writing part of the list still leaves the record. A refusal, a store outage, or a listing that failed because the caller hung up emits no `SessionsListedByAdmin`. A caller that hangs up after `ListSignIns` returned still leaves the record: the list was obtained. The event goes through the chain's event path, so a panicking sink is recovered and logged and the answer is unaffected. Delivery is synchronous, as for every chain event, so a slow sink delays the answer (accepted: the consumer owns the sink).
+
+**Override:** the consumer's `event.Sink` decides what is kept; the library adds no option to suppress the event, because the record is the route's accountability guarantee.
 
 ## Decided
 
@@ -93,15 +109,22 @@ Decided earlier:
 | Caller not super, or demoted since the HTTP check | Handled, tested | 403 |
 | Unknown user | Handled, tested | 404 |
 | Admin views their own sign-ins | Handled, tested (S1) | 403 |
-| Session store cannot list | Handled, tested | 503 |
-| Store error | Handled, tested | 500 |
+| Session store cannot list, whatever the store's error wraps | Handled, tested | 503; logged, sampled, by error type only |
+| Caller hangs up during the listing | Handled, tested | 500 |
+| Store error chain longer than the error-walk budget | Handled, tested (branch review, 2026-12-08) | 503 and the outage record: the outage marker is read at the root of the chain, before any walk |
+| A consumer error handler wraps the outage past the error-walk budget before calling `StatusForError` | Accepted: the library's own path classifies the unwrapped outage; a wrap that deep is the consumer's | 500 |
+| Target check accepts a non-canonical spelling of an id the session store compares exactly | Accepted: the built-in stores accept only the canonical id; the godoc states the contract for consumer stores | An empty list for that spelling |
+| Equal `last_used_at` | Accepted (existing self-service ordering, shared builder) | Ties in no fixed order |
 | List budget spent | Handled, tested (`admin-endpoints` D9) | 429 with `Retry-After` |
 | List budget cannot decide | Handled, tested | 503 |
 | Consumer responder fails | Handled, tested | 500; logged |
 | Response cached by an intermediary | Handled, tested | `no-store` on every answer |
-| Metadata not collected | Handled, tested | IP and user-agent fields absent |
+| Metadata not collected | Handled, tested | IP and user-agent fields present and empty |
+| View given a different `*session.Sessions` from the one the chain and `admin.Users` use | Accepted: the library cannot tell two managers over the same store from two over different stores; the godoc says to pass the chain's own | The listing comes from that manager's store |
+| A user with very many live sign-ins | Accepted: the size is bounded by the session manager's own limits, as in the self-service view; the list budget bounds how often | One large answer |
 | Stolen sign-in must be ended now | Accepted gap against ASVS 7.4.5 (decided view only) | The admin deactivates, which ends all sessions, then reactivates |
 | Event sink panics | Handled (existing recovery) | 200; logged |
+| Event sink is slow | Accepted (synchronous delivery, as for every chain event) | The answer is delayed by the sink |
 | Administrator demoted between check and list | Accepted (D3) | Listed once |
 
 ## Risks / Trade-offs
