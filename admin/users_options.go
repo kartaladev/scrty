@@ -1,10 +1,12 @@
 package admin
 
 import (
+	"context"
 	"fmt"
 	"time"
 
 	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/pkg/id"
 )
@@ -102,6 +104,8 @@ type usersConfig struct {
 	grants    GrantRevoker
 	// reserve is how long a renamed-away username is reserved; zero is off.
 	reserve time.Duration
+	// emailNotice is called after a committed email change; nil sends none.
+	emailNotice EmailChangeNotifier
 	// usernamePolicy checks a new username after the fixed checks; NewUsers
 	// fills in DefaultUsernamePolicy when no option set one.
 	usernamePolicy UsernamePolicy
@@ -324,6 +328,62 @@ func WithSessionRevocation(revoker SessionRevoker) UsersOption {
 		}
 
 		c.revoker = revoker
+
+		return nil
+	})
+}
+
+// EmailChangeNotifier tells the previous address of an account that its email
+// changed. See WithEmailChangeNotice.
+type EmailChangeNotifier func(ctx context.Context, user identity.UserID, previous string, changedAt time.Time) error
+
+// WithEmailChangeNotice makes Users.Update call notify after a committed
+// change of a user's email address, with the address the user held before and
+// the time of the change, so the owner of the old mailbox hears of it.
+//
+// It is called only when the email changes beyond ASCII letter case: a change
+// that differs from the stored address only in the case of the letters A-Z,
+// one that re-sends the stored address, and one from no address at all call
+// nothing. Every other difference is a change, including one that Unicode
+// case folding would ignore, such as a dotted capital I (U+0130) or the Kelvin
+// sign (U+212A) in place of "i" or "k": such an address reaches another
+// domain, so the old mailbox is told. A change to an empty
+// address from a stored one calls it with the previous address. The previous
+// address is the one Update reads at the caller's version before its
+// conditional write, so a concurrent change fails as ErrStaleUpdate rather
+// than notice the wrong address. changedAt is the update time of the record
+// the store returns, or the Users clock when the record carries none.
+//
+// The notice compares the previous address with the email on the record the
+// store returns from its update, so a store must return what it stored. A
+// store that returns an email it did not write makes Update send a false
+// notice, or none, and nothing here can tell.
+//
+// The call runs on a context detached from the caller's cancellation (its
+// values are kept) and bounded to thirty seconds, so a caller that hangs up
+// after the commit still sends the notice, and a notifier that honours its
+// context cannot hold the caller longer; one that ignores its context is not
+// bounded by it. The notice is fail-open: a notifier error, timeout or panic is
+// recovered and logged at error level, naming the user and never an address
+// or the error's text, and Update still succeeds. No error reason is added to
+// Update.
+//
+// Only Users.Update notifies. An email changed through the Importer or
+// through the identity port, for example by an OIDC sync, sends no notice.
+//
+// A nil notifier fails NewUsers with an error matching ErrConfig.
+//
+// Default: no notice; an email change tells nobody.
+func WithEmailChangeNotice(notify EmailChangeNotifier) UsersOption {
+	return usersOption(func(c *usersConfig) error {
+		if notify == nil {
+			return fmt.Errorf(
+				"%w: email change notifier is nil; leave admin.WithEmailChangeNotice out to send no notice",
+				ErrConfig,
+			)
+		}
+
+		c.emailNotice = notify
 
 		return nil
 	})

@@ -215,6 +215,7 @@ var identityColumns = map[string][]column{
 		optional("email_verified_at", colTimestamptz),
 		optional("deleted_at", colTimestamptz),
 		defaulted("version", colBigint, "1"),
+		optional("email_changed_at", colTimestamptz),
 	},
 	"scrty_assigned_roles": {
 		required("id", colUUID),
@@ -580,7 +581,7 @@ const versionIdentityBaseline int64 = 20261201000000
 const versionIdentityGroupOrganizationVersions int64 = 20261202000000
 
 // identityMigrationCount is how many migrations the identity set holds.
-const identityMigrationCount = 3
+const identityMigrationCount = 4
 
 // identityBaselineVersionTable is the version table the baseline records into
 // by default; it is spelled out so a changed default is caught here.

@@ -112,6 +112,9 @@
 //	admin-body-too-large           413     administration: a body over the size the endpoint reads
 //	admin-unsupported-media-type   415     administration: a body that is not JSON
 //	admin-list-limited             429     administration: the administrator's list budget is spent
+//	admin-reset-refused            409     administration: a reset trigger the user's state refuses; the reason member names why
+//	admin-reset-limited            429     administration: a reset trigger budget is spent
+//	admin-reset-unavailable        503     administration: a reset trigger that could not be queued
 //
 // Where the core gives several refusals one status to conceal which of them
 // occurred, the problem does not tell them apart either: a concealed account
@@ -122,7 +125,7 @@
 // # Extension members
 //
 // A problem's only extension members are challenge, methods, max_age, rule,
-// scope, access_token and token_type:
+// scope, access_token, token_type and reason:
 //
 //   - challenge is the kind of a challenge, one of the fixed tokens mfa,
 //     password-change, mfa-enrolment or account-recovery. A challenge of any
@@ -138,6 +141,9 @@
 //   - rule is on password-rejected: the password.Rule the consumer's policy
 //     reported, passed through unchanged. It is the consumer's data, and the
 //     library does not interpret it.
+//   - reason is on admin-reset-refused: why an administrator's reset trigger
+//     was refused, one of the fixed words inactive, email-recently-changed,
+//     no-verified-email or refused-by-check. Any other reason gets no member.
 //   - access_token and token_type are the challenge's credential, below.
 //
 // No member carries a session handle, a submitted credential, a credential ID,

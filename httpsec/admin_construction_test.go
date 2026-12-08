@@ -58,6 +58,31 @@ func TestAdminEndpointsConstruction(t *testing.T) {
 
 	const option = "EnableAdminEndpoints"
 
+	// acceptedWithTrigger is accepted, with the reset trigger listed as a
+	// template POST beside the other routes.
+	acceptedWithTrigger := func(t *testing.T, c *httpsec.Chain, err error) {
+		t.Helper()
+
+		accepted(t, c, err)
+
+		e, listed := findEndpoint(c.Endpoints(), httpsec.OperationAdminUsersPasswordReset)
+		require.True(t, listed, "the reset trigger is listed")
+		assert.Equal(t, "/admin/users/{id}/password-reset", e.Path)
+		assert.Equal(t, httpsec.MatchTemplate, e.Match)
+		assert.Equal(t, []string{http.MethodPost}, e.Methods)
+	}
+
+	notListed := func(id string) func(t *testing.T, c *httpsec.Chain, err error) {
+		return func(t *testing.T, c *httpsec.Chain, err error) {
+			t.Helper()
+
+			accepted(t, c, err)
+
+			_, listed := findEndpoint(c.Endpoints(), id)
+			assert.False(t, listed, "%s is not listed", id)
+		}
+	}
+
 	// onCookieChain is a cookie chain carrying the endpoints over deps.
 	onCookieChain := func(deps func(t *testing.T) httpsec.AdminDeps, opts ...httpsec.AdminOption) func(t *testing.T) []httpsec.Option {
 		return func(t *testing.T) []httpsec.Option {
@@ -583,6 +608,68 @@ func TestAdminEndpointsConstruction(t *testing.T) {
 				)(t)
 			},
 			assert: accepted,
+		},
+		// The reset trigger route (WithAdminPasswordReset).
+		{
+			name:   "reset trigger given a nil manager",
+			build:  onCookieChain(withSetup(adminSetup{emailChangeNotice: true}), httpsec.WithAdminPasswordReset(nil)),
+			assert: refused("WithAdminPasswordReset"),
+		},
+		{
+			name: "reset trigger over a user service that sends no email-change notice",
+			build: func(t *testing.T) []httpsec.Option {
+				return onCookieChain(adminDeps, httpsec.WithAdminPasswordReset(adminTriggerResets(t, true)))(t)
+			},
+			assert: refused(option, "WithAdminPasswordReset", "WithEmailChangeNotice"),
+		},
+		{
+			name: "reset trigger on a provider chain whose manager left grants undecided",
+			build: func(t *testing.T) []httpsec.Option {
+				return providerChain(adminSetup{grantRevocation: true, emailChangeNotice: true}, httpsec.WithAdminSessionBearer(),
+					httpsec.WithAdminPasswordReset(adminTriggerResets(t, false)))(t)
+			},
+			assert: refused(option, "WithAdminPasswordReset", "EnableOIDCProvider", "WithGrantRevoker"),
+		},
+		{
+			name: "reset trigger on a provider chain whose manager decided grants",
+			build: func(t *testing.T) []httpsec.Option {
+				return providerChain(adminSetup{grantRevocation: true, emailChangeNotice: true}, httpsec.WithAdminSessionBearer(),
+					httpsec.WithAdminPasswordReset(adminTriggerResets(t, true)))(t)
+			},
+			assert: acceptedWithTrigger,
+		},
+		{
+			name: "reset trigger on a cookie chain, with a requirement added to it",
+			build: func(t *testing.T) []httpsec.Option {
+				return onCookieChain(withSetup(adminSetup{emailChangeNotice: true}),
+					httpsec.WithAdminOperation(httpsec.OperationAdminUsersPasswordReset, allow),
+					httpsec.WithAdminPasswordReset(adminTriggerResets(t, false)))(t)
+			},
+			assert: acceptedWithTrigger,
+		},
+		{
+			name: "a CSRF exemption covering the reset trigger",
+			build: func(t *testing.T) []httpsec.Option {
+				return []httpsec.Option{
+					httpsec.RegisterInterceptor(adminCookieMarker{}, httpsec.OrderBearerToken),
+					httpsec.EnableCSRFProtection(httpsec.WithCSRFExemption(http.MethodPost, "/admin/users/*/password-reset")),
+					httpsec.EnableSecurityHeaders(),
+					httpsec.EnableAdminEndpoints(adminDepsFor(t, adminSetup{emailChangeNotice: true}),
+						httpsec.WithAdminPasswordReset(adminTriggerResets(t, true))),
+				}
+			},
+			assert: refused(option, "WithCSRFExemption", httpsec.OperationAdminUsersPasswordReset),
+		},
+		{
+			name: "a requirement for the reset trigger without the route",
+			build: onCookieChain(withSetup(adminSetup{emailChangeNotice: true}),
+				httpsec.WithAdminOperation(httpsec.OperationAdminUsersPasswordReset, allow)),
+			assert: refused(option, httpsec.OperationAdminUsersPasswordReset, "WithAdminPasswordReset"),
+		},
+		{
+			name:   "without the reset trigger the route is not listed",
+			build:  onCookieChain(adminDeps),
+			assert: notListed(httpsec.OperationAdminUsersPasswordReset),
 		},
 		{name: "no list limit", build: onCookieChain(adminDeps, httpsec.WithoutAdminListLimit()), assert: accepted},
 		{name: "a nil option is skipped", build: onCookieChain(adminDeps, nil), assert: accepted},

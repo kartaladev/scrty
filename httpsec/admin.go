@@ -78,6 +78,10 @@ type AdminDeps struct {
 //
 //	GET    /admin/users/{id}/sessions                list a user's sign-ins (OperationAdminSessionsList)
 //
+// With WithAdminPasswordReset, one more route is served:
+//
+//	POST   /admin/users/{id}/password-reset          trigger a reset       (OperationAdminUsersPasswordReset)
+//
 // Every route is listed by Chain.Endpoints, answers every method it does not
 // serve with 405 and an Allow header, and never reaches the application.
 // Every response to a request under the prefix carries Cache-Control:
@@ -293,6 +297,10 @@ type adminOperation struct {
 
 	// listing marks an operation charged to the listing budget.
 	listing bool
+
+	// optIn names the AdminOption that serves an operation outside the
+	// inventory (adminOptInOperations); it is empty for the inventory's.
+	optIn string
 }
 
 // The paths the administration operations declare they share, one per path
@@ -415,6 +423,23 @@ var adminOperations = [...]adminOperation{
 	},
 }
 
+// adminPasswordResetOperation is the reset trigger, served only with
+// WithAdminPasswordReset. It is a write, for its recency, though it writes no
+// versioned record: its handler reads no If-Match.
+var adminPasswordResetOperation = adminOperation{
+	id:       OperationAdminUsersPasswordReset,
+	method:   http.MethodPost,
+	segments: []string{"users", "{id}", "password-reset"},
+	write:    true,
+	optIn:    "WithAdminPasswordReset",
+}
+
+// adminOptInOperations is every operation outside the inventory, each served
+// only when its option (adminOperation.optIn) is given. It is named whether or
+// not the option was, since options apply in order; construction refuses a
+// requirement on one the endpoints do not serve (checkRequirements).
+var adminOptInOperations = [...]*adminOperation{&adminSessionsOperation, &adminPasswordResetOperation}
+
 // match is how the operation's path is matched: exactly when it reads no
 // parameter, as a template otherwise.
 func (op *adminOperation) match() PathMatch {
@@ -470,16 +495,20 @@ type adminCall struct {
 type adminHandler func(ex *Exchange, call adminCall) error
 
 // operationHandlers is the handler of every operation, by operation id: the
-// user, role and assignment handlers together. That they cover every id of
-// adminOperations, once each, is pinned by a test; an operation without a
-// handler is a programming error, not a runtime case.
+// user, role and assignment handlers together, and the session view's and the
+// reset trigger's when they are served. The inventory is pinned by
+// admin_handlers_cover_internal_test.go; the opt-in handlers by the
+// construction-time refusal and TestChainEndpoints_EveryEntryIsAnswered. An
+// operation without a handler is a programming error, not a runtime case, and
+// construction refuses it.
 func (a *adminFeature) operationHandlers() map[string]adminHandler {
-	handlers := make(map[string]adminHandler, len(adminOperations))
+	handlers := make(map[string]adminHandler, len(adminOperations)+len(adminOptInOperations))
 
 	maps.Copy(handlers, a.userHandlers())
 	maps.Copy(handlers, a.roleHandlers())
 	maps.Copy(handlers, a.assignmentHandlers())
 	maps.Copy(handlers, a.sessionHandlers())
+	maps.Copy(handlers, a.passwordResetHandlers())
 
 	return handlers
 }
@@ -489,7 +518,7 @@ func (a *adminFeature) operationHandlers() map[string]adminHandler {
 // order. Construction, routing and the declaration all read it, so an opt-in
 // operation is served, declared and judged exactly as the inventory's are.
 func (a *adminFeature) operations() []*adminOperation {
-	ops := make([]*adminOperation, 0, len(adminOperations)+1)
+	ops := make([]*adminOperation, 0, len(adminOperations)+len(adminOptInOperations))
 
 	for i := range adminOperations {
 		ops = append(ops, &adminOperations[i])
@@ -497,6 +526,10 @@ func (a *adminFeature) operations() []*adminOperation {
 
 	if a.cfg.sessions != nil {
 		ops = append(ops, &adminSessionsOperation)
+	}
+
+	if a.cfg.resets != nil {
+		ops = append(ops, &adminPasswordResetOperation)
 	}
 
 	return ops

@@ -65,6 +65,10 @@ type adminSetup struct {
 	auditRequiredExceptUsers       bool
 	auditRequiredExceptRoles       bool
 	auditRequiredExceptAssignments bool
+
+	// emailChangeNotice builds Users with an email-change notifier, as the
+	// reset trigger route requires (WithAdminPasswordReset).
+	emailChangeNotice bool
 }
 
 // adminReporter is a guard report that never changes.
@@ -105,6 +109,11 @@ func adminDepsFor(t *testing.T, setup adminSetup) httpsec.AdminDeps {
 
 	if setup.grantRevocation {
 		userOpts = append(userOpts, admin.WithGrantRevocation(NewMockAdminGrantRevoker(ctrl)))
+	}
+
+	if setup.emailChangeNotice {
+		userOpts = append(userOpts, admin.WithEmailChangeNotice(
+			func(context.Context, identity.UserID, string, time.Time) error { return nil }))
 	}
 
 	for _, o := range audit(setup.auditRequired && !setup.auditRequiredExceptUsers) {

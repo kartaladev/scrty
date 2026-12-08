@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -37,6 +38,8 @@ import (
 
 	"github.com/kartaladev/scrty/admin"
 	"github.com/kartaladev/scrty/authenticate/factor"
+	"github.com/kartaladev/scrty/authenticate/password"
+	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/httpsec/fibersec"
 	"github.com/kartaladev/scrty/httpsec/ginsec"
@@ -48,6 +51,7 @@ import (
 	"github.com/kartaladev/scrty/store/sqlstore"
 	"github.com/kartaladev/scrty/test"
 	httpsecconformance "github.com/kartaladev/scrty/test/httpsecconformance"
+	"github.com/kartaladev/scrty/token/onetime"
 )
 
 const (
@@ -90,8 +94,15 @@ var (
 		httpsec.OperationAdminUsersReactivate, httpsec.OperationAdminUsersDelete,
 		httpsec.OperationAdminRolesCreate, httpsec.OperationAdminRolesUpdate, httpsec.OperationAdminRolesDelete,
 		httpsec.OperationAdminAssignmentsAdd, httpsec.OperationAdminAssignmentsRemove, httpsec.OperationAdminAssignmentsPrimary,
+		httpsec.OperationAdminUsersPasswordReset,
 	}
 )
+
+// adminAdaptersResetUser is the one seeded user with a verified email, whose
+// password reset the reset trigger queues. The trigger budget allows one
+// trigger per user within adminAdaptersListWindow, so a second answers 429
+// with the same Retry-After as the list budget.
+const adminAdaptersResetUser = "dora"
 
 // adminAdaptersWorld is one adapter's deployment: a migrated database, the
 // database/sql identity store with write guards as the store of the three
@@ -102,7 +113,10 @@ var (
 type adminAdaptersWorld struct {
 	svcDB *sql.DB
 	clk   *clockwork.FakeClock
-	ctx   context.Context //nolint:containedctx // the seeding actor's context, held for the script's life
+
+	// sender receives the reset trigger's messages.
+	sender *prSender
+	ctx    context.Context //nolint:containedctx // the seeding actor's context, held for the script's life
 
 	users       *admin.Users
 	roles       *admin.Roles
@@ -223,7 +237,31 @@ func newAdminAdaptersWorld(t *testing.T) *adminAdaptersWorld {
 		ids: map[string]identity.UserID{}, signIns: map[string]*session.Session{},
 	}
 
-	w.users, err = admin.NewUsers(guarded, admin.WithSessionRevocation(sessions))
+	w.sender = &prSender{}
+
+	policy, err := password.NewPolicy(password.WithClock(clk))
+	require.NoError(t, err)
+
+	triggerBudget, err := ratelimit.NewMemoryLimiter(1, adminAdaptersListWindow, ratelimit.WithMemoryLimiterClock(clk))
+	require.NoError(t, err)
+
+	resets, err := passwordreset.New(passwordreset.Deps{
+		Users:      guarded,
+		Policy:     policy,
+		Tokens:     must.Must(onetime.NewMemoryStore(onetime.WithMemoryStoreClock(clk))),
+		Sender:     w.sender,
+		LinkOrigin: adminAdaptersOrigin,
+		Sessions:   sessions,
+	},
+		passwordreset.WithClock(clk),
+		passwordreset.WithoutGrantRevocation(),
+		passwordreset.WithLogger(slog.New(slog.DiscardHandler)),
+		passwordreset.WithTriggerTargetLimit(triggerBudget, adminAdaptersListWindow),
+	)
+	require.NoError(t, err)
+
+	w.users, err = admin.NewUsers(guarded, admin.WithSessionRevocation(sessions),
+		admin.WithEmailChangeNotice(resets.EmailChangeNotifier()))
 	require.NoError(t, err)
 
 	w.roles, err = admin.NewRoles(guarded)
@@ -248,6 +286,7 @@ func newAdminAdaptersWorld(t *testing.T) *adminAdaptersWorld {
 	adminOpts := []httpsec.AdminOption{
 		httpsec.WithAdminListLimiter(budget, adminAdaptersListWindow),
 		httpsec.WithAdminSessionView(sessions),
+		httpsec.WithAdminPasswordReset(resets),
 	}
 	for _, op := range adminAdaptersWrites {
 		adminOpts = append(adminOpts, httpsec.WithAdminOperation(op, w.runHook))
@@ -274,7 +313,8 @@ func newAdminAdaptersWorld(t *testing.T) *adminAdaptersWorld {
 //
 //   - roles ops and sec (super), help and spare (not super);
 //   - root holds ops, boss holds sec, alice and carl hold help, each as the
-//     primary grant; the gate users hold no role.
+//     primary grant; the gate users hold no role;
+//   - dora holds no role and has a verified email, for the reset trigger.
 func (w *adminAdaptersWorld) seed(t *testing.T) {
 	t.Helper()
 
@@ -295,10 +335,17 @@ func (w *adminAdaptersWorld) seed(t *testing.T) {
 		holders = append(holders, struct{ name, role string }{g, ""})
 	}
 
+	holders = append(holders, struct{ name, role string }{adminAdaptersResetUser, ""})
+
 	for _, u := range holders {
 		w.clk.Advance(time.Second)
 
-		created, err := w.users.Create(w.ctx, admin.NewUser{Username: u.name, Name: strings.ToUpper(u.name[:1]) + u.name[1:]})
+		nu := admin.NewUser{Username: u.name, Name: strings.ToUpper(u.name[:1]) + u.name[1:]}
+		if u.name == adminAdaptersResetUser {
+			nu.Email, nu.EmailVerifiedAt = adminAdaptersResetUser+"@example.com", w.clk.Now()
+		}
+
+		created, err := w.users.Create(w.ctx, nu)
 		require.NoError(t, err)
 
 		w.ids[u.name] = created.ID
@@ -571,6 +618,10 @@ func adminAdaptersSteps() []adminAdaptersStep {
 			name: "success users delete", caller: super, method: del, path: userPath("newbie", ""),
 			ifMatch: userTag("newbie"), want: 204,
 		},
+		{
+			name: "success users password-reset", caller: super, method: post,
+			path: userPath(adminAdaptersResetUser, "/password-reset"), want: 202,
+		},
 
 		// The routes' own answers that are not refusals of who may administer.
 		{
@@ -588,6 +639,22 @@ func adminAdaptersSteps() []adminAdaptersStep {
 		{
 			name: "refused users create with a body that is no object", caller: super, method: post, path: lit("/admin/users"),
 			body: lit(`["carl"]`), want: 400, wantCause: httpsec.ErrAdminMalformed,
+		},
+		{
+			name: "refused users password-reset over the user's budget", caller: super, method: post,
+			path: userPath(adminAdaptersResetUser, "/password-reset"), want: 429, wantCause: passwordreset.ErrTriggerLimited,
+		},
+		{
+			name: "refused users password-reset without a verified email", caller: super, method: post,
+			path: userPath("carl", "/password-reset"), want: 409, wantCause: passwordreset.ErrTriggerNotAllowed,
+		},
+		{
+			name: "refused users password-reset with a body", caller: super, method: post,
+			path: userPath("carl", "/password-reset"), body: lit(`{}`), want: 422, wantCause: httpsec.ErrAdminFieldRefused,
+		},
+		{
+			name: "refused users password-reset of an unknown user", caller: super, method: post,
+			path: lit("/admin/users/0192f1e2-3c4d-7e5f-8a9b-0c1d2e3f4a5b/password-reset"), want: 404, wantCause: admin.ErrNotFound,
 		},
 
 		// Phase 2: the list budget, spent by the three listings above (the
@@ -622,6 +689,7 @@ func adminAdaptersSteps() []adminAdaptersStep {
 		{"assignments add", post, userPath("carl", "/roles"), `{"role":"spare"}`, userTag("carl")},
 		{"assignments remove", del, grantPath("carl", "help", ""), "", userTag("carl")},
 		{"assignments primary", post, grantPath("carl", "help", "/primary"), "", userTag("carl")},
+		{"users password-reset", post, userPath("carl", "/password-reset"), "", nil},
 	} {
 		s := adminAdaptersStep{
 			name: "non-super " + r.route, caller: member, method: r.method, path: r.path, ifMatch: r.ifMatch, want: 403,
@@ -665,6 +733,7 @@ func adminAdaptersSteps() []adminAdaptersStep {
 		},
 		adminAdaptersStep{name: "self assignments remove", caller: super, method: del, path: grantPath("root", "ops", ""), ifMatch: rootTag, want: 403, wantCause: admin.ErrEscalation, wantRule: admin.RuleSelf},
 		adminAdaptersStep{name: "self assignments primary", caller: super, method: post, path: grantPath("root", "ops", "/primary"), ifMatch: rootTag, want: 403, wantCause: admin.ErrEscalation, wantRule: admin.RuleSelf},
+		adminAdaptersStep{name: "self users password-reset", caller: super, method: post, path: userPath("root", "/password-reset"), want: 403, wantCause: admin.ErrEscalation, wantRule: admin.RuleSelf},
 	)
 
 	// Phase 6: a role demoted between the HTTP check and the write. Root's
@@ -780,6 +849,7 @@ func adminAdaptersSteps() []adminAdaptersStep {
 		{"assignments add", post, userPath("carl", "/roles"), `{"role":"spare"}`, firstTag},
 		{"assignments remove", del, lit(someUser + someGrant), "", firstTag},
 		{"assignments primary", post, lit(someUser + someGrant + "/primary"), "", firstTag},
+		{"users password-reset", post, userPath("carl", "/password-reset"), "", nil},
 	} {
 		s := adminAdaptersStep{
 			name: "outage " + r.route, caller: callerBoss, method: r.method, path: r.path, ifMatch: r.ifMatch, want: 500,
@@ -822,6 +892,7 @@ func adminAdaptersWriteRoutes(newUser, newRole string) []adminAdaptersWriteRoute
 		{"assignments add", http.MethodPost, userPath("carl", "/roles"), `{"role":"spare"}`, userTag("carl")},
 		{"assignments remove", http.MethodDelete, grantPath("carl", "help", ""), "", userTag("carl")},
 		{"assignments primary", http.MethodPost, grantPath("carl", "help", "/primary"), "", userTag("carl")},
+		{"users password-reset", http.MethodPost, userPath("carl", "/password-reset"), "", nil},
 	}
 }
 
@@ -1140,6 +1211,23 @@ func assertAdminAdaptersCause(t *testing.T, w *adminAdaptersWorld, step adminAda
 	}
 }
 
+// assertAdminAdaptersQueued pins the reset trigger's 202 body: an invitation
+// (dora has no password) and its expiry, the default invitation lifetime
+// after the script's clock, and nothing else: never the link.
+func assertAdminAdaptersQueued(t *testing.T, body string) {
+	t.Helper()
+
+	var doc map[string]string
+	require.NoError(t, json.Unmarshal([]byte(body), &doc), "body: %s", body)
+	assert.Len(t, doc, 2, "the body names what was queued and when it expires, nothing else")
+	assert.Equal(t, "invitation", doc["queued"])
+
+	expires, err := time.Parse(time.RFC3339, doc["expires_at"])
+	require.NoError(t, err, "expires_at is RFC 3339")
+	assert.WithinDuration(t, adminAdaptersEpoch.Add(72*time.Hour), expires, time.Minute)
+	assert.NotContains(t, body, "token")
+}
+
 // TestAdminEndpointsAdapters runs every administration route's success and its
 // main refusals against the database/sql identity store with write guards,
 // through net/http, gin and fiber, and compares each answer of gin and fiber
@@ -1158,13 +1246,18 @@ func TestAdminEndpointsAdapters(t *testing.T) {
 		assert.Equal(t, []string{"no-store"}, res.header["Cache-Control"], "reference step %q is stored by no cache", step.name)
 
 		if res.status >= 200 && res.status < 300 && strings.HasPrefix(step.name, "success") && step.method != http.MethodDelete &&
-			!strings.Contains(step.name, "list") && !strings.Contains(step.name, "primary") {
+			!strings.Contains(step.name, "list") && !strings.Contains(step.name, "primary") &&
+			!strings.Contains(step.name, "password-reset") {
 			assert.NotEmpty(t, res.header["Etag"], "reference step %q carries a version", step.name)
 		}
 
 		if step.name == "success sessions list" {
 			assert.Contains(t, res.body, `"sessions":[{`, "reference step %q lists carl's sign-in", step.name)
 			assert.NotContains(t, res.body, `"current"`, "reference step %q names no current session", step.name)
+		}
+
+		if step.name == "success users password-reset" {
+			assertAdminAdaptersQueued(t, res.body)
 		}
 
 		if res.status == http.StatusTooManyRequests {

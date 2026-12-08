@@ -16,9 +16,14 @@ import (
 // Unlike Request, Invite is for an administrator, who is told why it refused:
 //
 //   - an unknown user is identity.ErrUserNotFound;
-//   - a user who has a password, is inactive, has no verified email, or is
-//     refused by a consumer check (WithChecks) is ErrInvitationNotAllowed,
-//     wrapped with the reason;
+//   - a user who is inactive, whose email changed within the cool-down
+//     (WithEmailChangeCooldown), who has no verified email, who has a
+//     password, or who is refused by a consumer check (WithChecks) is
+//     ErrInvitationNotAllowed, wrapped with the reason, judged in that order
+//     and the first that applies reported. The cool-down's reason is the text
+//     of ReasonEmailRecentlyChanged, as Trigger reports it; it is judged
+//     before verification because an administrator's email change clears
+//     verification, and the other order would hide it;
 //   - a failure of the user store or the token store is returned as it is.
 //
 // Nothing is issued on any refusal. An invitation is not limited per user, and
@@ -60,25 +65,19 @@ func (r *Resets) Invite(ctx context.Context, user identity.UserID) error {
 // loadInvitee loads user and refuses, with the reason, one who may not be
 // invited. No record quotes the address or the reference.
 func (r *Resets) loadInvitee(ctx context.Context, user identity.UserID) (*identity.Details, error) {
-	details, err := r.users.LoadByUserID(ctx, user)
-	// Before the not-found check, as in Request: a hostile chain that wraps
-	// ErrUserNotFound is an outage.
-	err = r.sanitize(ctx, err)
+	details, err := r.loadByID(ctx, user, "passwordreset: the invited user could not be loaded")
+	if err != nil {
+		return nil, err
+	}
 
 	switch {
-	case errors.Is(err, identity.ErrUserNotFound):
-		return nil, identity.ErrUserNotFound
-	case err != nil:
-		r.logFailure(ctx, err, "passwordreset: the invited user could not be loaded", "user-loader")
-
-		return nil, err
-	case details == nil:
-		return nil, r.loaderViolation(ctx, "passwordreset: the user loader answered no user and no error")
-	case details.ID != user:
-		return nil, r.loaderViolation(ctx,
-			"passwordreset: the user loader answered a different user than the one asked for")
 	case !details.Active:
 		return nil, notAllowed("user is not active")
+	// After the activity check and before the verification check, as Trigger
+	// judges it: an administrator's email change clears verification, so the
+	// other order would hide the reason worth reporting.
+	case r.emailRecentlyChanged(details.EmailChangedAt):
+		return nil, notAllowed(ReasonEmailRecentlyChanged)
 	case !details.EmailVerified() || details.Email == "":
 		return nil, notAllowed("user has no verified email")
 	case len(details.Password) > 0:
@@ -89,6 +88,33 @@ func (r *Resets) loadInvitee(ctx context.Context, user identity.UserID) (*identi
 		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: a check refused the invitation")
 
 		return nil, notAllowed("refused by a check")
+	}
+
+	return details, nil
+}
+
+// loadByID loads user for an administrator's call, holding the loader to its
+// contract: an unknown user is identity.ErrUserNotFound, a failure is logged
+// under failed and returned, and an answer of no user, or of another user, is
+// an error logged at ERROR. No record quotes the reference.
+func (r *Resets) loadByID(ctx context.Context, user identity.UserID, failed string) (*identity.Details, error) {
+	details, err := r.users.LoadByUserID(ctx, user)
+	// Before the not-found check, as in Request: a hostile chain that wraps
+	// ErrUserNotFound is an outage.
+	err = r.sanitize(ctx, err)
+
+	switch {
+	case errors.Is(err, identity.ErrUserNotFound):
+		return nil, identity.ErrUserNotFound
+	case err != nil:
+		r.logFailure(ctx, err, failed, "user-loader")
+
+		return nil, err
+	case details == nil:
+		return nil, r.loaderViolation(ctx, "passwordreset: the user loader answered no user and no error")
+	case details.ID != user:
+		return nil, r.loaderViolation(ctx,
+			"passwordreset: the user loader answered a different user than the one asked for")
 	}
 
 	return details, nil

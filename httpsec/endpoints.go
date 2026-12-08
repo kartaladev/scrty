@@ -446,6 +446,10 @@ const (
 	// OperationAdminSessionsList lists a user's sign-ins, listed only when
 	// the consumer opted in (WithAdminSessionView).
 	OperationAdminSessionsList = "scrty.admin.sessions.list"
+	// OperationAdminUsersPasswordReset triggers a user's password reset or
+	// invitation, listed only when the endpoints were given
+	// WithAdminPasswordReset.
+	OperationAdminUsersPasswordReset = "scrty.admin.users.password-reset" //nolint:gosec // G101: an operation identifier, not a credential
 )
 
 // Endpoints lists every operation of every built-in endpoint the chain

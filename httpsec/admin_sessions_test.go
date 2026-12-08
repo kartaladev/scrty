@@ -340,7 +340,13 @@ func TestAdminSessionViewDeclared(t *testing.T) {
 			opts: func(*testing.T) []httpsec.AdminOption {
 				return []httpsec.AdminOption{httpsec.WithAdminOperation(httpsec.OperationAdminSessionsList, allow)}
 			},
-			assert: refusedConfig,
+			assert: func(t *testing.T, c *httpsec.Chain, err error) {
+				t.Helper()
+
+				refusedConfig(t, c, err)
+				assert.ErrorContains(t, err, httpsec.OperationAdminSessionsList, "the refusal names the operation")
+				assert.ErrorContains(t, err, "WithAdminSessionView", "the refusal names the option that serves it")
+			},
 		},
 		{
 			name: "a requirement on the view, given before the view, is accepted",

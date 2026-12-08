@@ -63,21 +63,36 @@ func TestUpdateAdminUserQuery(t *testing.T) {
 			values:  []any{"n", "e"},
 			assert: func(t *testing.T, query string, args []any, panicked bool) {
 				require.False(t, panicked)
-				assert.Equal(t, "UPDATE scrty_users SET name = $1, email = $2, updated_at = $3, "+
-					"version = version + 1 WHERE id = $4", query)
+				assert.Equal(t, "UPDATE scrty_users SET name = $1, email = $2, "+
+					"email_changed_at = CASE WHEN COALESCE("+asciiFold("email")+", '') <> COALESCE("+asciiFold("$2::text")+", '') "+
+					"THEN $3::timestamptz ELSE email_changed_at END, "+
+					"updated_at = $3, version = version + 1 WHERE id = $4", query)
 				assert.Equal(t, []any{"n", "e", "now", "uid"}, args)
+				assert.NotContains(t, query, "lower(", "the email-change stamp folds ASCII letters only")
 			},
 		},
 		{
-			name:    "the verification kept for the same email compares the stored email ignoring case",
+			name:    "the verification kept for the same email compares the stored email ignoring ASCII case only",
 			columns: []string{pgschema.ColumnEmail, pgschema.ColumnEmailVerifiedAtIfSameEmail},
 			values:  []any{"E", "E"},
 			assert: func(t *testing.T, query string, args []any, panicked bool) {
 				require.False(t, panicked)
 				assert.Equal(t, "UPDATE scrty_users SET email = $1, "+
-					"email_verified_at = CASE WHEN lower(email) = lower($2::text) THEN email_verified_at END, "+
+					"email_changed_at = CASE WHEN COALESCE("+asciiFold("email")+", '') <> COALESCE("+asciiFold("$1::text")+", '') "+
+					"THEN $3::timestamptz ELSE email_changed_at END, "+
+					"email_verified_at = CASE WHEN "+asciiFold("email")+" = "+asciiFold("$2::text")+" THEN email_verified_at END, "+
 					"updated_at = $3, version = version + 1 WHERE id = $4", query)
 				assert.Equal(t, []any{"E", "E", "now", "uid"}, args)
+				assert.NotContains(t, query, "lower(", "the stamp and the verification fold ASCII letters only")
+			},
+		},
+		{
+			name:    "a write naming no email never touches the email change time",
+			columns: []string{pgschema.ColumnName, pgschema.ColumnEmailVerifiedAt},
+			values:  []any{"n", "v"},
+			assert: func(t *testing.T, query string, _ []any, panicked bool) {
+				require.False(t, panicked)
+				assert.NotContains(t, query, "email_changed_at")
 			},
 		},
 		{
@@ -106,6 +121,35 @@ func TestUpdateAdminUserQuery(t *testing.T) {
 			}()
 			tc.assert(t, query, args, panicked)
 		})
+	}
+}
+
+// asciiFold is the SQL that folds the text expression expr to lower case on
+// the ASCII letters only. The email-change stamp and the verification rule use
+// it instead of lower(), whose Unicode folding under a UTF-8 ctype calls
+// "İcorp.example" and the Kelvin-sign "Kcorp.example" the same addresses as
+// "icorp.example" and "kcorp.example", which IDNA maps to other domains.
+func asciiFold(expr string) string {
+	return "translate(" + expr + ", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')"
+}
+
+// TestUpdateImportedUserStampsEmailChange pins that an import's update stamps
+// the email change time from the store clock ($11) only when the email differs
+// beyond ASCII letter case, and that the user and record loads read the column.
+func TestUpdateImportedUserStampsEmailChange(t *testing.T) {
+	t.Parallel()
+
+	assert.Contains(t, pgschema.UpdateImportedUser,
+		"email_changed_at = CASE WHEN COALESCE("+asciiFold("email")+", '') <> COALESCE("+asciiFold("$4::text")+", '') "+
+			"THEN $11::timestamptz ELSE email_changed_at END")
+	assert.NotContains(t, pgschema.UpdateImportedUser, "lower(", "the import's email-change stamp folds ASCII letters only")
+
+	for name, query := range map[string]string{
+		"UserRecordByUsername":      pgschema.UserRecordByUsername,
+		"UserRecordByID":            pgschema.UserRecordByID,
+		"UserRecordByVerifiedEmail": pgschema.UserRecordByVerifiedEmail,
+	} {
+		assert.Contains(t, query, "email, email_verified_at, email_changed_at", name)
 	}
 }
 

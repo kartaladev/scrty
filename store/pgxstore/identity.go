@@ -46,6 +46,13 @@ import (
 // each empty when none is, and each privilege carries its scope as stored; a
 // privilege written before scopes existed reads "all".
 //
+// The record also carries the time the email last changed by more than letter
+// case, zero (which reads as unknown) when none is recorded. The store's clock
+// (WithClock) stamps it, in the administration services' user update and in an
+// import that changes an existing user's email, and nowhere else. A created
+// user, a user whose email never changed, and one whose email changed before
+// the column existed all read as unknown.
+//
 // A soft-deleted user (one whose deleted_at is set by the administration
 // services) is unknown to every port: LoadByUsername, LoadByUserID,
 // LoadByEmail and Update report identity.ErrUserNotFound for it, and so does
@@ -75,8 +82,8 @@ import (
 // the password-changed-at time in particular is written only when named,
 // never because a password was. An email address passed to either verb is
 // accepted and discarded, as an OIDC broker's just-in-time login passes one:
-// only the administration services set a user's email. Neither verb reads or
-// writes the MFA flag.
+// only the administration services set a user's email, so neither verb moves
+// the email change time. Neither verb reads or writes the MFA flag.
 //
 // Provision refuses, with identity.ErrUserExists and nothing written, a
 // username that is the email of another live user, ignoring case. It first
@@ -892,12 +899,13 @@ func (s *IdentityStore) load(ctx context.Context, q DBTX, op, query string, arg 
 		d                     identity.Details
 		rawID, rawOrg         pgtype.UUID
 		changedAt, verifiedAt pgtype.Timestamptz
+		emailChangedAt        pgtype.Timestamptz
 		email                 pgtype.Text
 	)
 	// The primary role, the MFA flag and the row's times are selected but
 	// not returned: the grants carry the roles, Required reads the flag.
 	err := q.QueryRow(ctx, query, arg).Scan(&rawID, &d.Name, &d.Username, &d.Password, &d.Active,
-		nil, &rawOrg, &changedAt, nil, nil, nil, &email, &verifiedAt)
+		nil, &rawOrg, &changedAt, nil, nil, nil, &email, &verifiedAt, &emailChangedAt)
 	// A value the database cannot hold matches no user.
 	if errors.Is(err, pgx.ErrNoRows) || storekit.LookupMiss(typed, err) {
 		return nil, failed(op, identity.ErrUserNotFound)
@@ -914,6 +922,9 @@ func (s *IdentityStore) load(ctx context.Context, q DBTX, op, query string, arg 
 		return nil, failed(op, err)
 	}
 	if d.EmailVerifiedAt, err = fromNull(verifiedAt); err != nil {
+		return nil, failed(op, err)
+	}
+	if d.EmailChangedAt, err = fromNull(emailChangedAt); err != nil {
 		return nil, failed(op, err)
 	}
 	d.Email = email.String

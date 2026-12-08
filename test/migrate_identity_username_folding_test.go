@@ -148,6 +148,11 @@ func TestIdentityMigration_UsernameUniqueIgnoringCase(t *testing.T) {
 					"CREATE INDEX scrty_username_reservations_folded ON scrty_username_reservations USING btree (lower(username))",
 					indexDef(t, db, foldedReservationIndex))
 
+				// The store reads the whole set's schema, so the migrations
+				// after this one are applied before it loads.
+				_, err = p.Up(ctx)
+				require.NoError(t, err)
+
 				store, err := sqlstore.NewIdentityStore(db)
 				require.NoError(t, err)
 				for _, username := range []string{"alice", "Bob"} {

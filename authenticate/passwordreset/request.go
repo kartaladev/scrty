@@ -18,10 +18,19 @@ import (
 // address, and sends them a link to the consumer's page carrying it.
 //
 // It returns nothing, on every branch. An unknown, unverified or inactive
-// address, a user a check refuses, a reached issuance limit, and a failure of
-// the user store, the token store or the sender are indistinguishable to the
-// caller, so a caller cannot leak the difference even by accident. Each cause
-// is logged, and no record carries the address.
+// address, a user whose email changed within the cool-down, a user a check
+// refuses, a reached issuance limit, and a failure of the user store, the
+// token store or the sender are indistinguishable to the caller, so a caller
+// cannot leak the difference even by accident. Each cause is logged, and no
+// record carries the address or the user reference.
+//
+// The email-change cool-down (WithEmailChangeCooldown) holds Request as it
+// holds Trigger and Invite, by the same clock and rule: a user whose email
+// changed less than the cool-down ago, or at a time after now, is sent
+// nothing, and the refusal is logged at DEBUG, naming neither the address nor
+// the user reference. This is the cost of the cool-down: an owner whose email
+// an administrator just changed cannot reset their own password until it
+// passes, and the answer does not say why. WithoutEmailChangeCooldown turns it off here too.
 //
 // address is passed to the user store exactly as given; matching it is the
 // store's (identity.EmailLoader matches ignoring case). The message goes to the
@@ -90,6 +99,11 @@ func (r *Resets) lookup(ctx context.Context, address string) (*identity.Details,
 		r.logger.LogAttrs(ctx, slog.LevelError, "passwordreset: the user loader answered no user and no error")
 	case !details.Active:
 		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: the account is not active")
+	case r.emailRecentlyChanged(details.EmailChangedAt):
+		// Judged as Trigger and Invite judge it, and before verification for
+		// the same reason: a link to an address an administrator just set,
+		// and marked verified, is what the cool-down exists to hold back.
+		r.logger.LogAttrs(ctx, slog.LevelDebug, "passwordreset: the account's email changed within the cool-down")
 	case !details.EmailVerified() || details.Email == "":
 		// The loader matches verified emails only; a record that says otherwise
 		// is not trusted with a reset.

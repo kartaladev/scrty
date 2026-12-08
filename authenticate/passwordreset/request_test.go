@@ -282,6 +282,20 @@ func TestRequest(t *testing.T) {
 			},
 		},
 		{
+			name: "administrator-triggered tokens do not spend the user's own issuance limit",
+			setup: func(t *testing.T, f *fixture) {
+				loads(ada(t), nil)(t, f)
+
+				for range 3 {
+					f.issue(t, passwordreset.PurposeAdminReset, adaID)
+				}
+			},
+			assert: func(t *testing.T, f *fixture, sent []notify.Message) {
+				assert.Len(t, sent, 1, "the user's own request is still sent")
+				assert.Equal(t, 4, f.store.Len(), "and issued beside the three triggered tokens")
+			},
+		},
+		{
 			name:     "consumer issuance limit",
 			requests: 2,
 			setup:    func(t *testing.T, f *fixture) { loads(ada(t), nil)(t, f) },

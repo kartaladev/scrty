@@ -19,6 +19,8 @@ func (a *adminFeature) check(c *config) error {
 	checks := []func(*config) error{
 		a.checkServices,
 		a.checkRevocation,
+		a.checkPasswordReset,
+		a.checkRequirements,
 		a.checkAudit,
 		a.checkCookieChain,
 		a.checkCSRFExemptions,
@@ -117,6 +119,44 @@ func (a *adminFeature) checkRevocation(c *config) error {
 	if c.oidcProvider != nil && !a.deps.Users.RevokesGrants() {
 		return newConfigError("%s on a chain with EnableOIDCProvider needs AdminDeps.Users built with "+
 			"admin.WithGrantRevocation, so a deactivated or deleted user's provider grants end", optionAdmin)
+	}
+
+	return nil
+}
+
+// checkPasswordReset refuses the reset trigger (WithAdminPasswordReset) over
+// a Users that sends no email-change notice, since the cool-down protects an
+// account only if its owner hears of the change, and, beside the provider,
+// over a reset manager that left the user's grants undecided, as
+// EnablePasswordReset refuses it.
+func (a *adminFeature) checkPasswordReset(c *config) error {
+	if a.cfg.resets == nil {
+		return nil
+	}
+
+	if !a.deps.Users.SendsEmailChangeNotice() {
+		return newConfigError("%s was given WithAdminPasswordReset, and AdminDeps.Users sends no email-change "+
+			"notice; build it with admin.WithEmailChangeNotice (the reset manager's EmailChangeNotifier is one), "+
+			"so the owner of an account whose email an administrator changed is told before a reset can follow",
+			optionAdmin)
+	}
+
+	return checkResetGrants(c, a.cfg.resets, optionAdmin+" with WithAdminPasswordReset")
+}
+
+// checkRequirements refuses an added requirement (WithAdminOperation) for an
+// operation the endpoints do not serve: it would guard nothing.
+func (a *adminFeature) checkRequirements(*config) error {
+	served := make(map[string]bool, len(adminOperations)+len(adminOptInOperations))
+	for _, op := range a.operations() {
+		served[op.id] = true
+	}
+
+	for _, op := range adminOptInOperations {
+		if _, required := a.cfg.requirements[op.id]; required && !served[op.id] {
+			return newConfigError("%s was given WithAdminOperation for %s, which it does not serve; give "+
+				"%s to serve it, or remove the requirement", optionAdmin, op.id, op.optIn)
+		}
 	}
 
 	return nil

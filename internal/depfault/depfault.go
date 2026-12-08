@@ -33,8 +33,10 @@ import (
 	"github.com/kartaladev/scrty/token/onetime"
 )
 
-// ErrFailed marks a refusal that answers a dependency's failure. A refusal
-// event is not reported for an error that matches it.
+// ErrFailed marks a refusal that answers a dependency's failure: a store, loader
+// or token store that could not answer, whether the refusal is returned to a
+// caller or answered by a route as a server error. A refusal event is not
+// reported for an error that matches it.
 var ErrFailed = errors.New("depfault: a dependency failed")
 
 // Refusal answers cause, a dependency's failure, as kind: the error reads as

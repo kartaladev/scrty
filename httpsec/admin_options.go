@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/ratelimit"
@@ -77,6 +78,10 @@ type adminConfig struct {
 	// requirements holds the consumer's added requirements by operation
 	// identifier, in the order given; every one must pass.
 	requirements map[string][]authorize.Requirement
+
+	// resets is WithAdminPasswordReset's manager, and nil when the reset
+	// trigger is not served.
+	resets *passwordreset.Resets
 }
 
 // newAdminConfig is the configuration with every default in place.
@@ -131,8 +136,9 @@ func WithAdminPrefix(prefix string) AdminOption {
 //
 // Default: no added requirement; every super administrator is served. An
 // unknown operation identifier, or a nil requirement, is refused with a
-// configuration error, and so is a requirement on OperationAdminSessionsList
-// without WithAdminSessionView, since that operation is then not served.
+// configuration error, and so is a requirement for an operation the chain
+// does not serve (OperationAdminSessionsList without WithAdminSessionView,
+// OperationAdminUsersPasswordReset without WithAdminPasswordReset).
 func WithAdminOperation(operationID string, requirement authorize.Requirement) AdminOption {
 	return func(c *adminConfig) error {
 		if !isAdminOperation(operationID) {
@@ -156,7 +162,9 @@ func WithAdminOperation(operationID string, requirement authorize.Requirement) A
 }
 
 // isAdminOperation reports whether id is the identifier of an administration
-// operation.
+// operation, one served by default or one an option serves
+// (adminOptInOperations). Whether the chain serves it is judged at
+// construction (checkRequirements).
 func isAdminOperation(id string) bool {
 	for i := range adminOperations {
 		if adminOperations[i].id == id {
@@ -166,8 +174,14 @@ func isAdminOperation(id string) bool {
 
 	// An opt-in operation is named here whether or not its option was given,
 	// since options apply in order; construction refuses a requirement on an
-	// operation the endpoints do not serve (checkOptIns).
-	return id == adminSessionsOperation.id
+	// operation the endpoints do not serve (checkRequirements).
+	for _, op := range adminOptInOperations {
+		if op.id == id {
+			return true
+		}
+	}
+
+	return false
 }
 
 // WithAdminTokenScope replaces the scope an access token must carry to reach
@@ -347,6 +361,64 @@ func WithAdminSessionBearer() AdminOption {
 func WithAdminAuditRequired() AdminOption {
 	return func(c *adminConfig) error {
 		c.auditRequired = true
+
+		return nil
+	}
+}
+
+// WithAdminPasswordReset serves the reset trigger: POST
+// <admin>/users/{id}/password-reset (OperationAdminUsersPasswordReset), with
+// which a super administrator queues a user's password reset, or an
+// invitation for a user with no password, through resets
+// (passwordreset.Resets.Trigger). The administrator learns what was queued and
+// when its link expires, never the link: the answer is 202 with
+// {"queued":"reset"|"invitation","expires_at":"<RFC 3339, UTC>"}. 202 means
+// queued, not delivered: a delivery that fails later is the sender's to log.
+//
+// The route is a write: it needs a super administrator and a recent sign-in,
+// as every write does, and any requirement WithAdminOperation adds to it. It
+// writes no versioned record, so it takes no If-Match and answers no ETag. It
+// takes no body: any body, an empty JSON object included, is refused with
+// ErrAdminFieldRefused (422). After the checks every route runs, it asks the
+// store's rules whether the caller may act on the user (Users.CheckTarget):
+// the caller's own account and a caller demoted since the HTTP check are 403,
+// an unknown user 404. It then triggers, and answers:
+//
+//   - 409 for a user the trigger refuses (passwordreset.ErrTriggerNotAllowed):
+//     inactive, an email changed within the cool-down, no verified email, or a
+//     consumer check, the *passwordreset.TriggerRefusal naming the reason and
+//     never the address;
+//   - 429 for a spent budget (passwordreset.ErrTriggerLimited), with
+//     Retry-After the budget's window in whole seconds, rounded up, at most a
+//     day;
+//   - 503 for a message that could not be queued or a budget that could not
+//     decide (passwordreset.ErrTriggerUnavailable), returned bare: its cause
+//     is logged, never answered;
+//   - 500 for any other failure, behind fixed text: a failure of the user
+//     loader or the token store is answered 500 whatever its error wraps,
+//     so a consumer's error that wraps a refusal, a spent budget or a 401
+//     never picks the status. Only the loader's own answer that the user is
+//     unknown (identity.ErrUserNotFound) is 404.
+//
+// A queued, refused (409), limited (429) or unavailable (503) answer reports
+// an event.AdminPasswordResetTriggered.
+//
+// Default: not served; a request to the path reaches the application. A nil
+// resets is refused with a configuration error. Construction also refuses it
+// when AdminDeps.Users sends no email-change notice
+// (admin.WithEmailChangeNotice; resets.EmailChangeNotifier() is a ready
+// notifier), since the cool-down protects an account only if its owner hears
+// of the email change, and, on a chain with EnableOIDCProvider, when resets
+// has not decided what a completed reset does to the user's grants, as
+// EnablePasswordReset does. Given twice, the last one applies.
+func WithAdminPasswordReset(resets *passwordreset.Resets) AdminOption {
+	return func(c *adminConfig) error {
+		if resets == nil {
+			return newConfigError("WithAdminPasswordReset was given a nil reset manager; build one with " +
+				"passwordreset.New, or omit the option to leave the route unserved")
+		}
+
+		c.resets = resets
 
 		return nil
 	}

@@ -345,6 +345,11 @@ func (s *IdentityStore) CreateUser(ctx context.Context, in admin.NewUser) (admin
 // naming no username takes no username lock, runs no rename statement and
 // reports false.
 //
+// A change naming an email that differs from the stored one by more than
+// ASCII letter case also records the store clock's time as the user's email change
+// time (pgschema.UpdateAdminUserQuery). Re-sending the address, or changing its
+// ASCII letter case only, leaves that time as it was.
+//
 // A rename also locks the username it releases, read under the row lock, with
 // the new username and email, and refuses a new username a reservation live
 // by the store's clock keeps from this user (pgschema.UsernameReserved). When
@@ -717,6 +722,11 @@ func (s *IdentityStore) SetPassword(
 
 // ImportUser implements admin.ImportStore.
 //
+// An import that updates an existing user and changes the email by more than
+// ASCII letter case records the store clock's time as the user's email change time
+// (pgschema.UpdateImportedUser); an import that creates a user, or leaves the
+// email as it was in all but ASCII letter case, leaves it.
+//
 // It first takes the transaction-scoped advisory lock of the identifier
 // (pgschema.LockImportIdentifier, a two-key lock that no username or email
 // lock can equal), before any role, row or identifier lock,
@@ -914,7 +924,7 @@ func (s *IdentityStore) ImportUser(
 
 		if _, err := q.ExecContext(ctx, pgschema.UpdateImportedUser, uid, want.username, want.name,
 			emptyNull(want.email), nullTs(want.verifiedAt), want.password, want.active, role,
-			nullTs(want.createdAt), nullTs(want.updatedAt)); err != nil {
+			nullTs(want.createdAt), nullTs(want.updatedAt), now); err != nil {
 			if isUniqueViolation(err) {
 				// The username was written alone just before, so only
 				// the email can collide here.

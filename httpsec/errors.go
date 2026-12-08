@@ -474,6 +474,17 @@ var statusTable = []statusRow{
 	// with the invalid-request problem type.
 	{passwordreset.ErrInvalidReset, http.StatusBadRequest},
 
+	// An administrator's triggered reset or invitation that is refused. The
+	// sentinels are returned to the admin route only, so the statuses name the
+	// refusal without the address. A trigger the target cannot take (inactive,
+	// a recent email change, no verified email, a consumer check) is a
+	// conflict with the user's state; a spent actor or target budget is a rate
+	// limit; a full queue, a failing sender or a budget that cannot decide is
+	// an outage, so the administrator may try again.
+	{passwordreset.ErrTriggerNotAllowed, http.StatusConflict},
+	{passwordreset.ErrTriggerLimited, http.StatusTooManyRequests},
+	{passwordreset.ErrTriggerUnavailable, http.StatusServiceUnavailable},
+
 	// A DPoP proof that is missing, does not verify or does not fit its
 	// token: the client is asked to present a credential with a valid proof.
 	// A proof without a current server nonce is one of them, and is asked to

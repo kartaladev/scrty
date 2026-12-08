@@ -155,12 +155,13 @@ func TestModels(t *testing.T) {
 }
 
 // TestModels_AdministrationColumnsAreInert pins that the model fields for the
-// columns later changes wire (the user's email, its verification time, the
-// deletion time and the version) are read-only:
+// columns the administration store writes by its own statements (the user's
+// email, its verification time, the time the email last changed, the deletion
+// time and the version) are read-only:
 // gorm neither inserts nor updates them from a struct, so a store write can
 // never put a zero value (a version of 0, an empty email, a zero time) over
 // what the migration gave the column, and the columns stay at their NULL or
-// default. A later change that wires one of them removes it from this list.
+// default. A column this model starts to write is removed from this list.
 func TestModels_AdministrationColumnsAreInert(t *testing.T) {
 	t.Parallel()
 
@@ -174,7 +175,7 @@ func TestModels_AdministrationColumnsAreInert(t *testing.T) {
 		{
 			name:    "users",
 			model:   &userRow{},
-			columns: []string{"email", "email_verified_at", "deleted_at", "version"},
+			columns: []string{"email", "email_verified_at", "email_changed_at", "deleted_at", "version"},
 		},
 	}
 

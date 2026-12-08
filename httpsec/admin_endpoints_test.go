@@ -22,8 +22,8 @@ type adminOperation struct {
 	shares      string
 }
 
-// adminOperations is D2's table, with the opt-in session view's operation
-// last: every administration operation, its method, its path under the
+// adminOperations is D2's table, with the opt-in operations (the session
+// view, the reset trigger) last: every administration operation, its method, its path under the
 // prefix, how the path is matched and the shared path its methods declare.
 func adminOperations() []adminOperation {
 	const (
@@ -50,6 +50,8 @@ func adminOperations() []adminOperation {
 		{httpsec.OperationAdminAssignmentsPrimary, "scrty.admin.assignments.primary", http.MethodPost, "/users/{id}/roles/{grantID}/primary", template, ""},
 		// Opt-in: listed only with WithAdminSessionView.
 		{httpsec.OperationAdminSessionsList, "scrty.admin.sessions.list", http.MethodGet, "/users/{id}/sessions", template, ""},
+		// Opt-in: listed only with WithAdminPasswordReset.
+		{httpsec.OperationAdminUsersPasswordReset, "scrty.admin.users.password-reset", http.MethodPost, "/users/{id}/password-reset", template, ""},
 	}
 }
 
@@ -115,10 +117,15 @@ func TestAdminEndpointsListed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Every operation, the opt-in session view's included.
-			adminOpts := append([]httpsec.AdminOption{httpsec.WithAdminSessionView(must.Must(session.New()))}, tc.opts...)
+			// Every operation, the opt-in session view's and reset trigger's
+			// included; the trigger needs a Users with the email-change notice.
+			adminOpts := append([]httpsec.AdminOption{
+				httpsec.WithAdminSessionView(must.Must(session.New())),
+				httpsec.WithAdminPasswordReset(adminTriggerResets(t, true)),
+			}, tc.opts...)
 
-			opts := append(adminCookieChain(), httpsec.EnableAdminEndpoints(adminDeps(t), adminOpts...))
+			deps := adminDepsFor(t, adminSetup{emailChangeNotice: true})
+			opts := append(adminCookieChain(), httpsec.EnableAdminEndpoints(deps, adminOpts...))
 			if tc.basePath != "" {
 				opts = append(opts, httpsec.WithBasePath(tc.basePath))
 			}

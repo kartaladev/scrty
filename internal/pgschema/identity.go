@@ -20,16 +20,17 @@ FROM scrty_users WHERE username = $1 AND deleted_at IS NULL`
 FROM scrty_users WHERE id = $1 AND deleted_at IS NULL`
 
 	// UserRecordByUsername reads the live user row with username $1: the
-	// columns of UserByUsername followed by email and email_verified_at. A
-	// soft-deleted user is no row.
+	// columns of UserByUsername followed by email, email_verified_at and
+	// email_changed_at (NULL until a change is recorded). A soft-deleted user is
+	// no row.
 	UserRecordByUsername = `SELECT id, name, username, password, active, role, organization_id,
-  password_changed_at, mfa_required, created_at, updated_at, email, email_verified_at
+  password_changed_at, mfa_required, created_at, updated_at, email, email_verified_at, email_changed_at
 FROM scrty_users WHERE username = $1 AND deleted_at IS NULL`
 
 	// UserRecordByID reads the live user row with id $1, with the columns of
 	// UserRecordByUsername. A soft-deleted user is no row.
 	UserRecordByID = `SELECT id, name, username, password, active, role, organization_id,
-  password_changed_at, mfa_required, created_at, updated_at, email, email_verified_at
+  password_changed_at, mfa_required, created_at, updated_at, email, email_verified_at, email_changed_at
 FROM scrty_users WHERE id = $1 AND deleted_at IS NULL`
 
 	// UserRecordByVerifiedEmail reads the live user whose verified email is
@@ -38,7 +39,7 @@ FROM scrty_users WHERE id = $1 AND deleted_at IS NULL`
 	// predicate repeats the partial unique index scrty_users_email_live, so
 	// the index serves it and at most one row matches.
 	UserRecordByVerifiedEmail = `SELECT id, name, username, password, active, role, organization_id,
-  password_changed_at, mfa_required, created_at, updated_at, email, email_verified_at
+  password_changed_at, mfa_required, created_at, updated_at, email, email_verified_at, email_changed_at
 FROM scrty_users
 WHERE lower(email) = lower($1) AND email IS NOT NULL AND deleted_at IS NULL
   AND email_verified_at IS NOT NULL`

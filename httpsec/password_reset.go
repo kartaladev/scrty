@@ -49,6 +49,22 @@ const (
 	defaultPasswordResetRedeemWindow = 15 * time.Minute
 )
 
+// checkResetGrants refuses, on a chain with EnableOIDCProvider, a reset
+// manager that has not decided what a completed reset does to the user's
+// grants. The chain never decides for the manager, which may be shared by
+// several chains: a manager that left grants undecided would keep a reset
+// user's provider grants alive with nobody having chosen it. option names the
+// feature in the error.
+func checkResetGrants(c *config, resets *passwordreset.Resets, option string) error {
+	if c.oidcProvider != nil && !resets.GrantsDecided() {
+		return newConfigError("%s on a chain with EnableOIDCProvider needs a manager that says what a "+
+			"completed reset does to the user's grants: build it with passwordreset.WithGrantRevoker(provider), "+
+			"or with passwordreset.WithoutGrantRevocation() to keep them", option)
+	}
+
+	return nil
+}
+
 // passwordResetInterceptor answers both password-reset endpoints.
 type passwordResetInterceptor struct {
 	resets *passwordreset.Resets
@@ -109,16 +125,7 @@ func (i *passwordResetInterceptor) check(c *config, option string) error {
 		return newConfigError("%s was given twice; one chain answers one password reset", option)
 	}
 
-	// The chain never decides for the manager, which may be shared by
-	// several chains: a manager that left grants undecided would keep a
-	// reset user's provider grants alive with nobody having chosen it.
-	if c.oidcProvider != nil && !i.resets.GrantsDecided() {
-		return newConfigError("%s on a chain with EnableOIDCProvider needs a manager that says what a "+
-			"completed reset does to the user's grants: build it with passwordreset.WithGrantRevoker(provider), "+
-			"or with passwordreset.WithoutGrantRevocation() to keep them", option)
-	}
-
-	return nil
+	return checkResetGrants(c, i.resets, option)
 }
 
 // wire takes the settings the chain resolved once every option has been

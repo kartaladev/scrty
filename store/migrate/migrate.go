@@ -78,7 +78,8 @@ const IdentityVersionTable = "scrty_identity_migrate"
 // users, assigned roles, resource privileges, user attributes, password
 // history and username reservations, in a baseline migration followed by the
 // migrations added after it (the group and organization versions, the
-// indexes the reference checks read, and case-insensitive usernames). It creates no security-state table and no
+// indexes the reference checks read, case-insensitive usernames, and the time
+// a user's email last changed). It creates no security-state table and no
 // foreign key to or from one (see the schema-migrations spec): the identity set
 // can be applied, or rolled back, without touching security state.
 //
@@ -86,7 +87,7 @@ const IdentityVersionTable = "scrty_identity_migrate"
 // scrty_roles and so on); a PostgreSQL schema plus a search_path is how a
 // consumer isolates them.
 //
-// The last migration, username_case_insensitive, makes usernames unique
+// The username_case_insensitive migration makes usernames unique
 // ignoring letter case (a unique index on lower(username), deleted users
 // included) and indexes reservations the same way. It refuses to run while
 // two users have usernames that differ only in case. It renames, deletes and
@@ -102,6 +103,16 @@ const IdentityVersionTable = "scrty_identity_migrate"
 // restored under another ctype can make a REINDEX of the index fail on a
 // collision, which the operator resolves as for the migration. The down
 // migration drops only the two indexes it added.
+//
+// The email_changed_at migration that follows adds one nullable column to
+// scrty_users, with no default, so no row is rewritten and every existing user
+// reads as having no recorded email change. Its down migration drops the column
+// if it exists. Apply the identity migrations, this one included, before you
+// deploy a build that reads the column: the identity stores select
+// email_changed_at on every user load, so a build run against a schema that
+// lacks it fails every load with a database error rather than reading the time
+// as unknown. Its lock wait is bounded by a lock_timeout of 5 seconds, as the
+// migration above.
 //
 // The catalogue tables (scrty_groups, scrty_organizations, scrty_roles,
 // scrty_resource_privileges)

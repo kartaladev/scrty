@@ -26,7 +26,7 @@ import (
 // allowedMembers are the only extension members a problem may carry.
 var allowedMembers = map[string]bool{
 	"challenge": true, "methods": true, "max_age": true, "rule": true, "scope": true, "access_token": true,
-	"token_type": true,
+	"token_type": true, "reason": true,
 }
 
 // standardMembers are RFC 9457's own members.

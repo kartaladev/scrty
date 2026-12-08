@@ -13,7 +13,6 @@ A consumer SHALL be able to give the user service an email-change notifier. With
 - **WHEN** the email changes from `Ada@old.example` to `ada@old.example`
 - **THEN** the notifier is not called
 
-
 #### Scenario: Import changes the email
 - **WHEN** the notifier is configured and an import changes `ada`'s email
 - **THEN** the notifier is not called

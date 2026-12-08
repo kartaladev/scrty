@@ -11,6 +11,7 @@ import (
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/notify"
 	"github.com/kartaladev/scrty/pkg/clock"
+	"github.com/kartaladev/scrty/ratelimit"
 )
 
 // blockingNonBlocking is a sender that implements notify.NonBlocking and
@@ -171,9 +172,114 @@ func TestNew(t *testing.T) {
 		{name: "nil reset renderer", opts: opt(passwordreset.WithResetRenderer(nil)), assert: refused},
 		{name: "nil invitation renderer", opts: opt(passwordreset.WithInvitationRenderer(nil)), assert: refused},
 		{name: "nil notice renderer", opts: opt(passwordreset.WithChangedNoticeRenderer(nil)), assert: refused},
+		{
+			name:   "nil email-change notice renderer",
+			opts:   opt(passwordreset.WithEmailChangeNoticeRenderer(nil)),
+			assert: refused,
+		},
 		{name: "nil logger", opts: opt(passwordreset.WithLogger(nil)), assert: refused},
 		{name: "nil clock", opts: opt(passwordreset.WithClock(nil)), assert: refused},
 		{name: "typed-nil clock", opts: opt(passwordreset.WithClock((*nilClock)(nil))), assert: refused},
+		{name: "zero email-change cool-down", opts: opt(passwordreset.WithEmailChangeCooldown(0)), assert: refused},
+		{
+			name:   "negative email-change cool-down",
+			opts:   opt(passwordreset.WithEmailChangeCooldown(-time.Hour)),
+			assert: refused,
+		},
+		{
+			name:   "cool-down given and turned off",
+			opts:   opt(passwordreset.WithEmailChangeCooldown(time.Hour), passwordreset.WithoutEmailChangeCooldown()),
+			assert: refused,
+		},
+		{
+			name:   "cool-down turned off and given",
+			opts:   opt(passwordreset.WithoutEmailChangeCooldown(), passwordreset.WithEmailChangeCooldown(time.Hour)),
+			assert: refused,
+		},
+		{
+			name:   "consumer email-change cool-down",
+			opts:   opt(passwordreset.WithEmailChangeCooldown(72 * time.Hour)),
+			assert: built,
+		},
+		{
+			name:   "email-change cool-down turned off",
+			opts:   opt(passwordreset.WithoutEmailChangeCooldown()),
+			assert: built,
+		},
+		{
+			name:   "nil actor budget charger",
+			opts:   opt(passwordreset.WithTriggerActorLimit(nil, time.Hour)),
+			assert: refused,
+		},
+		{
+			name:   "typed-nil actor budget charger",
+			opts:   opt(passwordreset.WithTriggerActorLimit((*MockCharger)(nil), time.Hour)),
+			assert: refused,
+		},
+		{
+			name: "actor budget window below a second",
+			opts: func(f *fixture) []passwordreset.Option {
+				return []passwordreset.Option{
+					passwordreset.WithTriggerActorLimit(NewMockCharger(f.ctrl), time.Second-time.Nanosecond),
+				}
+			},
+			assert: refused,
+		},
+		{
+			name:   "nil target budget charger",
+			opts:   opt(passwordreset.WithTriggerTargetLimit(nil, time.Hour)),
+			assert: refused,
+		},
+		{
+			name:   "typed-nil target budget charger",
+			opts:   opt(passwordreset.WithTriggerTargetLimit((*MockCharger)(nil), time.Hour)),
+			assert: refused,
+		},
+		{
+			name: "memory limiter budgets with the window they were given",
+			opts: func(f *fixture) []passwordreset.Option {
+				return []passwordreset.Option{
+					passwordreset.WithTriggerActorLimit(policyLimiter(f, 10, 2*time.Hour), 2*time.Hour),
+					passwordreset.WithTriggerTargetLimit(policyLimiter(f, 2, 30*time.Minute), 30*time.Minute),
+				}
+			},
+			assert: built,
+		},
+		{
+			name: "actor limiter reporting another window than the one given",
+			opts: func(f *fixture) []passwordreset.Option {
+				return []passwordreset.Option{
+					passwordreset.WithTriggerActorLimit(policyLimiter(f, 10, time.Hour), 2*time.Hour),
+				}
+			},
+			assert: refused,
+		},
+		{
+			name: "target limiter reporting another window than the one given",
+			opts: func(f *fixture) []passwordreset.Option {
+				return []passwordreset.Option{
+					passwordreset.WithTriggerTargetLimit(policyLimiter(f, 3, time.Hour), time.Minute),
+				}
+			},
+			assert: refused,
+		},
+		{
+			name: "target budget window of zero",
+			opts: func(f *fixture) []passwordreset.Option {
+				return []passwordreset.Option{passwordreset.WithTriggerTargetLimit(NewMockCharger(f.ctrl), 0)}
+			},
+			assert: refused,
+		},
+		{
+			name: "consumer budgets with a window of one second",
+			opts: func(f *fixture) []passwordreset.Option {
+				return []passwordreset.Option{
+					passwordreset.WithTriggerActorLimit(NewMockCharger(f.ctrl), time.Second),
+					passwordreset.WithTriggerTargetLimit(NewMockCharger(f.ctrl), time.Second),
+				}
+			},
+			assert: built,
+		},
 		{
 			name: "nil check and nil option are ignored",
 			opts: func(*fixture) []passwordreset.Option {
@@ -219,3 +325,14 @@ var (
 	_ notify.Sender       = blockingNonBlocking{}
 	_ identity.UserLoader = (*MockUsers)(nil)
 )
+
+// policyLimiter returns an in-memory limiter of limit per window, which
+// reports that policy.
+func policyLimiter(f *fixture, limit int, window time.Duration) *ratelimit.MemoryLimiter {
+	l, err := ratelimit.NewMemoryLimiter(limit, window, ratelimit.WithMemoryLimiterClock(f.clock))
+	if err != nil {
+		panic(err) // the arguments are constants of the table
+	}
+
+	return l
+}

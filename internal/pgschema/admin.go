@@ -218,9 +218,14 @@ FROM scrty_users WHERE id = $1 FOR UPDATE`
 	// $3 name, $4 email (NULL for none), $5 email_verified_at (NULL for
 	// none), $6 password, $7 active, $8 role (the primary role name),
 	// $9 created_at and $10 updated_at, each NULL when the import did not give
-	// it, which keeps the stored time, and increases the version. Run it
-	// holding LockImportUser.
-	UpdateImportedUser = `UPDATE scrty_users SET username = $2, name = $3, email = $4, email_verified_at = $5,
+	// it, which keeps the stored time, and increases the version. $11 is the
+	// store clock's now, never NULL: email_changed_at takes it when the email
+	// $4 differs from the stored one by more than ASCII letter case, as
+	// emailChangedAtStamp says, and keeps its value otherwise. Run it holding
+	// LockImportUser.
+	UpdateImportedUser = `UPDATE scrty_users SET username = $2, name = $3, email = $4,
+  email_changed_at = CASE WHEN COALESCE(translate(email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), '') <> COALESCE(translate($4::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), '') THEN $11::timestamptz ELSE email_changed_at END,
+  email_verified_at = $5,
   password = $6, active = $7, role = $8, created_at = COALESCE($9::timestamptz, created_at),
   updated_at = COALESCE($10::timestamptz, updated_at), version = version + 1
 WHERE id = $1`
@@ -239,6 +244,36 @@ WHERE id = $1`
 	KnownRoles = `SELECT name, super_role FROM scrty_roles WHERE name = ANY($1::text[]) ORDER BY name FOR KEY SHARE`
 )
 
+// foldEmailASCII is the SQL that folds the text expression expr to lower case
+// on the ASCII letters A-Z only, leaving every other character as it is. It is
+// the comparison that decides whether an email changed: the email-change stamp
+// (emailChangedAtStamp, UpdateImportedUser) and the verification kept across
+// an edit (ColumnEmailVerifiedAtIfSameEmail) use it, never lower(). Under a
+// UTF-8 ctype lower() folds Unicode letters too, so "alice@İcorp.example" and
+// "alice@\u212Acorp.example" (the Kelvin sign) would compare equal to
+// "alice@icorp.example" and "alice@kcorp.example", while IDNA maps them to
+// other domains: such an edit would keep the old address's verification and
+// record no change. translate() replaces characters one for one and does not
+// read the locale. The live-email uniqueness index and the lookups by email
+// keep lower(), which only makes them stricter. A NULL expr folds to NULL.
+func foldEmailASCII(expr string) string {
+	return "translate(" + expr + ", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')"
+}
+
+// emailChangedAtStamp is the assignment that records when a user's email
+// changed: email_changed_at takes now, a timestamptz expression, when the email
+// the same statement writes (the text expression email) differs from the stored
+// one by more than ASCII letter case, and keeps its value otherwise. A missing
+// email compares as empty, so adding an address to a user with none, and
+// removing one, are changes; re-sending the same address, in any ASCII case,
+// and writing an empty one to a user with none, are not. The comparison folds
+// with foldEmailASCII, never lower(). In an UPDATE, a column named on the
+// right of an assignment reads the row as it was before the statement.
+func emailChangedAtStamp(email, now string) string {
+	return "email_changed_at = CASE WHEN COALESCE(" + foldEmailASCII("email") + ", '') <> COALESCE(" +
+		foldEmailASCII(email+"::text") + ", '') THEN " + now + "::timestamptz ELSE email_changed_at END"
+}
+
 // UpdateAdminUserColumns is the columns an administrative user update may
 // write, in the fixed order UpdateAdminUserQuery writes them. Only these
 // names ever reach the statement's text.
@@ -250,19 +285,22 @@ const (
 
 	// ColumnEmailVerifiedAtIfSameEmail writes email_verified_at from the
 	// email its value names (text, NULL for none): it keeps the stored
-	// verification time when that email equals the stored one under lower(),
-	// the email uniqueness rule's comparison, and sets NULL otherwise, so a
-	// new or cleared address never inherits the old one's verification. The
-	// comparison reads the row being updated, so under the row lock it sees
-	// the stored email, not an earlier read; an UPDATE's SET expressions read
-	// the row as it was before the statement, whatever order the columns are
-	// written in.
+	// verification time when that email equals the stored one ignoring ASCII
+	// letter case only (foldEmailASCII, never lower()), and sets NULL
+	// otherwise, so a new or cleared address, or one equal to the stored one
+	// only under Unicode case folding, never inherits the old one's
+	// verification. The comparison reads the row being updated, so under the
+	// row lock it sees the stored email, not an earlier read; an UPDATE's SET
+	// expressions read the row as it was before the statement, whatever order
+	// the columns are written in.
 	ColumnEmailVerifiedAtIfSameEmail = "email_verified_at:if-same-email"
 )
 
 // UpdateAdminUserQuery is the UPDATE of user userArg that writes set, a list of
 // (column, value) pairs whose columns are this file's Column constants, then
-// updated_at = now and version = version + 1. A column not among those
+// updated_at = now and version = version + 1. A ColumnEmail pair also stamps
+// email_changed_at with now when the email changes by more than ASCII letter case (see
+// emailChangedAtStamp); no other pair touches it. A column not among those
 // constants panics: it is a programming error, never input.
 func UpdateAdminUserQuery(columns []string, values []any, now, userArg any) (string, []any) {
 	var b strings.Builder
@@ -272,11 +310,16 @@ func UpdateAdminUserQuery(columns []string, values []any, now, userArg any) (str
 		args = append(args, values[i])
 		n := strconv.Itoa(len(args))
 		switch c {
-		case ColumnName, ColumnEmail, ColumnEmailVerifiedAt, ColumnOrganization:
+		case ColumnEmail:
+			// The stamp reads the stored email, as the verification column
+			// below does, and the store clock's now, the argument written
+			// after the columns.
+			b.WriteString(c + " = $" + n + ", " + emailChangedAtStamp("$"+n, "$"+strconv.Itoa(len(columns)+1)))
+		case ColumnName, ColumnEmailVerifiedAt, ColumnOrganization:
 			b.WriteString(c + " = $" + n)
 		case ColumnEmailVerifiedAtIfSameEmail:
-			b.WriteString("email_verified_at = CASE WHEN lower(email) = lower($" + n +
-				"::text) THEN email_verified_at END")
+			b.WriteString("email_verified_at = CASE WHEN " + foldEmailASCII("email") + " = " +
+				foldEmailASCII("$"+n+"::text") + " THEN email_verified_at END")
 		default:
 			panic("pgschema: unknown administration column")
 		}

@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kartaladev/scrty/admin"
+	"github.com/kartaladev/scrty/authenticate/passwordreset"
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/httpsec/prblmsec"
 	"github.com/kartaladev/scrty/ratelimit"
@@ -139,6 +141,55 @@ func TestAdminProblemTypes(t *testing.T) {
 			name: "list budget also matching the general throttle",
 			err:  fmt.Errorf("list: %w", joinThrottles()),
 			sub:  "admin-list-limited", status: http.StatusTooManyRequests, assert: noMembers,
+		},
+		// The reset trigger route (WithAdminPasswordReset).
+		{
+			name: "reset refused names the reason", err: named(&passwordreset.TriggerRefusal{Reason: passwordreset.ReasonEmailRecentlyChanged}),
+			sub: "admin-reset-refused", status: http.StatusConflict,
+			assert: func(t *testing.T, ext map[string]any) {
+				t.Helper()
+				assert.Equal(t, map[string]any{"reason": "email-recently-changed"}, ext)
+			},
+		},
+		{
+			name: "reset refused as inactive", err: &passwordreset.TriggerRefusal{Reason: passwordreset.ReasonInactive},
+			sub: "admin-reset-refused", status: http.StatusConflict,
+			assert: func(t *testing.T, ext map[string]any) {
+				t.Helper()
+				assert.Equal(t, map[string]any{"reason": "inactive"}, ext)
+			},
+		},
+		{
+			name: "reset refused with no verified email", err: &passwordreset.TriggerRefusal{Reason: passwordreset.ReasonNoVerifiedEmail},
+			sub: "admin-reset-refused", status: http.StatusConflict,
+			assert: func(t *testing.T, ext map[string]any) {
+				t.Helper()
+				assert.Equal(t, map[string]any{"reason": "no-verified-email"}, ext)
+			},
+		},
+		{
+			name: "reset refused by a check", err: &passwordreset.TriggerRefusal{Reason: passwordreset.ReasonRefusedByCheck},
+			sub: "admin-reset-refused", status: http.StatusConflict,
+			assert: func(t *testing.T, ext map[string]any) {
+				t.Helper()
+				assert.Equal(t, map[string]any{"reason": "refused-by-check"}, ext)
+			},
+		},
+		{
+			name: "a reason outside the library's words is not echoed", err: &passwordreset.TriggerRefusal{Reason: hiddenUserID},
+			sub: "admin-reset-refused", status: http.StatusConflict, assert: noMembers,
+		},
+		{
+			name: "the bare refusal sentinel has no reason", err: passwordreset.ErrTriggerNotAllowed,
+			sub: "admin-reset-refused", status: http.StatusConflict, assert: noMembers,
+		},
+		{
+			name: "reset limited", err: named(&passwordreset.TriggerLimited{RetryAfter: time.Hour}),
+			sub: "admin-reset-limited", status: http.StatusTooManyRequests, assert: noMembers,
+		},
+		{
+			name: "reset unavailable", err: named(passwordreset.ErrTriggerUnavailable),
+			sub: "admin-reset-unavailable", status: http.StatusServiceUnavailable, assert: noMembers,
 		},
 	}
 

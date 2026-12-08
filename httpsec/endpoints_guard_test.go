@@ -293,12 +293,18 @@ func TestChainEndpoints_EveryEntryIsAnswered(t *testing.T) {
 			return bpDeviceChain(t, newOPFixture(t), true)
 		}},
 		chainRow{"administration", func(t *testing.T) (*httpsec.Chain, error) {
-			// The opt-in session view is on, so its operation is judged too.
+			// Both opt-in routes are on, the session view and the reset
+			// trigger, so their operations are judged too.
 			sessions, err := session.New()
 			require.NoError(t, err)
 
-			return httpsec.New(underBase(append(adminCookieChain(),
-				httpsec.EnableAdminEndpoints(adminDeps(t), httpsec.WithAdminSessionView(sessions))))...)
+			deps := adminDepsFor(t, adminSetup{emailChangeNotice: true})
+			optIns := []httpsec.AdminOption{
+				httpsec.WithAdminSessionView(sessions),
+				httpsec.WithAdminPasswordReset(adminTriggerResets(t, true)),
+			}
+
+			return httpsec.New(underBase(append(adminCookieChain(), httpsec.EnableAdminEndpoints(deps, optIns...)))...)
 		}},
 		chainRow{"every built-in enabled", func(t *testing.T) (*httpsec.Chain, error) {
 			// The fixture's issuer does not carry the base path, which the

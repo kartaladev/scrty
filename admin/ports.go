@@ -154,10 +154,18 @@ type UserStore interface {
 	//     clears the stored verification time.
 	//   - change.Email named and change.EmailVerifiedAt nil: the store keeps
 	//     the stored verification time when the named email equals the stored
-	//     one ignoring case (the comparison of the email uniqueness rule,
-	//     PostgreSQL's lower() in scrty's stores), and clears it otherwise, so
-	//     a new or cleared address never inherits the old one's verification.
-	//     The email is stored as named, so a change of case only is written.
+	//     one apart from ASCII letter case (A-Z against a-z) only, and clears
+	//     it otherwise, so a new or cleared address never inherits the old
+	//     one's verification. Any other difference is a change, including a
+	//     Unicode case variant such as U+0130 or the Kelvin sign U+212A: a
+	//     store must not fold with Unicode rules here (PostgreSQL's lower()
+	//     under a UTF-8 ctype, strings.ToLower). Uniqueness and lookups by
+	//     email still ignore case, as above. The email is stored as named, so
+	//     a change of case only is written.
+	//   - The store records the time of the email change
+	//     (identity.Details.EmailChangedAt) on every write that changes the
+	//     email by more than ASCII letter case, by the same comparison, and
+	//     leaves it as it was otherwise.
 	//   - A non-zero change.EmailVerifiedAt with no email left to verify (the
 	//     stored email is empty and the change names none) is ErrInvalidInput
 	//     and changes nothing.

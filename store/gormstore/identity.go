@@ -58,9 +58,10 @@ import (
 // than a struct, so gorm's skipping of zero values never decides what is
 // written: a named empty name is written as the empty string, and a named zero
 // password-changed-at time as NULL. That time in particular is written only
-// when named, never because a password was. An email address is accepted and
-// discarded; this store has no column for it and never matches on it. Neither
-// verb reads or writes the MFA flag. Organizations, groups, the role
+// when named, never because a password was. An email address in the input of
+// Provision or Update is accepted and discarded: neither verb writes it or
+// matches on it, so neither moves the email change time. Neither verb reads or
+// writes the MFA flag. Organizations, groups, the role
 // catalogue (roles) and resource privileges have no write path through this
 // store either: the consumer's own user management owns them, and Provision
 // and Update store only an organization's reference and the role names a
@@ -76,8 +77,16 @@ import (
 // input.
 //
 // The record carries the user's email and its verification time as stored, each
-// empty when none is, and each privilege carries its scope as stored. A
-// soft-deleted user is unknown to every port. LoadByEmail matches the address
+// empty when none is, and each privilege carries its scope as stored.
+//
+// The record also carries the time the email last changed by more than letter
+// case, zero (which reads as unknown) when none is recorded. The store's clock
+// (WithClock) stamps it, in the administration services' user update and in an
+// import that changes an existing user's email, and nowhere else. A created
+// user, a user whose email never changed, and one whose email changed before
+// the column existed all read as unknown.
+//
+// A soft-deleted user is unknown to every port. LoadByEmail matches the address
 // ignoring case, only among live users whose email is verified. Case folding
 // is PostgreSQL's lower() (ASCII-only under a C or POSIX ctype), with no
 // Unicode normalisation, for LoadByEmail and Provision's email check alike.
@@ -862,9 +871,10 @@ func load(q *gorm.DB, op, query string, arg any, typed string) (*identity.Detail
 		createdAt, updatedAt time.Time
 		email                *string
 		verifiedAt           *time.Time
+		emailChangedAt       *time.Time
 	)
 	found, err := lookupRow(q, op, query, typed, []any{arg}, &userID, &d.Name, &d.Username, &d.Password, &d.Active,
-		&role, &orgID, &changedAt, &mfa, &createdAt, &updatedAt, &email, &verifiedAt)
+		&role, &orgID, &changedAt, &mfa, &createdAt, &updatedAt, &email, &verifiedAt, &emailChangedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -877,6 +887,7 @@ func load(q *gorm.DB, op, query string, arg any, typed string) (*identity.Detail
 		d.Email = *email
 	}
 	d.EmailVerifiedAt = fromNull(verifiedAt)
+	d.EmailChangedAt = fromNull(emailChangedAt)
 	if d.Password == nil {
 		d.Password = []byte{}
 	}
