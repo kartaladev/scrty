@@ -164,6 +164,42 @@ func (w *adminSessionsWorld) send(ctx context.Context, t *testing.T, method, pat
 	return adminUsersOutcome{err: out.err, status: status, header: out.rec.Header(), body: out.rec.Body.Bytes()}
 }
 
+// adminDeepError wraps err in 999 layers, a chain whose walk goes past the
+// budget the session view reads a listing's error with.
+func adminDeepError(err error) error {
+	for range 999 {
+		err = fmt.Errorf("layer: %w", err)
+	}
+
+	return err
+}
+
+// adminSpentCharger is a list budget's charger that answers the administrator's
+// budget is spent.
+func adminSpentCharger(t *testing.T) ratelimit.Charger {
+	t.Helper()
+
+	c := httpsec.NewMockCharger(gomock.NewController(t))
+	c.EXPECT().Charge(gomock.Any(), "u-admin").Return(ratelimit.Receipt{}, true, nil)
+
+	return c
+}
+
+// adminChargerDown is a list budget's charger whose backend cannot answer.
+func adminChargerDown(t *testing.T) ratelimit.Charger {
+	t.Helper()
+
+	return roleChargerDown(t)
+}
+
+// adminSessionsNonSuper is the administrator's identity holding only a role
+// that is not super.
+func adminSessionsNonSuper() *identity.Principal {
+	roles := adminOpsRoles()
+
+	return &identity.Principal{ID: "u-admin", Username: "root@example.com", Roles: roles, ActiveRole: roles[0]}
+}
+
 // adminStoredSignIn is a live session of ada's family f, last used used ago,
 // carrying the client metadata given.
 func adminStoredSignIn(f id.ID, used time.Duration, clientIP, userAgent string) *session.Session {
@@ -360,9 +396,9 @@ func TestAdminSessionViewMethods(t *testing.T) {
 
 	cases := []testCase{
 		{name: "DELETE ends no sign-in", method: http.MethodDelete},
-		{name: "HEAD", method: http.MethodHead},
-		{name: "POST", method: http.MethodPost},
-		{name: "PUT", method: http.MethodPut},
+		{name: "HEAD is refused as on every other administration GET route", method: http.MethodHead},
+		{name: "POST is refused", method: http.MethodPost},
+		{name: "PUT is refused", method: http.MethodPut},
 	}
 
 	// Every row asserts the same: 405 naming GET, never cached, nothing
@@ -418,11 +454,15 @@ func TestAdminSessionViewResponse(t *testing.T) {
 		list func(ctx context.Context, user identity.UserID) ([]*session.Session, error)
 		// responder, when set, replaces the answer and records what it got.
 		responder func(got *received) httpsec.AdminSessionListResponder
-		// hangUp cuts the request's own context short while it lists.
-		hangUp bool
-		assert func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome, got *received)
+		// hangUpWith, when set, cancels the request's own context inside the
+		// store's listing, which then fails with this error.
+		hangUpWith error
+		assert     func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome, got *received)
 	}
 
+	// The table has no ctx modifier: a modifier runs before the request and
+	// cannot cancel it from inside the store's listing, which is the moment
+	// these rows need, so hangUpWith does it.
 	cases := []testCase{
 		{
 			name: "two sign-ins, newest-used first, with no current marker and no session identifier",
@@ -449,6 +489,27 @@ func TestAdminSessionViewResponse(t *testing.T) {
 				assert.Equal(t, adminSignedIn.Add(-time.Minute).Format(time.RFC3339Nano), docs[0]["last_used_at"])
 				assert.NotContains(t, string(out.body), "s-"+adminAdaLaptop.String(), "no session identifier")
 				assert.NotContains(t, string(out.body), "current")
+			},
+		},
+		{
+			name: "times stored in another zone are written in UTC, as every other administration route does",
+			list: func(context.Context, identity.UserID) ([]*session.Session, error) {
+				zone := time.FixedZone("WIB", 7*60*60)
+				s := adminStoredSignIn(adminAdaLaptop, time.Minute, "203.0.113.5", "Laptop/2.0")
+				s.FamilyCreatedAt = s.FamilyCreatedAt.In(zone)
+				s.LastAccessedAt = s.LastAccessedAt.In(zone)
+
+				return []*session.Session{s}, nil
+			},
+			assert: func(t *testing.T, _ *adminSessionsWorld, out adminUsersOutcome, _ *received) {
+				t.Helper()
+
+				docs := adminSessionDocs(t, out)
+				require.Len(t, docs, 1)
+
+				assert.Equal(t, adminSignedIn.Add(-48*time.Hour).UTC().Format(time.RFC3339Nano), docs[0]["created_at"])
+				assert.Equal(t, adminSignedIn.Add(-time.Minute).UTC().Format(time.RFC3339Nano), docs[0]["last_used_at"])
+				assert.NotContains(t, string(out.body), "+07:00")
 			},
 		},
 		{
@@ -564,8 +625,42 @@ func TestAdminSessionViewResponse(t *testing.T) {
 			},
 		},
 		{
-			name:   "a listing failure that is no outage, the caller hanging up: 500, not 503",
-			hangUp: true,
+			name: "a store error chain at the walk budget: still 503, outage logged once, no event",
+			list: func(context.Context, identity.UserID) ([]*session.Session, error) {
+				err := errors.New("dial tcp sessions.internal:5432: connection refused")
+				for range 999 {
+					err = fmt.Errorf("layer: %w", err)
+				}
+
+				return nil, err
+			},
+			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome, _ *received) {
+				t.Helper()
+
+				require.Error(t, out.err)
+				assert.Equal(t, http.StatusServiceUnavailable, out.status)
+				assert.Equal(t, "no-store", out.header.Get("Cache-Control"))
+				assert.Empty(t, out.body)
+				assert.Empty(t, w.events.all(), "no event")
+
+				var outage, aborted int
+
+				for _, r := range w.logs.records() {
+					switch r.Message {
+					case "httpsec: the administration session view could not list the user's sign-ins":
+						outage++
+					case "httpsec: error classification aborted":
+						aborted++
+					}
+				}
+
+				assert.Equal(t, 1, outage, "the outage is logged once")
+				assert.Zero(t, aborted, "the status is read from the root, with no aborted classification")
+			},
+		},
+		{
+			name:       "a listing failure that is no outage, the caller hanging up: 500, not 503",
+			hangUpWith: context.Canceled,
 			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome, _ *received) {
 				t.Helper()
 
@@ -578,6 +673,27 @@ func TestAdminSessionViewResponse(t *testing.T) {
 					assert.NotEqual(t, "httpsec: the administration session view could not list the user's sign-ins", r.Message,
 						"a hang-up is no outage and writes no outage record")
 				}
+			},
+		},
+		{
+			name:       "the store cancels the request then fails, past the walk budget: 503 and the outage record",
+			hangUpWith: adminDeepError(errors.New("store down")),
+			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome, _ *received) {
+				t.Helper()
+
+				require.Error(t, out.err)
+				assert.Equal(t, http.StatusServiceUnavailable, out.status)
+				assert.Empty(t, out.body)
+
+				var outage int
+
+				for _, r := range w.logs.records() {
+					if r.Message == "httpsec: the administration session view could not list the user's sign-ins" {
+						outage++
+					}
+				}
+
+				assert.Equal(t, 1, outage, "the outage is logged once")
 			},
 		},
 		{
@@ -664,11 +780,11 @@ func TestAdminSessionViewResponse(t *testing.T) {
 			defer cancel()
 
 			list := tc.list
-			if tc.hangUp {
+			if tc.hangUpWith != nil {
 				list = func(context.Context, identity.UserID) ([]*session.Session, error) {
 					cancel()
 
-					return nil, context.Canceled
+					return nil, tc.hangUpWith
 				}
 			}
 
@@ -682,7 +798,7 @@ func TestAdminSessionViewResponse(t *testing.T) {
 			w := newAdminSessionsWorld(t, adminSessionsSetup{list: list, admin: opts})
 			w.checker.EXPECT().CheckTarget(gomock.Any(), adminAda).Return(nil)
 
-			if tc.list == nil && !tc.hangUp {
+			if tc.list == nil && tc.hangUpWith == nil {
 				w.signIn(t, adminAda)
 				w.signIn(t, adminAda)
 			}
@@ -746,35 +862,12 @@ func TestAdminSessionViewTarget(t *testing.T) {
 		assert func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome)
 	}
 
-	spent := func(t *testing.T) ratelimit.Charger {
-		t.Helper()
-
-		c := httpsec.NewMockCharger(gomock.NewController(t))
-		c.EXPECT().Charge(gomock.Any(), "u-admin").Return(ratelimit.Receipt{}, true, nil)
-
-		return c
-	}
-
 	refuse := func(err error) func() error { return func() error { return err } }
-
-	// nonSuper is the administrator's identity holding only a role that is
-	// not super.
-	nonSuper := func() *identity.Principal {
-		roles := adminOpsRoles()
-
-		return &identity.Principal{ID: "u-admin", Username: "root@example.com", Roles: roles, ActiveRole: roles[0]}
-	}
-
-	down := func(t *testing.T) ratelimit.Charger {
-		t.Helper()
-
-		return roleChargerDown(t)
-	}
 
 	cases := []testCase{
 		{
 			name:      "a caller whose active role is not super: 403 at the HTTP check",
-			principal: nonSuper(),
+			principal: adminSessionsNonSuper(),
 			assert:    adminRefusedRow(http.StatusForbidden, string(adminAda), string(admin.RuleSuperActor)),
 		},
 		{
@@ -800,7 +893,7 @@ func TestAdminSessionViewTarget(t *testing.T) {
 		},
 		{
 			name:    "the list budget is spent: 429 with Retry-After, before the target check",
-			charger: spent,
+			charger: adminSpentCharger,
 			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome) {
 				t.Helper()
 
@@ -811,7 +904,7 @@ func TestAdminSessionViewTarget(t *testing.T) {
 		},
 		{
 			name:    "the list budget cannot be decided: 503, before the target check",
-			charger: down,
+			charger: adminChargerDown,
 			assert: func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome) {
 				t.Helper()
 
@@ -886,8 +979,14 @@ func TestAdminSessionViewEvent(t *testing.T) {
 		// hangUp makes the caller hang up inside the store's listing, which then fails with the
 		// caller's own cancellation.
 		hangUp bool
-		assert func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome)
+		// hangUpAfter makes the caller hang up just after the store's listing returned its sign-ins.
+		hangUpAfter bool
+		assert      func(t *testing.T, w *adminSessionsWorld, out adminUsersOutcome)
 	}
+
+	// The table has no ctx modifier, and keeps the hangUp flags: a modifier runs before the request
+	// and cannot cancel it from inside, or just after, the store's listing, which is when these
+	// rows need the cancellation.
 
 	proceed := func() error { return nil }
 
@@ -1008,13 +1107,28 @@ func TestAdminSessionViewEvent(t *testing.T) {
 			assert: none(http.StatusInternalServerError),
 		},
 		{
-			name: "a caller who is not a super administrator: 403, and no listing event",
-			principal: func() *identity.Principal {
-				roles := adminOpsRoles()
+			// D4: the record survives a hang-up that follows the listing, because the sink is called
+			// without the request's cancellation; a sink that drops an event whose context is done
+			// would otherwise lose it.
+			name:        "the caller hangs up after the listing was read: the sink still gets the one event, on a live context",
+			list:        adminListing(adminStoredSignIn(adminAdaLaptop, time.Minute, "203.0.113.5", "Laptop/2.0")),
+			check:       proceed,
+			hangUpAfter: true,
+			assert: func(t *testing.T, w *adminSessionsWorld, _ adminUsersOutcome) {
+				t.Helper()
 
-				return &identity.Principal{ID: "u-admin", Username: "root@example.com", Roles: roles, ActiveRole: roles[0]}
-			}(),
-			assert: none(http.StatusForbidden),
+				listed(t, w)
+
+				w.events.mu.Lock()
+				defer w.events.mu.Unlock()
+
+				assert.Equal(t, []bool{false}, w.events.ended, "the sink's context is not the cancelled request's")
+			},
+		},
+		{
+			name:      "a caller who is not a super administrator: 403, and no listing event",
+			principal: adminSessionsNonSuper(),
+			assert:    none(http.StatusForbidden),
 		},
 		{
 			name:   "an unknown user: 404, and no event",
@@ -1022,20 +1136,13 @@ func TestAdminSessionViewEvent(t *testing.T) {
 			assert: none(http.StatusNotFound),
 		},
 		{
-			name: "the list budget is spent: 429, and no event",
-			charger: func(t *testing.T) ratelimit.Charger {
-				t.Helper()
-
-				c := httpsec.NewMockCharger(gomock.NewController(t))
-				c.EXPECT().Charge(gomock.Any(), "u-admin").Return(ratelimit.Receipt{}, true, nil)
-
-				return c
-			},
-			assert: none(http.StatusTooManyRequests),
+			name:    "the list budget is spent: 429, and no event",
+			charger: adminSpentCharger,
+			assert:  none(http.StatusTooManyRequests),
 		},
 		{
 			name:    "the list budget cannot be decided: 503, and no event",
-			charger: func(t *testing.T) ratelimit.Charger { t.Helper(); return roleChargerDown(t) },
+			charger: adminChargerDown,
 			assert:  none(http.StatusServiceUnavailable),
 		},
 		{
@@ -1081,6 +1188,17 @@ func TestAdminSessionViewEvent(t *testing.T) {
 					cancel()
 
 					return nil, context.Canceled
+				}
+			}
+
+			if tc.hangUpAfter {
+				read := list
+
+				list = func(ctx context.Context, user identity.UserID) ([]*session.Session, error) {
+					sessions, err := read(ctx, user)
+					cancel()
+
+					return sessions, err
 				}
 			}
 

@@ -67,7 +67,15 @@ var adminSessionsOperation = adminOperation{
 // has no meaning here. It never carries a session identifier. The client
 // address and user agent are present and empty when the session manager does
 // not collect them (session.WithSessionMetadata). A user with no sign-in is
-// answered {"sessions":[]}. WithAdminSessionListResponder replaces the answer.
+// answered {"sessions":[]}. created_at and last_used_at are written in UTC,
+// as every other administration route writes its times.
+// WithAdminSessionListResponder replaces the answer.
+//
+// The user service's target check must resolve an identifier exactly as the
+// session store stores it: the built-in stores accept only the canonical
+// identifier. A checker that accepts a non-canonical spelling of an existing
+// user's identifier passes the check, and the view then answers an empty list
+// for that spelling, not the user's sign-ins.
 //
 // A session store that cannot list (session.ErrListUnavailable) answers 503
 // whatever its error wraps, with no event, and is logged once per sampling
@@ -245,6 +253,8 @@ func (*adminSessionsOutage) Error() string { return textAdminSessionsUnavailable
 // among its chain.
 func (o *adminSessionsOutage) Unwrap() error { return o.err }
 
+var _ forcedStatus = (*adminSessionsOutage)(nil)
+
 func (*adminSessionsOutage) forcedDependency() {}
 
 func (*adminSessionsOutage) forcedStatus() int { return http.StatusServiceUnavailable }
@@ -262,18 +272,29 @@ const (
 // whatever the store's error wraps, and logged once per sampling window by its
 // type and the operation only; anything else, the caller hanging up among
 // them, is returned as it came. The listing's error is the session manager's,
-// behind fixed text, and is read through one bounded walk; one the walk gives
-// up on is returned as it came, 500.
+// behind fixed text, and is read through one bounded walk. ListSignIns returns
+// either the caller's context error or ErrListUnavailable, so an error the
+// walk gives up on, a chain past its budget, is read from its root alone
+// (outageOfRoot), never from the request's context: a store that cancels the
+// request and then fails with an error of its own is an outage.
 func (a *adminFeature) sessionsFailure(ex *Exchange, err error) error {
 	var buf [walkBuffer]error
 
+	unavailable := false
+
 	chain, abort := errwalk.FlattenInto(buf[:], err)
-	if abort != nil {
-		return err
+	if abort == nil {
+		var stop error
+
+		unavailable, stop = errwalk.Is(chain, session.ErrListUnavailable)
+		abort = stop
 	}
 
-	unavailable, stop := errwalk.Is(chain, session.ErrListUnavailable)
-	if stop != nil || !unavailable {
+	if abort != nil {
+		unavailable = outageOfRoot(ex, err)
+	}
+
+	if !unavailable {
 		return err
 	}
 
@@ -281,6 +302,35 @@ func (a *adminFeature) sessionsFailure(ex *Exchange, err error) error {
 	a.gate.chain.logSampledError(ex.Context(), adminSessionsUnavailableKey, msgAdminSessionsUnavailable, attrs...)
 
 	return &adminSessionsOutage{err: err}
+}
+
+// outageOfRoot reports whether err, an error ListSignIns returned that a
+// bounded walk gave up on, is the session store's outage. It reads the root
+// only, with no walk: ListSignIns returns session.ErrListUnavailable bare, or a
+// *diag.Fault whose kinds, ahead of the store's error in its Unwrap, are the
+// sentinel the failure stands for, either session.ErrListUnavailable (an
+// outage) or the caller's context error (a hang-up). A root of any other shape
+// is none the session manager returns, so the request's context decides it: an
+// outage unless the caller hung up.
+func outageOfRoot(ex *Exchange, err error) bool {
+	if err == session.ErrListUnavailable { //nolint:errorlint // identity: the manager's own sentinel, returned bare
+		return true
+	}
+
+	if fault, ok := err.(*diag.Fault); ok { //nolint:errorlint // the root only: the manager's own fault, never a wrapped one
+		parts := fault.Unwrap()
+
+		// The last part is the store's error; the ones ahead are the kinds.
+		for _, kind := range parts[:len(parts)-1] {
+			if kind == session.ErrListUnavailable { //nolint:errorlint // identity: the manager's own sentinel
+				return true
+			}
+		}
+
+		return false
+	}
+
+	return ex.Context().Err() == nil
 }
 
 // msgAdminSessionResponderFailed is the record a failed session view

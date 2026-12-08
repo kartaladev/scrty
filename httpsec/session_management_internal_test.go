@@ -16,7 +16,9 @@ import (
 // TestSignInDocuments pins the document builder both sign-in views share: the
 // self-service view writes "current" on every entry, false included, exactly
 // as before the builder was shared, and the administration view never writes
-// it; every other member is the same in both, in the same order.
+// it; every other member is the same in both, in the same order. The
+// administration view writes both times in UTC; the self-service view writes
+// them in the offset the store holds them in.
 func TestSignInDocuments(t *testing.T) {
 	t.Parallel()
 
@@ -34,13 +36,46 @@ func TestSignInDocuments(t *testing.T) {
 		}
 	}
 
+	// wib is a zone with an offset of its own: the times a store may hold.
+	wib := time.FixedZone("WIB", 7*60*60)
+
+	inWIB := func() []session.SignIn {
+		return []session.SignIn{{
+			Handle: newer, CreatedAt: at.In(wib), LastUsedAt: at.Add(time.Minute).In(wib), FirstFactor: factor.Password,
+		}}
+	}
+
 	type testCase struct {
-		name        string
+		name string
+		// list, when set, is the sign-ins handed to the builder instead of list().
+		list        func() []session.SignIn
 		withCurrent bool
 		assert      func(t *testing.T, encoded string)
 	}
 
 	cases := []testCase{
+		{
+			name:        "self-service: times stored in another zone keep their offset",
+			list:        inWIB,
+			withCurrent: true,
+			assert: func(t *testing.T, encoded string) {
+				t.Helper()
+
+				assert.Contains(t, encoded, `"created_at":"2026-12-07T16:00:00+07:00"`)
+				assert.Contains(t, encoded, `"last_used_at":"2026-12-07T16:01:00+07:00"`)
+			},
+		},
+		{
+			name: "administration: times stored in another zone are written in UTC",
+			list: inWIB,
+			assert: func(t *testing.T, encoded string) {
+				t.Helper()
+
+				assert.Contains(t, encoded, `"created_at":"2026-12-07T09:00:00Z"`)
+				assert.Contains(t, encoded, `"last_used_at":"2026-12-07T09:01:00Z"`)
+				assert.NotContains(t, encoded, "+07:00")
+			},
+		},
 		{
 			name:        "self-service: current on every entry, false included",
 			withCurrent: true,
@@ -75,7 +110,12 @@ func TestSignInDocuments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			encoded, err := json.Marshal(signInDocuments(list(), tc.withCurrent))
+			in := list
+			if tc.list != nil {
+				in = tc.list
+			}
+
+			encoded, err := json.Marshal(signInDocuments(in(), tc.withCurrent))
 			require.NoError(t, err)
 
 			tc.assert(t, string(encoded))

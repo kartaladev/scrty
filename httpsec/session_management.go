@@ -469,7 +469,9 @@ func writeSignInList(ex *Exchange, list []session.SignIn) error {
 // caller's own, leaves the member out. Every other member is the same in
 // both, so the views cannot drift. The client address and user agent are
 // written as the session manager holds them, empty when it collects no
-// metadata. list is sorted in place.
+// metadata. The administration view writes both times in UTC, as every other
+// administration route does; the self-service view writes them as the store
+// holds them. list is sorted in place.
 func signInDocuments(list []session.SignIn, withCurrent bool) []signInDocument {
 	docs := make([]signInDocument, 0, len(list))
 	sort.SliceStable(list, func(i, j int) bool { return list[i].LastUsedAt.After(list[j].LastUsedAt) })
@@ -487,6 +489,8 @@ func signInDocuments(list []session.SignIn, withCurrent bool) []signInDocument {
 		if withCurrent {
 			current := si.Current
 			item.Current = &current
+		} else {
+			item.CreatedAt, item.LastUsedAt = item.CreatedAt.UTC(), item.LastUsedAt.UTC()
 		}
 
 		if si.Pending != session.MFANone {

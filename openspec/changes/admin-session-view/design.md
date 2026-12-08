@@ -59,6 +59,7 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 - The writer is shared with the self-service view: the document builder takes a flag that leaves `current` out, so the two cannot drift in any other field.
 - **Override:** `WithAdminSessionListResponder(fn func(ex *Exchange, user identity.UserID, list []session.SignIn) error)` replaces the answer, as `WithSignInListResponder` does for self-service. A nil function is `ErrConfig`. The godoc says a replacement owns keeping session identifiers out.
 - `Cache-Control: no-store`.
+- Times are written in UTC, as on every other admin route; the self-service view keeps writing them as the store returns them (decided 2026-12-08, branch review).
 - `ErrListUnavailable` answers 503. Other failures (in practice a caller that hung up, since `ListSignIns` reports every store failure as `ErrListUnavailable`) answer 500.
   - The self-service view keeps answering `ErrListUnavailable` with 500, as its spec says. The 503 is the admin view's alone: the handler wraps the error in an unexported admin outage marker that forces 503 before the status table is read (in the existing forced-dependency scan), so the answer is 503 whatever the store's error wraps — an `admin.ErrNotFound` or `admin.ErrEscalation` from a shared store never becomes 404 or 403. `errors.Is(err, session.ErrListUnavailable)` still holds for a consumer's error handler, and the store's text is never carried.
 
@@ -110,6 +111,10 @@ Decided earlier:
 | Admin views their own sign-ins | Handled, tested (S1) | 403 |
 | Session store cannot list, whatever the store's error wraps | Handled, tested | 503; logged, sampled, by error type only |
 | Caller hangs up during the listing | Handled, tested | 500 |
+| Store error chain longer than the error-walk budget | Handled, tested (branch review, 2026-12-08) | 503 and the outage record: the outage marker is read at the root of the chain, before any walk |
+| A consumer error handler wraps the outage past the error-walk budget before calling `StatusForError` | Accepted: the library's own path classifies the unwrapped outage; a wrap that deep is the consumer's | 500 |
+| Target check accepts a non-canonical spelling of an id the session store compares exactly | Accepted: the built-in stores accept only the canonical id; the godoc states the contract for consumer stores | An empty list for that spelling |
+| Equal `last_used_at` | Accepted (existing self-service ordering, shared builder) | Ties in no fixed order |
 | List budget spent | Handled, tested (`admin-endpoints` D9) | 429 with `Retry-After` |
 | List budget cannot decide | Handled, tested | 503 |
 | Consumer responder fails | Handled, tested | 500; logged |

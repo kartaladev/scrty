@@ -841,10 +841,19 @@ func (c *Chain) statusQuietly(ctx context.Context, err error) int {
 //
 // A forced dependency may fix its own status (forcedStatus), as the
 // administration session view's outage does with 503; every other forced
-// dependency answers 500.
+// dependency answers 500. The error itself is checked for it before the
+// chain is walked, in constant time, so the outage answers 503 whatever the
+// length of the chain it wraps.
 func lookup(err error) (status int, ok bool, abort error) {
 	unrecognised := func(stop error) (int, bool, error) {
 		return http.StatusInternalServerError, false, stop
+	}
+
+	// A root that fixes its own status answers it without a walk, so a chain
+	// longer than the walk budget never turns it into an aborted
+	// classification.
+	if fixed, ok := err.(forcedStatus); ok { //nolint:errorlint // the root only: the walk below reads the chain
+		return fixed.forcedStatus(), true, nil
 	}
 
 	// The chain is walked into this frame's own array, so a chain of up to
