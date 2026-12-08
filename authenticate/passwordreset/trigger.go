@@ -56,7 +56,8 @@ const (
 	ReasonInactive = "inactive"
 
 	// ReasonEmailRecentlyChanged refuses a user whose email changed within
-	// the cool-down.
+	// the cool-down (WithEmailChangeCooldown). Invite's refusal for the same
+	// cause names it too.
 	ReasonEmailRecentlyChanged = "email-recently-changed"
 
 	// ReasonNoVerifiedEmail refuses a user with no verified email.

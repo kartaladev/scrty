@@ -19,6 +19,7 @@
 ## Global Constraints
 
 - **Refusal order:** `inactive`, `email-recently-changed`, `no-verified-email`, `refused-by-check`; first match wins. Unknown user: `identity.ErrUserNotFound`. No actor: `admin.ErrNoActor`, before anything is loaded.
+- **Cool-down on every path (D7):** `Request` (silent), `Invite` (reason `email-recently-changed`) and `Trigger` judge it alike; one switch.
 - **Cool-down:** 24h default (`WithEmailChangeCooldown`, positive only) or `WithoutEmailChangeCooldown()`; both given is `ErrConfig`. Refused when `now - EmailChangedAt < cooldown`, `now` from the `Resets` clock. Zero `EmailChangedAt` never blocks.
 - **Budgets:** `WithTriggerActorLimit(charger, window)` 30/h, charged first; `WithTriggerTargetLimit(charger, window)` 3/h. Keys `admin-trigger-actor:<id>`, `admin-trigger-target:<id>`. `Charge` only, never `Refund`. Nil charger, window below 1 s, or a charger whose `Policy()` window differs is `ErrConfig`.
 - **Redeem:** a link issued before the user's last email change is refused, as one issued before the last password change is. Charger error: `ErrTriggerUnavailable`. Retry time = window.
@@ -84,7 +85,8 @@
 - [ ] **Step 2 (3.2): Write** `TestTrigger` (table) per `tasks.md` 3.2, plus Review Focus 4, an empty username, a token-store failure at issue (plain error, nothing sent), a renderer redirecting `To` (still the user's address), and a sender error quoting the address (absent from the returned error). **Run** `go test -run 'TestTrigger$' ./authenticate/passwordreset/` (FAIL). **Implement** the D1 steps. **Run** (PASS).
 - [ ] **Step 3 (3.3): Write** `TestTriggerCooldown` per 3.3, plus Review Focus 1 and 3. **Run** (FAIL), **implement**, **run** (PASS).
 - [ ] **Step 4 (3.4): Write** `TestTriggerBudgets` per 3.4, plus Review Focus 5. **Run** `go test -race -run TestTriggerBudgets ./authenticate/passwordreset/` (FAIL), **implement**, **run** (PASS).
-- [ ] **Step 5: Hand back to commit** after each step's green: `feat(passwordreset): administrator-triggered reset`.
+- [ ] **Step 5 (3.5): Write** `TestCR_EmailChangeCooldownHoldsOnEveryIssuingPath` (table) per `tasks.md` 3.5. **Run** it (FAIL: Request and Invite mail a link). **Implement** the shared cool-down judgement (`emailRecentlyChanged`) in `Request` before its checks (silent refusal, Debug log with neither the address nor the user reference) and in `loadInvitee`'s refusals (`ErrInvitationNotAllowed`, reason `ReasonEmailRecentlyChanged`). **Run** (PASS).
+- [ ] **Step 6: Hand back to commit** after each step's green: `feat(passwordreset): administrator-triggered reset`.
 
 ### Task 4 (tasks 4.1–4.3): the route
 

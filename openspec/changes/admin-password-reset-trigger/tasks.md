@@ -76,6 +76,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
     - a concurrent burst at the limit under `-race` that asserts exactly the limit is queued.
   - Verified by `go test -race -run TestTriggerBudgets ./authenticate/passwordreset/`.
 
+- [x] 3.5 Apply the cool-down (D7) to `Request` (silent refusal, Debug log with neither the address nor the user reference, as its other refusals) and `Invite` (`ErrInvitationNotAllowed`, reason `email-recently-changed`), with the same clock, rule and options as `Trigger`; godoc names the cost to the owner.
+  - Red: `TestCR_EmailChangeCooldownHoldsOnEveryIssuingPath` (table): Request within the cool-down (nothing sent); Invite within it (refused with the reason, nothing sent); Trigger (409, control); after the cool-down (sent); cool-down off (sent); unknown change time (sent).
+  - Verified by `go test -race -run 'TestCR_EmailChangeCooldownHoldsOnEveryIssuingPath|TestRequest$|TestInvite' ./authenticate/passwordreset/`.
+
 ## 4. The route
 
 - [x] 4.1 Add `WithAdminPasswordReset(resets)`:

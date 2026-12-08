@@ -38,7 +38,7 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 **Non-Goals:**
 
 - **An admin-set password** (decided earlier: a trigger only). It needs a must-change state and is deferred.
-- **Changing the public `Request`.** It stays silent and unchanged.
+- **Changing what the public `Request` answers.** It stays silent; only the cool-down (D7) is added to what it refuses.
 - **A self-service email-change flow.** scrty has none, and this change adds none.
 
 ## Decisions
@@ -167,6 +167,24 @@ See proposal.md for the motivation. Current state on main (`dbbf3d5a`):
 
 **Why:** with one purpose, an admin trigger would count against the self-service limit and the self-service form against the trigger, coupling the two budgets D2 keeps apart.
 
+### D7. The cool-down holds on every issuing path (decided 2026-12-08)
+
+**Choice.**
+- The email-change cool-down of D3 is judged wherever a link is mailed, not only in `Trigger`:
+  - **`Request`** (the public form) refuses silently while the cool-down runs, as it answers every refusal. It logs the refusal at Debug as its other refusals do: with neither the address nor the user reference.
+  - **`Invite`** refuses with `ErrInvitationNotAllowed`, reason `email-recently-changed`.
+  - **`Trigger`** is unchanged (D1, D3).
+- One rule for all three: the same `Resets` clock, the same strict `now - EmailChangedAt < cooldown`, a zero time never blocks, a time in the future is refused.
+- **Default:** on, 24 hours. **Override:** the same switch for every path, `WithEmailChangeCooldown(d)` or `WithoutEmailChangeCooldown()`; there is no per-path setting.
+
+**Why** (reproduced by the code review: `TestCR_EmailChangeCooldownHoldsOnEveryIssuingPath`): `admin.Users.Update` can change an email and name its verification time in one write. A stolen super session doing so got 409 from `Trigger`, but the public form for the new address mailed a link at once, and so did `Invite` for a user without a password. The cool-down guaranteed nothing while another path issued.
+
+**Rejected:**
+- Refusing an email change that also names `EmailVerifiedAt` (alone): two writes, change then verify, still bypass it; with D7 it adds a breaking change and closes nothing more.
+- Accepting the gap: it leaves the cool-down's documented guarantee false (`library-design.md`).
+
+**Cost, accepted and documented in the godoc:** a user whose email an administrator just changed cannot reset their password themselves until the cool-down passes, and the public form does not say why.
+
 ## Decided
 
 Decided 2026-12-06:
@@ -192,6 +210,9 @@ Decided earlier:
 | Failure | State | What the caller sees |
 |---|---|---|
 | Admin edits a user's email, verifies the new address, and triggers at once | Handled, tested (D3) | 409 `email-recently-changed` until 24 h pass; the old address was told |
+| Admin changes a user's email and marks it verified in one write, then the public form or `Invite` is used | Handled, tested (D7) | `Request` mails nothing (silent); `Invite` refuses `email-recently-changed` |
+| Owner whose email an admin changed tries to reset their own password within the cool-down | Accepted, documented in the godoc (D7) | The public form answers as always and mails nothing until the cool-down passes |
+| Clock skew between store and `Resets` on `Request` or `Invite` | Accepted, documented (as D3) | The cool-down is shortened or lengthened by the skew |
 | Admin edits a user's email and triggers before verification | Handled, tested (D1 order) | 409 `email-recently-changed` |
 | No actor in context | Handled, tested | `admin.ErrNoActor`; the route answers 401 |
 | Caller not super, or demoted since the HTTP check | Handled, tested (`admin-endpoints` D5, `CheckTarget`) | 403 |
@@ -266,6 +287,13 @@ Decided earlier:
 - **D3: 24-hour holds at exchanges.** Unverified: the pages could not be opened, only search summaries were seen.
   - [OKX](https://www.okx.com/en-gb/help/why-cant-i-withdraw): 24 h after changing an authentication method.
   - [Bitvavo](https://support.bitvavo.com/hc/en-us/articles/4405243608337-Why-are-my-crypto-withdrawals-temporarily-blocked): 24 h after an email change.
+
+### Researched (accessed 2026-12-08)
+
+- **D7: the cool-down on every recovery path.**
+  - [OWASP Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html), "Account Recovery After Suspected Compromise": "Do not rely solely on recently added or changed recovery information".
+  - [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html), 4.6 Account Notifications: notify every notification address; met by the old-address notice (D4).
+  - No standard mandates a cool-down; its length rests on the 2026-12-03 decision (D3).
 
 ### Primary documentation
 

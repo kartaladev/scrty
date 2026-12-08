@@ -68,10 +68,16 @@
 // administrator spend the full budget. Pass shared chargers, over a store
 // every replica reaches, to make the budget one.
 //
-// The email-change cool-down refuses Trigger for 24 hours after a user's email
-// changed (WithEmailChangeCooldown, WithoutEmailChangeCooldown), so an
-// administrator who sets a user's email to their own address cannot reset the
-// password to it at once. The identity stores record the time of the change:
+// The email-change cool-down holds back every link for 24 hours after a user's
+// email changed (WithEmailChangeCooldown, WithoutEmailChangeCooldown), so an
+// administrator who sets a user's email to their own address, and marks it
+// verified, cannot reset the password to it at once. It is one rule on every
+// path, with one switch: Trigger refuses with ReasonEmailRecentlyChanged,
+// Invite with ErrInvitationNotAllowed naming the same reason, and Request
+// answers as it answers every refusal and mails nothing. The cost falls on the
+// owner: a user whose email an administrator just changed cannot reset their
+// own password until the cool-down passes, and the public form does not say
+// why. The identity stores record the time of the change:
 // apply the migration that adds the column (20261205000000) before upgrading,
 // or a change made before it is unknown and never refuses. A store of the
 // consumer's own must record it too (identity.Details.EmailChangedAt). Give

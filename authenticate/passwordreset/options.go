@@ -239,18 +239,25 @@ func WithClock(clk clock.Clock) Option {
 	return func(c *config) { c.clock, c.clockGiven = clk, true }
 }
 
-// WithEmailChangeCooldown replaces how long after a user's email changed
-// Trigger refuses them, with ReasonEmailRecentlyChanged. The default is 24
-// hours. Zero or less fails construction with ErrConfig, and so does giving it
-// together with WithoutEmailChangeCooldown.
+// WithEmailChangeCooldown replaces how long after a user's email changed no
+// link is mailed to them. The default is 24 hours. It is one setting for every
+// path that issues one: Trigger refuses with ReasonEmailRecentlyChanged, Invite
+// with ErrInvitationNotAllowed naming that reason, and Request sends nothing
+// and answers as always. Zero or less fails construction with ErrConfig, and
+// so does giving it together with WithoutEmailChangeCooldown.
 //
 // The cool-down stops an edit-then-reset takeover: an administrator, or
 // whoever holds an administrator's session, changes a user's email to their
 // own address and at once triggers a reset to it. While it runs, the notice
 // sent to the previous address (admin.WithEmailChangeNotice) can reach the
-// owner and be acted on.
+// owner and be acted on. Every path is held, not Trigger alone: a link from
+// the public Request or from Invite would reach the new address just the same.
 //
-// Trigger is refused while now - identity.Details.EmailChangedAt is less than
+// Its cost falls on the owner: a user whose email an administrator just
+// changed cannot reset their own password through Request until the cool-down
+// passes, and the public form does not say why.
+//
+// A link is held back while now - identity.Details.EmailChangedAt is less than
 // the cool-down, strictly: at exactly the cool-down it is allowed. A zero
 // EmailChangedAt, a change no store recorded, never refuses, so a consumer's
 // own user store should record when an email changes for the cool-down to
@@ -264,10 +271,11 @@ func WithEmailChangeCooldown(cooldown time.Duration) Option {
 	return func(c *config) { c.cooldown, c.cooldownGiven = cooldown, true }
 }
 
-// WithoutEmailChangeCooldown turns the email-change cool-down off: Trigger
-// serves a user whose email changed a moment ago. The default is the 24-hour
-// cool-down of WithEmailChangeCooldown; giving both fails construction with
-// ErrConfig.
+// WithoutEmailChangeCooldown turns the email-change cool-down off, on every
+// path at once: Trigger, Invite and Request all serve a user whose email
+// changed a moment ago. There is no per-path setting. The default is the
+// 24-hour cool-down of WithEmailChangeCooldown; giving both fails construction
+// with ErrConfig.
 //
 // This gives up the protection against an edit-then-reset takeover: whoever
 // can change a user's email can then reset their password to the new address
