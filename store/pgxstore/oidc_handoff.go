@@ -24,6 +24,10 @@ import (
 // replica, exactly one succeeds; an unknown record, an already-consumed one
 // and an empty token id are all oidc.ErrHandoffNotFound, and the first
 // consumption time is kept.
+//
+// A record's binding is stored as its kind and digest, never the binder or
+// verifier itself. A row stored before bindings existed reads back with no
+// binding, and the handoff manager refuses its code at redemption.
 type HandoffStore struct{ c *config }
 
 // NewHandoffStore returns a durable handoff store on pool.
@@ -50,11 +54,17 @@ func NewHandoffStore(pool *pgxpool.Pool, opts ...Option) (*HandoffStore, error) 
 }
 
 // Insert stores rec. A zero rec.ID is refused before any statement runs,
-// since it is the row's primary key and the caller's to mint.
+// since it is the row's primary key and the caller's to mint. A record whose
+// Binding is not Valid is refused with oidc.ErrHandoffUnbound, and nothing is
+// written.
 func (s *HandoffStore) Insert(ctx context.Context, rec oidc.HandoffRecord) error {
 	const op = "insert handoff"
 
 	if err := storekit.CheckID(rec.ID, "handoff"); err != nil {
+		return failed(op, err)
+	}
+	bindingKind, bindingDigest, err := storekit.HandoffBindingColumns(rec.Binding)
+	if err != nil {
 		return failed(op, err)
 	}
 
@@ -78,7 +88,7 @@ func (s *HandoffStore) Insert(ctx context.Context, rec oidc.HandoffRecord) error
 	_, err = s.c.exec(ctx, op, pgschema.HandoffInsert, uuidArg(rec.ID), rec.TokenID, storekit.OrEmpty(rec.SecretHash),
 		string(rec.UserID), rec.Provider, rec.Issuer, rec.SessionID, rec.IDToken, rec.Next,
 		storekit.Time(rec.ExpiresAt), storekit.Time(rec.CreatedAt), nullTsPtr(rec.ConsumedAt),
-		amr, rec.ACR)
+		amr, rec.ACR, bindingKind, bindingDigest)
 
 	return err
 }
@@ -99,10 +109,12 @@ func (s *HandoffStore) FindByTokenID(ctx context.Context, tokenID string) (*oidc
 		expires, created time.Time
 		consumed         pgtype.Timestamptz
 		amr              []byte
+		bindingKind      *string
+		bindingDigest    []byte
 	)
 	err := s.c.queryRow(ctx, op, pgschema.HandoffSelect, []any{tokenID},
 		&recID, &rec.SecretHash, &user, &rec.Provider, &rec.Issuer, &rec.SessionID, &rec.IDToken, &rec.Next,
-		&expires, &created, &consumed, &amr, &rec.ACR)
+		&expires, &created, &consumed, &amr, &rec.ACR, &bindingKind, &bindingDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, oidc.ErrHandoffNotFound
 	}
@@ -119,6 +131,7 @@ func (s *HandoffStore) FindByTokenID(ctx context.Context, tokenID string) (*oidc
 		return nil, failed(op, err)
 	}
 	rec.UserID, rec.ExpiresAt, rec.CreatedAt = identity.UserID(user), expires.UTC(), created.UTC()
+	rec.Binding = storekit.HandoffBindingFromColumns(bindingKind, bindingDigest)
 
 	return &rec, nil
 }

@@ -59,9 +59,27 @@ func handoffSuiteRecord(tokenID string) oidc.HandoffRecord {
 		SessionID:  "sid-1",
 		IDToken:    "header.payload.signature",
 		Next:       "/home",
+		Binding:    oidc.CookieBinding("binder-of-" + tokenID),
 		CreatedAt:  handoffSuiteIssued,
 		ExpiresAt:  handoffSuiteIssued.Add(time.Minute),
 	}
+}
+
+// handoffSuiteChallenge is the S256 challenge of RFC 7636 Appendix B's
+// verifier, the challenge a verifier-bound record in the suite is bound to.
+const handoffSuiteChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+// handoffSuiteVerifierRecord returns handoffSuiteRecord(tokenID) bound to
+// handoffSuiteChallenge instead of a cookie binder.
+func handoffSuiteVerifierRecord(t *testing.T, tokenID string) oidc.HandoffRecord {
+	t.Helper()
+
+	b, err := oidc.VerifierBinding(handoffSuiteChallenge)
+	require.NoError(t, err)
+	rec := handoffSuiteRecord(tokenID)
+	rec.Binding = b
+
+	return rec
 }
 
 // assertHandoffRecord compares a stored record with the one inserted, reading
@@ -85,6 +103,8 @@ func assertHandoffRecord(t *testing.T, want oidc.HandoffRecord, got *oidc.Handof
 		assert.Equal(t, want.AMR, got.AMR, "the asserted amr must round-trip in order")
 	}
 	assert.Equal(t, want.ACR, got.ACR, "the asserted acr must round-trip unchanged")
+	assert.Equal(t, want.Binding.Kind, got.Binding.Kind, "the binding kind must round-trip unchanged")
+	assert.Equal(t, want.Binding.Digest, got.Binding.Digest, "the binding digest must round-trip unchanged")
 	assert.True(t, want.CreatedAt.Equal(got.CreatedAt), "created at %v, want %v", got.CreatedAt, want.CreatedAt)
 	assert.True(t, want.ExpiresAt.Equal(got.ExpiresAt), "expires at %v, want %v", got.ExpiresAt, want.ExpiresAt)
 	if want.ConsumedAt == nil {
@@ -96,8 +116,10 @@ func assertHandoffRecord(t *testing.T, want oidc.HandoffRecord, got *oidc.Handof
 }
 
 // RunHandoffStoreSuite checks a HandoffStore against the contract the handoff
-// manager relies on: records round-trip unchanged and are the caller's own
-// copies; a missing record is ErrHandoffNotFound; Consume succeeds once for an
+// manager relies on: records round-trip unchanged, their binding included, and
+// are the caller's own copies; a record whose binding is not Valid (no kind,
+// an unknown kind, or a digest that is not 32 bytes) is refused with
+// ErrHandoffUnbound and nothing is stored; a missing record is ErrHandoffNotFound; Consume succeeds once for an
 // unconsumed record and exactly once among eight racing callers; and
 // DeleteExpired removes only records expired before the cutoff, refusing a
 // zero cutoff with ErrRetainSinceRequired and deleting nothing.
@@ -150,7 +172,79 @@ func RunHandoffStoreSuite(t *testing.T, newStore func(t *testing.T, clk clock.Cl
 		}
 	}
 
+	// unboundCase inserts the record handoffSuiteRecord returns with its
+	// binding replaced by b, which is not Valid. The store must refuse it with
+	// ErrHandoffUnbound and store nothing, so the token id stays free for a
+	// bound record.
+	unboundCase := func(name string, b oidc.HandoffBinding) testCase {
+		return testCase{
+			name: name,
+			assert: func(t *testing.T, ctx context.Context, s oidc.HandoffStore) {
+				rec := handoffSuiteRecord("tok-a")
+				rec.Binding = b
+
+				require.ErrorIs(t, s.Insert(ctx, rec), oidc.ErrHandoffUnbound)
+				_, err := s.FindByTokenID(ctx, "tok-a")
+				require.ErrorIs(t, err, oidc.ErrHandoffNotFound, "a refused record must not be stored")
+
+				require.NoError(t, s.Insert(ctx, handoffSuiteRecord("tok-a")),
+					"the refusal must leave the token id free for a bound record")
+			},
+		}
+	}
+
 	cases := []testCase{
+		{
+			name: "a cookie-bound record is found with its kind and digest",
+			assert: func(t *testing.T, ctx context.Context, s oidc.HandoffStore) {
+				want := handoffSuiteRecord("tok-a")
+				require.NoError(t, s.Insert(ctx, want))
+
+				got, err := s.FindByTokenID(ctx, "tok-a")
+				require.NoError(t, err)
+				assertHandoffRecord(t, want, got)
+				assert.Equal(t, oidc.BindingCookie, got.Binding.Kind)
+				assert.True(t, got.Binding.Valid(), "a bound record must read back bound")
+			},
+		},
+		{
+			name: "a verifier-bound record is found with its kind and digest",
+			assert: func(t *testing.T, ctx context.Context, s oidc.HandoffStore) {
+				want := handoffSuiteVerifierRecord(t, "tok-a")
+				require.NoError(t, s.Insert(ctx, want))
+
+				got, err := s.FindByTokenID(ctx, "tok-a")
+				require.NoError(t, err)
+				assertHandoffRecord(t, want, got)
+				assert.Equal(t, oidc.BindingVerifier, got.Binding.Kind)
+				assert.True(t, got.Binding.Valid(), "a bound record must read back bound")
+			},
+		},
+		unboundCase("a record with no binding is refused and nothing is stored", oidc.HandoffBinding{}),
+		unboundCase("a record whose binding kind is unknown is refused and nothing is stored",
+			oidc.HandoffBinding{Kind: oidc.BindingVerifier + 1, Digest: make([]byte, sha256.Size)}),
+		unboundCase("a record whose binding digest is 31 bytes is refused and nothing is stored",
+			oidc.HandoffBinding{Kind: oidc.BindingCookie, Digest: make([]byte, sha256.Size-1)}),
+		unboundCase("a record whose binding digest is 33 bytes is refused and nothing is stored",
+			oidc.HandoffBinding{Kind: oidc.BindingVerifier, Digest: make([]byte, sha256.Size+1)}),
+		unboundCase("a record with a kind but no digest is refused and nothing is stored",
+			oidc.HandoffBinding{Kind: oidc.BindingCookie}),
+		{
+			name: "a found record's binding digest is the caller's own copy",
+			assert: func(t *testing.T, ctx context.Context, s oidc.HandoffStore) {
+				want := handoffSuiteRecord("tok-a")
+				require.NoError(t, s.Insert(ctx, want))
+
+				first, err := s.FindByTokenID(ctx, "tok-a")
+				require.NoError(t, err)
+				require.NotNil(t, first)
+				clear(first.Binding.Digest)
+
+				again, err := s.FindByTokenID(ctx, "tok-a")
+				require.NoError(t, err)
+				assertHandoffRecord(t, handoffSuiteRecord("tok-a"), again)
+			},
+		},
 		{
 			name: "an inserted record is found unchanged",
 			assert: func(t *testing.T, ctx context.Context, s oidc.HandoffStore) {

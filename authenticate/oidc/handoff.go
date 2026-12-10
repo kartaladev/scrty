@@ -161,7 +161,7 @@ func NewHandoff(store HandoffStore, users identity.UserLoader, opts ...HandoffOp
 // The code is the caller's to hand to the browser and nowhere else: the
 // library never logs it.
 func (h *Handoff) Issue(ctx context.Context, res CallbackResult, b HandoffBinding) (string, error) {
-	if !b.valid() {
+	if !b.Valid() {
 		return "", fmt.Errorf("%w: a handoff code must be bound to its client (CookieBinding or VerifierBinding)", ErrConfig)
 	}
 	if res.Principal == nil || res.Principal.ID == "" {
@@ -344,7 +344,7 @@ func (h *Handoff) Redeem(ctx context.Context, code string, proof BindingProof, c
 	}
 	// A record with no binding was stored before bindings existed, or by a
 	// store that loses them; either way no proof can be judged against it.
-	if !rec.Binding.valid() {
+	if !rec.Binding.Valid() {
 		return HandoffResult{}, h.refuse(ctx, slog.LevelError, "unbound")
 	}
 	if !proof.proves(rec.Binding) {
@@ -639,7 +639,7 @@ func copyHandoffRecord(rec HandoffRecord) HandoffRecord {
 // holder's hands. A record without a valid binding is refused with
 // ErrHandoffUnbound, matching HandoffStore's contract; nothing is stored.
 func (s *MemoryHandoffStore) Insert(_ context.Context, rec HandoffRecord) error {
-	if !rec.Binding.valid() {
+	if !rec.Binding.Valid() {
 		return ErrHandoffUnbound
 	}
 

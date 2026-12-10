@@ -84,7 +84,8 @@ func (i *oidcInterceptor) redeem(ex *Exchange) error {
 		return login.issue(ctx, in)
 	}
 
-	res, err := i.redeemer.Redeem(ctx, code, i.bindingProof(ex.Request, form), checkThenIssue)
+	proof := i.bindingProof(ex.Request, form)
+	res, err := i.redeemer.Redeem(ctx, code, proof, checkThenIssue)
 	// The redeemer is a consumer port and its error is walked below: a chain
 	// that cannot be walked is answered as a plain outage, recorded once.
 	err = porterr.SanitizeTo(ctx, i.log, err, porterr.ErrUnwalkable)
@@ -138,11 +139,14 @@ func (i *oidcInterceptor) redeem(ex *Exchange) error {
 	// The response carries a credential, so no cache may keep it.
 	ex.Writer.SetHeader("Cache-Control", "no-store")
 
-	// The code is spent, so the binder it was bound by has done its work: the
-	// browser is told to drop it, with the attributes it was set with. A refused
-	// redemption returned above leaves it in place, so the same browser may
-	// still redeem the unspent code. A login bound by verifier set none.
-	if _, held := ex.Request.Cookie(OIDCHandoffCookie); held {
+	// A cookie-bound code is spent, so the binder it was bound by has done its
+	// work: the browser is told to drop it, with the attributes it was set with.
+	// A redemption that posted a verifier was bound by the verifier, so a binder
+	// the browser happens to carry belongs to another login still pending in it,
+	// and is left in place for that login to redeem. A refused redemption
+	// returned above leaves the binder in place too, so the same browser may
+	// still redeem the unspent code.
+	if proof.Verifier == "" && proof.Cookie != "" {
 		expireHandoffCookie(ex.Writer)
 	}
 

@@ -17,7 +17,9 @@ import (
 const versionHandoffBindingAttemptRetention int64 = 20261210000000
 
 // retentionTables are the tables the migration changes.
-var retentionTables = []string{"scrty_oidc_handoffs", "scrty_login_attempts", "scrty_login_failure_streaks"}
+var retentionTables = []string{
+	"scrty_oidc_handoffs", "scrty_oidc_flows", "scrty_login_attempts", "scrty_login_failure_streaks",
+}
 
 // retentionSeed is what the populated case writes before the migration runs.
 type retentionSeed struct {
@@ -83,6 +85,8 @@ func TestSecurityStateMigration_HandoffBindingAttemptRetention(t *testing.T) {
 					VALUES (gen_random_uuid(), 'name:held', 100, $1, $1)`, s.heldNewest)
 				exec(t, db, `INSERT INTO scrty_oidc_handoffs (id, token_id, secret_hash, user_id, expires_at, created_at)
 					VALUES (gen_random_uuid(), 'tok', '\x01', 'u-1', now() + interval '1 minute', now())`)
+				exec(t, db, `INSERT INTO scrty_oidc_flows (id, handle, provider, state, nonce, verifier, expires_at)
+					VALUES (gen_random_uuid(), 'h', 'corp', 's', 'n', 'v', now() + interval '10 minutes')`)
 				return s
 			},
 			up: true,
@@ -112,6 +116,8 @@ func TestSecurityStateMigration_HandoffBindingAttemptRetention(t *testing.T) {
 
 				assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM scrty_oidc_handoffs
 					WHERE binding_kind IS NULL AND binding_digest IS NULL`), "the old handoff is unbound")
+				assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM scrty_oidc_flows
+					WHERE handoff_challenge IS NULL`), "the old flow carries no handoff challenge")
 				assert.True(t, regclassExists(t, db, "scrty_login_attempts_retain_until_idx"), "the index exists")
 			},
 		},
@@ -140,9 +146,16 @@ func TestSecurityStateMigration_HandoffBindingAttemptRetention(t *testing.T) {
 		},
 		{
 			name: "rollback drops exactly the added columns and the index",
-			up:   true, down: true,
+			seed: func(t *testing.T, db *sql.DB) retentionSeed {
+				exec(t, db, `INSERT INTO scrty_oidc_flows (id, handle, provider, state, nonce, verifier, expires_at)
+					VALUES (gen_random_uuid(), 'h', 'corp', 's', 'n', 'v', now() + interval '10 minutes')`)
+				return retentionSeed{}
+			},
+			up: true, down: true,
 			assert: func(t *testing.T, db *sql.DB, _ retentionSeed, before []string) {
 				assert.Equal(t, before, columns(t, db), "the columns equal the baseline's set")
+				assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM scrty_oidc_flows`),
+					"a populated flow table keeps its rows through the rollback")
 				assert.False(t, regclassExists(t, db, "scrty_login_attempts_retain_until_idx"), "the index is gone")
 				assert.Equal(t, 1, appliedVersionCount(t, db, migrate.SecurityStateVersionTable), "only the baseline stays recorded")
 			},

@@ -143,6 +143,7 @@ func TestSecurityStateSet(t *testing.T) {
 	assertInOrder(t, up,
 		"SET LOCAL lock_timeout = '5s'",
 		"ALTER TABLE scrty_oidc_handoffs ADD COLUMN binding_kind text NULL, ADD COLUMN binding_digest bytea NULL;",
+		"ALTER TABLE scrty_oidc_flows ADD COLUMN handoff_challenge text NULL;",
 		"ALTER TABLE scrty_login_attempts ADD COLUMN retain_until timestamptz NULL;",
 		"ALTER TABLE scrty_login_failure_streaks ADD COLUMN retain_until timestamptz NULL;",
 		"CREATE INDEX scrty_login_attempts_retain_until_idx ON scrty_login_attempts (retain_until);",
@@ -152,6 +153,7 @@ func TestSecurityStateSet(t *testing.T) {
 		"DROP INDEX IF EXISTS scrty_login_attempts_retain_until_idx;",
 		"ALTER TABLE IF EXISTS scrty_login_failure_streaks DROP COLUMN IF EXISTS retain_until;",
 		"ALTER TABLE IF EXISTS scrty_login_attempts DROP COLUMN IF EXISTS retain_until;",
+		"ALTER TABLE IF EXISTS scrty_oidc_flows DROP COLUMN IF EXISTS handoff_challenge;",
 		"ALTER TABLE IF EXISTS scrty_oidc_handoffs DROP COLUMN IF EXISTS binding_digest, DROP COLUMN IF EXISTS binding_kind;",
 	)
 

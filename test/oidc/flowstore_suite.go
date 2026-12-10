@@ -50,6 +50,7 @@ func assertFlowSuiteFlow(t *testing.T, want, got oidc.Flow) {
 	assert.Equal(t, want.Nonce, got.Nonce)
 	assert.Equal(t, want.Verifier, got.Verifier)
 	assert.Equal(t, want.Next, got.Next, "next must round-trip unchanged")
+	assert.Equal(t, want.HandoffChallenge, got.HandoffChallenge, "the handoff challenge must round-trip unchanged")
 	assert.True(t, want.ExpiresAt.Equal(got.ExpiresAt), "expires at %v, want %v", got.ExpiresAt, want.ExpiresAt)
 }
 
@@ -84,7 +85,8 @@ func flowSuiteRefused(ctx context.Context, t *testing.T, s oidc.FlowStore, h, pr
 
 // RunFlowStoreSuite checks a FlowStore against the contract the login
 // callback relies on: a begun flow completes once, unchanged, with its own
-// provider and state; an unknown handle, a wrong provider, a wrong or empty
+// provider and state, its handoff challenge included, and a flow begun with
+// none completes with none; an unknown handle, a wrong provider, a wrong or empty
 // state, an expired flow and a completed flow are all ErrInvalidState, and
 // every refusal leaves the flow completable; of eight callers racing to
 // complete one flow exactly one succeeds; and DeleteExpired removes only flows
@@ -115,7 +117,48 @@ func RunFlowStoreSuite(t *testing.T, newStore func(t *testing.T, clk clock.Clock
 
 	victim := flowSuiteFlow("a", "state-victim")
 
+	// The S256 challenge of RFC 7636 Appendix B's verifier.
+	const challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
 	cases := []testCase{
+		{
+			name: "a flow begun with a handoff challenge completes with it unchanged",
+			assert: func(t *testing.T, ctx context.Context, s oidc.FlowStore, _ *clockwork.FakeClock) {
+				bound := flowSuiteFlow("a", "state-bound")
+				bound.HandoffChallenge = challenge
+				flowSuiteCompletes(ctx, t, s, flowSuiteBegin(ctx, t, s, bound), bound)
+			},
+		},
+		{
+			name: "a flow begun with no handoff challenge completes with none",
+			assert: func(t *testing.T, ctx context.Context, s oidc.FlowStore, _ *clockwork.FakeClock) {
+				bound := flowSuiteFlow("a", "state-bound")
+				bound.HandoffChallenge = challenge
+				hBound := flowSuiteBegin(ctx, t, s, bound)
+
+				got, err := s.Complete(ctx, flowSuiteBegin(ctx, t, s, victim), victim.Provider, victim.State)
+				require.NoError(t, err)
+				assert.Empty(t, got.HandoffChallenge, "a flow begun with no challenge must not gain one")
+				flowSuiteCompletes(ctx, t, s, hBound, bound)
+			},
+		},
+		{
+			name: "a handoff challenge holding a NUL byte is refused or round-trips, never altered",
+			assert: func(t *testing.T, ctx context.Context, s oidc.FlowStore, _ *clockwork.FakeClock) {
+				const canary = "canary-e85f"
+				odd := flowSuiteFlow("a", "state-odd")
+				odd.HandoffChallenge = "x\x00" + canary
+
+				h, err := s.Begin(ctx, odd)
+				if err != nil {
+					assert.NotContains(t, err.Error(), canary, "the refusal must not echo the value")
+					flowSuiteCompletes(ctx, t, s, flowSuiteBegin(ctx, t, s, victim), victim)
+
+					return
+				}
+				flowSuiteCompletes(ctx, t, s, h, odd)
+			},
+		},
 		{
 			name: "a begun flow completes unchanged",
 			assert: func(t *testing.T, ctx context.Context, s oidc.FlowStore, _ *clockwork.FakeClock) {

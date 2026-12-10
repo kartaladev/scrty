@@ -19,7 +19,6 @@ import (
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/hangup"
 	"github.com/kartaladev/scrty/oidcprovider"
-	"github.com/kartaladev/scrty/session"
 )
 
 //go:generate mockgen -destination=flowstore_mock_test.go -package=httpsec_test -typed github.com/kartaladev/scrty/authenticate/oidc FlowStore
@@ -588,9 +587,11 @@ func (i *oidcInterceptor) conveyHandoff(ex *Exchange, provider string, res oidc.
 			// The challenge was validated when the login started, so a flow
 			// store that returns one VerifierBinding refuses has broken its
 			// contract. That is a dependency failure, not the client's
-			// malformed challenge: the chain carries the store contract
-			// sentinel and not ErrInvalidHandoffChallenge, which answers 400.
-			return diag.Wrap(errStoredChallengeInvalid, msgHandoffChallengeCorrupt, session.ErrStoreContract)
+			// malformed challenge: the chain carries neither
+			// ErrInvalidHandoffChallenge, which answers 400, nor a session
+			// sentinel, since the flow store is not a session store. A fault
+			// with no kind answers 500.
+			return diag.Wrap(errStoredChallengeInvalid, msgHandoffChallengeCorrupt)
 		}
 
 		return err

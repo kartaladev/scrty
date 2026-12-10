@@ -46,8 +46,12 @@ type HandoffBinding struct {
 	Digest []byte
 }
 
-// valid reports whether b binds a code: a known kind and a SHA-256 digest.
-func (b HandoffBinding) valid() bool {
+// Valid reports whether b binds a code: BindingCookie or BindingVerifier, and
+// a digest of exactly 32 bytes (SHA-256). It is the one rule Issue, Redeem and
+// every HandoffStore apply: a store refuses to insert a record whose binding
+// is not Valid with ErrHandoffUnbound and stores nothing, and a record read
+// back with a binding that is not Valid is refused at redemption.
+func (b HandoffBinding) Valid() bool {
 	return (b.Kind == BindingCookie || b.Kind == BindingVerifier) && len(b.Digest) == sha256.Size
 }
 

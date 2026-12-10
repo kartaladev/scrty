@@ -261,6 +261,7 @@ func HandoffAmbient[S oidc.HandoffStore]() storetest.Ambient[S] {
 			}
 			return s.Insert(ctx, oidc.HandoffRecord{
 				ID: recID, TokenID: token(i), SecretHash: []byte("digest"), UserID: "ambient-user",
+				Binding:   oidc.CookieBinding("ambient-binder-" + token(i)),
 				CreatedAt: OIDCStart, ExpiresAt: OIDCStart.Add(time.Minute),
 			})
 		},

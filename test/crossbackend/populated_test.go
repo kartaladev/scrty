@@ -170,7 +170,8 @@ func seedPopulated(t *testing.T, db *sql.DB, c seal.Cipher) populatedSeed {
 	handoffDigest := sha256.Sum256([]byte("populated-handoff-secret"))
 	require.NoError(t, handoffs.Insert(ctx, oidc.HandoffRecord{
 		ID: crossBackendID("populated-handoff-id"), TokenID: seed.handoffToken, SecretHash: handoffDigest[:],
-		UserID: "populated-user", CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		UserID: "populated-user", Binding: oidc.CookieBinding("populated-handoff-binder"),
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 	}))
 
 	flows, err := sqlstore.NewFlowStore(db, sqlstore.WithClock(clk))

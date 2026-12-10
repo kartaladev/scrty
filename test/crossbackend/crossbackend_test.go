@@ -570,6 +570,8 @@ func TestCrossBackend(t *testing.T) {
 		{name: "successor role named at supersession shared across backends", run: testSuccessorRoleShared},
 		{name: "federated assurance on a session shared across backends", run: testSessionAssuranceShared},
 		{name: "federated assurance on a handoff shared across backends", run: testHandoffAssuranceShared},
+		{name: "a verifier-bound handoff issued on one backend redeems on the others", run: testHandoffVerifierBindingShared},
+		{name: "a handoff row with no binding is refused on every backend", run: testHandoffUnboundRowRefused},
 		{name: "a recovery code spent on one backend is refused on the others", run: testRecoveryCodeSpentShared},
 		{name: "a recovery completed on one backend is seen by the others", run: testRecoveryCompletionShared},
 	}
@@ -989,6 +991,7 @@ func testHandoffAssuranceShared(t *testing.T, b backends) {
 						UserID:     identity.UserID("u-" + seed),
 						Provider:   "corp",
 						Issuer:     "https://idp.example",
+						Binding:    oidc.CookieBinding("binder-" + token),
 						CreatedAt:  issued,
 						ExpiresAt:  issued.Add(time.Minute),
 					}

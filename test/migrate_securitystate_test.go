@@ -475,6 +475,7 @@ var securityStateColumns = map[string][]column{
 		defaulted("next", colText, defEmptyText),
 		required("expires_at", colTimestamptz),
 		optional("completed_at", colTimestamptz),
+		optional("handoff_challenge", colText),
 	},
 	"scrty_oidc_handoffs": {
 		required("id", colUUID),

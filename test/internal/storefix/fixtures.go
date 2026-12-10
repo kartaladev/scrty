@@ -205,8 +205,8 @@ func Flow(provider, state string) oidc.Flow {
 	}
 }
 
-// Handoff is a record for tokenID under a fresh id, issued at OIDCStart and
-// expiring a minute later.
+// Handoff is a record for tokenID under a fresh id, bound to the cookie binder
+// "binder-of-"+tokenID, issued at OIDCStart and expiring a minute later.
 func Handoff(t *testing.T, tokenID string) oidc.HandoffRecord {
 	t.Helper()
 
@@ -216,6 +216,7 @@ func Handoff(t *testing.T, tokenID string) oidc.HandoffRecord {
 		ID: NewID(t), TokenID: tokenID, SecretHash: sum[:], UserID: "u-" + identity.UserID(tokenID),
 		Provider: "corp", Issuer: "https://corp.example", SessionID: "sid-" + tokenID,
 		IDToken: "header.payload.signature", Next: "/home",
+		Binding:   oidc.CookieBinding("binder-of-" + tokenID),
 		CreatedAt: OIDCStart, ExpiresAt: OIDCStart.Add(time.Minute),
 	}
 }

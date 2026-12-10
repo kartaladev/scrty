@@ -533,16 +533,16 @@ func TestStores_OneStatementPerOperation(t *testing.T) {
 
 		{name: "flow begin", run: with(func(ctx context.Context, s storeSet) error {
 			return ignoring(s.flows.Begin(ctx, storefix.Flow("p1", "stmt-state-begin")))
-		}), assert: one(`INSERT INTO "scrty_oidc_flows" ("id","handle","provider","state","nonce","verifier","next","expires_at","completed_at") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`)},
+		}), assert: one(`INSERT INTO "scrty_oidc_flows" ("id","handle","provider","state","nonce","verifier","next","expires_at","completed_at","handoff_challenge") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`)},
 		{name: "flow complete", run: func(ctx context.Context, t *testing.T, seed, counted storeSet, started func()) error {
 			h, err := seed.flows.Begin(ctx, storefix.Flow("p1", "stmt-state-complete"))
 			require.NoError(t, err)
 			started()
 			return ignoring(counted.flows.Complete(ctx, h, "p1", "stmt-state-complete"))
-		}, assert: one(`UPDATE scrty_oidc_flows SET completed_at = $4 WHERE handle = $1 AND provider = $2 AND state = $3 AND $3 <> '' AND completed_at IS NULL AND expires_at > $4 RETURNING provider, state, nonce, verifier, next, expires_at`)},
+		}, assert: one(`UPDATE scrty_oidc_flows SET completed_at = $4 WHERE handle = $1 AND provider = $2 AND state = $3 AND $3 <> '' AND completed_at IS NULL AND expires_at > $4 RETURNING provider, state, nonce, verifier, next, expires_at, handoff_challenge`)},
 		{name: "flow complete refused", run: with(func(ctx context.Context, s storeSet) error {
 			return ignoring(s.flows.Complete(ctx, "stmt-no-such-handle", "p1", "s"))
-		}), assert: refused(oidc.ErrInvalidState, `UPDATE scrty_oidc_flows SET completed_at = $4 WHERE handle = $1 AND provider = $2 AND state = $3 AND $3 <> '' AND completed_at IS NULL AND expires_at > $4 RETURNING provider, state, nonce, verifier, next, expires_at`)},
+		}), assert: refused(oidc.ErrInvalidState, `UPDATE scrty_oidc_flows SET completed_at = $4 WHERE handle = $1 AND provider = $2 AND state = $3 AND $3 <> '' AND completed_at IS NULL AND expires_at > $4 RETURNING provider, state, nonce, verifier, next, expires_at, handoff_challenge`)},
 		{name: "flow purge", run: with(func(ctx context.Context, s storeSet) error {
 			return ignoring(s.flows.DeleteExpired(ctx, storefix.OIDCStart))
 		}), assert: one(`DELETE FROM "scrty_oidc_flows" WHERE expires_at < $1`)},
@@ -551,7 +551,7 @@ func TestStores_OneStatementPerOperation(t *testing.T) {
 			rec := storefix.Handoff(t, "stmt-token-insert")
 			started()
 			return counted.handoffs.Insert(ctx, rec)
-		}, assert: one(`INSERT INTO "scrty_oidc_handoffs" ("id","token_id","secret_hash","user_id","provider","issuer","session_id","id_token","next","expires_at","created_at","consumed_at","amr","acr") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`)},
+		}, assert: one(`INSERT INTO "scrty_oidc_handoffs" ("id","token_id","secret_hash","user_id","provider","issuer","session_id","id_token","next","expires_at","created_at","consumed_at","amr","acr","binding_kind","binding_digest") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`)},
 		{name: "handoff find", run: with(func(ctx context.Context, s storeSet) error {
 			return ignoring(s.handoffs.FindByTokenID(ctx, "stmt-token-missing"))
 		}), assert: refused(oidc.ErrHandoffNotFound, `SELECT * FROM "scrty_oidc_handoffs" WHERE token_id = $1 AND token_id <> '' LIMIT $2`)},

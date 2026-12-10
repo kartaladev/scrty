@@ -15,6 +15,7 @@ import (
 
 	"github.com/kartaladev/scrty/authenticate/oidc"
 	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/session"
 )
 
 // The RFC 7636 Appendix B verifier and its S256 challenge, which a client
@@ -312,6 +313,29 @@ func TestOIDCHandoff_VerifierBinding(t *testing.T) {
 			},
 		},
 		{
+			name:     "a verifier redemption leaves the binder of another pending login in place",
+			verifier: true,
+			start:    challenged,
+			assert: func(t *testing.T, h *oidcHarness, c *httpsec.Chain, start string) {
+				cookieBound := conveyThrough(t, c, "")
+				require.NotNil(t, cookieBound.binder, "the login without a challenge is bound by cookie")
+				verifierBound := conveyThrough(t, c, start)
+				require.Nil(t, verifierBound.binder)
+
+				// The browser still holds the first login's binder when it
+				// redeems the second login's code by verifier.
+				out := serve(t, c, redemptionFrom(t, verifierBound.code, verifier(handoffTestVerifier), cookieBound.binder))
+				redeemed(t, h, out)
+				assert.Nil(t, cookieNamed(out.rec, httpsec.OIDCHandoffCookie),
+					"a verifier-bound redemption must not expire the binder another pending login is bound by")
+
+				again := serve(t, c, redemptionFrom(t, cookieBound.code, nil, cookieBound.binder))
+				require.NoError(t, again.err, "the first login still redeems with its binder")
+				require.Equal(t, http.StatusOK, again.rec.Code, again.rec.Body.String())
+				binderExpired(t, again)
+			},
+		},
+		{
 			name:     "a wrong verifier is refused and the code stays unspent",
 			verifier: true,
 			start:    challenged,
@@ -372,6 +396,8 @@ func TestOIDCHandoff_VerifierBinding(t *testing.T) {
 				out := serve(t, c, callbackRequest(t.Context(), l.genuineCallback(), l.handle))
 				require.Error(t, out.err)
 				assert.NotErrorIs(t, out.err, oidc.ErrInvalidHandoffChallenge, "a store contract break is not a client's malformed challenge")
+				assert.NotErrorIs(t, out.err, session.ErrStoreContract,
+					"a flow store is not a session store: the session store contract sentinel does not name this fault")
 				assert.Equal(t, http.StatusInternalServerError, httpsec.StatusForError(out.err), "a dependency failure, never a client error")
 				assert.Empty(t, out.rec.Header().Get("Location"), "no code is conveyed")
 				assert.Nil(t, cookieNamed(out.rec, httpsec.OIDCHandoffCookie), "no binder stands in for the challenge")

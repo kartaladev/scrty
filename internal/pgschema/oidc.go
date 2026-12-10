@@ -32,9 +32,11 @@ ORDER BY provider COLLATE "C", issuer COLLATE "C", subject COLLATE "C"`
 	LinkDeleteOne = `DELETE FROM scrty_oidc_links WHERE id = $1 AND provider = $2 AND issuer = $3 AND subject = $4`
 
 	// FlowInsert stores a flow: $1 id, $2 handle, $3 provider, $4 state,
-	// $5 nonce, $6 verifier, $7 next, $8 expires_at.
-	FlowInsert = `INSERT INTO scrty_oidc_flows (id, handle, provider, state, nonce, verifier, next, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
+	// $5 nonce, $6 verifier, $7 next, $8 expires_at, $9 handoff_challenge
+	// (NULL for none).
+	FlowInsert = `INSERT INTO scrty_oidc_flows (id, handle, provider, state, nonce, verifier, next, expires_at,
+  handoff_challenge)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`
 
 	// FlowComplete completes flow $1 at $4 only where it was begun for
 	// provider $2 with the non-empty state $3, is not completed and has not
@@ -42,7 +44,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
 	// the flow is left as it was.
 	FlowComplete = `UPDATE scrty_oidc_flows SET completed_at = $4
 WHERE handle = $1 AND provider = $2 AND state = $3 AND $3 <> '' AND completed_at IS NULL AND expires_at > $4
-RETURNING provider, state, nonce, verifier, next, expires_at`
+RETURNING provider, state, nonce, verifier, next, expires_at, handoff_challenge`
 
 	// FlowDeleteExpired removes every flow that expired strictly before $1.
 	FlowDeleteExpired = `DELETE FROM scrty_oidc_flows WHERE expires_at < $1`
@@ -51,15 +53,16 @@ RETURNING provider, state, nonce, verifier, next, expires_at`
 	// $3 secret_hash, $4 user_id, $5 provider, $6 issuer, $7 session_id,
 	// $8 id_token, $9 next, $10 expires_at, $11 created_at, $12 consumed_at
 	// (NULL while unconsumed), $13 amr (a JSON array of strings, '[]' for
-	// none), $14 acr ('' for none).
+	// none), $14 acr ('' for none), $15 binding_kind, $16 binding_digest.
 	HandoffInsert = `INSERT INTO scrty_oidc_handoffs (id, token_id, secret_hash, user_id, provider, issuer, session_id,
-  id_token, next, expires_at, created_at, consumed_at, amr, acr)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`
+  id_token, next, expires_at, created_at, consumed_at, amr, acr, binding_kind, binding_digest)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`
 
 	// HandoffSelect reads the record of token id $1; an empty token id
-	// matches nothing.
+	// matches nothing. binding_kind and binding_digest are NULL for a row
+	// stored before bindings existed.
 	HandoffSelect = `SELECT id, secret_hash, user_id, provider, issuer, session_id, id_token, next,
-  expires_at, created_at, consumed_at, amr, acr
+  expires_at, created_at, consumed_at, amr, acr, binding_kind, binding_digest
 FROM scrty_oidc_handoffs WHERE token_id = $1 AND $1 <> ''`
 
 	// HandoffConsume marks the record of token id $1 consumed at $2 only
