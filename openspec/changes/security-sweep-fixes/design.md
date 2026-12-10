@@ -163,7 +163,7 @@ There is no override: each case is a wiring mistake (`library-design.md` rule 6)
 
 ### D13. Charge the recovery user limit first (G2)
 
-**Default.** `checkUserLimit` calls `Charge`. `Refund` runs on success and on every outcome the limit does not count: a password-check outage, a load the caller ended, a code-store outage, a credential-issue failure, busy, and the other dependency failures (MFA lookup, listing, grant revocation, failures after the spend). A failed refund is logged at ERROR and leaves the charge counted until its window passes. A port panic propagates with the charge kept, so a panic cannot buy uncounted guesses. `refuse` no longer calls `RecordFailure`.
+**Default.** `checkUserLimit` calls `Charge`. `Refund` runs on success and on every outcome the limit does not count: a password-check outage, a load the caller ended, a code-store outage, a credential-issue failure, busy, and the other dependency failures (MFA lookup, listing, grant revocation, failures after the spend). The rule: the charge is kept exactly when a presented proof was judged wrong, and every other outcome refunds it. That includes a risk-hook failure, an unrepresentable hold and a failure during the spend, which all come after the proofs matched. Once a proof is judged wrong the charge is kept whatever happens next, so a caller who ends a request after a wrong guess cannot buy an uncounted guess. A failed refund is logged at ERROR and leaves the charge counted until its window passes. A port panic propagates with the charge kept, so a panic cannot buy uncounted guesses. Accepted: a limiter whose refund panics after a committed recovery loses that recovery's response (proofs spent, credential issued), as a panicking sender does. `refuse` no longer calls `RecordFailure`.
 
 **Port.** `ratelimit.Limiter` already embeds `Charger`, so there is no port change.
 
@@ -301,7 +301,7 @@ It applies to populated databases, rolls back by dropping exactly these columns 
 
 **Probe outcomes.** SQLSTATE 25P01 (no transaction) is `ErrNotATransaction`. Any other failure of the probe, including one with no SQLSTATE such as a lost connection, or a failed `RELEASE`, is returned as that error, and nothing is written. The savepoint-based operations (identity, recovery codes, audited writes, OIDC grants and devices) map a 25P01 to `ErrNotATransaction` the same way.
 
-**Accepted.** A consumer's custom gorm connection pool over a real transaction that does not implement `Commit` and `Rollback` is refused. This is gorm's own test for an open transaction, and there is no override.
+**Accepted.** A consumer's custom gorm connection pool over a real transaction that does not implement `Commit` and `Rollback` is refused. This is gorm's own test for an open transaction, and there is no override. A consumer pool that has `Commit` and `Rollback` but autocommits is also refused, at its first savepoint, with the raw 25P01 error.
 
 **No override.** A non-transaction handle breaks `security-state-stores`' "one atomic operation serialised per subject".
 
@@ -344,6 +344,8 @@ It applies to populated databases, rolls back by dropping exactly these columns 
 - `admin.NewImporter` gains `WithImportSessionRevocation` and `WithImportGrantRevocation`.
 - With either set, a changed hash, or active going to inactive, ends sessions or revokes grants after the commit, like `SetPassword` and `Deactivate`.
 - The result and `UserImported` name the changed fields, never their values.
+- `ImportResult` also reports `Deactivated` (active went true to false). A creation names no changed field. Grants revoked by an import carry the cause `admin_import`.
+- A store report that contradicts itself or the payload (for example a changed hash on an unchanged outcome) is refused with an error: nothing is reported or revoked.
 
 **Ports.** `ImportStore.ImportUser` returns `ImportResult{Outcome ImportOutcome; Changed ImportChanges}` and `Importer.Import` returns the same, which is BREAKING for consumer import stores and for callers of `Import`. sqlstore, pgx, gorm and `test/admin`'s store implement it.
 
@@ -402,7 +404,9 @@ Each item below keeps its acceptance, and its rationale is now recorded.
 | Attacker's handoff code posted from the victim's browser | Handled, tested (D1) | invalid-handoff; code unspent; no session |
 | Cross-site SPA or native app with no cookie | Handled, tested (D1 verifier) | Redeems with `handoff_verifier` |
 | `handoff_challenge` sent while the verifier is off | Handled, tested | 400 malformed start; no flow stored |
-| Handoff stored before the migration (unbound) | Accepted (D21) | invalid-handoff; the code expires within 60 s |
+| Handoff stored before the migration (unbound) | Accepted (D21) | invalid-handoff, logged at ERROR (sampled, no code or proof); the code expires within 60 s |
+| Store inserts or returns a handoff with no binding | Handled, tested (D1) | Insert refused; a record read back unbound is invalid-handoff |
+| Timing differs between an unknown code and a wrong binder | Accepted (D1) | Reachable only by a holder of the code's secret; tells them only that their own code is live |
 | One source floods login starts | Handled, tested (D2) | 429 beyond 300/min; others' logins proceed |
 | Distributed flood fills the memory flow store | Accepted, documented (D2) | `ErrFlowStoreFull` → 500; the remedy is a durable store or a larger cap |
 | Limiter outage on login start | Handled, tested (fail closed, as other guards) | 503 |

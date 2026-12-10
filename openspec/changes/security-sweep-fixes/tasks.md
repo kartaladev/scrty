@@ -37,10 +37,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 2. Tokens and identifiers
 
-- [ ] 2.1 G1 (D12): `canonicalCompact` refuses a segment of length ≡ 1 mod 4, and non-zero unused bits in the last character, for all three segments, before any key fetch. Replace the invalid placeholder `"any.token.here"` in the two tests that use it.
+- [x] 2.1 G1 (D12): `canonicalCompact` refuses a segment of length ≡ 1 mod 4, and non-zero unused bits in the last character, for all three segments, before any key fetch. Replace the invalid placeholder `"any.token.here"` in the two tests that use it.
   - Red: new rows of `TestVerifyRejectsNonCanonicalEncoding` for unused bits set in the header, payload and signature, plus a length ≡ 1 row (`token-issuance` scenarios).
   - Verified by `go test -race -count=1 ./token/`.
-- [ ] 2.2 G5 (D15): `onetime` refuses an explicitly given empty binding with `ErrConfig`, and stores nothing.
+- [x] 2.2 G5 (D15): `onetime` refuses an explicitly given empty binding with `ErrConfig`, and stores nothing.
   - Red: `TestIssue_ExplicitEmptyBindingIsRefused` (table: empty given, refused; none given, unbound).
   - Verified by `go test -race -count=1 ./token/onetime/ ./authenticate/passkey/ ./authenticate/magiclink/`.
 - [ ] 2.3 K1 (D19): `ID.IsZero` compares with `ID{}`, and the 31 library comparisons against `id.Nil` outside tests switch to `IsZero()`, found with gopls references. `Nil`'s godoc says not to assign it.
@@ -131,16 +131,16 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 8. Store and limiter robustness
 
-- [ ] 8.1 H3 (D23): gormstore `usable` refuses a handle whose `ConnPool` is not a `gorm.TxCommitter`. sqlstore `resolveConn` refuses `*sql.DB`/`*sql.Conn`. The ambient `InsertWithin` paths probe an opaque wrapper with `SAVEPOINT`, and the savepoint-based operations map 25P01 the same way. Add broken-wiring rows to each backend's `TestAmbientTx_Scenarios` (the shared `storetest` ambient suite has no pool-resolving harness, and pgx is immune by type). The error is `ErrNotATransaction`.
+- [x] 8.1 H3 (D23): gormstore `usable` refuses a handle whose `ConnPool` is not a `gorm.TxCommitter`. sqlstore `resolveConn` refuses `*sql.DB`/`*sql.Conn`. The ambient `InsertWithin` paths probe an opaque wrapper with `SAVEPOINT`, and the savepoint-based operations map 25P01 the same way. Add broken-wiring rows to each backend's `TestAmbientTx_Scenarios` (the shared `storetest` ambient suite has no pool-resolving harness, and pgx is immune by type). The error is `ErrNotATransaction`.
   - Red: `TestInsertWithin_RefusesAHandleThatIsNoTransaction` (table: attached pool; resolver returns pool; real transaction keeps the bound) in `test/gormstore` and `test/sqlstore`.
   - Verified by `(cd test && go test -race -count=1 -run 'TestInsertWithin|TestAmbient' ./gormstore/ ./sqlstore/)` and `(cd store/gormstore && go test -race -count=1 ./...)`.
-- [ ] 8.2 H8 (D25): the `pglimiter.Runner` gains a READ COMMITTED `Exec` with a result, and `Prune` uses it per batch on sqlstore and pgx. Pin the prune under a REPEATABLE READ default in `test/pg_ratelimit_isolation_test.go`, beside the shared isolation suite.
+- [x] 8.2 H8 (D25): the `pglimiter.Runner` gains a READ COMMITTED `Exec` with a result, and `Prune` uses it per batch on sqlstore and pgx. Pin the prune under a REPEATABLE READ default in `test/pg_ratelimit_isolation_test.go`, beside the shared isolation suite.
   - Red: `TestPGLimiter_PruneSucceedsUnderARepeatableReadDefault` (sqlstore and pgx rows).
   - Verified by `(cd test && go test -race -count=1 -run 'TestPGLimiter' .)`.
-- [ ] 8.3 H5 (D25): `luaCarryOnNewest` runs `ZADD` before `ZREM`.
+- [x] 8.3 H5 (D25): `luaCarryOnNewest` runs `ZADD` before `ZREM`.
   - Red: `TestRedisLimiter_RefundAcrossWindowsKeepsKeyLifetime`.
   - Verified by `(cd test && go test -race -count=1 -run 'TestRedisLimiter' .)` and `(cd ratelimit/redisstore && go test -race -count=1 ./...)`.
-- [ ] 8.4 H6 (D25): `expiry.Runner.report` calls the observer and logger through `internal/recovered.Call`, and logs a recovered panic once.
+- [x] 8.4 H6 (D25): `expiry.Runner.report` calls the observer and logger through `internal/recovered.Call`, and logs a recovered panic once.
   - Red: `TestRunner_ReportPanicDoesNotStopLaterTasks` (observer and logger rows); `TestSweeper_ObserverPanicDoesNotEndTheProcess` (child process, in `expiry/sweep`).
   - Verified by `go test -race -count=1 ./expiry/` and `(cd expiry/sweep && go test -race -count=1 ./...)`.
 
