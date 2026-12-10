@@ -202,3 +202,43 @@ func TestOIDCEndpoints_PlainHTTPAllowed(t *testing.T) {
 		})
 	}
 }
+
+func TestOIDCEndpoints_CheckDPoPURLHostForm(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name      string
+		publicURL string
+		assert    func(t *testing.T, err error)
+	}
+
+	const issuer = "https://key.example.com"
+
+	same := func(t *testing.T, err error) { t.Helper(); require.NoError(t, err) }
+	other := func(t *testing.T, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, ErrConfig)
+		assert.ErrorContains(t, err, "DPoP.PublicURL")
+	}
+
+	cases := []testCase{
+		{name: "the same host", publicURL: issuer, assert: same},
+		{name: "a host differing in ASCII case", publicURL: "https://KEY.Example.COM", assert: same},
+		{name: "a host with a trailing dot", publicURL: issuer + ".", assert: same},
+		{name: "a host with several trailing dots", publicURL: issuer + "..", assert: same},
+		{name: "the default port spelled out", publicURL: issuer + ":443", assert: same},
+		{name: "another host", publicURL: "https://other.example.com", assert: other},
+		{name: "a Kelvin sign is not an ASCII k", publicURL: "https://\u212Aey.example.com", assert: other},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			u, err := url.Parse(tc.publicURL)
+			require.NoError(t, err)
+
+			tc.assert(t, endpointsFor(t, issuer).checkDPoPURL(&dpopVerifier{publicURL: u}, "/token"))
+		})
+	}
+}

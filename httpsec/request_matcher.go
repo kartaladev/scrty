@@ -549,7 +549,9 @@ func matchSegments(segs []patternSegment, path string, caseFold bool) bool {
 // is a URL or holds userinfo or a path ("/", "@"), holds whitespace or a
 // control character, has no name, holds a non-ASCII character (write the
 // punycode form), or has a port that is not a number or has a leading zero, or
-// an unbracketed IPv6 address.
+// an unbracketed IPv6 address, or ends in more than one trailing dot (the
+// request side removes every dot, so a rule with several could never be told
+// from one with a single dot, and is refused as a likely typo).
 func RequestWithHost(host string) RequestMatcher {
 	const fn = "RequestWithHost"
 
@@ -565,6 +567,8 @@ func RequestWithHost(host string) RequestMatcher {
 	name = strings.TrimSuffix(name, ".")
 
 	switch {
+	case strings.HasSuffix(name, "."):
+		panic(newConfigError("%s was given %q, which ends in more than one trailing dot; write the host with at most one, as in \"docs.example.\"", fn, host))
 	case !isASCII(host):
 		panic(newConfigError("%s was given %q, which holds a non-ASCII character; use the punycode form of the host name", fn, host))
 	case hasPort && len(port) > 1 && port[0] == '0':

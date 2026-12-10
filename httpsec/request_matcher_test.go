@@ -660,6 +660,9 @@ func TestRequestWithHost_RefusesInvalidHosts(t *testing.T) {
 		{name: "unclosed bracket", build: build("[::1"), assert: refused("RequestWithHost")},
 		{name: "port with a leading zero", build: build("example.com:0443"), assert: refused("RequestWithHost")},
 		{name: "non-ASCII host", build: build("bücher.de"), assert: refused("punycode")},
+		{name: "several trailing dots", build: build("docs.example.."), assert: refused("trailing dot")},
+		{name: "several trailing dots before a port", build: build("docs.example..:8443"), assert: refused("trailing dot")},
+		{name: "several trailing dots on a bracketed host", build: build("[::1].."), assert: refused("RequestWithHost")},
 	})
 }
 

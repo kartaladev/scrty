@@ -436,7 +436,10 @@ func parseOrigin(raw string) (scheme, host, port string, err error) {
 		port = ""
 	}
 
-	return u.Scheme, strings.ToLower(u.Hostname()), port, nil
+	// Only ASCII letters fold: a Unicode fold would equate U+212A (the Kelvin
+	// sign) with "k", trusting an origin no browser serialises from the allowed
+	// one. A non-ASCII byte is kept, so such a host equals only itself.
+	return u.Scheme, ascii.ToLower(u.Hostname()), port, nil
 }
 
 // normaliseOrigin returns raw as browsers serialise an origin: lower-case
