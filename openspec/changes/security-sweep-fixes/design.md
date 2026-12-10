@@ -49,7 +49,7 @@ A challenge sent while the option is off is a malformed start. This keeps an une
 
 **Departure from the established design.** It redeemed the code with no binding and documented that it did. Fix: RFC 9700 §2.1 and §4.7, and OIDC Core §3.1.2.1 by analogy (the handoff redirect is a second redirection hop).
 
-**Ports.** `HandoffRecord` gains a binding kind and digest, which is BREAKING for consumer handoff stores. The record is stored by a new migration (D21).
+**Ports.** `HandoffRecord` gains a binding kind and digest, which is BREAKING for consumer handoff stores. The record is stored by a new migration (D21). Durable stores write the kind as the text `cookie` or `verifier` and the 32-byte SHA-256 digest; `HandoffBinding.Valid` is the one rule every store applies. A NULL or unknown kind, or a digest of any other length, reads back unbound and is refused at redemption. The flow's `handoff_challenge` is a nullable `text` column; its length is enforced at `Authorize` (43 characters), and stores refuse only NUL bytes and invalid UTF-8.
 
 **Tests.** About 33 httpsec tests redeem through the shared `handoffRequest` helper, which gains the cookie.
 
