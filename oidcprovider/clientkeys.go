@@ -41,11 +41,17 @@ type clientKeySets struct {
 	flight singleflight.Group
 
 	mu      sync.Mutex
-	entries map[string]*clientKeySet
+	entries map[string]*clientKeySet // by client identifier
+	swept   time.Time                // when idle entries were last dropped
 }
+
+// sweepEvery is how seldom idle entries are looked for: at most once in this time, on
+// a write.
+const sweepEvery = time.Minute
 
 // clientKeySet is what is known of one client's published set.
 type clientKeySet struct {
+	uri     string // the document the entry is of; a client moved elsewhere starts afresh
 	set     jwk.Set
 	fetched time.Time // when set was fetched; zero until the first success
 
@@ -59,8 +65,10 @@ type clientKeySet struct {
 // for no particular key. An error is an outage and no verdict on the client.
 func (c *clientKeySets) get(ctx context.Context, clientID, uri, kid string) (jwk.Set, error) {
 	// A client identifier is printable ASCII, so this cannot run two clients together.
-	// The URI is in the key so that a client moved elsewhere starts afresh. A deleted
-	// client's entry stays, and only registered clients ever get one.
+	// The flight is keyed by the URI too, so a fetch of a moved client's old document
+	// is never shared with a fetch of its new one. The cache keeps one entry per client:
+	// a change of URI replaces it, and idle entries are dropped on a write, so a
+	// deleted client's entry does not stay for good.
 	key := clientID + "\x00" + uri
 
 	// The clock is the consumer's, so it is read before mu is taken: a panic in it
@@ -72,7 +80,7 @@ func (c *clientKeySets) get(ctx context.Context, clientID, uri, kid string) (jwk
 		held bool
 	)
 	c.locked(func() {
-		e = c.entry(key)
+		e = c.entry(clientID, uri, now)
 		if held = c.holds(e, kid, now); held {
 			set = e.set
 		}
@@ -242,18 +250,39 @@ func (c *clientKeySets) locked(f func()) {
 	f()
 }
 
-// entry returns the entry for key, creating an empty one. The caller holds mu.
-func (c *clientKeySets) entry(key string) *clientKeySet {
+// entry returns the client's entry for uri, creating an empty one, and replacing one of
+// another URI, so no key of the old document survives. It first drops idle entries,
+// when a sweepEvery has passed. An entry dropped while its fetch is in flight is
+// harmless: the fetch writes to the entry it holds, and the next call starts afresh.
+// The caller holds mu.
+func (c *clientKeySets) entry(clientID, uri string, now time.Time) *clientKeySet {
 	if c.entries == nil {
 		c.entries = make(map[string]*clientKeySet)
 	}
-	e, ok := c.entries[key]
-	if !ok {
-		e = &clientKeySet{}
-		c.entries[key] = e
+	if now.Sub(c.swept) >= sweepEvery {
+		c.sweep(now)
+		c.swept = now
+	}
+	e, ok := c.entries[clientID]
+	if !ok || e.uri != uri {
+		e = &clientKeySet{uri: uri}
+		c.entries[clientID] = e
 	}
 
 	return e
+}
+
+// sweep drops the entries that are past their lifetime and have no failure window or
+// cooldown open. An entry never written to is a fetch in flight, and is kept. The caller
+// holds mu.
+func (c *clientKeySets) sweep(now time.Time) {
+	for id, e := range c.entries {
+		inFlight := e.fetched.IsZero() && e.until.IsZero() && e.cooled.IsZero()
+		if inFlight || c.fresh(e, now) || now.Before(e.until) || now.Before(e.cooled) {
+			continue
+		}
+		delete(c.entries, id)
+	}
 }
 
 // fresh says the entry's set is within its lifetime. The caller holds mu.
