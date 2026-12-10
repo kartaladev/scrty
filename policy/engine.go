@@ -409,7 +409,21 @@ func (e *Engine) EvaluatePhase(ctx context.Context, phase Phase, in *Input) Deci
 			}
 		case Allow:
 			// An allow raises no objection and cannot clear another policy's
-			// held challenge.
+			// held challenge. One that carries a reason or a challenge is a
+			// policy contradicting itself: it named a refusal and also said
+			// allow, and acting on the allow would drop the refusal. It
+			// denies, with the reason sanitised as a deny's is, or ErrDenied.
+			if d.Reason != nil || d.Challenge != ChallengeNone {
+				reason := d.Reason
+				if reason == nil {
+					reason = ErrDenied
+				}
+
+				return Decision{
+					Outcome: Deny,
+					Reason:  porterr.SanitizeTo(ctx, ctxlog.From(ctx), reason, porterr.ErrUnwalkable),
+				}
+			}
 		default:
 			// An outcome this engine does not recognise is not a decision it
 			// can act on. Passing it over lets a policy that meant to refuse

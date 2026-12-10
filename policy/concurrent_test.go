@@ -124,6 +124,17 @@ func TestConcurrentSessionPolicyEvaluate(t *testing.T) {
 			},
 		},
 		{
+			// A counter returning an impossible count is no count at all.
+			name:  "a negative count denies as too many sessions",
+			count: -1,
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				require.Equal(t, policy.Deny, d.Outcome, "an impossible count was read as under the cap")
+				assert.ErrorIs(t, d.Reason, policy.ErrTooManySessions)
+			},
+		},
+		{
 			name: "a request whose context has ended denies",
 			err:  context.Canceled,
 			ctx: func(ctx context.Context) context.Context {

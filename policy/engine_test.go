@@ -1514,3 +1514,69 @@ func TestEngine_UnwiredFederatedAssuranceFor(t *testing.T) {
 		})
 	}
 }
+
+func TestEngine_RefusesContradictoryAllow(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name     string
+		decision policy.Decision
+		assert   func(t *testing.T, d policy.Decision)
+	}
+
+	cases := []testCase{
+		{
+			name:     "an allow carrying a reason is denied, keeping the reason",
+			decision: policy.Decision{Reason: errDenied},
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				require.Equal(t, policy.Deny, d.Outcome, "a policy's refusal reason was dropped and the request allowed")
+				assert.ErrorIs(t, d.Reason, errDenied)
+			},
+		},
+		{
+			name:     "an allow carrying a challenge is denied",
+			decision: policy.Decision{Challenge: policy.ChallengeMFA},
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				require.Equal(t, policy.Deny, d.Outcome, "a challenge was dropped and the request allowed")
+				assert.ErrorIs(t, d.Reason, policy.ErrDenied)
+				assert.Equal(t, policy.ChallengeNone, d.Challenge)
+			},
+		},
+		{
+			name:     "a plain allow stays an allow",
+			decision: policy.Decision{},
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				assert.Equal(t, policy.Allow, d.Outcome)
+				assert.NoError(t, d.Reason)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e, err := policy.NewEngine(stubPolicy{phases: []policy.Phase{policy.PostAuthentication}, decision: tc.decision})
+			require.NoError(t, err)
+
+			tc.assert(t, e.EvaluatePhase(t.Context(), policy.PostAuthentication, &policy.Input{}))
+		})
+	}
+}
+
+func TestDecisionConstructors(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, policy.Decision{Outcome: policy.Allow}, policy.AllowDecision())
+	assert.Equal(t, policy.Decision{Outcome: policy.Deny, Reason: errDenied}, policy.DenyDecision(errDenied))
+	assert.Equal(t, policy.Decision{Outcome: policy.Deny, Reason: policy.ErrDenied}, policy.DenyDecision(nil))
+	assert.Equal(t,
+		policy.Decision{Outcome: policy.Challenge, Challenge: policy.ChallengeMFA},
+		policy.ChallengeDecision(policy.ChallengeMFA))
+}
