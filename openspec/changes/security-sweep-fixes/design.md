@@ -154,6 +154,8 @@ A challenge sent while the option is off is a malformed start. This keeps an une
 
 **Alternatives rejected.** A narrower `ClientFromRefusal(err)` would not carry the nonce that `sign-in-pages` needs.
 
+**Rulings made in implementation.** The outermost run records the context it ends with on the exchange (an unexported field), because `Assemble` restores the scope before the error path runs. The handler receives every value of that context, not a filtered set; the http-error-propagation requirement says so. The fiber and gin adapters still read the context from the start of the run, so tasks 14.1 and 14.2 need a core accessor for the recorded context; its shape is decided in that dispatch.
+
 ### D11. Construction checks (A1, A4, A5, F2)
 
 - **A1.** `CSPDirective` clones its sources, and `With` deep-copies directives.
@@ -162,6 +164,8 @@ A challenge sent while the option is off is a malformed start. This keeps an une
 - **F2.** `validateConfirmPath` refuses `?` and `#`, as `passwordreset` already refuses `#`.
 
 There is no override: each case is a wiring mistake (`library-design.md` rule 6).
+
+**A1 detail.** The security-headers delta states the copy as a requirement: a consumer's slice changed after construction, and a policy derived with `With` and then changed, leave the sent policy unchanged. `RequireOne` gets the same wiring checks as `RequireAll` and `RequireAny`.
 
 ### D12. A token verifies only in its issued encoding (G1)
 

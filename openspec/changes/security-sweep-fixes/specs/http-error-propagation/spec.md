@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A consumer error handler sees the chain's request values
-When the chain refuses or fails a request, the consumer's error handler SHALL receive the request with the values the chain had resolved by then: the resolved client, the request logger and the content-security-policy nonce. The request SHALL carry only those values, never the run's cancellation. A refusal at chain entry, before anything is resolved, SHALL carry what exists. Every adapter SHALL hand its error path the same values.
+When the chain refuses or fails a request, the consumer's error handler SHALL receive the request with the values the chain had resolved by then: the resolved client, the request logger and the content-security-policy nonce. The request SHALL carry the run's values, never the run's cancellation or deadline. A refusal at chain entry, before anything is resolved, SHALL carry what exists. Every adapter SHALL hand its error path the same values.
 
 #### Scenario: Refusal behind a trusted proxy
 - **WHEN** a trusted proxy at 10.20.0.2 forwards a request from client 203.0.113.7, and the chain refuses it
