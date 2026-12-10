@@ -132,7 +132,10 @@ type settleWaiter struct {
 	// settled is the settlement channel read by begin.
 	settled <-chan struct{}
 
-	timer *time.Timer
+	// deadline is when the bound passes, and timer fires then; both are
+	// set at the first refusal.
+	deadline time.Time
+	timer    *time.Timer
 }
 
 func (p *Policy) settleWaiter(text string) *settleWaiter {
@@ -147,35 +150,55 @@ func (w *settleWaiter) begin() {
 }
 
 // await waits, after a refused attempt, for one of this process's unsettled
-// charges of text to settle, and reports whether to try again. A settlement
-// since begin retries at once. It reports false at once when the wait is off
-// or nothing is pending, and once the bound has passed; it returns ctx's error
-// when ctx ends first.
+// charges of text to settle, and reports whether to try again. It reports
+// false at once when the wait is off or nothing is pending, and once the bound
+// has passed; it returns ctx's error when ctx ends first.
+//
+// The bound is hard: it starts at the first refusal and covers every retry
+// after it, and before any retry, including one for a settlement that landed
+// since begin, ctx and the bound are checked again. A stream of settlements
+// therefore cannot carry a caller past WithChargeSettleWait, nor keep a caller
+// that has left retrying.
 func (w *settleWaiter) await(ctx context.Context) (bool, error) {
 	if w.p.settleWait <= 0 {
 		return false, nil
 	}
 
-	next, pending := w.p.settles.watch(w.text)
-	switch {
-	case w.settled != next:
-		return true, nil
-	case !pending:
-		return false, nil
-	}
-
 	if w.timer == nil {
+		w.deadline = time.Now().Add(w.p.settleWait)
 		w.timer = time.NewTimer(w.p.settleWait)
 	}
 
-	select {
-	case <-next:
-		return true, nil
-	case <-w.timer.C:
-		return false, nil
-	case <-ctx.Done():
-		return false, ctx.Err()
+	next, pending := w.p.settles.watch(w.text)
+	if w.settled == next {
+		if !pending {
+			return false, nil
+		}
+
+		if w.p.settleParked != nil {
+			w.p.settleParked(w.text)
+		}
+
+		select {
+		case <-next:
+		case <-w.timer.C:
+			return false, nil
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
 	}
+
+	// A settlement landed: retry, unless the caller left or the bound passed
+	// in the meantime.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+
+	if !time.Now().Before(w.deadline) {
+		return false, nil
+	}
+
+	return true, nil
 }
 
 // stop releases the bound's timer and stops watching text.

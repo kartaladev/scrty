@@ -449,9 +449,13 @@ func noTimeDenied(name string) Decision {
 	}
 }
 
-// RequiredAttemptChargers reports, by Name, every registered policy that needs
-// each failed credential charged before the credential is checked, in
-// registration order, one entry per registration.
+// RequiredAttemptChargers reports every registered policy that needs each
+// failed credential charged before the credential is checked, in registration
+// order, one entry per registration: its Name, and the view it hands out for
+// the charge when it offers one (AttemptViewRequirer, whose view is named here
+// whether or not the policy also requires it for recording), else a nil View.
+// The view lets a chain tell the registered policy's view from the view of a
+// policy it does not register.
 //
 // It is how a component that checks credentials, such as an HTTP security
 // chain with form login or Basic authentication, checks its wiring before it
@@ -464,14 +468,21 @@ func noTimeDenied(name string) Decision {
 //
 // It returns a fresh slice, nil when nothing is required, and is meant for
 // wiring time rather than for the request path.
-func (e *Engine) RequiredAttemptChargers() []string {
-	var names []string
+func (e *Engine) RequiredAttemptChargers() []RequiredAttemptView {
+	var required []RequiredAttemptView
 
 	for _, p := range e.asked {
 		if r, ok := p.(AttemptChargeRequirer); ok && r.RequiresAttemptCharge() {
-			names = append(names, p.Name())
+			need := RequiredAttemptView{Policy: p.Name()}
+			if v, ok := p.(AttemptViewRequirer); ok {
+				// The view is named whether or not the policy also requires
+				// it: a charge goes through the view whatever its cap.
+				need.View, _ = v.RequiredAttemptView()
+			}
+
+			required = append(required, need)
 		}
 	}
 
-	return names
+	return required
 }

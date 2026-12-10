@@ -258,6 +258,20 @@ func WithFailureStreakRetention(retention time.Duration) Option {
 // admitted, the identifier has nothing of this process's left unsettled, or
 // the bound passes.
 //
+// The bound is hard. It starts at the first refusal and covers every retry,
+// and each retry, even one for a settlement that has just landed, checks ctx
+// and the bound first, so a stream of settlements never carries a caller past
+// it.
+//
+// Pre-authentication (Evaluate) waits the same way, for a window lock its own
+// process's unsettled charges hold up, and still never writes.
+//
+// A password login that waits keeps its verification slot (httpsec takes the
+// slot before the charge, so a busy answer never tells a locked account from a
+// free one). A waiter parks only while a charge of the same identifier is
+// unsettled, and that charge's own login is being verified in a slot, so it
+// holds its slot for about one verification, not the whole bound.
+//
 // Only this process's charges are waited for: a charge in flight on another
 // replica sharing the store is not, so concurrent logins of one identifier
 // spread across replicas can still be refused as locked. A held identifier is

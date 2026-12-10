@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"time"
 
@@ -1635,7 +1636,11 @@ func (c *config) checkAttemptViews() error {
 // could only record after the check, and every guess racing for an identifier
 // at the moment its wait lapses would have its password checked. Accepting it
 // would silently drop that guarantee, so it is a configuration error naming
-// the field. A chain with no such policy keeps recording after the check.
+// the field. So is the view of a lockout policy the chain does not register
+// (foreignView): it charges, but to a policy that judges no request, so the
+// registered one never sees the charges. A consumer's wrapper that forwards
+// lockout.Charger stays valid. A chain with no such policy keeps recording
+// after the check.
 //
 // Only policies registered in the engine before New runs are checked.
 func (c *config) checkAttemptChargers() error {
@@ -1649,13 +1654,19 @@ func (c *config) checkAttemptChargers() error {
 	}
 
 	check := func(field string, attempts policy.AttemptStore) error {
-		if _, ok := chargerOf(attempts); ok {
-			return nil
+		if _, ok := chargerOf(attempts); !ok {
+			return newConfigError("%s offers no lockout.Charger, which the %q policy needs to charge each login "+
+				"before its password is checked: give it that policy's view (lockout.Policy.Attempts), "+
+				"or forward lockout.Charger from a wrapper around it", field, required[0].Policy)
 		}
 
-		return newConfigError("%s offers no lockout.Charger, which the %q policy needs to charge each login "+
-			"before its password is checked: give it that policy's view (lockout.Policy.Attempts), "+
-			"or forward lockout.Charger from a wrapper around it", field, required[0])
+		if foreign, ok := foreignView(attempts, required); ok {
+			return newConfigError("%s is the view of a %q policy that is not registered in the chain's policy engine: "+
+				"its charges would be counted by a policy that judges no request; "+
+				"give it the registered policy's view (lockout.Policy.Attempts)", field, foreign)
+		}
+
+		return nil
 	}
 
 	if err := eachInterceptor(c, func(l *formLogin) error {
@@ -1667,6 +1678,36 @@ func (c *config) checkAttemptChargers() error {
 	return eachInterceptor(c, func(b *basicAuth) error {
 		return check("BasicAuthDeps.Attempts", b.attempts)
 	})
+}
+
+// foreignView reports, by the policy it resembles, whether attempts is
+// identifiably the view of a policy the chain does not register: a store of
+// the very type of a registered policy's view that is none of the registered
+// views. A consumer's wrapper has a type of its own, so it is never taken for
+// a foreign view, and a wrapper that forwards lockout.Charger stays valid;
+// what it wraps is the consumer's responsibility.
+func foreignView(attempts policy.AttemptStore, required []policy.RequiredAttemptView) (string, bool) {
+	if nilcheck.IsNil(attempts) {
+		return "", false
+	}
+
+	resembles := ""
+
+	for _, r := range required {
+		if nilcheck.IsNil(r.View) {
+			continue
+		}
+
+		if sameView(attempts, r.View) {
+			return "", false
+		}
+
+		if resembles == "" && reflect.TypeOf(attempts) == reflect.TypeOf(r.View) {
+			resembles = r.Policy
+		}
+	}
+
+	return resembles, resembles != ""
 }
 
 // sameView reports whether a and b are the same store, and false when either

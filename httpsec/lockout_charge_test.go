@@ -34,6 +34,12 @@ const (
 	chargeUsername = "ada"
 	chargePassword = "correct horse battery" //nolint:gosec // G101: a fixture password, not a credential
 	chargeHashText = "plain$" + chargePassword
+
+	// bob is a second account, whose checks the encoder neither counts nor
+	// holds.
+	bobUser     = identity.UserID("u-bob")
+	bobUsername = "bob"
+	bobPassword = "bob's own passphrase" //nolint:gosec // G101: a fixture password, not a credential
 )
 
 // chargeEncoder is a cheap encoder that counts the checks of ada's own hash,
@@ -43,6 +49,11 @@ const (
 type chargeEncoder struct {
 	checks atomic.Int32
 	delay  time.Duration
+
+	// started, when set, receives once each time a check of ada's hash
+	// starts, and gate, when set, holds every such check until it is closed.
+	started chan struct{}
+	gate    chan struct{}
 }
 
 func (*chargeEncoder) Encode(in string) ([]byte, error) { return []byte("plain$" + in), nil }
@@ -50,6 +61,12 @@ func (*chargeEncoder) Encode(in string) ([]byte, error) { return []byte("plain$"
 func (e *chargeEncoder) Match(in string, encoded []byte) bool {
 	if string(encoded) == chargeHashText {
 		e.checks.Add(1)
+		if e.started != nil {
+			e.started <- struct{}{}
+		}
+		if e.gate != nil {
+			<-e.gate
+		}
 		time.Sleep(e.delay)
 	}
 
@@ -166,6 +183,8 @@ type chargeRigSpec struct {
 	lockOpts []lockout.Option
 	// store wraps the memory store the policy reads.
 	store *hookedLockoutStore
+	// enc replaces the rig's encoder, to gate ada's checks.
+	enc *chargeEncoder
 }
 
 // chargeRig is form login and Basic over the built-in authenticator and a real
@@ -186,10 +205,13 @@ func newChargeRig(t *testing.T, spec chargeRigSpec) *chargeRig {
 
 	r := &chargeRig{
 		clk:   clockwork.NewFakeClockAt(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)),
-		enc:   &chargeEncoder{delay: spec.delay},
+		enc:   spec.enc,
 		logs:  &capturingHandler{},
 		store: spec.store,
 		key:   acctKey(chargeUser),
+	}
+	if r.enc == nil {
+		r.enc = &chargeEncoder{delay: spec.delay}
 	}
 	if r.store == nil {
 		r.store = &hookedLockoutStore{}
@@ -200,6 +222,8 @@ func newChargeRig(t *testing.T, spec chargeRigSpec) *chargeRig {
 	users := NewMockUserLoader(ctrl)
 	users.EXPECT().LoadByUsername(gomock.Any(), chargeUsername).AnyTimes().
 		Return(&identity.Details{ID: chargeUser, Username: chargeUsername, Password: []byte(chargeHashText), Active: true}, nil)
+	users.EXPECT().LoadByUsername(gomock.Any(), bobUsername).AnyTimes().
+		Return(&identity.Details{ID: bobUser, Username: bobUsername, Password: []byte("plain$" + bobPassword), Active: true}, nil)
 	users.EXPECT().LoadByUsername(gomock.Any(), gomock.Any()).AnyTimes().Return(nil, identity.ErrUserNotFound)
 
 	authn := spec.authn
@@ -279,23 +303,28 @@ func (r *chargeRig) streak(t *testing.T) int {
 // chargeFlow is one of the two password endpoints the charge is pinned at.
 type chargeFlow struct {
 	name    string
-	request func(ctx context.Context, password string) *http.Request
+	request func(ctx context.Context, username, password string) *http.Request
 }
 
 var chargeFlows = []chargeFlow{
-	{name: "form login", request: func(ctx context.Context, pw string) *http.Request {
+	{name: "form login", request: func(ctx context.Context, username, pw string) *http.Request {
 		return formRequest(ctx, httpsec.DefaultLoginPath,
-			url.Values{"username": {chargeUsername}, "password": {pw}}.Encode())
+			url.Values{"username": {username}, "password": {pw}}.Encode())
 	}},
-	{name: "basic", request: func(ctx context.Context, pw string) *http.Request {
-		return basicRequest(ctx, chargeUsername, pw)
+	{name: "basic", request: func(ctx context.Context, username, pw string) *http.Request {
+		return basicRequest(ctx, username, pw)
 	}},
 }
 
-// send runs one request of flow, from a source of its own so the
-// password-login guard never throttles a burst, and returns the chain's error.
+// send runs one login of ada by flow, as sendAs does.
 func (r *chargeRig) send(ctx context.Context, flow chargeFlow, pw string) error {
-	req := flow.request(ctx, pw)
+	return r.sendAs(ctx, flow, chargeUsername, pw)
+}
+
+// sendAs runs one login of username by flow, from a source of its own so the
+// password-login guard never throttles a burst, and returns the chain's error.
+func (r *chargeRig) sendAs(ctx context.Context, flow chargeFlow, username, pw string) error {
+	req := flow.request(ctx, username, pw)
 	n := r.seq.Add(1)
 	req.RemoteAddr = fmt.Sprintf("10.%d.%d.%d:40000", n>>16&0xff, n>>8&0xff, n&0xff)
 
@@ -664,6 +693,76 @@ func TestBasicAuth_ConcurrentCorrectLoginsSucceed(t *testing.T) {
 	t.Parallel()
 
 	allLoggedIn(t, concurrentCorrectLogins(t, chargeFlows[1]))
+}
+
+// TestPasswordLogin_BurstOnOneIdentifierDoesNotStarveAnother pins the ruling
+// that a login waiting for another login's charge to settle keeps its
+// verification slot: it holds it only while a login of the same identifier is
+// being verified, not for the whole settle wait, so a burst of wrong
+// passwords against one account does not starve another account's login.
+//
+// Four slots, a threshold of two and a settle wait far longer than any slot
+// wait: eight wrong passwords for ada are sent at once, and ada's checks are
+// held until both admitted ones have started. bob then logs in with his right
+// password, and ada's checks are released. bob must be served within the slot
+// wait, neither answered busy nor locked. Were a waiter to keep its slot past
+// the settlement it waits for, ada's waiters would fill every slot for the
+// settle wait and bob would be answered busy.
+func TestPasswordLogin_BurstOnOneIdentifierDoesNotStarveAnother(t *testing.T) {
+	t.Parallel()
+
+	for _, flow := range chargeFlows {
+		t.Run(flow.name, func(t *testing.T) {
+			t.Parallel()
+
+			enc := &chargeEncoder{started: make(chan struct{}, 8), gate: make(chan struct{})}
+			r := newChargeRig(t, chargeRigSpec{
+				slots: 4, slotWait: 5 * time.Second, enc: enc,
+				lockOpts: []lockout.Option{lockout.WithWaitThreshold(2), lockout.WithChargeSettleWait(time.Minute)},
+			})
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			burst := make(chan []error, 1)
+
+			go func() {
+				errs := make([]error, 8)
+
+				var wg sync.WaitGroup
+				for i := range errs {
+					wg.Go(func() { errs[i] = r.send(ctx, flow, "wrong guess") })
+				}
+				wg.Wait()
+				burst <- errs
+			}()
+
+			// Both admitted guesses are being checked, each in its slot.
+			<-enc.started
+			<-enc.started
+
+			bob := make(chan error, 1)
+
+			go func() { bob <- r.sendAs(ctx, flow, bobUsername, bobPassword) }()
+
+			close(enc.gate)
+
+			select {
+			case err := <-bob:
+				require.NoError(t, err, "bob was served while ada's burst was in flight")
+			case <-time.After(30 * time.Second):
+				t.Fatal("bob's login never finished")
+			}
+
+			cancel()
+
+			errs := <-burst
+			assert.Equal(t, int32(2), enc.checks.Load(), "only the two admitted guesses were checked")
+			for i, err := range errs {
+				assert.Error(t, err, "guess %d was refused or judged wrong", i+1)
+			}
+		})
+	}
 }
 
 // TestPasswordLogin_SettlesItsChargeWithoutASlot pins that a wrong password's

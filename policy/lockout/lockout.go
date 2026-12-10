@@ -243,6 +243,12 @@ type Policy struct {
 	// them.
 	settleWait time.Duration
 	settles    settleWaits
+
+	// settleParked, when set, is called each time a Charge or Evaluate parks
+	// to wait for a settlement of key's charges. It is a seam for the
+	// package's tests, which settle only once a waiter is known to wait; it
+	// is nil in every policy New builds.
+	settleParked func(key string)
 }
 
 // New returns a policy that makes an account wait, longer
@@ -1036,7 +1042,10 @@ func (p *Policy) RequiredAttemptView() (policy.AttemptStore, bool) {
 // correctly only when each is charged before its credential is checked
 // (Charge), which a component handed its view does through Charger. The
 // httpsec chain refuses, at construction, a password login whose attempt store
-// offers no Charger while this policy is registered.
+// offers no Charger, or is the view of a lockout policy the chain does not
+// register, while this policy is registered. A consumer's decorator around the
+// policy, registered in its place, must forward this method: one that hides it
+// leaves the chain unrefused, recording after the password check.
 func (p *Policy) RequiresAttemptCharge() bool { return true }
 
 var (
