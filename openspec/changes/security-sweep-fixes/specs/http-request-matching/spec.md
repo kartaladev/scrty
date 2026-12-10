@@ -45,7 +45,7 @@ On net/http and gin, the chain SHALL hand its rules and the consumer's handler a
 ## MODIFIED Requirements
 
 ### Requirement: The host matcher
-The host matcher SHALL match a request whose resolved host equals the given host. The comparison SHALL ignore ASCII letter case, and a single trailing dot on the given host. The request's host SHALL be compared as the chain hands it: normalised on net/http and gin, and as fasthttp gives it on fiber, with no further trailing dot removed, so the matcher sees the host the router sees. When the given host carries no port, the request's port SHALL be ignored. When it carries a port, the request's host SHALL carry that same port. An argument that is empty, or holds a scheme, a path or user information, SHALL be refused at construction.
+The host matcher SHALL match a request whose resolved host equals the given host. The comparison SHALL ignore ASCII letter case, and a single trailing dot on the given host. The request's host SHALL be compared as the chain hands it: normalised on net/http and gin, and as fasthttp gives it on fiber, with no further trailing dot removed, so the matcher sees the host the router sees. When the given host carries no port, the request's port SHALL be ignored. When it carries a port, the request's host SHALL carry that same port. An argument that is empty, holds a scheme, a path or user information, or ends in more than one dot, SHALL be refused at construction.
 
 #### Scenario: Case and port
 - **WHEN** the host matcher is built for `Example.COM`, and requests for host `example.com:8443` and `api.example.com` arrive
@@ -57,6 +57,10 @@ The host matcher SHALL match a request whose resolved host equals the given host
 
 #### Scenario: Not a host
 - **WHEN** the host matcher is built with `https://example.com/`
+- **THEN** building it panics with an error matching the configuration error
+
+#### Scenario: Rule host with several trailing dots
+- **WHEN** the host matcher is built with `example.com..`
 - **THEN** building it panics with an error matching the configuration error
 
 #### Scenario: Trailing dot on the rule
