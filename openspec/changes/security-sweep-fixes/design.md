@@ -1,0 +1,513 @@
+# Design
+
+## Context
+
+See `proposal.md` (Why) for the motivation. This change fixes the findings of a library-wide sweep that a second, independent pass re-proved or disproved one by one:
+
+- **Proof.** Each finding below names its proof: a failing test seen to fail for the stated reason, which the main session ran itself. For most findings, a temporary minimal fix was also shown to turn the test green and was then removed. Those reproductions are reference only. Each task writes its own red test from the scenario in `specs/`.
+- **Severities.** They are the re-triage's. Several changed from the first sweep: E2 medium (was medium-high), A2 medium (was low), G2 low-medium, H2, H3 and H4 low, E3 info.
+- **Released.** v0.7.0 is tagged on every module. Changing a default is therefore a recorded compatibility decision (`library-design.md` rule 7). The security-state migration baseline is released and cannot be edited (`schema-migrations`).
+- **Order.** This change lands before `admin-delegation` and `enumeration-timing-equalization` (decided by the user, 2026-12-10). Both edit files this change edits, and their artifacts are refreshed afterwards (see Migration Plan).
+
+## Goals / Non-Goals
+
+**Goals:**
+- Close each confirmed finding with a test-first fix.
+- Each fix keeps a safe default, a stated consumer override, or the reason there is none.
+- Correct every design claim and godoc statement the sweep showed to be false.
+- Record every departure from the established design.
+
+**Non-Goals:**
+- Reopening the findings that remain accepted (D31).
+- The delegation hazards that `admin-delegation` closes.
+- Areas no lane reached: device user-code generation, the back-channel logout pool, and the passkey management and MFA enrolment internals. A later sweep covers them.
+
+## Decisions
+
+### D1. Bind the handoff code to its client: a cookie by default, a verifier as the override (E2)
+
+**Gap.** The callback issues a bearer code in the redirect URL, and anyone may redeem it. An attacker stops at their own redirect and sends the URL to a victim. The landing page POSTs the code, as the README recipe tells it to, and the victim holds the attacker's session. The flow cookie protects only the provider-to-callback hop. The cookie-chain conveyance completes inside the callback and is not exposed.
+
+**Default.** At issuance the callback sets a fresh 256-bit binder in a `__Host-` cookie with `HttpOnly`, `Secure`, `SameSite=Lax` and `Path=/`. Only `SHA-256(binder)` is stored with the record, as binding kind `cookie`. Redemption compares the presented cookie's digest in constant time, in step 1 of check-then-consume. A mismatch is the invalid-handoff outcome: the code is left unspent and the refusal counts against the source. The completion fallback handoff is bound the same way. `__Host-` requires `Path=/`, so the cookie cannot be scoped to the redemption path.
+
+**Override.** `WithOIDCHandoffVerifier()` enables verifier binding, for SPAs on another site and native apps, which hold no first-party cookie:
+- the login start accepts `handoff_challenge = BASE64URL(SHA-256(verifier))`, with a verifier of 43–128 unreserved characters as in RFC 7636;
+- the challenge travels through the flow into the record, as kind `verifier`;
+- redemption requires `handoff_verifier`.
+
+A challenge sent while the option is off is a malformed start. This keeps an unexpected parameter from silently changing the binding.
+
+**Never unbound.** A consumer who wants no handoff at all uses `WithOIDCCallbackSuccess`, which is unchanged. No option issues an unbound code: offering one would reopen login CSRF with no gain over the success handler.
+
+**Alternatives rejected.**
+- *Cookie only:* breaks the conveyances the handoff exists for.
+- *Verifier only:* gives no safe zero-configuration default.
+
+**Departure from the established design.** It redeemed the code with no binding and documented that it did. Fix: RFC 9700 §2.1 and §4.7, and OIDC Core §3.1.2.1 by analogy (the handoff redirect is a second redirection hop).
+
+**Ports.** `HandoffRecord` gains a binding kind and digest, which is BREAKING for consumer handoff stores. The record is stored by a new migration (D21).
+
+**Tests.** About 33 httpsec tests redeem through the shared `handoffRequest` helper, which gains the cookie.
+
+### D2. Throttle login starts per source and bound the flow lifetime (E1)
+
+**Default.** A source guard on `GET …/authorize/{provider}`:
+- it checks before the flow is stored and records every start;
+- 300 starts per minute per source, the provider's authorize figure, which leaves room for shared corporate addresses;
+- IPv6 aggregated by the library's keyer;
+- its own namespace `oidc.login-start` (`oidc-authorize` is the provider's, `oidc.handoff` the redemption guard's);
+- it does not depend on the handoff guard, which is absent under `WithOIDCCallbackSuccess`.
+
+**Override.** `WithOIDCLoginStartLimiter` and the rate-limiter factory, as for the other guards. `WithFlowTTL` is refused above 30 minutes, matching the provider's pending-request bound.
+
+**Alternatives rejected.**
+- *Per-source eviction:* behind one NAT it lets anyone delete others' flows.
+- *A stateless cookie flow:* cannot enforce single use, so the brokering design already departed from it.
+
+**Accepted remainder.** A distributed flood can still fill the default memory store. The override is a durable flow store or a larger cap.
+
+### D3. Require `iat` in ID tokens (E3)
+
+**Default.** `jwt.WithRequiredClaim(iat)` beside `exp`, on the ID-token path only. The logout-token path already requires it.
+
+**No override.** OIDC Core §2 makes `iat` required. Google documents it as always present and Entra as default (checked 2026-12-10). Other providers were not surveyed.
+
+**Departure from the established design.** It required only `exp`.
+
+### D4. The client key-set cache keeps one entry per client and sweeps idle ones (D1)
+
+**Default.** Entries are keyed by client ID, and the key-set URL is a field: a changed URL resets the entry. On write, at most once a minute, entries past their lifetime with no open backoff or cooldown are dropped. Removing an entry while its fetch is in flight is harmless, because the fetch writes to the detached entry.
+
+**No override.** Nothing is configurable here; the cache's TTL and cooldown options are unchanged.
+
+### D5. Password change: recency by default, current password as an opt-in (B1)
+
+**Default.** `resolve` first checks `session.AuthenticatedWithin(s.AuthenticatedAt, now, window)`, before cookie rotation, grant revocation and the consumer's function. The window defaults to `DefaultRecentAuthenticationWindow` (15 min). This matches the settled rule that ending sign-ins needs a recent authentication (`http-security-chain`), which the endpoint ends by default.
+
+**Exemptions.**
+- *Recovery-pending sessions:* their `AuthenticatedAt` is the recovery time and they cannot re-prove. They are already confined, and the recovery lifetime bounds them.
+- *`PasswordChangePending` sessions:* not exempt. The user can sign in again, and that sign-in is recent.
+
+**Override.**
+- `WithPasswordChangeRecency(d)`; zero or less is a configuration error.
+- `WithPasswordChangeCurrentPassword()` (optional field name) verifies the current password through the chain's password login, with lockout, failure recording and verification slots, before anything else. Enabling it without password login fails construction.
+
+**Compliance line.** ASVS 5.0 6.2.3 requires the current password. The godoc states that conformance needs either the opt-in or the consumer's function. The recency default closes the ordering gap for every consumer: no grant is revoked for a stale or hijacked session.
+
+**Tests.** About 12 fixtures use a zero `AuthenticatedAt` (`touchableSession`) and must set a recent time.
+
+**Cross-reference.** `sign-in-pages` gains a current-password field and handling of reauthentication-required.
+
+### D6. Host matching folds ASCII only (A2)
+
+**Default.** `RequestWithHost` compares with ASCII case folding and refuses any non-ASCII byte. fibersec's `asciiEqualFold` moves into `internal/ascii` and is shared.
+
+**Reachability.** It was re-proved over net/http HTTP/2 and over fasthttp; HTTP/1.1 net/http refuses the host itself. A permit-by-host rule on a host-routed mux gave anonymous access.
+
+**No override.** RFC 4343 §3 limits DNS case-insensitivity to ASCII.
+
+### D7. fiber values the chain keeps are copied in the adapter (J1)
+
+**Default.** fibersec `Request.Header` and `Request.Query` return `strings.Clone`, as every other accessor already does. In depth, `withSignInUserAgent` and the default memory flow store also clone what they keep.
+
+**Alternatives rejected.** Copying only at each retention site (the 2026-09-24 rule) already missed two sites, so it is kept only as the second layer.
+
+**Departure from the established design.** It returned the zero-copy views.
+
+**No override.** One allocation per read; fiber's `Immutable` remains the consumer's own choice.
+
+### D8. Refuse a repeated `Authorization` header once, chain-wide (C1)
+
+**Default.** One check before slot 400 (the first credential interceptor), active when any interceptor that reads `Authorization` is enabled, answers 400 malformed. It replaces nothing: `token_header.go` keeps its own refusal for the resource server. Basic and API key gain the protection too.
+
+**No override.** RFC 9110 §5.3 forbids the repetition, and RFC 6750 §3.1 says to answer 400.
+
+### D9. Basic matches the scheme per RFC 9110 (B2, reopened)
+
+**Default.** The scheme is compared case-insensitively and followed by `1*SP`, reusing the bearer's `presentedCredential`. The row of `basic_test.go` that pins "lowercase not claimed" is inverted.
+
+**Departure.** This departs from the archived http-security design ("matched exactly", which recorded no reason) and from the established design. The API-key scheme is documented as exact and stays so.
+
+### D10. The error handler receives the chain's run values (A3)
+
+**Default.** The outermost run's context is captured before `Assemble` restores the scope. Its values, without its cancellation (`context.WithoutCancel`), are handed to `handleError` and the consumer's handler on net/http, gin and fiber. That carries the resolved client, the logger and the CSP nonce.
+
+**Alternatives rejected.** A narrower `ClientFromRefusal(err)` would not carry the nonce that `sign-in-pages` needs.
+
+### D11. Construction checks (A1, A4, A5, F2)
+
+- **A1.** `CSPDirective` clones its sources, and `With` deep-copies directives.
+- **A4.** `New` refuses a non-upper-case spelling of the six Fetch-normalised methods in `AllowedMethods`. Other methods stay case-sensitive.
+- **A5.** `RequireAll` and `RequireAny` panic at wiring with `ErrConfig` on no privileges, a blank privilege, or a blank group or resource, on all three adapters, as the recency and ownership guards do.
+- **F2.** `validateConfirmPath` refuses `?` and `#`, as `passwordreset` already refuses `#`.
+
+There is no override: each case is a wiring mistake (`library-design.md` rule 6).
+
+### D12. A token verifies only in its issued encoding (G1)
+
+**Default.** `canonicalCompact` refuses a segment whose length ≡ 1 mod 4, or whose last character has non-zero unused bits (the low 4 bits at length ≡ 2, the low 2 bits at length ≡ 3). The check allocates nothing and runs before any key fetch. All three segments are covered: jwx rebuilds the signing input from decoded bytes, so up to 4096 strings verified per token. The same check is shared with DPoP's `canonicalCompactJWS`, whose comment claims canonicity.
+
+**Other JWS readers.** They key replay on `jti` and promise nothing, so they are unchanged.
+
+**Tests.** Two tests use an invalid placeholder (`"any.token.here"`) and get a well-formed one.
+
+**No override.** The godoc promises one verifying string per token.
+
+**Departure from the established design.** It had no canonical check.
+
+### D13. Charge the recovery user limit first (G2)
+
+**Default.** `checkUserLimit` calls `Charge`. `Refund` runs on success and on each uncounted outcome: a password-check outage, a load the caller ended, a code-store outage, a credential-issue failure, and busy. `refuse` no longer calls `RecordFailure`.
+
+**Port.** `ratelimit.Limiter` already embeds `Charger`, so there is no port change.
+
+**Override.** `WithUserLimiter` and `WithUserLimiterFactory`, unchanged.
+
+**Alternatives rejected.**
+- *Charging just before the password check:* leaves the MFA-proof path check-then-record.
+- *A per-user mutex:* per process only.
+
+**Cross-reference.** `enumeration-timing-equalization` D7, task 6.1 and its account-recovery delta name `Exceeded … RecordFailure`, and are refreshed afterwards. Its dummy subject only charges.
+
+### D14. Recovery robustness (G3, G4)
+
+- **G3.** After `codes.Generate` succeeds, `LoadByUserID` and the notice run under `context.WithoutCancel`, bounded by `detach.WriteTimeout`, through `notifyDetached`, like the other notice paths.
+- **G4.** In `checkRest`, before any spend, a hook hold with `hold > MaxInt64 − window` is treated as a hook failure: refused, logged, no event. `WithHoldDelay` validation refuses `delay + window` overflow.
+
+**Alternatives rejected.** Saturating the hold would be silent.
+
+### D15. An explicit empty binding is refused (G5)
+
+**Default.** `mint` returns `ErrConfig` when `WithBinding` was given an empty value.
+
+**Reachability.** No shipped wiring reaches it. A direct caller of `BeginRegistration` with an ID-less session, or a non-conformant session store, did.
+
+The central check catches future callers. The no-binding path is unchanged.
+
+### D16. Floors and ceilings for stored password hashes (F1)
+
+**Default.** Argon2id and scrypt records with a derived key under 16 bytes, or a salt under 8 bytes, are not recognised and report no match. scrypt gains the 64-byte salt and key ceilings that Argon2id has.
+
+**Rationale.**
+- RFC 9106 §3.1 recommends a 16-byte tag, and §4 calls 128 bits sufficient and allows a 64-bit salt.
+- The encoders already write at least a 32-byte key and a 16-byte salt.
+- No mainstream writer emits less (this was not verified per tool).
+
+**No override.** The floors are a stated limit, like the ceilings.
+
+**Departure from the established design.** It had no floor.
+
+### D17. Opt-in NFC normalisation (F5, reopened)
+
+**Default.** Unchanged: bytes are hashed exactly as given. `password.WithNFC(enc)` wraps any encoder:
+- `Encode` hashes `norm.NFC(pw)`;
+- `Match` derives both `NFC(pw)` and the raw `pw` and reports a match if either matches, so hashes stored before the opt-in keep working;
+- a match and a mismatch both cost two derivations, which keeps the constant-work requirement;
+- `NeedsUpgrade` reports a raw-form match, so the next rehash stores the NFC form.
+
+**Why opt-in.** Tags exist and stored hashes are byte-exact. Turning normalisation on by default would lock out users whose stored password is not in NFC, unless every path fell back to raw, at double cost for everyone.
+
+**Correction.** NIST SP 800-63B-4 §3.1.1.2 asks for NFC (a SHOULD), not NFKC as the sweep first said.
+
+**Dependency.** `golang.org/x/text/unicode/norm` is already a direct dependency (`admin/username_policy.go`).
+
+### D18. A negative API-key lifetime is refused (F6, reopened)
+
+**Default.** `Issue` refuses `lifetime < 0` with `ErrConfig`. Zero stays "never expires". The only in-library caller, `Rotate`, passes through the stored lifetime and never a negative one.
+
+**Why.** A negative value is what `deadline.Sub(now)` gives for a past deadline, and today it silently mints a permanent key.
+
+**Compatibility.** BREAKING only for such callers.
+
+### D19. `IsZero` no longer depends on `id.Nil` (K1)
+
+**Default.** `IsZero` compares against `ID{}`. The 31 library `== id.Nil` and `!= id.Nil` comparisons outside tests switch to `IsZero()`. `Nil` stays an exported variable, documented as must-not-assign, because making it a function is a reported API break touching about 100 sites.
+
+### D20. Account lockout charges a failure atomically before the password check (H1)
+
+**Gap.** Through httpsec's real verification slots, each lapse of a wait admits as many guesses as there are slots, per replica: 9 of 4 slots, and 19 on default slots, against 6 expected. One source sending eight requests an hour reached the 101-failure ceiling in 11 hours, so the owner's correct password was refused for the rest of the 24-hour window. Under the NIST streak limit the hold arrives in hours.
+
+The following claims are false and are corrected: the login-source-throttling design (":85 never longer than an hour unless the ceiling is reached", ":169 the ceiling is unreachable"), the consecutive-failure-hold design ("about four days"), and the godoc at `lockout.go:150-157` and `lockout_options.go:188-196`.
+
+**Default.**
+- A new attempt-store operation, `ChargeFailures(ctx, key, typed string, at time.Time, rule ChargeRule) (Charge, error)`, records the pair (the judged key and the identifier as typed, like `RecordFailures`) only when `rule.Admit(count, newest)` says so for the key's window count since `rule.Since` and its newest failure. Otherwise it records nothing and returns `Charge{Admitted: false}`.
+- The pair keeps known and unknown identifiers making the same store calls.
+- `rule.Admit` is the policy's pure wait-and-ceiling judgement, so the store never re-implements the escalation.
+- Each row is written with `rule.RetainUntil` (D22).
+- It is serialised per key: a mutex in memory, and `pg_advisory_xact_lock(hashtext(key))` inside its own READ COMMITTED transaction in SQL, with `Admit` called inside the lock.
+- `Charge` carries an opaque reference for `Refund(ctx, Charge)`, which deletes exactly the rows it wrote.
+- The policy exposes `Charge(ctx, key, typed policy.AttemptKey) (Charge, error)`, which returns a locked `*lockout.Error` when not admitted, and `Refund`.
+- httpsec's `judgePassword` and `basic.go` charge after pre-authentication passes and before the password check. A refused charge is refused as locked without a verification slot. A success calls `Reset` as today. An outage, or a caller that ended its request, refunds the charge.
+- The policy's `Evaluate` still answers the read-only pre-authentication question.
+
+**No override.** This is a guarantee, not a policy. The pre-existing per-source guard and lockout options are unchanged.
+
+**Ports.** The attempt store gains `ChargeFailures` and `Refund`, and `AddStreakFailure` gains a `retainUntil` argument (D22), which is BREAKING for consumer stores. The memory, sqlstore, pgx and gorm stores implement it, and conformance proves it (D25).
+
+**Alternatives rejected.**
+- *A per-key in-flight lock in httpsec:* per process, misses direct policy callers, and is the user's rejected option.
+- *Documentation only:* leaves the denial of service open.
+
+**Departure.** This departs from the login-source-throttling decision ("closing it needs an atomic count-and-record port, which this decision rejects"). The decision now holds, and the established design's check-then-record is not followed. Fix: NIST SP 800-63B-4 §3.2.2, ASVS 5.0 6.1.1, and the OWASP Authentication Cheat Sheet on lockout used as denial of service.
+
+**Cross-reference.** `enumeration-timing-equalization` D8 and tasks 7.1–7.2 (identical store calls for known and unknown identifiers) are refreshed afterwards. Unknown identifiers charge too, so the calls stay identical.
+
+**Restated rationale for H10.** With H1 fixed, the "about four days" to reach a 100-failure streak becomes true again, so H10's acceptance stands (D31).
+
+### D21. One migration after the baseline (E2, H2)
+
+`20261210000000_handoff_binding_attempt_retention.sql` adds:
+- `scrty_oidc_handoffs.binding_kind` and `binding_digest`, nullable for existing rows. An existing row is unbound and refused at redemption; such a code lives 60 s at most.
+- `scrty_login_attempts.retain_until` and `scrty_login_failure_streaks.retain_until`, back-filled from the longest default window, with `NOT NULL` after the back-fill, and an index on `retain_until`.
+
+It applies to populated databases, rolls back by dropping exactly these columns and the index, and runs with `lock_timeout` like the others. gorm models and pgx/sql statements change with it.
+
+### D22. Purge by each row's retention (H2)
+
+**Default.**
+- Each failure records `retain_until = at + policy window`, and each streak `retain_until = newest + cap retention`.
+- A failure recorded through the plain `RecordFailure`/`RecordFailures`, which carry no rule, gets `at + DefaultAttemptRetention` (24 h, the longest default window).
+- `AttemptReaper.DeleteAttemptsBefore(ctx, retainSince)` is replaced by `DeleteExpiredAttempts(ctx, now)`, and `Store.DeleteStreaksBefore` by `DeleteExpiredStreaks(ctx, now)`.
+- Both delete `WHERE retain_until <= now`, never a held streak, and refuse a zero `now`.
+- So a sweep by any policy never removes a row another policy still counts. The in-memory store keeps its clamp. The PostgreSQL limiter already stores `longest_window_us` in the same way.
+
+**Alternatives rejected.**
+- *A process-local clamp:* wrong across processes.
+- *Documenting "one window per database":* silently degrades, against rule 4.
+
+**Departure from the established design.** It used a single cutoff with one policy per deployment.
+
+### D23. A handle that is not a transaction is refused (H3)
+
+**Default.**
+- gorm's `usable` refuses an ambient handle whose `Statement.ConnPool` is not a `gorm.TxCommitter`.
+- sqlstore's `resolveConn` refuses `*sql.DB` and `*sql.Conn`.
+- An opaque consumer `DBTX` wrapper is probed with `SAVEPOINT` in the ambient `InsertWithin` paths (one-time tokens, passkeys), which are the operations that otherwise degrade silently.
+- The error is the typed `ErrNotATransaction`.
+
+**pgx.** It is immune by type.
+
+**No override.** A non-transaction handle breaks `security-state-stores`' "one atomic operation serialised per subject".
+
+**Cross-reference.** `admin-delegation`'s failure-modes table gains a "non-transaction handle refused" row.
+
+### D24. Documentation corrections (H4, H7, F3, F4)
+
+- **H4.** The memory attempt store godoc states that holds never age out and can fill it, and names a durable store as the override. Evicting holds would break "a hold is never forgotten before it lifts".
+- **H7.** Remove "the default in-memory one among them" from `ExpiryTask`, and fix the stale comments in `test/storetest`.
+- **F3.** `mfa.Method.Verify` and `ChallengeMethod` godoc: for a challenge method, single use comes from the library's challenge spend, not from `Verify`.
+- **F4.** `NewArgon2idEncoder` and `WithPasswordVerificationLimit` godoc: the peak is slots × the largest memory any stored record demands (at most 1 GiB), because stronger records are not downgraded. The archived verification-limits design statement is corrected here.
+
+### D25. Stores, limiters and conformance (H5, H6, H8, H9)
+
+- **H5.** `luaCarryOnNewest` runs `ZADD` before `ZREM`, so the set never empties and Redis never drops the key's TTL.
+- **H6.** `expiry.Runner.report` wraps the observer and logger in `internal/recovered.Call`.
+- **H8.** The pglimiter `Runner` gains a READ COMMITTED `Exec` that returns a result, and `Prune` uses it per batch on sqlstore and pgx. The isolation suite gains the prune.
+- **H9.** The attempt suite gains a 32-way concurrent `RecordFailure` case, a lossy broken variant, and the `ChargeFailures` cases (D20). The memory store runs with `RequireReaper()`.
+
+### D26. Policy contract violations are denied (I1, I2)
+
+- **I1.** `EvaluatePhase` treats `Outcome == Allow` with a non-nil `Reason`, or `Challenge != ChallengeNone`, as a deny. The reason is sanitised, or it is `ErrDenied`.
+  - No API change, and no built-in policy is affected. One row of `policy_porterr_test.go:270` flips.
+  - *Alternative rejected:* making the zero `Outcome` invalid. It changes 8 production and 29 test literals and turns every consumer `Decision{}` into a silent outage after upgrade.
+  - The additive constructors `AllowDecision`, `DenyDecision` and `ChallengeDecision` are added for clarity.
+- **I2.** `ConcurrentSessions` treats `count < 0` as a failed count, as `admin/users.go` already does.
+
+**Departure from the established design.** It had the same zero-allow and the same comparison.
+
+### D27. Repeated names refused at any depth (I3, reopened)
+
+**Default.** `checkAdminKeys` keeps a seen-set per object at every depth and compares names after unescaping. A repeat is answered 422 naming only the top-level field.
+
+**Departure.** This reverses `2026-12-08-admin-endpoints/design.md:336` ("nested keys … are the consumer's data"). Refusing ambiguous JSON is not interpreting it, and rule 5 requires the data to be returned unchanged, which a silent last-wins breaks. Fix: RFC 8259 §4 and RFC 7493 §2.3.
+
+### D28. The importer can end sessions and revoke grants (I5, reopened)
+
+**Default.** Off.
+- `ImportStore.ImportUser` reports the security-relevant fields it changed: hash, active, username, email.
+- `admin.NewImporter` gains `WithImportSessionRevocation` and `WithImportGrantRevocation`.
+- With either set, a changed hash, or active going to inactive, ends sessions or revokes grants after the commit, like `SetPassword` and `Deactivate`.
+- The result and `UserImported` name the changed fields, never their values.
+
+**Ports.** `ImportStore.ImportUser` returns `ImportResult{Outcome ImportOutcome; Changed ImportChanges}` and `Importer.Import` returns the same, which is BREAKING for consumer import stores and for callers of `Import`. sqlstore, pgx, gorm and `test/admin`'s store implement it.
+
+**Departure.** This reverses `2026-12-02-account-state-enforcement/design.md:30, :68` for a password change and a deactivation. The deferral at :521 lapsed when username reservations shipped. Rename still ends nothing. Fix: ASVS 5.0 7.4.2 and 7.4.3.
+
+**Cross-reference.** The importer lane of `admin-delegation` (`plans.md:65`) is refreshed afterwards.
+
+### D29. SMTP bodies are quoted-printable (J2, NEW-1)
+
+**Default.** `Content-Transfer-Encoding: quoted-printable`, through `mime/quotedprintable`, with soft line breaks at 76 characters. The transfer is 7-bit and its lines are at most 998 octets. ASCII bodies stay readable on the wire, and dot-stuffing is unchanged.
+
+**Alternatives rejected.**
+- *base64:* about 33% larger and unreadable.
+- *8-bit when offered:* more code, and still needs line folding.
+
+**Compatibility.** A consumer test that searches the raw DATA for a link sees `=3D`. This is noted in the CHANGELOG.
+
+**Departure from the established design.** It sent raw UTF-8 with no transfer encoding.
+
+### D30. A sink panic is logged with its type and frames (J3)
+
+`eventsink.Deliver` adds `diag.PanicAttrs(r)`, which never carries the panic value, so the spec's "without the event's contents" holds. Two tests that pin zero attributes are relaxed to allow only `panic_type` and `frames`. A nil logger is unreachable (every caller refuses it at construction), so it is not changed.
+
+### D31. Re-triaged and left unchanged
+
+Each item below keeps its acceptance, and its rationale is now recorded.
+
+- **H10.** No consecutive-failure cap by default (`security-policy`, "By default the lockout policy SHALL have no cap").
+  - A default hold makes every username a lever for an indefinite lockout. Once D20 holds, reaching a 100 streak takes about four days again, which is what the acceptance rests on.
+  - NIST SP 800-63B-4 §3.2.2 makes the cap a SHALL for federal verifiers; `NISTFailureStreakLimit` remains the documented opt-in.
+- **CSRF with neither `Origin` nor `Sec-Fetch-Site`.** Accepted in `csrf-protection` and in `2026-11-03-close-security-gaps/design.md:223`.
+  - Cookie-authenticated unsafe requests still need the session-bound token, which is the fallback the OWASP CSRF cheat sheet allows.
+  - Compliant browsers send `Origin` on every non-GET/HEAD request.
+- **I4 and DH3.** The reset trigger and session view check the target before acting. Accepted in `2026-12-07-admin-write-guards/design.md:188, :249`. The link goes only to the target's own verified address, and a re-check would narrow the window without closing it.
+- **DH1, DH2, DH4, DH5.** Accepted in the write-guards and security-administration designs. They are hazards for `admin-delegation`, which closes them. DH2 (super actors are not covered by `ActorAssignment`) and DH4 (promotion on removal) are cross-referenced into its task 6.2 and task 5.2.
+- **H11.** Backward clock steps extend running outage holds. This is deliberately fail-closed and pinned by `internal/unavailable/hold_test.go`.
+- **J3, nil logger.** Unreachable.
+
+## Decided
+
+- 2026-12-10, by the user:
+  - **E2:** a cookie by default plus a verifier override (D1).
+  - **B1:** recency by default plus an opt-in current password (D5).
+  - **H1:** an atomic charge-first port (D20).
+  - **Reopened:** I3, I5, F6, B2, and F5 as an opt-in.
+  - **Order:** this change lands before `admin-delegation` and `enumeration-timing-equalization`.
+- 2026-12-10, by the main session, on the re-triage's recommendation: I1 option (a), H2 per-row retention, G2 charge and refund, G4 refusal, J1 adapter copy, A3 run values, J2 quoted-printable, K1 `IsZero` only, E1 at 300 a minute with a 30-minute bound, D1 keyed by client. Any of these can be overruled before apply.
+
+## Failure modes
+
+| Failure | State | What the caller sees |
+|---|---|---|
+| Attacker's handoff code posted from the victim's browser | Handled, tested (D1) | invalid-handoff; code unspent; no session |
+| Cross-site SPA or native app with no cookie | Handled, tested (D1 verifier) | Redeems with `handoff_verifier` |
+| `handoff_challenge` sent while the verifier is off | Handled, tested | 400 malformed start; no flow stored |
+| Handoff stored before the migration (unbound) | Accepted (D21) | invalid-handoff; the code expires within 60 s |
+| One source floods login starts | Handled, tested (D2) | 429 beyond 300/min; others' logins proceed |
+| Distributed flood fills the memory flow store | Accepted, documented (D2) | `ErrFlowStoreFull` → 500; the remedy is a durable store or a larger cap |
+| Limiter outage on login start | Handled, tested (fail closed, as other guards) | 503 |
+| ID token without `iat` | Handled, tested (D3) | invalid ID token; login fails |
+| Stale session posts a password change | Handled, tested (D5) | reauthentication required; nothing revoked |
+| Recovery-pending session changes its password | Handled, tested (D5 exemption) | Proceeds |
+| Current-password opt-in with a wrong password | Handled, tested | 401; failure recorded under lockout |
+| Current-password opt-in on a chain without password login | Handled, tested | Construction error |
+| Non-ASCII host against an ASCII rule | Handled, tested (D6) | Rule does not match |
+| fiber buffer reused after the request | Handled, tested (D7) | Stored values unchanged |
+| Two `Authorization` headers | Handled, tested (D8) | 400; no credential judged |
+| Consumer mutates the CSP sources slice after `New` | Handled, tested (D11) | Policy unchanged |
+| Non-canonical base64url segment | Handled, tested (D12) | invalid token, before key fetch |
+| Concurrent recoveries behind one saved code | Handled, tested (D13) | At most the limit check a proof; the rest are throttled |
+| Recovery limiter outage | Handled, tested (as today: fail closed) | Dependency failure; nothing spent |
+| Caller leaves after regenerating codes | Handled, tested (D14) | Notice still sent |
+| Risk hook returns an unrepresentable hold | Handled, tested (D14) | Refused before spend; logged |
+| Explicit empty one-time binding | Handled, tested (D15) | `ErrConfig`; nothing stored |
+| Short-key password record | Handled, tested (D16) | No match; not recognised |
+| NFC wrapper over a pre-opt-in hash | Handled, tested (D17) | Matches through the raw fallback; upgraded on rehash |
+| Negative API-key lifetime | Handled, tested (D18) | `ErrConfig`; nothing stored |
+| Consumer writes `id.Nil` | Handled, tested (D19) | `IsZero` unaffected |
+| Burst of guesses at a lapse | Handled, tested (D20) | One password checked; the rest refused as locked |
+| Charge then outage | Handled, tested (D20) | Dependency failure; charge refunded |
+| Attempt store outage on charge | Handled, tested (as today: fail closed) | Denied |
+| Consumer attempt store without `ChargeFailures` | Handled (compile-time: port change) | Does not compile until implemented |
+| Contradictory allow from a consumer policy | Handled, tested (D26) | Denied |
+| Negative session count | Handled, tested (D26) | Denied as too many sessions |
+| Two lockout policies share a durable table | Handled, tested (D22) | Each keeps its own retention |
+| Migration on a populated database | Handled, tested (D21) | Applies; rows readable |
+| Migration rollback | Handled, tested | Only the added columns and the index are dropped |
+| Non-transaction handle attached or resolved | Handled, tested (D23) | `ErrNotATransaction`; nothing written |
+| Opaque wrapper over a pool | Handled, tested (D23 probe) | `ErrNotATransaction` on bounded inserts |
+| Redis refund across windows | Handled, tested (D25) | Key keeps its TTL |
+| Expiry observer or logger panics | Handled, tested (D25) | Logged; later tasks run; process survives |
+| Prune under a REPEATABLE READ default | Handled, tested (D25) | Prune completes |
+| Lossy consumer attempt store | Handled, tested (D25) | Conformance suite fails it |
+| Duplicate nested admin body name | Handled, tested (D27) | 422 naming the top-level field |
+| Import changes a hash with revocation opted in | Handled, tested (D28) | Sessions ended / grants revoked after commit |
+| Import revocation fails after commit | Handled, tested (D28) | sessions-not-revoked error; import kept |
+| Non-ASCII mail to a relay without 8BITMIME | Handled, tested (D29) | Delivered intact |
+| Sink panics | Handled, tested (D30) | Logged with type and frames; no event content |
+| Held identifiers fill the memory attempt store | Accepted, documented (D24) | New identifiers denied until restart or clear |
+
+## Risks / Trade-offs
+
+- [Three port changes (attempt store, handoff store, import store) break consumer implementations] → Each has a conformance suite case, a CHANGELOG entry and godoc naming what to add; v0 semver allows it, and the release report flags it.
+- [The binding cookie breaks a landing page on another site after upgrade] → The error is invalid-handoff on redemption. The godoc and README recipe name the verifier override and give a sample. The CHANGELOG states it.
+- [Charge-first changes the store-call sequence that timing equalisation pins] → Unknown identifiers charge too, so the calls stay identical. `enumeration-timing-equalization` is refreshed after this lands.
+- [The NFC wrapper doubles password derivation cost] → It is opt-in, and the godoc states it. Slots bound the concurrency.
+- [Quoted-printable changes the raw wire text] → Clients decode it. Only raw-DATA test assertions change.
+- [Recency on password change strands a user whose UI never re-authenticates] → The error is the documented reauthentication-required challenge, which the chain already answers on other recency-guarded routes.
+
+## Migration Plan
+
+1. **Land the change** (one PR per lane; see `plans.md`). The new migration ships with the stores.
+2. **Consumers:**
+   - run the security-state migration set;
+   - implement `ChargeFailures`, `Refund`, the `retainUntil` streak argument and the expired-row reapers on a custom attempt store, the binding on a custom handoff store, and the changed-field report on a custom import store;
+   - move cross-site landing pages to the handoff verifier;
+   - set the password-change recency or the current-password option.
+3. **Rollback:** roll the migration back (it drops only what it added), and redeploy the previous release. Handoffs issued after the migration are refused by the old code only if they are redeemed across the rollback, within 60 s.
+4. **After this change is archived:**
+   - refresh `enumeration-timing-equalization`: its D7, task 6.1 and recovery delta (G2); D8 and tasks 7.1–7.2 and its design line 26 (H1); its task 7.2 godoc text (H4); its `basic.go` line references;
+   - refresh `admin-delegation`: its importer lane (I5), its failure-modes row (H3), its task 6.2 (DH2) and task 5.2 (DH4) notes;
+   - refresh `sign-in-pages`: its password page (B1) and its nonce in refusals (A3).
+
+## References
+
+### Researched (accessed 2026-12-10)
+
+- **D1 (E2), handoff binding:**
+  - [RFC 6749 §10.12](https://www.rfc-editor.org/rfc/rfc6749.html): "The client MUST implement CSRF protection for its redirection URI".
+  - [RFC 9700 §2.1, §4.7](https://www.rfc-editor.org/rfc/rfc9700.html): one-time CSRF tokens "securely bound to the user agent MUST be used".
+  - [OIDC Core 1.0 §3.1.2.1](https://openid.net/specs/openid-connect-core-1_0.html): CSRF mitigation by "cryptographically binding the value … with a browser cookie".
+  - [OWASP ASVS 5.0 V10.2.1](https://raw.githubusercontent.com/OWASP/ASVS/v5.0.0/5.0/en/0x19-V10-OAuth-and-OIDC.md): the OAuth client is protected against browser-based request forgery.
+  - Browser blocking of third-party and `SameSite=None` cookies (the reason for the verifier): unverified.
+- **D2 (E1), login-start throttle:** [OWASP ASVS 5.0 V2.4.1](https://raw.githubusercontent.com/OWASP/ASVS/v5.0.0/5.0/en/0x11-V2-Validation-and-Business-Logic.md): anti-automation against excessive calls.
+- **D3 (E3), required `iat`:**
+  - [OIDC Core 1.0 §2](https://openid.net/specs/openid-connect-core-1_0.html): "iat — REQUIRED".
+  - [Microsoft Entra ID token claims](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference): `iat` in default claims.
+  - [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect): `iat` "always".
+- **D5 (B1), password change:**
+  - [OWASP ASVS 5.0 6.2.3](https://raw.githubusercontent.com/OWASP/ASVS/v5.0.0/5.0/en/0x15-V6-Authentication.md): change requires current and new password.
+  - [OWASP ASVS 5.0 7.5.2](https://raw.githubusercontent.com/OWASP/ASVS/v5.0.0/5.0/en/0x16-V7-Session-Management.md): terminate sessions after authenticating again.
+- **D6 (A2), host folding:** [RFC 4343 §3](https://www.rfc-editor.org/rfc/rfc4343.html), DNS case-insensitivity is ASCII only. Unverified this pass; reachability was re-proved by test.
+- **D8 (C1), repeated Authorization:**
+  - [RFC 9110 §5.3, §11.6.2](https://www.rfc-editor.org/rfc/rfc9110.txt).
+  - [RFC 6750 §2, §3.1](https://www.rfc-editor.org/rfc/rfc6750.txt): more than one method is `invalid_request`, answered 400.
+- **D9 (B2), Basic scheme:**
+  - [RFC 9110 §11.1, §11.4](https://www.rfc-editor.org/rfc/rfc9110.txt): case-insensitive scheme, `1*SP`.
+  - [RFC 7617 §2](https://www.rfc-editor.org/rfc/rfc7617.txt).
+- **D11 (A4), method normalisation:** [WHATWG Fetch, normalize a method](https://fetch.spec.whatwg.org/#concept-method-normalize).
+- **D12 (G1), canonical encoding:**
+  - [RFC 4648 §3.5](https://www.rfc-editor.org/rfc/rfc4648.html): pad bits "MUST be set to zero"; decoders may reject.
+  - [RFC 7515 §2](https://www.rfc-editor.org/rfc/rfc7515.html): base64url with no padding or other characters.
+- **D16 (F1), hash floors:**
+  - [RFC 9106 §3.1, §4](https://www.rfc-editor.org/rfc/rfc9106.html): 16-byte tag recommended; 128 bits sufficient; 64-bit salt allowed under constraints.
+  - [RFC 7914 §6](https://www.rfc-editor.org/rfc/rfc7914.html): no floor stated.
+  - [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html): states no salt or output length.
+- **D17 (F5), NFC:**
+  - [NIST SP 800-63B-4 §3.1.1.2](https://pages.nist.gov/800-63-4/sp800-63b/authenticators/): "SHOULD apply … NFC".
+  - [RFC 8265 §4.2.2](https://www.rfc-editor.org/rfc/rfc8265.html): NFC for OpaqueString.
+- **D20 (H1), lockout:**
+  - [NIST SP 800-63B-4 §3.2.2](https://pages.nist.gov/800-63-4/sp800-63b.html): rate limiting, and techniques to keep attackers from locking out the claimant.
+  - [OWASP ASVS 5.0 6.1.1, 6.3.1](https://raw.githubusercontent.com/OWASP/ASVS/master/5.0/en/0x15-V6-Authentication.md): prevent malicious account lockout.
+  - [OWASP Authentication Cheat Sheet, Account Lockout](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html): lockout must not become a denial of service.
+- **D25 (H5, H8):**
+  - [Redis data types: empty aggregates are deleted](https://redis.io/docs/latest/develop/data-types/lists/).
+  - [PostgreSQL 13.2.2, Repeatable Read](https://www.postgresql.org/docs/current/transaction-iso.html): serialization failure on concurrent update.
+- **D27 (I3), duplicate names:**
+  - [RFC 8259 §4](https://www.rfc-editor.org/rfc/rfc8259.html): names SHOULD be unique; behaviour unpredictable.
+  - [RFC 7493 §2.3](https://www.rfc-editor.org/rfc/rfc7493.html): I-JSON MUST NOT have duplicate names.
+- **D28 (I5), import revocation:** [OWASP ASVS 5.0 7.4.2, 7.4.3](https://raw.githubusercontent.com/OWASP/ASVS/master/5.0/en/0x16-V7-Session-Management.md).
+- **D29 (J2), 7-bit transfer:**
+  - [RFC 6152 §3](https://www.rfc-editor.org/rfc/rfc6152.html).
+  - [RFC 5321 §2.4, §4.5.3.1.6](https://www.rfc-editor.org/rfc/rfc5321.html): high-bit octets and the 1000-octet line limit.
+  - RFC 2045 §6.7 (quoted-printable line length): unverified this pass.
+- **D31 (H10, CSRF):**
+  - [NIST SP 800-63B-4 §3.2.2](https://pages.nist.gov/800-63-4/sp800-63b.html): limit consecutive failures to 100 (SHALL).
+  - [OWASP CSRF Prevention Cheat Sheet](https://raw.githubusercontent.com/OWASP/CheatSheetSeries/master/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.md): fall back to a token when neither header establishes origin.
+  - [WHATWG Fetch, append a request Origin header](https://fetch.spec.whatwg.org/#append-a-request-origin-header).
+
+### Primary documentation
+
+- **D4, D7, D10, D13, D14, D15, D18, D19, D21, D22, D23, D24, D26, D30:** reasoned from scrty's own settled specs and the established design.
+- **D7:** the fiber v3.7.0 godoc for `Ctx.Get` and `Ctx.Query` ("only valid within the handler"), read from the module cache.
