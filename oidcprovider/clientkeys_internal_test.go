@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -174,7 +175,7 @@ func TestClientKeySets_RetainsOnlyLiveEntries(t *testing.T) {
 			},
 			assert: func(t *testing.T, f fixture) {
 				t.Helper()
-				assert.Greater(t, f.hits.Load(), int64(8*5), "swept clients were fetched again")
+				assert.Greater(t, f.hits.Load(), int64(8*5), "clients were fetched again after the clock moved past their lifetime")
 				before := size(f.c)
 				f.clk.advance(2 * time.Hour)
 				_, err := f.c.get(t.Context(), "latecomer", f.base+"/jwks", kid)
@@ -250,9 +251,9 @@ func TestClientKeySets_SweepDuringFlight(t *testing.T) {
 	// staleAndRefetching leaves client "a" with a stale set and a refetch parked at the
 	// server, after a sweep ran on another client's write. It returns the first caller's
 	// result channel.
-	staleAndRefetching := func(t *testing.T, f fixture) chan error {
+	staleAndRefetching := func(t *testing.T, f fixture, path string) chan error {
 		t.Helper()
-		_, err := f.c.get(t.Context(), "a", f.base+"/a", kid)
+		_, err := f.c.get(t.Context(), "a", f.base+path, kid)
 		require.NoError(t, err)
 		f.clk.advance(ttl - 30*time.Second)
 		_, err = f.c.get(t.Context(), "c", f.base+"/c", kid) // sweeps while a is fresh
@@ -262,7 +263,7 @@ func TestClientKeySets_SweepDuringFlight(t *testing.T) {
 
 		first := make(chan error, 1)
 		go func() {
-			_, err := f.c.get(t.Context(), "a", f.base+"/a", kid)
+			_, err := f.c.get(t.Context(), "a", f.base+path, kid)
 			first <- err
 		}()
 		<-f.arrived
@@ -283,7 +284,7 @@ func TestClientKeySets_SweepDuringFlight(t *testing.T) {
 			name: "the failure window the swept refetch opens is kept",
 			run: func(t *testing.T, f fixture) {
 				t.Helper()
-				first := staleAndRefetching(t, f)
+				first := staleAndRefetching(t, f, "/a")
 				close(f.release)
 				require.Error(t, <-first)
 
@@ -295,10 +296,51 @@ func TestClientKeySets_SweepDuringFlight(t *testing.T) {
 			},
 		},
 		{
+			name: "a newer entry of another URI is not replaced by the flight settling",
+			run: func(t *testing.T, f fixture) {
+				t.Helper()
+				first := staleAndRefetching(t, f, "/a1") // a's refetch of /a1 is parked
+				_, err := f.c.get(t.Context(), "a", f.base+"/a2", kid)
+				require.NoError(t, err, "the client moved, and its new document is fetched")
+				close(f.release)
+				require.Error(t, <-first)
+
+				f.c.mu.Lock()
+				got := f.c.entries["a"]
+				f.c.mu.Unlock()
+				require.NotNil(t, got)
+				assert.Equal(t, f.base+"/a2", got.uri, "the old document's flight did not take the entry back")
+
+				before := f.hits.Load()
+				_, err = f.c.get(t.Context(), "a", f.base+"/a2", kid)
+				require.NoError(t, err)
+				assert.Equal(t, before, f.hits.Load(), "the new document's set is still held")
+			},
+		},
+		{
+			name: "the failure window a panicking flight opens survives the sweep",
+			run: func(t *testing.T, f fixture) {
+				t.Helper()
+				first := staleAndRefetching(t, f, "/a")
+				f.clk.mu.Lock()
+				f.clk.from, f.clk.to = 1, 1<<30 // the flight's clock reads panic from here
+				f.clk.mu.Unlock()
+				close(f.release)
+				require.ErrorIs(t, <-first, ErrDependency)
+				f.clk.disarm()
+
+				before := f.hits.Load()
+				f.fail.Store(false) // a fetch now would succeed, and must not be made
+				_, err := f.c.get(t.Context(), "a", f.base+"/a", kid)
+				require.ErrorIs(t, err, ErrDependency, "inside the window the failure is answered")
+				assert.Equal(t, before, f.hits.Load(), "no fetch inside the failure window")
+			},
+		},
+		{
 			name: "an empty entry made beside the flight is dropped once idle",
 			run: func(t *testing.T, f fixture) {
 				t.Helper()
-				first := staleAndRefetching(t, f)
+				first := staleAndRefetching(t, f, "/a")
 				f.fail.Store(false)
 				second := make(chan error, 1)
 				go func() {
@@ -341,9 +383,9 @@ func TestClientKeySets_SweepDuringFlight(t *testing.T) {
 				release: make(chan struct{}),
 			}
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/a" {
+				if strings.HasPrefix(r.URL.Path, "/a") {
 					f.hits.Add(1)
-					if f.fail.Load() {
+					if f.fail.Load() && r.URL.Path != "/a2" {
 						f.arrived <- struct{}{}
 						<-f.release
 						http.Error(w, "down", http.StatusInternalServerError)
