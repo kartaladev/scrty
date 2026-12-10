@@ -91,7 +91,9 @@ type Option func(*config)
 // reports a transaction with a nil handle makes the operation fail with
 // ErrNilTransaction before any statement runs. A nil resolver is a
 // configuration error, rather than a silent fallback to the context lookup: a
-// caller passing one meant their transaction manager to be asked.
+// caller passing one meant their transaction manager to be asked. A handle the
+// resolver reports that is not a transaction makes the operation fail with
+// ErrNotATransaction, for every operation, before any statement runs.
 func WithTxResolver(resolver TxResolver) Option {
 	return func(c *config) {
 		if resolver == nil {

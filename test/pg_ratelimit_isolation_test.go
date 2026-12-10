@@ -80,7 +80,7 @@ WHERE namespace = $1 AND key = $2`, ns, fmt.Sprintf("k%d", i+1))
 					}()
 				}
 
-				_, err = f.Prune(t.Context())
+				removed, err := f.Prune(t.Context())
 				stop()
 				wg.Wait()
 
@@ -97,7 +97,8 @@ WHERE namespace = $1 AND key = $2`, ns, fmt.Sprintf("k%d", i+1))
 					`SELECT count(*) FROM scrty_rate_limit_buckets WHERE namespace = $1`, ns).Scan(&left))
 				_, err = conn.DB.ExecContext(t.Context(), `DELETE FROM scrty_rate_limit_buckets WHERE namespace = $1`, ns)
 				require.NoError(t, err)
-				assert.LessOrEqual(t, left, keys)
+				assert.Positive(t, removed, "round %d: the prune removed no key", round)
+				assert.Equal(t, keys, removed+left, "round %d: the keys removed and kept do not add up", round)
 			}
 		})
 	}

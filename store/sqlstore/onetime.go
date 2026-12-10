@@ -140,7 +140,6 @@ func (s *OneTimeStore) CountRecentBySubject(
 // *sql.DB, a *sql.Conn, or a wrapper over a pool) is refused with
 // ErrNotATransaction and nothing is written: outside a transaction the lock
 // would not outlast its statement, and the bound would not hold.
-
 func (s *OneTimeStore) InsertWithin(ctx context.Context, tok onetime.Token, since time.Time, limit int) (bool, error) {
 	const op = "insert one-time token within a limit"
 

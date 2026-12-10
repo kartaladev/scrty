@@ -139,7 +139,6 @@ func insertCredentialRow(q *gorm.DB, row *passkeyCredentialRow) (int64, error) {
 // pool, attached with WithTx or reported by the resolver) is refused with
 // ErrNotATransaction and nothing is written: outside a transaction the lock
 // would not outlast its statement, and the bound would not hold.
-
 func (s *PasskeyCredentialStore) InsertWithin(ctx context.Context, credential *passkey.Credential, limit int) (bool, error) {
 	const op = "insert passkey credential within a limit"
 

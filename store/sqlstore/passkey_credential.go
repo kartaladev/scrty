@@ -156,7 +156,6 @@ func (s *PasskeyCredentialStore) insertArgs(ctx context.Context, c *passkey.Cred
 // *sql.DB, a *sql.Conn, or a wrapper over a pool) is refused with
 // ErrNotATransaction and nothing is written: outside a transaction the lock
 // would not outlast its statement, and the bound would not hold.
-
 func (s *PasskeyCredentialStore) InsertWithin(ctx context.Context, credential *passkey.Credential, limit int) (bool, error) {
 	const op = "insert passkey credential within a limit"
 

@@ -285,6 +285,10 @@ func (u *grantUnit) SavepointName() string {
 
 func (u *grantUnit) ExecSavepoint(ctx context.Context, q DBTX, stmt string) error {
 	if _, err := q.ExecContext(ctx, stmt); err != nil {
+		if noTransaction(err) {
+			return failed(u.op, ErrNotATransaction)
+		}
+
 		return failed(u.op, err)
 	}
 

@@ -29,6 +29,10 @@ import (
 // A handle the resolver returns that already carries an error, such as a
 // transaction whose Begin failed, makes the store operation return that error,
 // wrapped with the operation name, and run no statement.
+//
+// A handle the resolver reports that is not a transaction (a *gorm.DB on a
+// pool) makes every store operation fail with an error wrapping
+// ErrNotATransaction, and run no statement.
 type TxResolver func(ctx context.Context) (*gorm.DB, bool)
 
 // txKey is the context key WithTx attaches under. It is unexported and belongs

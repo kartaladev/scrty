@@ -89,7 +89,7 @@ func TestAmbientTx_Scenarios(t *testing.T) {
 
 				require.ErrorIs(t, err, gormstore.ErrNotATransaction)
 				assert.False(t, stored)
-				assert.False(t, storefix.Exists(t, d.conn.DB,
+				assert.False(t, storefix.ExistsCtx(ctx, t, d.conn.DB,
 					`SELECT EXISTS (SELECT 1 FROM scrty_one_time_tokens WHERE id = $1)`, tok.ID))
 			},
 		},

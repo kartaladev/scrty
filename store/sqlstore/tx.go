@@ -1,3 +1,5 @@
+//go:generate mockgen -source=tx.go -package=sqlstore -destination=tx_mock_test.go -typed
+
 package sqlstore
 
 import (
@@ -8,6 +10,7 @@ import (
 
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/internal/pgschema"
+	"github.com/kartaladev/scrty/internal/storekit"
 	"github.com/kartaladev/scrty/store"
 )
 
@@ -202,22 +205,29 @@ func (c *config) requireReadCommitted(ctx context.Context, q DBTX) error {
 // is only valid inside a transaction block, such as SAVEPOINT, run outside one.
 const notInTransactionState = "25P01"
 
+// noTransaction reports whether err, a failed SAVEPOINT, is PostgreSQL saying
+// the handle is in no transaction block (SQLSTATE 25P01), whatever wraps it.
+func noTransaction(err error) bool {
+	var st storekit.SQLStater
+
+	return errors.As(err, &st) && st.SQLState() == notInTransactionState
+}
+
 // requireTransaction refuses a handle that is not a transaction, for the
 // operations whose atomicity depends on one: those that take a
 // transaction-scoped lock and decide under it. tx is the *sql.Tx conn found,
 // which needs no probe. An opaque handle (a consumer's own DBTX) is probed
 // with a SAVEPOINT, which PostgreSQL accepts only inside a transaction block,
 // and the savepoint is released again. A refusal is ErrNotATransaction; a
-// probe that fails for any other reason is returned as the driver gave it,
-// never taken for a refusal.
+// probe that fails for any other reason, a failed release included, is
+// returned as the driver gave it, never taken for a refusal.
 func requireTransaction(ctx context.Context, q DBTX, tx *sql.Tx) error {
 	if tx != nil {
 		return nil
 	}
 
 	if _, err := q.ExecContext(ctx, "SAVEPOINT scrty_tx_probe"); err != nil {
-		var coded interface{ SQLState() string }
-		if errors.As(err, &coded) && coded.SQLState() == notInTransactionState {
+		if noTransaction(err) {
 			return ErrNotATransaction
 		}
 

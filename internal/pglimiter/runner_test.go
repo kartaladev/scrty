@@ -831,7 +831,7 @@ func expectClock(ctrl *gomock.Controller, r *MockRunner) any {
 
 // expectBatches scripts one prune batch per count, in order, each with now
 // and batch as its arguments.
-func expectBatches(ctrl *gomock.Controller, r *MockRunner, now any, batch int, counts ...int64) []any {
+func expectBatches(_ *gomock.Controller, r *MockRunner, now any, batch int, counts ...int64) []any {
 	calls := make([]any, 0, len(counts))
 	for _, n := range counts {
 		calls = append(calls, r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, now, batch).Return(n, nil))
@@ -844,6 +844,7 @@ func TestPrune(t *testing.T) {
 
 	errBatch := errors.New("server says secret-xyz")
 	errClock := errors.New("server says secret-abc")
+	errCount := errors.New("driver says secret-rows")
 
 	type testCase struct {
 		name     string
@@ -916,7 +917,7 @@ func TestPrune(t *testing.T) {
 			name:     "cancelled during first batch",
 			batch:    2,
 			appClock: true,
-			script: func(ctrl *gomock.Controller, r *MockRunner, cancel context.CancelFunc) {
+			script: func(_ *gomock.Controller, r *MockRunner, cancel context.CancelFunc) {
 				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).
 					DoAndReturn(func(context.Context, string, ...any) (int64, error) {
 						cancel() // the batch commits, and ctx ends before the next
@@ -933,7 +934,7 @@ func TestPrune(t *testing.T) {
 			name:     "failed second batch",
 			batch:    2,
 			appClock: true,
-			script: func(ctrl *gomock.Controller, r *MockRunner, _ context.CancelFunc) {
+			script: func(_ *gomock.Controller, r *MockRunner, _ context.CancelFunc) {
 				gomock.InOrder(
 					r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(int64(2), nil),
 					r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(int64(0), errBatch),
@@ -951,7 +952,7 @@ func TestPrune(t *testing.T) {
 			name:     "batch whose Exec hits the deadline keeps the cause and the earlier count",
 			batch:    2,
 			appClock: true,
-			script: func(ctrl *gomock.Controller, r *MockRunner, _ context.CancelFunc) {
+			script: func(_ *gomock.Controller, r *MockRunner, _ context.CancelFunc) {
 				gomock.InOrder(
 					r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(int64(2), nil),
 					r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(int64(0), context.DeadlineExceeded),
@@ -964,16 +965,31 @@ func TestPrune(t *testing.T) {
 			},
 		},
 		{
-			name:     "an unknown row count fails the batch",
+			name:     "an unknown row count fails the batch and keeps the driver's error",
 			batch:    2,
 			appClock: true,
-			script: func(ctrl *gomock.Controller, r *MockRunner, _ context.CancelFunc) {
-				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(pglimiter.UnknownRows, nil)
+			script: func(_ *gomock.Controller, r *MockRunner, _ context.CancelFunc) {
+				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).
+					Return(pglimiter.UnknownRows, fmt.Errorf("%w: %w", pglimiter.ErrRowCountUnknown, errCount))
 			},
 			assert: func(t *testing.T, removed int, err error) {
 				assert.Zero(t, removed)
 				require.Error(t, err)
 				assert.EqualError(t, err, "pgxstore: rate-limit prune: a batch's row count could not be read")
+				assert.NotContains(t, err.Error(), "secret-rows")
+				assert.ErrorIs(t, err, errCount, "the cause is kept")
+			},
+		},
+		{
+			name:     "a negative count with no error fails the batch",
+			batch:    2,
+			appClock: true,
+			script: func(_ *gomock.Controller, r *MockRunner, _ context.CancelFunc) {
+				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(int64(-5), nil)
+			},
+			assert: func(t *testing.T, removed int, err error) {
+				assert.Zero(t, removed)
+				require.ErrorIs(t, err, pglimiter.ErrRowCountUnknown)
 			},
 		},
 		{
