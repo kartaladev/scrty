@@ -263,7 +263,7 @@ The following claims are false and are corrected: the login-source-throttling de
 
 **No override.** This is a guarantee, not a policy. The pre-existing per-source guard and lockout options are unchanged.
 
-**Ports.** The attempt store gains `ChargeFailures` and `Refund`, and `RecordFailure`, `RecordFailures` and `AddStreakFailure` gain a `retainUntil` argument (D22), which is BREAKING for consumer stores. The memory, sqlstore, pgx and gorm stores implement it, and conformance proves it (D25).
+**Ports.** The attempt store gains `ChargeFailures` and `Refund`, `RecordFailureUntil` and `RecordFailuresUntil`, and `AddStreakFailure` gains a `retainUntil` argument (D22), which is BREAKING for consumer stores. The memory, sqlstore, pgx and gorm stores implement it, and conformance proves it (D25).
 
 **Alternatives rejected.**
 - *A per-key in-flight lock in httpsec:* per process, misses direct policy callers, and is the user's rejected option.
@@ -289,7 +289,7 @@ It applies to populated databases, rolls back by dropping exactly these columns 
 
 **Default.**
 - Each failure records `retain_until = at + policy window`, and each streak `retain_until = newest + cap retention`.
-- `RecordFailure` and `RecordFailures` gain a `retainUntil` argument, like `AddStreakFailure`, and the policy passes `at + window` on every write, so a sweep removes a failure as soon as its own window has passed (`expiry-sweeping`, "Recent login failures survive"). The writes still join a caller's transaction. Writing every failure through `ChargeFailures` with an admit-all rule was rejected: it would move each write into the store's own transaction and lock (user decision, 2026-12-10). `DefaultAttemptRetention` (24 h) remains the migration's back-fill and the column default for previous-release writers.
+- The lockout port gains `RecordFailureUntil(ctx, key, at, retainUntil)` and `RecordFailuresUntil(ctx, key, typed, at, retainUntil)`, and the policy writes every failure through them with `at + window`, so a sweep removes a failure as soon as its own window has passed (`expiry-sweeping`, "Recent login failures survive"). The writes still join a caller's transaction. Writing every failure through `ChargeFailures` with an admit-all rule was rejected: it would move each write into the store's own transaction and lock (user decision, 2026-12-10). The user chose to carry the retention on the plain write path; it takes new names because `lockout.Store` embeds `policy.AttemptStore`, whose three-argument `RecordFailure` (and `policy.AttemptPairRecorder`'s `RecordFailures`, which httpsec finds by type assertion to keep known and unknown identifiers on identical store calls) cannot change without breaking every `Attempts:` wiring and silently reopening the enumeration timing difference. The plain `RecordFailure`/`RecordFailures` keep `DefaultAttemptRetention` (24 h) for writers outside the lockout policy; that constant is also the migration's back-fill and the column default for previous-release writers.
 - `AttemptReaper.DeleteAttemptsBefore(ctx, retainSince)` is replaced by `DeleteExpiredAttempts(ctx, now)`, and `Store.DeleteStreaksBefore` by `DeleteExpiredStreaks(ctx, now)`.
 - Both delete `WHERE retain_until <= now`, never a held streak, and refuse a zero `now`.
 - So a sweep by any policy never removes a row while the policy that recorded it still counts it.

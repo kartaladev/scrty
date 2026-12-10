@@ -97,7 +97,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 - [ ] 6.1 Add `ChargeRule`, `Charge`, `ChargeFailures` and `Refund` to the attempt-store port, plus `Policy.Charge` and `Policy.Refund`, implemented by the memory store under its per-key lock (D20), with godoc stating the contract.
   - Red: `TestMemoryAttemptStore_ChargeAtLapseRecordsOne` (32 racing charges after a lapse record exactly one; a refund restores the count; a charge at the ceiling is refused).
   - Verified by `go test -race -count=1 ./policy/lockout/`.
-- [ ] 6.2 Each failure and each streak records its retention (D22): `RecordFailure`, `RecordFailures` and `AddStreakFailure` gain `retainUntil`, the policy passes `at + window` on every failure write (no write through `ChargeFailures` with an admit-all rule), and `DeleteExpiredAttempts`/`DeleteExpiredStreaks` replace the cutoff purges. The memory store keeps its clamp, and `ExpiryTask` and `PurgeExpired` call the new methods.
+- [ ] 6.2 Each failure and each streak records its retention (D22): `lockout.Store` gains `RecordFailureUntil`/`RecordFailuresUntil` (the plain `RecordFailure`/`RecordFailures` of `policy.AttemptStore` keep the 24 h default), `AddStreakFailure` gains `retainUntil`, the policy passes `at + window` on every failure write through the new methods (no write through `ChargeFailures` with an admit-all rule), and `DeleteExpiredAttempts`/`DeleteExpiredStreaks` replace the cutoff purges. The memory store keeps its clamp, and `ExpiryTask` and `PurgeExpired` call the new methods.
   - Red: `TestMemoryAttemptStore_RecordsRetention`.
   - Verified by `go test -race -count=1 ./policy/lockout/`.
 - [ ] 6.3 Correct the false claims (D20, D24, H4, H7):
