@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -131,15 +130,23 @@ const DefaultAttemptRetention = 24 * time.Hour
 // ChargeRule is what Store.ChargeFailures judges a charge by and records it
 // with. The lockout policy builds one per charge from its own configuration;
 // a store never interprets the escalation itself.
+//
+// A caller that builds its own rule, rather than charging through
+// Policy.Charge, owns two obligations the store does not check: Since is not
+// the zero time, since a window that starts at the zero time counts every
+// failure the key ever had, and RetainUntil is after the charge's at, since a
+// failure kept until an instant at or before it is removed by the next purge
+// while its window still counts it.
 type ChargeRule struct {
 	// Since is the start of the window the charge is judged on: Admit is given
-	// the key's failures recorded strictly after it.
+	// the key's failures recorded strictly after it. It must not be the zero
+	// time.
 	Since time.Time
 
 	// RetainUntil is stored with every failure the charge writes. A purge
 	// (AttemptReaper.DeleteExpiredAttempts) removes the failure once its
 	// instant is at or before the purge's now, and never earlier, whichever
-	// policy runs the purge.
+	// policy runs the purge. It must be after the charge's at.
 	RetainUntil time.Time
 
 	// Admit reports whether a key whose window holds count failures, the
@@ -154,23 +161,71 @@ type ChargeRule struct {
 // charge wrote, which Store.Refund deletes.
 //
 // The zero Charge is a charge that was not admitted: it wrote nothing, and
-// refunding it does nothing. A Charge is a comparable value, safe to copy.
+// refunding it does nothing. A Charge is a comparable value, safe to copy; a
+// copy is the same charge, so a charge Policy.Fail has failed is failed in
+// every copy. It is handed back as it was returned: a Charge rebuilt with
+// NewCharge from another's Ref is a different charge, which Policy.Fail
+// refuses and the in-memory store cannot refund.
+//
+// A Charge formats, through fmt and log/slog alike, as whether it was admitted
+// and nothing else: the identifiers it keeps for Policy.Fail and Refund, and
+// the store's reference, are never printed.
 type Charge struct {
 	// Admitted reports whether the charge recorded a failure.
 	Admitted bool
 
 	// ref names the rows the charge wrote, in the store's own terms.
 	ref string
+
+	// mem is what MemoryAttemptStore keeps of a charge it took, in place of a
+	// reference that would spell out the identifiers.
+	mem *memoryCharge
+
+	// life is what Policy.Charge keeps of a charge it admitted, for Fail and
+	// Refund, and nil for a charge a store returned to anyone else.
+	life *chargeLife
 }
 
 // NewCharge returns an admitted charge whose rows ref names. A store calls it
 // from ChargeFailures with whatever its Refund needs to find exactly those
 // rows again (their identifiers, for a SQL store); the policy never reads it.
+// ref should name nothing a log must not hold, such as an identifier.
 func NewCharge(ref string) Charge { return Charge{Admitted: true, ref: ref} }
 
 // Ref returns the reference the store gave NewCharge, or the empty string for
 // a charge that was not admitted.
 func (c Charge) Ref() string { return c.ref }
+
+// String reports whether the charge was admitted, and nothing else.
+func (c Charge) String() string {
+	if c.Admitted {
+		return "lockout.Charge{Admitted:true}"
+	}
+
+	return "lockout.Charge{Admitted:false}"
+}
+
+// GoString is String, so %#v prints no identifier either.
+func (c Charge) GoString() string { return c.String() }
+
+// Format prints String for every verb, quoted for %q, so no verb or flag
+// prints the fields String leaves out.
+func (c Charge) Format(state fmt.State, verb rune) {
+	if verb == 'q' {
+		_, _ = fmt.Fprintf(state, "%q", c.String())
+
+		return
+	}
+	_, _ = state.Write([]byte(c.String()))
+}
+
+// stored is the charge as its store returned it, without what the policy
+// added, for handing back to the store.
+func (c Charge) stored() Charge {
+	c.life = nil
+
+	return c
+}
 
 // Store is where a lockout policy counts failures: the windowed failure log of
 // policy.AttemptStore, plus each identifier's consecutive failures, for a
@@ -335,6 +390,10 @@ type Store interface {
 	// racing for one key, each is judged on the count the previous one left.
 	// A SQL store charges in a transaction of its own, ignoring one the
 	// caller attached, so its lock is never held for longer than the charge.
+	// Called inside a caller's transaction, it therefore takes a second
+	// connection from the pool while the caller's is held: over a pool of one
+	// connection it waits for a connection until ctx ends, and fails then.
+	// A caller that charges inside its own transaction sizes its pool for it.
 	//
 	// Every failure it writes is kept until rule.RetainUntil. The admitted
 	// Charge names exactly the rows it wrote, for Refund.
@@ -985,9 +1044,22 @@ var chargeSeq atomic.Uint64
 // errChargeRuleNoAdmit is the refusal of a ChargeRule with no Admit.
 var errChargeRuleNoAdmit = errors.New("lockout: a charge rule without Admit cannot judge a charge")
 
-// errChargeRefUnreadable is the refusal of a charge whose reference this store
-// did not write. Its text names nothing the reference holds.
-var errChargeRefUnreadable = errors.New("lockout: the charge was not taken by an in-memory attempt store")
+// errChargeRefUnreadable is the refusal of a charge this store did not take:
+// one another store took, one rebuilt with NewCharge, or one with no
+// reference. Its text names nothing the charge holds.
+var errChargeRefUnreadable = errors.New("lockout: the charge was not taken by this in-memory attempt store")
+
+// memoryCharge is what MemoryAttemptStore keeps of a charge it took: the
+// store, so another store's charge is refused, the charge's number, which
+// marks its rows, and the keys it wrote them under. It travels with the Charge
+// instead of in a table of the store's, so the store holds nothing for a
+// charge once its caller lets it go, and it never reaches the reference, so
+// no identifier is ever printed with it.
+type memoryCharge struct {
+	store      *MemoryAttemptStore
+	id         uint64
+	key, typed attemptKey
+}
 
 // ChargeFailures records one failure under key and one under typed at at,
 // each kept until rule.RetainUntil, when rule.Admit admits it for key's
@@ -1028,7 +1100,9 @@ func (s *MemoryAttemptStore) ChargeFailures(
 	}
 
 	id := chargeSeq.Add(1)
-	c := NewCharge(chargeRef(id, key, typed))
+	mem := &memoryCharge{store: s, id: id, key: k, typed: k}
+	c := NewCharge("memory:" + strconv.FormatUint(id, 10))
+	c.mem = mem
 	row := failureRow{at: at, retainUntil: rule.RetainUntil, charge: id}
 	s.appendFailureLocked(k, row)
 
@@ -1040,61 +1114,34 @@ func (s *MemoryAttemptStore) ChargeFailures(
 		return c, fmt.Errorf("%w: %w", ErrTypedRecordNotStored, ErrAttemptStoreFull)
 	}
 	s.appendFailureLocked(tk, row)
+	mem.typed = tk
 
 	return c, nil
-}
-
-// chargeRef is the reference of charge id, written under key and typed: the
-// id, then key's length, then key and typed, so Refund can find both rows
-// whatever bytes the keys hold.
-func chargeRef(id uint64, key, typed string) string {
-	return strconv.FormatUint(id, 10) + ":" + strconv.Itoa(len(key)) + ":" + key + typed
-}
-
-// parseChargeRef reads a reference chargeRef wrote.
-func parseChargeRef(ref string) (id uint64, key, typed string, ok bool) {
-	idText, rest, found := strings.Cut(ref, ":")
-	if !found {
-		return 0, "", "", false
-	}
-	lenText, rest, found := strings.Cut(rest, ":")
-	if !found {
-		return 0, "", "", false
-	}
-	id, err := strconv.ParseUint(idText, 10, 64)
-	if err != nil || id == 0 {
-		return 0, "", "", false
-	}
-	n, err := strconv.Atoi(lenText)
-	if err != nil || n < 0 || n > len(rest) {
-		return 0, "", "", false
-	}
-
-	return id, rest[:n], rest[n:], true
 }
 
 // Refund deletes exactly the failures charge wrote, under its key and its typed
 // identifier, and forgets an identifier left with nothing. A charge that was
 // not admitted, or whose failures are already gone, deletes nothing. A charge
-// this kind of store did not take is refused with an error.
+// this store did not take, another store's or one rebuilt with NewCharge, is
+// refused with an error, and nothing is deleted.
 func (s *MemoryAttemptStore) Refund(_ context.Context, charge Charge) error {
 	if !charge.Admitted {
 		return nil
 	}
-	id, key, typed, ok := parseChargeRef(charge.ref)
-	if !ok {
+	m := charge.mem
+	if m == nil || m.store != s {
 		return errChargeRefUnreadable
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, k := range []attemptKey{keyFor(key), keyFor(typed)} {
+	for _, k := range []attemptKey{m.key, m.typed} {
 		e, held := s.entries[k]
 		if !held {
 			continue
 		}
-		e.failures = dropWhere(e.failures, func(r failureRow) bool { return r.charge == id })
+		e.failures = dropWhere(e.failures, func(r failureRow) bool { return r.charge == m.id })
 		if e.empty() {
 			delete(s.entries, k)
 		}

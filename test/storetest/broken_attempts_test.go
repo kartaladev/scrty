@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kartaladev/scrty/internal/must"
 	"github.com/kartaladev/scrty/policy"
@@ -26,9 +27,20 @@ const (
 	// RecordFailure and FailureCount strip NUL bytes from the username, so
 	// two submitted identifiers count as one.
 	attemptStripsNUL attemptDefect = "strips-nul"
-	// RecordFailure and FailureCount refuse a username holding a NUL byte,
-	// without echoing it. The contract allows it, so this conforms.
+	// RecordFailure and FailureCount refuse a username holding a NUL byte or
+	// invalid UTF-8, without echoing it, and ChargeFailures refuses such a key
+	// and drops such an identifier as typed, as a SQL store does. The contract
+	// allows it, so this conforms.
 	attemptRefusesNUL attemptDefect = "refuses-nul"
+	// ChargeFailures refuses a key it cannot hold, but records the identifier
+	// as typed first.
+	attemptChargeRefusedKeyWritesTyped attemptDefect = "charge-refused-key-writes-typed"
+	// ChargeFailures drops an identifier as typed it cannot hold and charges
+	// the key, but reports the charge as not admitted, so it cannot be
+	// refunded.
+	attemptChargeDropUnadmitted attemptDefect = "charge-drop-unadmitted"
+	// Refund of a charge the store did not take is not an error.
+	attemptRefundAcceptsForeign attemptDefect = "refund-accepts-foreign"
 	// ChargeFailures keeps every failure for the default retention, whatever
 	// its rule's RetainUntil.
 	attemptChargeIgnoresRetention attemptDefect = "charge-ignores-retention"
@@ -61,15 +73,33 @@ func newAttemptStore(defect attemptDefect) *attemptStore {
 	return &attemptStore{MemoryAttemptStore: must.Must(lockout.NewMemoryAttemptStore()), defect: defect}
 }
 
-// username applies the defect's handling of a NUL byte to username.
+// errUnstorable is the refusal of a username a refusing defect cannot keep.
+var errUnstorable = errors.New("the username holds text the store cannot keep")
+
+// refuses reports whether the defect refuses text a SQL store cannot keep.
+func (s *attemptStore) refuses() bool {
+	switch s.defect {
+	case attemptRefusesNUL, attemptChargeRefusedKeyWritesTyped, attemptChargeDropUnadmitted:
+		return true
+	default:
+		return false
+	}
+}
+
+// unstorable reports whether username holds a NUL byte or invalid UTF-8.
+func unstorable(username string) bool {
+	return strings.ContainsRune(username, 0) || !utf8.ValidString(username)
+}
+
+// username applies the defect's handling of unstorable text to username.
 func (s *attemptStore) username(username string) (string, error) {
 	switch {
+	case s.refuses() && unstorable(username):
+		return "", errUnstorable
 	case !strings.ContainsRune(username, 0):
 		return username, nil
 	case s.defect == attemptStripsNUL:
 		return strings.ReplaceAll(username, "\x00", ""), nil
-	case s.defect == attemptRefusesNUL:
-		return "", errors.New("the username holds text the store cannot keep")
 	default:
 		return username, nil
 	}
@@ -107,6 +137,29 @@ func (s *attemptStore) DeleteExpiredAttempts(ctx context.Context, now time.Time)
 func (s *attemptStore) ChargeFailures(
 	ctx context.Context, key, typed string, at time.Time, rule lockout.ChargeRule,
 ) (lockout.Charge, error) {
+	if s.refuses() {
+		if unstorable(key) {
+			if s.defect == attemptChargeRefusedKeyWritesTyped {
+				if err := s.MemoryAttemptStore.RecordFailure(ctx, typed, at); err != nil {
+					return lockout.Charge{}, err
+				}
+			}
+
+			return lockout.Charge{}, errUnstorable
+		}
+		if unstorable(typed) {
+			c, err := s.MemoryAttemptStore.ChargeFailures(ctx, key, key, at, rule)
+			if err != nil {
+				return lockout.Charge{}, err
+			}
+			if s.defect == attemptChargeDropUnadmitted {
+				c = lockout.Charge{}
+			}
+
+			return c, lockout.ErrTypedRecordNotStored
+		}
+	}
+
 	switch s.defect {
 	case attemptChargeIgnoresRetention:
 		rule.RetainUntil = at.Add(lockout.DefaultAttemptRetention)
@@ -144,7 +197,12 @@ func (s *attemptStore) ChargeFailures(
 }
 
 func (s *attemptStore) Refund(ctx context.Context, c lockout.Charge) error {
-	if s.defect == attemptRefundKeepsRows {
+	switch s.defect {
+	case attemptRefundKeepsRows:
+		return nil
+	case attemptRefundAcceptsForeign:
+		_ = s.MemoryAttemptStore.Refund(ctx, c) // the defect: its refusal is dropped
+
 		return nil
 	}
 

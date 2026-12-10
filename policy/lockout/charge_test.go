@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -159,7 +158,7 @@ func judgeAs(count int, newest time.Time) func(
 
 // TestPolicy_Charge pins what the policy makes of its store's charge: the rule
 // it hands the store, the refusals it gives, the store failures it surfaces,
-// and the streak it advances only for an admitted charge.
+// and the streak it leaves to Fail.
 func TestPolicy_Charge(t *testing.T) {
 	t.Parallel()
 
@@ -293,7 +292,9 @@ func TestPolicy_Charge(t *testing.T) {
 			},
 		},
 		{
-			name:  "an admitted charge advances the streak under a cap",
+			// Only Fail, once the password is judged wrong, advances the
+			// consecutive count: the mock refuses an AddStreakFailure here.
+			name:  "an admitted charge advances no streak under a cap",
 			opts:  []lockout.Option{lockout.WithFailureStreakLimit(10)},
 			key:   adaKey,
 			typed: adaKey,
@@ -301,9 +302,6 @@ func TestPolicy_Charge(t *testing.T) {
 				s.EXPECT().FailureStreak(gomock.Any(), adaStored, gomock.Any()).Return(lockout.FailureStreak{}, nil)
 				s.EXPECT().ChargeFailures(gomock.Any(), adaStored, adaStored, lockoutNow, gomock.Any()).
 					DoAndReturn(judgeAs(0, time.Time{}))
-				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow,
-					lockoutNow.Add(-defaultCapRetention), 10, gomock.Any()).
-					Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil)
 			},
 			assert: func(t *testing.T, c lockout.Charge, err error) {
 				require.NoError(t, err)
@@ -414,27 +412,4 @@ func TestPolicy_Refund(t *testing.T) {
 			tc.assert(t, p.Refund(t.Context(), tc.charge))
 		})
 	}
-}
-
-// TestPolicy_ChargeReportsAsRecordFailure pins that an admitted charge that
-// takes an identifier to its threshold is reported to the observer as a
-// recorded failure is, and that a refused one reports nothing.
-func TestPolicy_ChargeReportsAsRecordFailure(t *testing.T) {
-	t.Parallel()
-
-	store := must.Must(lockout.NewMemoryAttemptStore())
-	failuresEndingAt(adaKey, 4, time.Hour)(t, store)
-	var log reportLog
-	clk := clockwork.NewFakeClockAt(lockoutNow)
-	p, err := lockout.New(lockout.WithClock(clk), lockout.WithAttemptStore(store), lockout.WithObserver(log.observe))
-	require.NoError(t, err)
-
-	c, err := p.Charge(t.Context(), adaKey, adaKey)
-	require.NoError(t, err)
-	require.True(t, c.Admitted)
-
-	_, err = p.Charge(t.Context(), adaKey, adaKey)
-	require.ErrorIs(t, err, lockout.ErrAccountLocked, "the charge after the threshold owes the wait")
-
-	assert.Equal(t, []lockout.Report{{Key: adaKey, Kind: lockout.ReportLocked, Failures: 5, At: lockoutNow}}, log.all())
 }

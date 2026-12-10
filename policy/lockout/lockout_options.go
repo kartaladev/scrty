@@ -207,8 +207,10 @@ const defaultLockoutCapRetention = 30 * 24 * time.Hour
 //
 // The limit is enforced from the consecutive failures the attempt store keeps,
 // which every Store does. Failures count toward the streak limit only when recorded through the
-// policy's view, Attempts, or its RecordFailure, so the view, not the bare
-// store, is what the chain's login endpoints must record into. The httpsec
+// policy's view, Attempts, or its RecordFailure, or when a charged attempt's
+// password is judged wrong (Policy.Fail), so the view, not the bare store, is
+// what the chain's login endpoints must record into. A charge (Policy.Charge)
+// that is refunded, or never judged, does not count toward it. The httpsec
 // chain checks this at construction, but only for policies registered in its
 // engine before httpsec.New runs; a policy with a failure-streak limit added later is not checked.
 // A count below the streak limit expires after the retention (WithFailureStreakRetention,

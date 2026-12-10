@@ -35,6 +35,15 @@ import (
 // policies with different windows can share the tables. The lockout's charge
 // (ChargeFailures) is serialised per identifier across every store instance
 // on the database by a transaction-scoped advisory lock.
+//
+// Limit, stated: a row keeps the retention of the policy that wrote it, and
+// no other. Two lockout policies that judge the same identifier over these
+// tables each count the other's failures, so the rows a shorter-windowed
+// policy wrote may be purged while a longer-windowed one still counts them,
+// and that policy's count for the identifier drops early. Policies that share
+// the tables keep their identifiers apart, with a key prefix of their own,
+// to get the full guarantee; the tables keep no record of every policy that
+// writes to them.
 type AttemptStore struct{ c *config }
 
 // NewAttemptStore returns a durable login-attempt store on db.
@@ -151,6 +160,12 @@ const maxChargeRows = 2
 // lockout.ErrTypedRecordNotStored alongside the admitted Charge. A key it
 // cannot hold is refused and nothing is written. No error names either
 // argument.
+//
+// Called inside a caller's transaction, it takes a second connection from the
+// pool while the caller holds its own: over a pool of one connection
+// (db.SetMaxOpenConns(1)) it waits for one until ctx ends, and fails with
+// ctx's error. A pool that charges inside transactions allows at least two
+// connections per concurrent login.
 func (s *AttemptStore) ChargeFailures(
 	ctx context.Context, key, typed string, at time.Time, rule lockout.ChargeRule,
 ) (lockout.Charge, error) {

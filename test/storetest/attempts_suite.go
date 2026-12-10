@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -61,6 +62,50 @@ func lockoutRule(at time.Time) lockout.ChargeRule {
 		Admit: func(count int, newest time.Time) bool {
 			return count < chargeThreshold || !newest.After(at.Add(-chargeWait))
 		},
+	}
+}
+
+// unstorableCanary is the text every unstorable key carries, so a refusal that
+// echoes the key can be caught.
+const unstorableCanary = "canary-3b8e"
+
+// unstorableKeys are attempt keys a PostgreSQL text column cannot hold: one
+// with a NUL byte, one with invalid UTF-8. A store may refuse each, or keep it
+// exactly as given.
+func unstorableKeys() []string {
+	return []string{"name:alice\x00" + unstorableCanary, "name:alice\xff" + unstorableCanary}
+}
+
+// assertCountAsGiven requires username's failures to number want, or, for a
+// store that refuses to count an identifier it cannot hold, a refusal that
+// does not echo it, which then counts nothing.
+func assertCountAsGiven(ctx context.Context, t *testing.T, s policy.AttemptStore, username string, want int) {
+	t.Helper()
+
+	n, err := s.FailureCount(ctx, username, suiteStart)
+	if err != nil {
+		assert.NotContains(t, err.Error(), unstorableCanary, "the refusal must not echo the identifier")
+		assert.Zero(t, want, "an identifier that cannot be counted was expected to hold failures")
+
+		return
+	}
+	assert.Equal(t, want, n, "failures of the unstorable identifier")
+}
+
+// assertNeverAltered requires that no failure was recorded under username
+// altered into another identifier: stripped of its unstorable byte, or cut at
+// it.
+func assertNeverAltered(ctx context.Context, t *testing.T, s policy.AttemptStore, username string) {
+	t.Helper()
+
+	for _, altered := range []string{
+		"name:alice", unstorableCanary, "name:alice" + unstorableCanary, "name:alice " + unstorableCanary,
+		strings.ToValidUTF8(username, ""), strings.ToValidUTF8(username, "\uFFFD"),
+	} {
+		if altered == username {
+			continue
+		}
+		assertFailureCount(ctx, t, s, altered, suiteStart, 0)
 	}
 }
 
@@ -347,6 +392,79 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				assertFailureCount(ctx, t, s, "user:u-alice", suiteStart, 1)
 				assertFailureCount(ctx, t, s, "name:alice", suiteStart, 1)
 				assertFailureCount(ctx, t, s, "name:bob", suiteStart, 1)
+			}),
+		optionalCase(false, "a charge for a key the store cannot hold is refused and writes nothing, or is charged as given",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
+				for i, key := range unstorableKeys() {
+					typed := "name:typed-" + strconv.Itoa(i)
+
+					c, err := ls.ChargeFailures(ctx, key, typed, attemptChargeAt, admitAll(attemptChargeAt))
+					if err != nil {
+						assert.NotErrorIs(t, err, lockout.ErrTypedRecordNotStored,
+							"a key the store cannot hold was reported as a dropped identifier as typed")
+						assert.NotContains(t, err.Error(), unstorableCanary, "the refusal must not echo the key")
+						assert.False(t, c.Admitted, "a refused charge was admitted")
+						assertFailureCount(ctx, t, s, typed, suiteStart, 0)
+						t.Logf("key %d refused: nothing may be written", i)
+					} else {
+						assert.True(t, c.Admitted, "a charge the rule admitted was not admitted")
+						assertCountAsGiven(ctx, t, s, key, 1)
+						assertFailureCount(ctx, t, s, typed, suiteStart, 1)
+						t.Logf("key %d charged as given", i)
+					}
+					assertNeverAltered(ctx, t, s, key)
+				}
+			}),
+		optionalCase(false,
+			"an identifier as typed the store cannot hold is dropped and the key charged alone, or charged as given, and a refund removes exactly the charge",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
+				for i, typed := range unstorableKeys() {
+					key := "user:u-alice-" + strconv.Itoa(i)
+					recordFailures(ctx, t, s, key, attemptChargeAt.Add(-time.Minute))
+
+					c, err := ls.ChargeFailures(ctx, key, typed, attemptChargeAt, admitAll(attemptChargeAt))
+					require.True(t, c.Admitted, "the key's failure was not charged")
+					if err != nil {
+						require.ErrorIs(t, err, lockout.ErrTypedRecordNotStored)
+						assert.NotContains(t, err.Error(), unstorableCanary, "the drop must not echo the identifier")
+						assertCountAsGiven(ctx, t, s, typed, 0)
+						t.Logf("identifier %d dropped: the charge holds the key's failure alone", i)
+					} else {
+						assertCountAsGiven(ctx, t, s, typed, 1)
+						t.Logf("identifier %d charged as given", i)
+					}
+					assertFailureCount(ctx, t, s, key, suiteStart, 2)
+
+					require.NoError(t, ls.Refund(ctx, c))
+					assertFailureCount(ctx, t, s, key, suiteStart, 1)
+					assertCountAsGiven(ctx, t, s, typed, 0)
+					assertNeverAltered(ctx, t, s, typed)
+				}
+			}),
+		optionalCase(false, "a refund of a charge the store did not take errors and deletes nothing",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
+				recordFailures(ctx, t, s, "name:alice", attemptChargeAt.Add(-time.Minute))
+				c, err := ls.ChargeFailures(ctx, "name:alice", "name:alice", attemptChargeAt, admitAll(attemptChargeAt))
+				require.NoError(t, err)
+				require.True(t, c.Admitted)
+
+				other, err := lockout.NewMemoryAttemptStore()
+				require.NoError(t, err)
+				foreign, err := other.ChargeFailures(ctx, "name:alice", "name:alice", attemptChargeAt, admitAll(attemptChargeAt))
+				require.NoError(t, err)
+				require.True(t, foreign.Admitted)
+
+				for name, bad := range map[string]lockout.Charge{
+					"a reference no store wrote":   lockout.NewCharge("x"),
+					"a reference of three charges": lockout.NewCharge(strings.Join([]string{c.Ref(), c.Ref(), c.Ref()}, ",")),
+					"another store's charge":       foreign,
+				} {
+					assert.Error(t, ls.Refund(ctx, bad), "%s was refunded", name)
+					assertFailureCount(ctx, t, s, "name:alice", suiteStart, 2)
+				}
+
+				require.NoError(t, ls.Refund(ctx, c), "the store's own charge")
+				assertFailureCount(ctx, t, s, "name:alice", suiteStart, 1)
 			}),
 		optionalCase(false, "a charge whose rule has no Admit is refused and records nothing",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {

@@ -26,3 +26,11 @@ func (p *Policy) IdentifiersLockedForTest() int {
 
 	return len(locks.locks)
 }
+
+// The refusals of a charge Fail or Refund cannot settle, for the tests that
+// tell them apart.
+var (
+	ErrChargeNotAdmittedForTest = errChargeNotAdmitted
+	ErrChargeNotIssuedForTest   = errChargeNotIssued
+	ErrChargeSettledForTest     = errChargeSettled
+)

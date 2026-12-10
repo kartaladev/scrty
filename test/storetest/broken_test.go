@@ -254,6 +254,11 @@ var portableVariants = []brokenVariant{
 	attemptVariant(attemptChargeIgnoresLaterNewest,
 		"a charge is judged on the newest failure stored, not on its own earlier instant"),
 	attemptVariant(attemptRefundKeepsRows, "a refund removes exactly the failures its charge recorded"),
+	attemptVariant(attemptChargeRefusedKeyWritesTyped,
+		"a charge for a key the store cannot hold is refused and writes nothing, or is charged as given"),
+	attemptVariant(attemptChargeDropUnadmitted,
+		"an identifier as typed the store cannot hold is dropped and the key charged alone, or charged as given, and a refund removes exactly the charge"),
+	attemptVariant(attemptRefundAcceptsForeign, "a refund of a charge the store did not take errors and deletes nothing"),
 	attemptsLossyVariant,
 	{
 		name: "attempts-reaper-required-but-missing",

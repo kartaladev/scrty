@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/kartaladev/scrty/internal/diag"
@@ -312,8 +313,8 @@ func (o *observedAttempts) RecordFailure(ctx context.Context, text string, at ti
 		return err
 	}
 
-	return o.recordFailure(ctx, text, key, at, false, func(ctx context.Context, at time.Time) (bool, error) {
-		return true, o.p.writeFailures(ctx, text, text, at)
+	return o.recordFailure(ctx, text, key, at, func(ctx context.Context, at time.Time) error {
+		return o.p.writeFailures(ctx, text, text, at)
 	}).err
 }
 
@@ -371,12 +372,12 @@ func (o *observedAttempts) RecordFailures(ctx context.Context, keyText, typed st
 		return err
 	}
 
-	return o.recordFailure(ctx, keyText, key, at, false, func(ctx context.Context, at time.Time) (bool, error) {
+	return o.recordFailure(ctx, keyText, key, at, func(ctx context.Context, at time.Time) error {
 		if o.p.window <= DefaultAttemptRetention {
-			return true, o.p.store.RecordFailures(ctx, keyText, typed, at)
+			return o.p.store.RecordFailures(ctx, keyText, typed, at)
 		}
 
-		return true, o.p.writeFailures(ctx, keyText, typed, at)
+		return o.p.writeFailures(ctx, keyText, typed, at)
 	}).err
 }
 
@@ -387,18 +388,57 @@ func (o *observedAttempts) RecordFailures(ctx context.Context, keyText, typed st
 var errChargeAdmittedAgainstRule = errors.New(
 	"lockout: the attempt store admitted a charge the lockout's rule did not admit")
 
+// chargeLife is what Policy.Charge keeps of a charge it admitted: the policy
+// that took it, the identifier it was charged under, its instant, the count
+// of the window it found before its own failure, and whether it has since
+// been failed or refunded. Every copy of the Charge shares it, so a charge is
+// settled once, whichever copy settles it.
+type chargeLife struct {
+	p     *Policy
+	text  string
+	key   policy.AttemptKey
+	at    time.Time
+	count int
+	state atomic.Int32
+}
+
+// The states of a chargeLife: open until the first Fail or Refund settles it.
+const (
+	chargeOpen int32 = iota
+	chargeFailed
+	chargeRefunded
+)
+
+// errChargeNotAdmitted is the refusal to fail a charge that recorded nothing:
+// the zero Charge, or a refused one.
+var errChargeNotAdmitted = errors.New("lockout: the charge was not admitted, so there is no failure to count")
+
+// errChargeNotIssued is the refusal to fail, or refund through the policy, a
+// charge this policy did not admit: another policy's, or one a store returned
+// or NewCharge built.
+var errChargeNotIssued = errors.New("lockout: the charge was not admitted by this lockout policy")
+
+// errChargeSettled is the refusal to fail a charge already failed or
+// refunded, or to refund one already failed.
+var errChargeSettled = errors.New("lockout: the charge was already failed or refunded")
+
 // charge charges one failure under keyText, the stored form of key, and one
 // under typed, the identifier as typed, at at, through the store's atomic
-// ChargeFailures, and reports what an admitted charge decides exactly as
-// RecordFailures does: the streak advanced under a failure-streak limit, the
-// transitions told to the observer, the lock reported as a security event.
-// A charge that is not admitted writes nothing, advances nothing and reports
-// nothing, and is refused with the *Error Evaluate would give, returned apart
-// from err so that no error a store returns is ever read as the refusal.
+// ChargeFailures. It takes the window's slot and nothing else: it advances no
+// consecutive count and reports nothing, which Fail does once the password is
+// judged wrong. A charge that is not admitted writes nothing and is refused
+// with the *Error Evaluate would give, returned apart from err so that no
+// error a store returns is ever read as the refusal.
 func (o *observedAttempts) charge(
 	ctx context.Context, keyText, typed string, key policy.AttemptKey, at time.Time,
 ) (Charge, *Error, error) {
 	p := o.p
+
+	// A zero instant is charged at the policy's clock, as a recorded failure
+	// is: a failure stored at the zero instant falls outside every window.
+	if at.IsZero() {
+		at = p.clock.Now()
+	}
 
 	// A held identifier is refused before anything is charged, whatever its
 	// window holds, as Evaluate refuses it: a caller that charges without
@@ -415,11 +455,9 @@ func (o *observedAttempts) charge(
 	}
 
 	var (
-		c       Charge
-		judged  bool
-		count   int
-		admit   bool
-		refusal *Error
+		judged bool
+		count  int
+		admit  bool
 	)
 	rule := ChargeRule{
 		Since:       at.Add(-p.window),
@@ -431,33 +469,82 @@ func (o *observedAttempts) charge(
 		},
 	}
 
-	out := o.recordFailure(ctx, keyText, key, at, true, func(ctx context.Context, at time.Time) (bool, error) {
-		var err error
-		c, err = p.store.ChargeFailures(ctx, keyText, typed, at, rule)
-		if err != nil && !errors.Is(err, ErrTypedRecordNotStored) {
-			c = Charge{}
+	c, err := p.store.ChargeFailures(ctx, keyText, typed, at, rule)
+	err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
+	if err != nil && !errors.Is(err, ErrTypedRecordNotStored) {
+		return Charge{}, nil, err
+	}
+	if c.Admitted && (!judged || !admit) {
+		refundErr := porterr.SanitizeTo(ctx, p.logger, p.store.Refund(ctx, c), porterr.ErrUnwalkable)
 
-			return false, err
-		}
-		if c.Admitted && (!judged || !admit) {
-			refundErr := p.store.Refund(ctx, c)
-			c = Charge{}
-
-			return false, errors.Join(errChargeAdmittedAgainstRule, refundErr)
-		}
-		if !c.Admitted {
-			refusal = p.refusal(count)
-
-			return false, nil
-		}
-
-		return true, err
-	})
-	if refusal != nil {
-		return Charge{}, refusal, nil
+		return Charge{}, nil, errors.Join(errChargeAdmittedAgainstRule, refundErr)
+	}
+	if !c.Admitted {
+		return Charge{}, p.refusal(count), nil
 	}
 
-	return c, nil, out.err
+	// A drop of the identifier as typed is given a node of its own, as a
+	// recorded failure's is, so a logger reads the drop as the drop.
+	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrTypedRecordNotStored, err)
+	}
+	c.life = &chargeLife{p: p, text: keyText, key: key, at: at, count: count}
+
+	return c, nil, err
+}
+
+// fail counts the judged-wrong password of the charge l describes: it
+// advances the consecutive count under a failure-streak limit and reports
+// what the failure decided, as a recorded failure reports it. The window's
+// count after the failure is the count the charge found plus its own, read
+// atomically by the store when it admitted the charge, so no read is made
+// here and racing charges each report their own step.
+//
+// A streak the store could not advance is returned, and nothing is reported.
+// A streak another attempt held after this charge was admitted is refused with
+// the held *Error, apart from err, and nothing is reported: that attempt
+// reported the hold.
+func (o *observedAttempts) fail(ctx context.Context, l *chargeLife) (*Error, error) {
+	p := o.p
+	watched := p.eventsWatched(ctx)
+
+	if p.capLimit > 0 {
+		streak, setHold, err := p.store.AddStreakFailure(
+			ctx, l.text, l.at, l.at.Add(-p.capRetention), p.capLimit, l.at.Add(p.capRetention))
+		err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
+		switch {
+		case err != nil:
+			return nil, err
+		case setHold:
+			if p.observer != nil {
+				p.report(ctx, Report{Key: l.key, Kind: ReportHeld, Failures: streak.Failures, At: l.at})
+			}
+			if watched {
+				p.reportLock(ctx, l.at)
+			}
+
+			return nil, nil
+		case streak.Held():
+			return &Error{failures: streak.Failures, held: true}, nil
+		}
+	}
+
+	after := l.count + 1
+	if p.observer != nil {
+		switch {
+		case !p.sliding && after >= p.ceiling:
+			p.report(ctx, Report{Key: l.key, Kind: ReportAtWindowFailureLimit, Failures: after, At: l.at})
+		case after >= p.threshold:
+			p.report(ctx, Report{Key: l.key, Kind: ReportLocked, Failures: after, At: l.at})
+		}
+	}
+	// The charge was admitted, so its identifier was not locked when it was:
+	// a lock is reported when its own failure took the count to one.
+	if watched && p.locks(lockState{count: l.count}, after) {
+		p.reportLock(ctx, l.at)
+	}
+
+	return nil, nil
 }
 
 // admits is the rule a charge at at is judged by, given the count of the
@@ -496,11 +583,10 @@ func (p *Policy) refusal(count int) *Error {
 
 // recordFailure records one failure under text, the stored form of key,
 // through write, the store call that writes the failure log, and reports what
-// it decides. write reports whether it wrote the failure; only a charge
-// (charging) can decline to.
+// it decides.
 func (o *observedAttempts) recordFailure(
-	ctx context.Context, text string, key policy.AttemptKey, at time.Time, charging bool,
-	write func(ctx context.Context, at time.Time) (bool, error),
+	ctx context.Context, text string, key policy.AttemptKey, at time.Time,
+	write func(ctx context.Context, at time.Time) error,
 ) recorded {
 	p := o.p
 
@@ -529,7 +615,7 @@ func (o *observedAttempts) recordFailure(
 	out := func() recorded {
 		defer unlock()
 
-		return o.record(ctx, text, key, at, watched, charging, write)
+		return o.record(ctx, text, key, at, watched, write)
 	}()
 
 	if out.report != nil {
@@ -555,14 +641,9 @@ type recorded struct {
 // write, and decides what it reports. watched is whether a sink watches, so
 // whether the identifier was locked is read before the write as well as the
 // window counted after.
-//
-// A plain write advances the streak first, then writes the log. A charge
-// (charging) writes first, since it may decline, and advances the streak only
-// for a failure it admitted: a refused attempt must never count toward a
-// hold. A charge that failed or declined decides and reports nothing.
 func (o *observedAttempts) record(
-	ctx context.Context, text string, key policy.AttemptKey, at time.Time, watched, charging bool,
-	write func(ctx context.Context, at time.Time) (bool, error),
+	ctx context.Context, text string, key policy.AttemptKey, at time.Time, watched bool,
+	write func(ctx context.Context, at time.Time) error,
 ) recorded {
 	p := o.p
 
@@ -583,24 +664,13 @@ func (o *observedAttempts) record(
 		setHold   bool
 		streakErr error
 	)
-	advance := func() {
-		if p.capLimit > 0 {
-			streak, setHold, streakErr = p.store.AddStreakFailure(
-				ctx, text, at, at.Add(-p.capRetention), p.capLimit, at.Add(p.capRetention))
-			streakErr = porterr.SanitizeTo(ctx, p.logger, streakErr, porterr.ErrUnwalkable)
-		}
+	if p.capLimit > 0 {
+		streak, setHold, streakErr = p.store.AddStreakFailure(
+			ctx, text, at, at.Add(-p.capRetention), p.capLimit, at.Add(p.capRetention))
+		streakErr = porterr.SanitizeTo(ctx, p.logger, streakErr, porterr.ErrUnwalkable)
 	}
-	if !charging {
-		advance()
-	}
-	written, logErr := write(ctx, at)
+	logErr := write(ctx, at)
 	logErr = porterr.SanitizeTo(ctx, p.logger, logErr, porterr.ErrUnwalkable)
-	if charging {
-		if !written {
-			return recorded{err: logErr}
-		}
-		advance()
-	}
 
 	// A pair write that recorded the key and dropped the identifier as typed
 	// recorded this failure: the key is judged and reported as for any other,
