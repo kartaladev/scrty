@@ -135,12 +135,12 @@ func NewHandoff(store HandoffStore, users identity.UserLoader, opts ...HandoffOp
 	return h, nil
 }
 
-// Issue stores a handoff for a completed callback, bound to b, and returns its
+// Issue stores a handoff for a completed callback, bound to binding, and returns its
 // code, which expires HandoffTTL after now.
 //
 // Every code is bound to the client that started the login, so a code that
 // leaks, or that an attacker obtained for their own login and planted in a
-// victim's browser, cannot be redeemed elsewhere. b is CookieBinding of the
+// victim's browser, cannot be redeemed elsewhere. binding is CookieBinding of the
 // binder the caller sets in the browser's binding cookie, or VerifierBinding of
 // the handoff challenge the client sent at the login start; Redeem requires the
 // matching proof. There is no unbound code: a binding whose kind is neither
@@ -150,7 +150,7 @@ func NewHandoff(store HandoffStore, users identity.UserLoader, opts ...HandoffOp
 //
 // The record carries the principal's user reference, the provider, the
 // verified issuer, the provider session id, the raw ID token, the requested
-// destination, the asserted amr and acr, and the binding, all as res and b hold
+// destination, the asserted amr and acr, and the binding, all as res and binding hold
 // them; the amr is copied, so changing res afterwards changes nothing stored. A
 // result with no principal or no user reference, a cancelled context, and a
 // failure of the random source, the ID generator or the store each return an
@@ -160,8 +160,8 @@ func NewHandoff(store HandoffStore, users identity.UserLoader, opts ...HandoffOp
 //
 // The code is the caller's to hand to the browser and nowhere else: the
 // library never logs it.
-func (h *Handoff) Issue(ctx context.Context, res CallbackResult, b HandoffBinding) (string, error) {
-	if !b.Valid() {
+func (h *Handoff) Issue(ctx context.Context, res CallbackResult, binding HandoffBinding) (string, error) {
+	if !binding.Valid() {
 		return "", fmt.Errorf("%w: a handoff code must be bound to its client (CookieBinding or VerifierBinding)", ErrConfig)
 	}
 	if res.Principal == nil || res.Principal.ID == "" {
@@ -199,7 +199,7 @@ func (h *Handoff) Issue(ctx context.Context, res CallbackResult, b HandoffBindin
 		Next:       res.Next,
 		AMR:        slices.Clone(res.AMR),
 		ACR:        res.ACR,
-		Binding:    HandoffBinding{Kind: b.Kind, Digest: slices.Clone(b.Digest)},
+		Binding:    HandoffBinding{Kind: binding.Kind, Digest: slices.Clone(binding.Digest)},
 		CreatedAt:  now,
 		ExpiresAt:  now.Add(HandoffTTL),
 	}
