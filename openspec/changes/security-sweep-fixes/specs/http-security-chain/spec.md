@@ -52,6 +52,33 @@ Every refusal answered 401 SHALL carry the `WWW-Authenticate` challenge header. 
 - **THEN** the request fails with status 500, the error is identifiable as the token error for no subject, and an ERROR record of fixed text is written
 - **AND** it does not panic, the handler does not run, the response carries no challenge header, and `ada` still has four failures in the window
 
+### Requirement: A capped lockout policy requires its own view at the password logins
+When the chain's policies include a lockout policy with a cap, construction SHALL fail with a configuration error when form login or Basic authentication is given any attempt store other than that policy's view, because only the view advances the consecutive count. When the chain's policies include any lockout policy, capped or not, construction SHALL fail with a configuration error when form login or Basic authentication is given an attempt store that cannot charge an attempt before the password check, or that is the view of a lockout policy the chain does not register, because the charge is what bounds concurrent guesses and only the registered policy sees it. A consumer's wrapper that forwards the charge SHALL remain valid for a policy without a cap. Each error SHALL name the endpoint's attempt-store setting. A chain with no lockout policy SHALL leave any attempt store valid.
+
+#### Scenario: Raw store with a cap
+- **WHEN** the chain's lockout policy has a cap, and form login is given the policy's underlying attempt store instead of the policy's view
+- **THEN** construction fails with a configuration error naming form login's attempt store
+
+#### Scenario: View with a cap
+- **WHEN** the chain's lockout policy has a cap, and form login and Basic authentication are both given the policy's view
+- **THEN** construction succeeds
+
+#### Scenario: Raw store without a cap
+- **WHEN** the chain's lockout policy has no cap, and Basic authentication is given the underlying attempt store, which cannot charge an attempt
+- **THEN** construction fails with a configuration error naming Basic authentication's attempt store
+
+#### Scenario: View without a cap
+- **WHEN** the chain's lockout policy has no cap, and form login and Basic authentication are both given the policy's view
+- **THEN** construction succeeds
+
+#### Scenario: Another policy's view
+- **WHEN** the chain registers one lockout policy, and form login is given the view of a second lockout policy the chain does not register
+- **THEN** construction fails with a configuration error naming form login's attempt store
+
+#### Scenario: No lockout policy
+- **WHEN** the chain registers no lockout policy, and Basic authentication is given a plain attempt store
+- **THEN** construction succeeds
+
 ## ADDED Requirements
 
 ### Requirement: The password-change endpoint requires a recent authentication by default
