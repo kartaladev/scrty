@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/hangup"
 	"github.com/kartaladev/scrty/oidcprovider"
+	"github.com/kartaladev/scrty/session"
 )
 
 //go:generate mockgen -destination=flowstore_mock_test.go -package=httpsec_test -typed github.com/kartaladev/scrty/authenticate/oidc FlowStore
@@ -582,6 +584,15 @@ func (i *oidcInterceptor) conveyHandoff(ex *Exchange, provider string, res oidc.
 		i.logCallbackRecord(ex, slog.LevelError, callbackReasonBindFailed, provider,
 			diag.Failure(callbackReasonBindFailed, err)...)
 
+		if errors.Is(err, oidc.ErrInvalidHandoffChallenge) {
+			// The challenge was validated when the login started, so a flow
+			// store that returns one VerifierBinding refuses has broken its
+			// contract. That is a dependency failure, not the client's
+			// malformed challenge: the chain carries the store contract
+			// sentinel and not ErrInvalidHandoffChallenge, which answers 400.
+			return diag.Wrap(errStoredChallengeInvalid, msgHandoffChallengeCorrupt, session.ErrStoreContract)
+		}
+
 		return err
 	}
 
@@ -627,6 +638,14 @@ const handoffBinderSize = 32
 // is returned behind.
 const msgHandoffBinderUnavailable = "httpsec: the handoff binder could not be drawn"
 
+// msgHandoffChallengeCorrupt is the fixed text a handoff challenge the flow store
+// returned corrupted is answered behind.
+const msgHandoffChallengeCorrupt = "httpsec: the flow store returned a corrupted handoff challenge"
+
+// errStoredChallengeInvalid is the cause a corrupted stored challenge is
+// reported with, in place of the validation error that would answer 400.
+var errStoredChallengeInvalid = errors.New("httpsec: stored handoff challenge invalid")
+
 // bindHandoff is the binding res's handoff code is issued with, and the binder
 // the browser is handed for it: VerifierBinding of res's challenge when the
 // login was started with one, and no binder; CookieBinding of a fresh binder
@@ -647,6 +666,21 @@ func bindHandoff(res oidc.CallbackResult) (oidc.HandoffBinding, string, error) {
 	binder := base64.RawURLEncoding.EncodeToString(raw)
 
 	return oidc.CookieBinding(binder), binder, nil
+}
+
+// expireHandoffCookie tells the browser to drop the binder, with the attributes
+// setHandoffCookie gave it: a cookie is replaced only by one of the same name,
+// path and domain.
+func expireHandoffCookie(w ResponseWriter) {
+	w.SetCookie(&Cookie{
+		Name:     OIDCHandoffCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // setHandoffCookie hands the browser binder in the OIDCHandoffCookie cookie.

@@ -391,6 +391,8 @@ code an attacker obtained for their own account cannot sign a victim's browser i
   where `base64url` encodes bytes as unpadded base64url. A login started without a challenge is still
   bound by cookie. A malformed or repeated challenge, or any `handoff_challenge` while the option is
   off, refuses the start with `400` and stores no flow. A durable flow store must keep the challenge.
+  The POST above is cross-origin, so the chain's CORS settings must allow the client's origin and the
+  `application/x-www-form-urlencoded` content type.
 
 No option issues an unbound code; a consumer who wants no handoff at all uses
 `httpsec.WithOIDCCallbackSuccess`.

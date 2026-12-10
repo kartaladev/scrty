@@ -108,6 +108,7 @@ func refusedUnspent(t *testing.T, h *oidcHarness, out served, code string) {
 
 	require.ErrorIs(t, out.err, oidc.ErrInvalidHandoff)
 	assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(out.err), "a refusal, never a server fault")
+	assert.Nil(t, cookieNamed(out.rec, httpsec.OIDCHandoffCookie), "a refusal leaves the binder in place")
 	assert.Zero(t, h.activeSessions(t), "a refused redemption opens no session")
 	assert.True(t, h.codeUnspent(t, code), "a refused redemption leaves the code redeemable")
 }
@@ -119,6 +120,40 @@ func redeemed(t *testing.T, h *oidcHarness, out served) {
 	require.NoError(t, out.err)
 	require.Equal(t, http.StatusOK, out.rec.Code, out.rec.Body.String())
 	assert.Equal(t, 1, h.activeSessions(t))
+}
+
+// binderRedeemed asserts a redemption that presented the binder cookie opened
+// the session and expired the cookie.
+func binderRedeemed(t *testing.T, h *oidcHarness, out served) {
+	t.Helper()
+
+	redeemed(t, h, out)
+	binderExpired(t, out)
+}
+
+// verifierRedeemed asserts a redemption bound by verifier opened the session and
+// set no cookie: it was never given one to expire.
+func verifierRedeemed(t *testing.T, h *oidcHarness, out served) {
+	t.Helper()
+
+	redeemed(t, h, out)
+	assert.Nil(t, cookieNamed(out.rec, httpsec.OIDCHandoffCookie))
+}
+
+// binderExpired asserts out expires the binder cookie with the attributes it was
+// set with, so the browser drops it once its code is spent.
+func binderExpired(t *testing.T, out served) {
+	t.Helper()
+
+	c := cookieNamed(out.rec, httpsec.OIDCHandoffCookie)
+	require.NotNil(t, c, "a spent code's binder is expired")
+	assert.Negative(t, c.MaxAge, "expired")
+	assert.Empty(t, c.Value)
+	assert.Equal(t, "/", c.Path)
+	assert.Empty(t, c.Domain)
+	assert.True(t, c.Secure)
+	assert.True(t, c.HttpOnly)
+	assert.Equal(t, http.SameSiteLaxMode, c.SameSite)
 }
 
 // TestOIDCHandoff_BoundToTheBrowserThatStartedTheLogin pins D1's default: the
@@ -148,14 +183,14 @@ func TestOIDCHandoff_BoundToTheBrowserThatStartedTheLogin(t *testing.T) {
 
 				// The code is still the attacker's to redeem, from their own
 				// browser: the refusal spent nothing.
-				redeemed(t, h, serve(t, c, redemptionFrom(t, attacker.code, nil, attacker.binder)))
+				binderRedeemed(t, h, serve(t, c, redemptionFrom(t, attacker.code, nil, attacker.binder)))
 			},
 		},
 		{
 			name:     "the browser that started the login redeems",
 			presents: func(own, _ conveyedLogin) []*http.Cookie { return []*http.Cookie{own.binder} },
 			assert: func(t *testing.T, h *oidcHarness, _ *httpsec.Chain, _ conveyedLogin, out served) {
-				redeemed(t, h, out)
+				binderRedeemed(t, h, out)
 			},
 		},
 		{
@@ -164,7 +199,7 @@ func TestOIDCHandoff_BoundToTheBrowserThatStartedTheLogin(t *testing.T) {
 			assert: func(t *testing.T, h *oidcHarness, c *httpsec.Chain, own conveyedLogin, out served) {
 				refusedUnspent(t, h, out, own.code)
 
-				redeemed(t, h, serve(t, c, redemptionFrom(t, own.code, nil, own.binder)))
+				binderRedeemed(t, h, serve(t, c, redemptionFrom(t, own.code, nil, own.binder)))
 			},
 		},
 		{
@@ -198,7 +233,7 @@ func TestOIDCHandoff_BoundToTheBrowserThatStartedTheLogin(t *testing.T) {
 				assert.Equal(t, digest[:], rec.Binding.Digest)
 				assert.NotContains(t, string(rec.Binding.Digest), b.Value, "the binder itself is never stored")
 
-				redeemed(t, h, out)
+				binderRedeemed(t, h, out)
 			},
 		},
 	}
@@ -273,7 +308,7 @@ func TestOIDCHandoff_VerifierBinding(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, oidc.BindingVerifier, rec.Binding.Kind)
 
-				redeemed(t, h, serve(t, c, redemptionFrom(t, l.code, verifier(handoffTestVerifier))))
+				verifierRedeemed(t, h, serve(t, c, redemptionFrom(t, l.code, verifier(handoffTestVerifier))))
 			},
 		},
 		{
@@ -286,7 +321,7 @@ func TestOIDCHandoff_VerifierBinding(t *testing.T) {
 				wrong := strings.Repeat("A", 43)
 				refusedUnspent(t, h, serve(t, c, redemptionFrom(t, l.code, verifier(wrong))), l.code)
 
-				redeemed(t, h, serve(t, c, redemptionFrom(t, l.code, verifier(handoffTestVerifier))))
+				verifierRedeemed(t, h, serve(t, c, redemptionFrom(t, l.code, verifier(handoffTestVerifier))))
 			},
 		},
 		{
@@ -309,7 +344,7 @@ func TestOIDCHandoff_VerifierBinding(t *testing.T) {
 				require.NotNil(t, l.binder, "no challenge, so the cookie binds the code")
 
 				refusedUnspent(t, h, serve(t, c, redemptionFrom(t, l.code, verifier(handoffTestVerifier))), l.code)
-				redeemed(t, h, serve(t, c, redemptionFrom(t, l.code, nil, l.binder)))
+				binderRedeemed(t, h, serve(t, c, redemptionFrom(t, l.code, nil, l.binder)))
 			},
 		},
 		{
@@ -335,7 +370,9 @@ func TestOIDCHandoff_VerifierBinding(t *testing.T) {
 				l := oidcLogin{handle: flow.Value, state: upstream.Query().Get("state"), nonce: upstream.Query().Get("nonce")}
 
 				out := serve(t, c, callbackRequest(t.Context(), l.genuineCallback(), l.handle))
-				require.ErrorIs(t, out.err, oidc.ErrInvalidHandoffChallenge)
+				require.Error(t, out.err)
+				assert.NotErrorIs(t, out.err, oidc.ErrInvalidHandoffChallenge, "a store contract break is not a client's malformed challenge")
+				assert.Equal(t, http.StatusInternalServerError, httpsec.StatusForError(out.err), "a dependency failure, never a client error")
 				assert.Empty(t, out.rec.Header().Get("Location"), "no code is conveyed")
 				assert.Nil(t, cookieNamed(out.rec, httpsec.OIDCHandoffCookie), "no binder stands in for the challenge")
 				assert.Zero(t, h.storedHandoffs(t), "no code is issued")

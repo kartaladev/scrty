@@ -138,6 +138,14 @@ func (i *oidcInterceptor) redeem(ex *Exchange) error {
 	// The response carries a credential, so no cache may keep it.
 	ex.Writer.SetHeader("Cache-Control", "no-store")
 
+	// The code is spent, so the binder it was bound by has done its work: the
+	// browser is told to drop it, with the attributes it was set with. A refused
+	// redemption returned above leaves it in place, so the same browser may
+	// still redeem the unspent code. A login bound by verifier set none.
+	if _, held := ex.Request.Cookie(OIDCHandoffCookie); held {
+		expireHandoffCookie(ex.Writer)
+	}
+
 	// next is re-resolved here rather than trusted: the handoff recorded the
 	// destination the client asked for when the login started, before any
 	// allowlist looked at it.
