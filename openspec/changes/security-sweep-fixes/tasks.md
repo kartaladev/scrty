@@ -230,14 +230,17 @@ These tasks are sequential dispatches of one lane, because they share the packag
 - [ ] 13.11 I3 (D27): `checkAdminKeys` refuses a repeated name at any depth after unescaping, naming the top-level field.
   - Red: new rows in `TestAdminRequestHelpers` (repeated attribute; escaped repetition; distinct case kept); `TestDecodeAdminBody_RefusesDuplicateAttributeName`.
   - Verified by `go test -race -count=1 -run 'TestAdmin' ./httpsec/`.
+- [ ] 13.12 A2 follow-up (D6, host normalisation): the net/http chain hands its rules and the consumer's handler a request copy whose host (`Host`, and `URL.Host` when set) is ASCII lower-cased with one trailing dot removed before any port; non-ASCII and empty hosts unchanged; the caller's request untouched. `internal/ascii.NormaliseHost` does the normalisation, so ginsec (14.2) applies the same rule. `RequestWithHost`'s godoc states the chain-in-front-of-the-router assumption.
+  - Red: `TestHostRule_AgreesWithACaseSensitiveRouter` (table, HTTP/1.1 and HTTP/2: `DOCS.example` and `docs.example.` reach the public `ServeMux` route; `ADMIN.example:8443` refused by a protecting rule, port kept; non-ASCII host unchanged); `TestNormaliseHost` (table of host shapes, incl. IPv6 literal with port, empty, `..`); the caller's request left unmutated.
+  - Verified by `go test -race -count=1 -run 'TestHostRule|TestRequestWith' ./httpsec/ && go test -race -count=1 ./internal/ascii/`.
 
 ## 14. Framework adapters
 
 - [ ] 14.1 fibersec J1 (D7): `Request.Header` and `Request.Query` return copies. A5: the fiber privilege guards panic at wiring. A3: the fiber error path carries the run values. Correct the claim in `doc.go`.
   - Red: `TestFiber_RequestStringsOutliveTheRequest` (Header and Query rows, with Immutable controls); `TestFiber_SessionUserAgentSurvivesTheNextRequestOnTheConnection`; the guard-wiring and error-handler rows.
   - Verified by `(cd httpsec/fibersec && go test -race -count=1 ./...)`.
-- [ ] 14.2 ginsec A5 and A3: the gin privilege guards panic at wiring, and the gin error path carries the run values. It can run in parallel with 14.1.
-  - Red: the guard-wiring and error-handler rows.
+- [ ] 14.2 ginsec A5, A3 and the host normalisation (D6): the gin privilege guards panic at wiring, the gin error path carries the run values, and the gin chain hands its rules and handlers the normalised host through `ascii.NormaliseHost` from 13.12. It can run in parallel with 14.1.
+  - Red: the guard-wiring, error-handler and upper-case/trailing-dot host rows.
   - Verified by `(cd httpsec/ginsec && go test -race -count=1 ./...)`.
 - [ ] 14.3 Add the keep-alive reuse row and the repeated-`Authorization` row to `test/httpsecconformance`, so every adapter is held to the `framework-adapters` and `http-security-chain` scenarios.
   - Red: the new conformance rows fail before 14.1 lands. Write them first, or confirm with the change reverted by hand.

@@ -69,6 +69,7 @@ Lanes in one phase run in parallel, in one message. Dispatches within a lane run
 | 3 | H-b: httpsec | 13.4 | Opus | First-time recency and current-password refusal |
 | 3 | H-c: httpsec | 13.7, 13.8, 13.9 | Opus | 13.9 threads run context through `Assemble` |
 | 3 | H-d: httpsec | 13.10, 13.11 | Sonnet | Clone sites, duplicate-key set |
+| 3 | H-e: httpsec | 13.12 | Opus | Security-critical request rewrite at chain entry, both routing directions |
 | 4 | A1: fibersec | 14.1 | Sonnet | Copies and wiring checks the design states |
 | 4 | A2: ginsec | 14.2 | Sonnet | Same |
 | 4 | C: conformance | 14.3 | Sonnet | Rows in an existing suite |
@@ -453,9 +454,9 @@ Before writing, confirm the existing revoker port names with `go doc ./admin`; r
   FAIL. Implement `Content-Transfer-Encoding: quoted-printable` through `mime/quotedprintable` after CRLF normalisation and before dot-stuffing. PASS. Add a CHANGELOG line.
 - [ ] **Step 2:** Red `TestDeliver_LogsSinkPanicWithPanicAttrs`: the record has `panic_type` and `frames`, and no attribute holds the event's fields. FAIL. Add `diag.PanicAttrs(r)...`, and relax the two `httpsec` tests to "only `panic_type` and `frames`". Run `go test -race -count=1 ./internal/eventsink/ ./notify/` and `go test -race -count=1 -run 'TestSecurityEvents|TestAdminSessions' ./httpsec/`. PASS.
 
-### Task 13 (tasks 13.1–13.11): `httpsec`
+### Task 13 (tasks 13.1–13.12): `httpsec`
 
-Lanes O-b (13.5, 13.6) and H-a … H-d.
+Lanes O-b (13.5, 13.6) and H-a … H-e.
 
 **Interfaces:**
 - Consumes: `lockout.Policy.Charge`/`Refund`/`Fail` (Task 6), `oidc.HandoffBinding`/`BindingProof`/`Handoff.Redeem` (Task 9), `jose.CanonicalSegment` (Task 2).
@@ -466,6 +467,7 @@ Lanes O-b (13.5, 13.6) and H-a … H-d.
   - `func WithOIDCHandoffVerifier() Option`
   - `const oidcLoginStartLimit = 300` (per minute)
   - `internal/ascii.EqualFold(a, b string) bool` (moved from fibersec)
+  - 13.12: `internal/ascii.NormaliseHost(host string) string` (ASCII lower-case; one trailing dot removed before any port; non-ASCII and empty unchanged). The adapters already import `internal/...` packages (`guardauth`, `must`), so ginsec (14.2) calls it directly and no public API is added.
 
 Before naming them, check the option type with `go doc ./httpsec Option`, and match the existing `With…` style.
 
@@ -526,6 +528,12 @@ Before naming them, check the option type with `go doc ./httpsec Option`, and ma
   FAIL. Capture the outermost run context in `Assemble` (`chain.go:281-300`) before the scope restore, and hand `context.WithoutCancel` of it to `handleError` (`nethttp.go:992,1009`). PASS.
 - [ ] **13.10 (H-d):** Red `TestSignInMetadata_KeepsACopy` (mutate the source bytes after the call; the stored UA is unchanged) and a DPoP row (unused bits set gives an invalid proof). FAIL. Use `strings.Clone` in `withSignInUserAgent` (`client.go:119`), and `jose.CanonicalSegment` in `canonicalCompactJWS` (`dpop.go:812-816`), with its comment corrected. PASS.
 - [ ] **13.11 (H-d):** Red rows in `TestAdminRequestHelpers`: `{"attributes":{"tier":"basic","tier":"gold"}}` gives 422 naming `attributes`; `tier` gives 422; `tier`/`Tier` are kept. FAIL. Implement a per-object seen-set at every depth in `checkAdminKeys`. PASS.
+- [ ] **13.12 (H-e, D6 host normalisation):**
+  - Red `TestNormaliseHost` in `internal/ascii` (table, `assert` closures): `DOCS.Example` → `docs.example`; `docs.example.` → `docs.example`; `Docs.Example.:8443` → `docs.example:8443`; `[2001:DB8::1]:443` → `[2001:db8::1]:443`; `` → ``; `docs.example..` → `docs.example.` (one dot only); `docſ.example` (U+017F) unchanged.
+  - Red `TestHostRule_AgreesWithACaseSensitiveRouter` (table, each row over HTTP/1.1 `httptest` and HTTP/2 `httptest` TLS): chain with `RequestWithHost("docs.example")` permitted and everything else authenticated, in front of a `ServeMux` with `docs.example/` public and `/` private. `DOCS.example` and `docs.example.` anonymous → 200 from the public route; a protecting rule for `admin.example` with everything else permitted, `ADMIN.example:8443` anonymous → 401; after sign-in the handler reads `admin.example:8443`; `docſ.example` → 401 (unchanged host).
+  - Red: the caller's `*http.Request` passed to the middleware still reads `DOCS.example` after the call.
+  - FAIL. Implement `NormaliseHost`, then apply it where the net/http adapter builds the chain's request copy, setting `Host` and, when non-empty, `URL.Host`; the rules evaluate the normalised host. Godoc on `RequestWithHost`: rules assume the chain sits in front of the host router; the request's host is normalised. PASS.
+  - Run `go test -race -count=1 -run 'TestHostRule|TestRequestWith' ./httpsec/` and `go test -race -count=1 ./internal/ascii/`, then the full `./httpsec/` and the fibersec, ginsec and `test/httpsecconformance` dependents.
 
 ### Task 14 (tasks 14.1–14.3): Adapters and conformance
 
@@ -541,7 +549,7 @@ Before naming them, check the option type with `go doc ./httpsec Option`, and ma
   - an error-handler row (resolved client present).
 
   FAIL. Implement. Run `(cd httpsec/fibersec && go test -race -count=1 ./...)`. PASS.
-- [ ] **14.2 (A2):** Red: a gin guard-wiring row and an error-handler row. FAIL. Implement. Run `(cd httpsec/ginsec && go test -race -count=1 ./...)`. PASS.
+- [ ] **14.2 (A2):** Red: a gin guard-wiring row, an error-handler row, and host rows (`DOCS.example`, `docs.example.` reach a `docs.example` permit rule; the handler's `c.Request.Host` reads `docs.example`; the caller's request is not mutated). FAIL. Implement; the host rows use `ascii.NormaliseHost` from 13.12. Run `(cd httpsec/ginsec && go test -race -count=1 ./...)`. PASS.
 - [ ] **14.3 (C):** Add conformance scenarios to `test/httpsecconformance`:
   - "value kept past a keep-alive request" (fiber's real listener; the others' in-memory transports);
   - "repeated `Authorization`".
@@ -567,7 +575,8 @@ Before naming them, check the option type with `go doc ./httpsec Option`, and ma
   - `oidc-login` to 9, 13.5, 13.6
   - `oidc-provider-clients` to 10
   - `http-security-chain` to 13.1–13.4
-  - `http-request-matching` to 13.7
+  - `http-request-matching` to 13.7, 13.12 and 14.2
+  - `security-headers` (policy keeps its own copy) to 13.8
   - `http-error-propagation` to 13.9 and 14
   - `cors` to 13.8
   - `framework-adapters` to 13.8, 13.10, 14

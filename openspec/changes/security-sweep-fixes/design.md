@@ -126,6 +126,14 @@ A challenge sent while the option is off is a malformed start. This keeps an une
 
 **No override.** RFC 4343 §3 limits DNS case-insensitivity to ASCII.
 
+**Host normalisation at chain entry (user decision, 2026-12-11).** Folding alone still lets the rules and the router disagree. Go's `ServeMux` (and gorilla/mux) match a pattern's host exactly, so with a permit rule for `docs.example` in front of a mux whose catch-all is private, `DOCS.example` and `docs.example.` reached the private handler anonymously. This was reproduced over HTTP/1.1 and HTTP/2 on Go 1.27.4 and existed before this change. Matching exactly instead would open the reverse hole on folding routers (chi hostrouter, fiber `Domain`): `ADMIN.example` bypasses a rule protecting `admin.example`. So:
+
+- **Default.** The net/http adapter (and ginsec, task 14.2) hands the rules and the consumer's handler a request whose host is ASCII lower-cased, with one trailing dot removed before any port. This is the normalisation RFC 3986 §6.2.2.1 recommends. The caller's request is not mutated; the chain's own request copy carries the normalised host (`Host`, and `URL.Host` when set). The port is kept. A host holding a non-ASCII byte is left as it is and still never matches (above). An empty host stays empty.
+- **fiber.** fasthttp's `Request.Host()` is already lower-cased, and fibersec reads it, so fiber's matcher and router already agree on case. fibersec does not strip the trailing dot: `RequestWithHost` itself never strips one, so on fiber a trailing-dot host matches no rule, and fiber's `Domain` also treats it as a different host. Both see the same host.
+- **Layout assumption.** The guarantee holds when the chain sits in front of the host router. A router that picks the handler before the chain runs (the chain mounted per route) has already chosen; `RequestWithHost`'s godoc says so.
+- **No override.** Turning it off reopens the anonymous-access path on case-sensitive routers. A consumer whose `ServeMux` pattern names an upper-case host writes it in lower case (DNS names are case-insensitive). The visible change to `r.Host` is documented and named in the CHANGELOG.
+- **Alternatives rejected.** Documenting the limit only (the hole stays); exact matching (reverse bypass on folding routers); refusing a non-canonical host with 400/421 (RFC 9110 §7.4) by default (refuses legitimate non-browser clients).
+
 ### D7. fiber values the chain keeps are copied in the adapter (J1)
 
 **Default.** fibersec `Request.Header` and `Request.Query` return `strings.Clone`, as every other accessor already does. In depth, `withSignInUserAgent` and the default memory flow store also clone what they keep.
@@ -538,6 +546,16 @@ Each item below keeps its acceptance, and its rationale is now recorded.
   - [OWASP ASVS 5.0 6.2.3](https://raw.githubusercontent.com/OWASP/ASVS/v5.0.0/5.0/en/0x15-V6-Authentication.md): change requires current and new password.
   - [OWASP ASVS 5.0 7.5.2](https://raw.githubusercontent.com/OWASP/ASVS/v5.0.0/5.0/en/0x16-V7-Session-Management.md): terminate sessions after authenticating again.
 - **D6 (A2), host folding:** [RFC 4343 §3](https://www.rfc-editor.org/rfc/rfc4343.html), DNS case-insensitivity is ASCII only. Unverified this pass; reachability was re-proved by test.
+- **D6, host normalisation at chain entry (accessed 2026-12-11):**
+  - [RFC 9110 §4.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.3): scheme and host are case-insensitive and normally provided in lower case. [§7.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-7.4): misdirected requests (the rejected refusal option).
+  - [RFC 3986 §3.2.2, §6.2.2.1](https://www.rfc-editor.org/rfc/rfc3986.html): the host is case-insensitive and should be normalised to lower case.
+  - Go 1.27.4 `net/http` source (`routing_tree.go` `match`/`findChild`, `server.go` `findHandler`/`stripHostPort`) and `go doc net/http.ServeMux`: pattern hosts match exactly; nothing lower-cases `r.Host`.
+  - [gorilla/mux regexp.go](https://github.com/gorilla/mux/blob/db9d1d0073d27a0a2d9a8c1bc52aa0af4374d265/regexp.go): host matched case-sensitively.
+  - [go-chi/hostrouter](https://github.com/go-chi/hostrouter/blob/e06fce7be9e95723249545de02a360fa35acc81f/hostrouter.go): lower-cases both sides.
+  - [fasthttp v1.81.0 uri.go](https://github.com/valyala/fasthttp/blob/v1.81.0/uri.go): `Request.Host()` is lower-cased (ASCII). fiber v3.7.0 `Domain` lower-cases both sides (module source, `go doc`).
+  - [ASP.NET Core HostMatcherPolicy](https://github.com/dotnet/aspnetcore/blob/7f64e1cfbafa9f42e8cfa6ed1ea7fb0358fbf023/src/Http/Routing/src/Matching/HostMatcherPolicy.cs): `OrdinalIgnoreCase`; routing and host matching are one system.
+  - [Spring Security StrictHttpFirewall](https://github.com/spring-projects/spring-security/blob/main/web/src/main/java/org/springframework/security/web/firewall/StrictHttpFirewall.java): host checking is a consumer-written predicate.
+  - Whether browsers always send a lower-case host (WHATWG URL host parser): unverified.
 - **D8 (C1), repeated Authorization:**
   - [RFC 9110 §5.3, §11.6.2](https://www.rfc-editor.org/rfc/rfc9110.txt).
   - [RFC 6750 §2, §3.1](https://www.rfc-editor.org/rfc/rfc6750.txt): more than one method is `invalid_request`, answered 400.
