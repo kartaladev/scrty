@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: HTTP Basic authentication is stateless
-When enabled, Basic authentication SHALL handle requests whose `Authorization` header names the `Basic` scheme, matched case-insensitively and followed by one or more spaces, as RFC 9110 §11.1 and §11.4 define it, and SHALL pass other requests through unchanged. It SHALL:
+When enabled, Basic authentication SHALL handle requests whose `Authorization` header names the `Basic` scheme, matched case-insensitively and followed by one or more spaces and a credential, as RFC 9110 §11.1 and §11.4 define it, and SHALL pass other requests through unchanged. It SHALL:
 1. refuse a header whose value is not valid base64 or has no `:` separator with the authentication failure error;
 2. check the request's source against the password-login guard, and refuse a throttled or unattributable source;
 3. evaluate the pre-authentication phase before checking credentials;
@@ -94,7 +94,7 @@ A consumer SHALL be able to require the user's current password at the resolve e
 - **THEN** construction fails with an error matching the configuration error
 
 ### Requirement: A request carrying more than one Authorization header is refused
-On a chain with any interceptor that reads the `Authorization` header, a request whose `Authorization` header appears more than once SHALL be refused as a malformed request, with status 400, before any such interceptor reads it. No credential SHALL be judged and no failure SHALL be recorded. Every adapter SHALL refuse it the same way.
+On a chain with any interceptor other than the resource server that reads the `Authorization` header, a request whose `Authorization` header appears more than once SHALL be refused as a malformed request, with status 400, before any such interceptor reads it. No credential SHALL be judged and no failure SHALL be recorded. Every adapter SHALL refuse it the same way.
 
 #### Scenario: Bearer and Basic together
 - **WHEN** a request carries `Authorization: Bearer` with a live session reference and a second `Authorization: Basic` line

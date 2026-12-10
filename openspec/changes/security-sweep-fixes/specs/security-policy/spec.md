@@ -34,6 +34,10 @@ The lockout SHALL record a failure through the attempt store's atomic charge, be
 - **WHEN** an attacker sends a burst of 8 wrong passwords for `ada` each time her wait lapses, for 24 hours
 - **THEN** `ada`'s failures in the window stay below the ceiling, and her correct password is accepted once her wait lapses
 
+#### Scenario: Concurrent correct logins of one user
+- **WHEN** `ada` has no failures and 8 logins for `ada` with her correct password arrive at the same time on one replica, with a failure threshold of 5
+- **THEN** every one of them succeeds, and `ada` has no failures afterwards
+
 #### Scenario: Outage refunds the charge
 - **WHEN** a login's charge is taken and the password check then fails as a dependency failure
 - **THEN** the login fails as a dependency failure, and the failure count is what it was before the login
