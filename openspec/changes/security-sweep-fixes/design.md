@@ -426,7 +426,8 @@ Each item below keeps its acceptance, and its rationale is now recorded.
 | Store inserts or returns a handoff with no binding | Handled, tested (D1) | Insert refused; a record read back unbound is invalid-handoff |
 | Flow store returns a corrupted handoff challenge at the callback | Handled, tested (D1) | 500 dependency failure (a store contract break, not a client error); no code issued, no cookie set; logged at ERROR |
 | `crypto/rand` fails while drawing the handoff binder | Accepted (D1) | Unreachable: since Go 1.24 `crypto/rand.Read` never returns an error (the module requires 1.24); the branch is wrapped and answers 500, untested |
-| Binder cookie after a successful redemption | Handled, tested (D1) | Expired on success with the same attributes; left in place after a refused redemption, since the code stays redeemable |
+| Binder cookie after a successful redemption | Handled, tested (D1) | Expired on a cookie-bound success (no verifier posted) with the same attributes; left in place after a refused redemption, since the code stays redeemable, and after a verifier redemption, so another pending login's binder survives |
+| Cookie-bound code redeemed with a stray `handoff_verifier` beside its binder | Accepted (D1) | Redeems by the cookie; the binder is not expired and lapses at its 60 s Max-Age, proving only a spent code. Exactness would need the redemption result to carry the binding kind (a port change) |
 | Timing differs between an unknown code and a wrong binder | Accepted (D1) | Reachable only by a holder of the code's secret; tells them only that their own code is live |
 | One source floods login starts | Handled, tested (D2) | 429 beyond 300/min; others' logins proceed |
 | Distributed flood fills the memory flow store | Accepted, documented (D2) | `ErrFlowStoreFull` → 500; the remedy is a durable store or a larger cap |

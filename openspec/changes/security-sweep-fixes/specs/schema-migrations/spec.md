@@ -15,7 +15,7 @@ The security-state set SHALL consist of one baseline migration, followed by the 
 ## ADDED Requirements
 
 ### Requirement: The security-state set records handoff bindings and attempt retention
-A migration after the baseline SHALL add the handoff binding's kind and digest to the handoff table, and each attempt row's and consecutive-failure count's retention to the attempt tables. It SHALL apply to a database whose tables hold rows: existing attempts SHALL keep the retention the lockout's longest default window gives them, and an existing handoff, which has no binding, SHALL be refused when redeemed. Rolling it back SHALL remove only what it added.
+A migration after the baseline SHALL add the handoff binding's kind and digest to the handoff table, the handoff verifier's challenge to the flow table, and each attempt row's and consecutive-failure count's retention to the attempt tables. It SHALL apply to a database whose tables hold rows: existing attempts SHALL keep the retention the lockout's longest default window gives them, and an existing handoff, which has no binding, SHALL be refused when redeemed. Rolling it back SHALL remove only what it added.
 
 #### Scenario: Populated database
 - **WHEN** the migration is applied to a database holding login attempts and an unexpired handoff
@@ -23,4 +23,4 @@ A migration after the baseline SHALL add the handoff binding's kind and digest t
 
 #### Scenario: Rollback
 - **WHEN** the migration is applied and then rolled back
-- **THEN** the handoff and attempt tables have exactly the columns the baseline created
+- **THEN** the handoff, flow and attempt tables have exactly the columns the baseline created
