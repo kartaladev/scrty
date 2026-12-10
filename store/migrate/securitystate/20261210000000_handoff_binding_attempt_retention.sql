@@ -8,7 +8,9 @@
 -- retain_until on scrty_login_attempts and scrty_login_failure_streaks is the
 -- instant a purge may delete the row. Existing rows are back-filled from the
 -- longest default window (24 h): an attempt from its attempted_at, a streak from
--- its newest_failure_at. The column has no default: every writer sets it.
+-- its newest_failure_at. The column defaults to now() + 24 h for writers that predate
+-- it (replicas of the previous release during a rolling deploy); this library's own
+-- writers always set it.
 --
 -- lock_timeout bounds the wait for the ACCESS EXCLUSIVE lock each ALTER takes, so a
 -- long transaction on a table fails the migration within the bound instead of
@@ -19,11 +21,11 @@ ALTER TABLE scrty_oidc_handoffs ADD COLUMN binding_kind text NULL, ADD COLUMN bi
 
 ALTER TABLE scrty_login_attempts ADD COLUMN retain_until timestamptz NULL;
 UPDATE scrty_login_attempts SET retain_until = attempted_at + interval '24 hours';
-ALTER TABLE scrty_login_attempts ALTER COLUMN retain_until SET NOT NULL;
+ALTER TABLE scrty_login_attempts ALTER COLUMN retain_until SET DEFAULT now() + interval '24 hours', ALTER COLUMN retain_until SET NOT NULL;
 
 ALTER TABLE scrty_login_failure_streaks ADD COLUMN retain_until timestamptz NULL;
 UPDATE scrty_login_failure_streaks SET retain_until = newest_failure_at + interval '24 hours';
-ALTER TABLE scrty_login_failure_streaks ALTER COLUMN retain_until SET NOT NULL;
+ALTER TABLE scrty_login_failure_streaks ALTER COLUMN retain_until SET DEFAULT now() + interval '24 hours', ALTER COLUMN retain_until SET NOT NULL;
 
 -- The purge deletes by retain_until alone.
 CREATE INDEX scrty_login_attempts_retain_until_idx ON scrty_login_attempts (retain_until);

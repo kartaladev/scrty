@@ -136,6 +136,25 @@ func TestSecurityStateSet(t *testing.T) {
 		"20261210000000_handoff_binding_attempt_retention.sql",
 	}, names, "the security-state set is the baseline and the handoff-binding and attempt-retention migration")
 
+	retention, err := fs.ReadFile(sub, "20261210000000_handoff_binding_attempt_retention.sql")
+	require.NoError(t, err)
+	up, down, found := strings.Cut(string(retention), "-- +goose Down")
+	require.True(t, found, "the retention migration has a Down section")
+	assertInOrder(t, up,
+		"SET LOCAL lock_timeout = '5s'",
+		"ALTER TABLE scrty_oidc_handoffs ADD COLUMN binding_kind text NULL, ADD COLUMN binding_digest bytea NULL;",
+		"ALTER TABLE scrty_login_attempts ADD COLUMN retain_until timestamptz NULL;",
+		"ALTER TABLE scrty_login_failure_streaks ADD COLUMN retain_until timestamptz NULL;",
+		"CREATE INDEX scrty_login_attempts_retain_until_idx ON scrty_login_attempts (retain_until);",
+	)
+	assertInOrder(t, down,
+		"SET LOCAL lock_timeout = '5s'",
+		"DROP INDEX IF EXISTS scrty_login_attempts_retain_until_idx;",
+		"ALTER TABLE IF EXISTS scrty_login_failure_streaks DROP COLUMN IF EXISTS retain_until;",
+		"ALTER TABLE IF EXISTS scrty_login_attempts DROP COLUMN IF EXISTS retain_until;",
+		"ALTER TABLE IF EXISTS scrty_oidc_handoffs DROP COLUMN IF EXISTS binding_digest, DROP COLUMN IF EXISTS binding_kind;",
+	)
+
 	for _, name := range names {
 		data, err := fs.ReadFile(sub, name)
 		require.NoError(t, err)

@@ -2,6 +2,7 @@ package test
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,85 +19,130 @@ const versionHandoffBindingAttemptRetention int64 = 20261210000000
 // retentionTables are the tables the migration changes.
 var retentionTables = []string{"scrty_oidc_handoffs", "scrty_login_attempts", "scrty_login_failure_streaks"}
 
+// retentionSeed is what the populated case writes before the migration runs.
+type retentionSeed struct {
+	recentAttempts []time.Time
+	oldAttempt     time.Time
+	streakNewest   time.Time
+	heldNewest     time.Time
+}
+
 // TestSecurityStateMigration_HandoffBindingAttemptRetention pins that the
 // migration applies to a populated database, leaves every existing attempt and
 // streak with a retention equal to its time plus the longest default window and
-// every existing handoff unbound, and that rolling it back removes exactly what
-// it added.
+// every existing handoff unbound, gives retain_until a default for writers that
+// predate it, and that rolling it back removes exactly what it added.
 func TestSecurityStateMigration_HandoffBindingAttemptRetention(t *testing.T) {
 	t.Parallel()
 
+	const day = 24 * time.Hour
+
 	type testCase struct {
 		name string
-		run  func(t *testing.T, db *sql.DB, up func(), down func())
+		// seed writes rows before the migration; nil seeds nothing.
+		seed func(t *testing.T, db *sql.DB) retentionSeed
+		// up applies the migration; down then rolls it back.
+		up, down bool
+		assert   func(t *testing.T, db *sql.DB, seed retentionSeed, before []string)
 	}
 
-	const day = 24 * time.Hour
-	cols := func(t *testing.T, db *sql.DB) []string {
+	columns := func(t *testing.T, db *sql.DB) []string {
 		t.Helper()
 		return queryStrings(t, db, `SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable
 			FROM information_schema.columns
 			WHERE table_schema = current_schema() AND table_name = ANY(string_to_array($1, ','))
-			ORDER BY 1`, joinComma(retentionTables))
+			ORDER BY 1`, strings.Join(retentionTables, ","))
+	}
+	exec := func(t *testing.T, db *sql.DB, query string, args ...any) {
+		t.Helper()
+		_, err := db.ExecContext(t.Context(), query, args...)
+		require.NoError(t, err)
 	}
 
 	cases := []testCase{
 		{
 			name: "populated database back-fills retention and leaves handoffs unbound",
-			run: func(t *testing.T, db *sql.DB, up, _ func()) {
-				ctx := t.Context()
-				at := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
-				for i := range 3 {
-					_, err := db.ExecContext(ctx, `INSERT INTO scrty_login_attempts (id, username, attempted_at)
-						VALUES (gen_random_uuid(), $1, $2)`, "name:user", at.Add(time.Duration(i)*time.Minute))
-					require.NoError(t, err)
+			seed: func(t *testing.T, db *sql.DB) retentionSeed {
+				now := time.Now().UTC().Truncate(time.Microsecond)
+				s := retentionSeed{
+					oldAttempt:   now.Add(-48 * time.Hour),
+					streakNewest: now.Add(-5 * time.Minute),
+					heldNewest:   now.Add(-2 * time.Hour),
 				}
-				newest := at.Add(5 * time.Minute)
-				_, err := db.ExecContext(ctx, `INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_at)
-					VALUES (gen_random_uuid(), 'name:user', 3, $1)`, newest)
-				require.NoError(t, err)
-				_, err = db.ExecContext(ctx, `INSERT INTO scrty_oidc_handoffs (id, token_id, secret_hash, user_id, expires_at, created_at)
+				for i := range 3 {
+					at := now.Add(-time.Hour + time.Duration(i)*time.Minute)
+					s.recentAttempts = append(s.recentAttempts, at)
+					exec(t, db, `INSERT INTO scrty_login_attempts (id, username, attempted_at)
+						VALUES (gen_random_uuid(), 'name:user', $1)`, at)
+				}
+				exec(t, db, `INSERT INTO scrty_login_attempts (id, username, attempted_at)
+					VALUES (gen_random_uuid(), 'name:old', $1)`, s.oldAttempt)
+				exec(t, db, `INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_at)
+					VALUES (gen_random_uuid(), 'name:user', 3, $1)`, s.streakNewest)
+				exec(t, db, `INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_at, held_at)
+					VALUES (gen_random_uuid(), 'name:held', 100, $1, $1)`, s.heldNewest)
+				exec(t, db, `INSERT INTO scrty_oidc_handoffs (id, token_id, secret_hash, user_id, expires_at, created_at)
 					VALUES (gen_random_uuid(), 'tok', '\x01', 'u-1', now() + interval '1 minute', now())`)
-				require.NoError(t, err)
-
-				up()
-
-				assert.Equal(t, 3, queryCount(t, db, `SELECT count(*) FROM scrty_login_attempts`), "rows are kept")
+				return s
+			},
+			up: true,
+			assert: func(t *testing.T, db *sql.DB, seed retentionSeed, _ []string) {
+				assert.Equal(t, 4, queryCount(t, db, `SELECT count(*) FROM scrty_login_attempts`), "rows are kept")
 				assert.Equal(t, 0, queryCount(t, db, `SELECT count(*) FROM scrty_login_attempts
 					WHERE retain_until IS NULL OR retain_until <> attempted_at + interval '24 hours'`),
 					"every attempt reads attempted_at + 24h")
+				var old time.Time
+				require.NoError(t, db.QueryRowContext(t.Context(),
+					`SELECT retain_until FROM scrty_login_attempts WHERE username = 'name:old'`).Scan(&old))
+				assert.True(t, old.Equal(seed.oldAttempt.Add(day)) && old.Before(time.Now()),
+					"an attempt older than 24h gets a retention already in the past, got %s", old)
+
 				var retain time.Time
-				require.NoError(t, db.QueryRowContext(ctx,
-					`SELECT retain_until FROM scrty_login_failure_streaks`).Scan(&retain))
-				assert.True(t, retain.Equal(newest.Add(day)), "streak retention is newest failure + 24h, got %s", retain)
+				require.NoError(t, db.QueryRowContext(t.Context(),
+					`SELECT retain_until FROM scrty_login_failure_streaks WHERE username = 'name:user'`).Scan(&retain))
+				assert.True(t, retain.Equal(seed.streakNewest.Add(day)), "streak retention is newest failure + 24h, got %s", retain)
+
+				var held time.Time
+				var isHeld bool
+				require.NoError(t, db.QueryRowContext(t.Context(),
+					`SELECT retain_until, held_at IS NOT NULL FROM scrty_login_failure_streaks WHERE username = 'name:held'`).
+					Scan(&held, &isHeld))
+				assert.True(t, held.Equal(seed.heldNewest.Add(day)), "a held streak is back-filled newest + 24h, got %s", held)
+				assert.True(t, isHeld, "the held streak stays held")
+
 				assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM scrty_oidc_handoffs
 					WHERE binding_kind IS NULL AND binding_digest IS NULL`), "the old handoff is unbound")
-				assert.Equal(t, []string{"scrty_login_attempts_retain_until_idx"}, queryStrings(t, db,
-					`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()
-					   AND indexname = 'scrty_login_attempts_retain_until_idx'`))
+				assert.True(t, regclassExists(t, db, "scrty_login_attempts_retain_until_idx"), "the index exists")
 			},
 		},
 		{
-			name: "retain_until has no default and refuses NULL",
-			run: func(t *testing.T, db *sql.DB, up, _ func()) {
-				up()
-				assert.Equal(t, []string{"retain_until timestamp with time zone NO "}, queryStrings(t, db,
-					`SELECT column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '')
-					   FROM information_schema.columns
-					  WHERE table_schema = current_schema() AND table_name = 'scrty_login_attempts' AND column_name = 'retain_until'`))
-				_, err := db.ExecContext(t.Context(), `INSERT INTO scrty_login_attempts (id, username, attempted_at)
+			name: "a writer that omits retain_until gets now plus 24h",
+			up:   true,
+			assert: func(t *testing.T, db *sql.DB, _ retentionSeed, _ []string) {
+				exec(t, db, `INSERT INTO scrty_login_attempts (id, username, attempted_at)
 					VALUES (gen_random_uuid(), 'name:x', now())`)
-				require.Error(t, err, "a writer that omits retain_until is refused")
+				exec(t, db, `INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_at)
+					VALUES (gen_random_uuid(), 'name:x', 1, now())`)
+				for _, table := range []string{"scrty_login_attempts", "scrty_login_failure_streaks"} {
+					assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM `+table+`
+						WHERE abs(extract(epoch FROM retain_until - (now() + interval '24 hours'))) < 60`),
+						"%s: an insert without retain_until reads back about now + 24h", table)
+					assert.Equal(t, []string{"retain_until timestamp with time zone NO true"}, queryStrings(t, db,
+						`SELECT column_name || ' ' || data_type || ' ' || is_nullable || ' ' || (column_default IS NOT NULL)::text
+						   FROM information_schema.columns
+						  WHERE table_schema = current_schema() AND table_name = $1 AND column_name = 'retain_until'`, table),
+						"%s: NOT NULL with a default", table)
+				}
+				_, err := db.ExecContext(t.Context(), `INSERT INTO scrty_login_attempts (id, username, attempted_at, retain_until)
+					VALUES (gen_random_uuid(), 'name:y', now(), NULL)`)
+				require.Error(t, err, "an explicit NULL is still refused")
 			},
 		},
 		{
 			name: "rollback drops exactly the added columns and the index",
-			run: func(t *testing.T, db *sql.DB, up, down func()) {
-				before := cols(t, db)
-				up()
-				assert.NotEqual(t, before, cols(t, db), "the migration changed the columns")
-				down()
-				assert.Equal(t, before, cols(t, db), "the columns equal the baseline's set")
+			up:   true, down: true,
+			assert: func(t *testing.T, db *sql.DB, _ retentionSeed, before []string) {
+				assert.Equal(t, before, columns(t, db), "the columns equal the baseline's set")
 				assert.False(t, regclassExists(t, db, "scrty_login_attempts_retain_until_idx"), "the index is gone")
 				assert.Equal(t, 1, appliedVersionCount(t, db, migrate.SecurityStateVersionTable), "only the baseline stays recorded")
 			},
@@ -112,28 +158,22 @@ func TestSecurityStateMigration_HandoffBindingAttemptRetention(t *testing.T) {
 			_, err := p.UpTo(t.Context(), versionSecurityStateBaseline)
 			require.NoError(t, err, "apply the baseline")
 
-			up := func() {
-				t.Helper()
+			var seed retentionSeed
+			if tc.seed != nil {
+				seed = tc.seed(t, db)
+			}
+			before := columns(t, db)
+
+			if tc.up {
 				_, err := p.UpTo(t.Context(), versionHandoffBindingAttemptRetention)
 				require.NoError(t, err, "apply the migration")
+				assert.NotEqual(t, before, columns(t, db), "the migration changed the columns")
 			}
-			down := func() {
-				t.Helper()
+			if tc.down {
 				_, err := p.DownTo(t.Context(), versionSecurityStateBaseline)
 				require.NoError(t, err, "roll the migration back")
 			}
-			tc.run(t, db, up, down)
+			tc.assert(t, db, seed, before)
 		})
 	}
-}
-
-func joinComma(s []string) string {
-	out := ""
-	for i, v := range s {
-		if i > 0 {
-			out += ","
-		}
-		out += v
-	}
-	return out
 }

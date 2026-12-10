@@ -201,6 +201,10 @@ var sessionTableColumns = []column{
 // tables recovery_codes and account_recoveries. It also pins the TOTP
 // verification charge: mfa_enrolments.verify_attempts and
 // verify_window_until.
+// defRetainWindow is the default the retention migration gives retain_until,
+// as PostgreSQL renders it.
+const defRetainWindow = "(now() + '24:00:00'::interval)"
+
 var securityStateColumns = map[string][]column{
 	"scrty_op_clients": {
 		required("id", colUUID),
@@ -405,7 +409,7 @@ var securityStateColumns = map[string][]column{
 		required("id", colUUID),
 		required("username", colText),
 		required("attempted_at", colTimestamptz),
-		required("retain_until", colTimestamptz),
+		defaulted("retain_until", colTimestamptz, defRetainWindow),
 	},
 	"scrty_login_failure_streaks": {
 		required("id", colUUID),
@@ -413,7 +417,7 @@ var securityStateColumns = map[string][]column{
 		required("failures", colInteger),
 		required("newest_failure_at", colTimestamptz),
 		optional("held_at", colTimestamptz),
-		required("retain_until", colTimestamptz),
+		defaulted("retain_until", colTimestamptz, defRetainWindow),
 	},
 	"scrty_mfa_enrolments": {
 		required("id", colUUID),
