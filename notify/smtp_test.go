@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"net/textproto"
@@ -1109,6 +1110,96 @@ func TestBuild_WireCarriesNoBareCarriageReturn(t *testing.T) {
 			assert.True(t, found, "the header block ends in a blank line")
 			assert.NotRegexp(t, "\r[^\n]|\r$", wire, "a carriage return stands alone")
 			tc.assert(t, body)
+		})
+	}
+}
+
+// TestSMTPSender_SendsSevenBitShortLines pins what reaches a relay that does
+// not advertise 8BITMIME (the scripted server never does): every octet of DATA
+// is 7-bit, no line passes the 998 octets RFC 5321 allows, a dot that starts a
+// line is stuffed, and the body decodes byte for byte.
+func TestSMTPSender_SendsSevenBitShortLines(t *testing.T) {
+	t.Parallel()
+
+	// softBreakDot is a body whose quoted-printable soft line break leaves a
+	// "." at the start of the next line: 75 letters fill a line, the dot
+	// follows.
+	softBreakDot := strings.Repeat("a", 75) + ".tail and more"
+
+	type testCase struct {
+		name   string
+		body   string
+		assert func(t *testing.T, wire, decoded, want string)
+	}
+
+	cases := []testCase{
+		{
+			name: "a non-ASCII body crosses as 7-bit and decodes intact",
+			body: "Masuk — tautan",
+			assert: func(t *testing.T, wire, decoded, want string) {
+				for i := 0; i < len(wire); i++ {
+					require.Less(t, wire[i], byte(128), "octet %d of DATA is not 7-bit", i)
+				}
+
+				assert.Equal(t, want, decoded)
+			},
+		},
+		{
+			name: "a 1200-octet line is broken for the wire and decodes unbroken",
+			body: strings.Repeat("x", 1200),
+			assert: func(t *testing.T, wire, decoded, want string) {
+				for _, line := range strings.Split(wire, "\r\n") {
+					assert.LessOrEqual(t, len(line), 998, "a DATA line is too long")
+				}
+
+				assert.Equal(t, want, decoded)
+			},
+		},
+		{
+			name: "a dot at the start of a line after a soft break is dot-stuffed",
+			body: softBreakDot,
+			assert: func(t *testing.T, wire, decoded, want string) {
+				assert.Contains(t, wire, "=\r\n..tail", "the dot after the soft break is stuffed")
+				assert.NotRegexp(t, regexp.MustCompile(`\r\n\.[^.]`), wire, "a line starts with a lone dot")
+				assert.Equal(t, want, decoded)
+			},
+		},
+		{
+			name: "lines ending in spaces and tabs decode byte-identical",
+			body: "one  \r\ntwo\t\r\n.three \r\nfour   ",
+			assert: func(t *testing.T, wire, decoded, want string) {
+				assert.Contains(t, wire, "\r\n..three", "a leading dot is stuffed")
+				assert.Equal(t, want, decoded)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := startScriptedServer(t, scriptOK())
+			s := newTestSMTPSender(t, srv)
+
+			require.NoError(t, s.Send(t.Context(), notify.Message{To: "ada@example.com", Subject: "s", TextBody: tc.body}))
+
+			data := srv.Data()
+			assert.Equal(t, "quoted-printable", headerValue(t, data, "Content-Transfer-Encoding"))
+
+			_, wire, found := strings.Cut(data, "\r\n\r\n")
+			require.True(t, found)
+
+			// Undo the dot-stuffing, then the transfer encoding.
+			lines := strings.Split(wire, "\r\n")
+			for i, l := range lines {
+				lines[i] = strings.TrimPrefix(l, ".")
+			}
+
+			decoded, err := io.ReadAll(quotedprintable.NewReader(strings.NewReader(strings.Join(lines, "\r\n"))))
+			require.NoError(t, err)
+
+			// The transfer ends the data with one CRLF the body did not carry.
+			tc.assert(t, wire, strings.TrimSuffix(string(decoded), "\r\n"), notify.NormalizeCRLF(tc.body))
 		})
 	}
 }

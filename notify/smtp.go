@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/smtp"
 	"strconv"
@@ -503,7 +504,12 @@ func (s *SMTPSender) exchange(conn net.Conn, from string, msg Message) error {
 		return diag.Wrap(err, "notify: the server refused to accept message data")
 	}
 
-	if _, err := w.Write(build(from, msg)); err != nil {
+	raw, err := build(from, msg)
+	if err != nil {
+		return diag.Wrap(err, "notify: encoding the message failed")
+	}
+
+	if _, err := w.Write(raw); err != nil {
 		return diag.Wrap(err, "notify: writing the message failed")
 	}
 
@@ -523,10 +529,16 @@ func (s *SMTPSender) exchange(conn net.Conn, from string, msg Message) error {
 // The subject is Q-encoded when it is not ASCII, because a header field is
 // ASCII without SMTPUTF8 and raw bytes there are mangled or rejected. The body
 // is normalised to CRLF, because a bare LF in SMTP data is not a line ending
-// and servers disagree about what to do with one. No header names the library
+// and servers disagree about what to do with one, and then quoted-printable
+// encoded, so the transfer is 7-bit with lines of at most 76 octets: a relay
+// that does not offer 8BITMIME (RFC 6152) would otherwise mangle or refuse
+// non-ASCII text, and one that caps a line at 998 octets (RFC 5321 section
+// 4.5.3.1.6) would refuse a long one. Dot-stuffing happens after this, when
+// the data is written, and so also covers a dot a soft line break left at the
+// start of a line. No header names the library
 // or any product: a header like that tells anyone with the message which
 // software sent it, and buys the consumer nothing.
-func build(from string, msg Message) []byte {
+func build(from string, msg Message) ([]byte, error) {
 	var b bytes.Buffer
 
 	b.WriteString("From: " + from + "\r\n")
@@ -534,11 +546,22 @@ func build(from string, msg Message) []byte {
 	b.WriteString("Subject: " + mime.QEncoding.Encode("UTF-8", msg.Subject) + "\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
-	b.WriteString("Content-Transfer-Encoding: 8bit\r\n")
+	b.WriteString("Content-Transfer-Encoding: quoted-printable\r\n")
 	b.WriteString("\r\n")
-	b.WriteString(normalizeCRLF(msg.TextBody))
 
-	return b.Bytes()
+	// Writing to a bytes.Buffer cannot fail, so these errors are unreachable
+	// today. They are returned rather than dropped, so a failed encoding
+	// sends nothing instead of a truncated message.
+	w := quotedprintable.NewWriter(&b)
+	if _, err := w.Write([]byte(normalizeCRLF(msg.TextBody))); err != nil {
+		return nil, fmt.Errorf("quoted-printable body: %w", err)
+	}
+
+	if err := w.Close(); err != nil {
+		return nil, fmt.Errorf("quoted-printable body: %w", err)
+	}
+
+	return b.Bytes(), nil
 }
 
 // normalizeCRLF turns every line ending into one CRLF: CRLF, a bare LF and a
