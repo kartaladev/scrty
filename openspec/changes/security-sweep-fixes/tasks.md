@@ -94,13 +94,13 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 6. Lockout: the atomic charge (H1) and retention (H2), core and memory store
 
-- [ ] 6.1 Add `ChargeRule`, `Charge`, `ChargeFailures` and `Refund` to the attempt-store port, plus `Policy.Charge` and `Policy.Refund`, implemented by the memory store under its per-key lock (D20), with godoc stating the contract.
+- [x] 6.1 Add `ChargeRule`, `Charge`, `ChargeFailures` and `Refund` to the attempt-store port, plus `Policy.Charge` and `Policy.Refund`, implemented by the memory store under its per-key lock (D20), with godoc stating the contract.
   - Red: `TestMemoryAttemptStore_ChargeAtLapseRecordsOne` (32 racing charges after a lapse record exactly one; a refund restores the count; a charge at the ceiling is refused).
   - Verified by `go test -race -count=1 ./policy/lockout/`.
-- [ ] 6.2 Each failure and each streak records its retention (D22): `lockout.Store` gains `RecordFailureUntil`/`RecordFailuresUntil` (the plain `RecordFailure`/`RecordFailures` of `policy.AttemptStore` keep the 24 h default), `AddStreakFailure` gains `retainUntil`, the policy passes `at + window` on every failure write through the new methods (no write through `ChargeFailures` with an admit-all rule), and `DeleteExpiredAttempts`/`DeleteExpiredStreaks` replace the cutoff purges. The memory store keeps its clamp, and `ExpiryTask` and `PurgeExpired` call the new methods.
+- [x] 6.2 Each failure and each streak records its retention (D22): `lockout.Store` gains `RecordFailureUntil`/`RecordFailuresUntil` (the plain `RecordFailure`/`RecordFailures` of `policy.AttemptStore` keep the 24 h default), `AddStreakFailure` gains `retainUntil`, the policy passes `at + window` on every failure write through the new methods (no write through `ChargeFailures` with an admit-all rule), and `DeleteExpiredAttempts`/`DeleteExpiredStreaks` replace the cutoff purges. The memory store keeps its clamp, and `ExpiryTask` and `PurgeExpired` call the new methods.
   - Red: `TestMemoryAttemptStore_RecordsRetention`.
   - Verified by `go test -race -count=1 ./policy/lockout/`.
-- [ ] 6.3 Correct the false claims (D20, D24, H4, H7):
+- [x] 6.3 Correct the false claims (D20, D24, H4, H7):
   - `lockout.go:150-157` (the per-source bound) and `lockout_options.go:188-196` ("about four days");
   - the memory store's capacity godoc on holds (H4);
   - `ExpiryTask`'s "cannot purge" (H7).
@@ -108,7 +108,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
   Red: `TestMemoryAttemptStore_HeldIdentifiersFillTheStore` pins the documented behaviour (the `security-policy` scenario "Store full of held identifiers").
 
   Verified by `go test -race -count=1 ./policy/lockout/` and by reading the `go doc` output.
-- [ ] 6.4 Extend `test/storetest` attempt suite (H9, D25):
+- [x] 6.4 Extend `test/storetest` attempt suite (H9, D25):
   - a 32-way concurrent `RecordFailure` case;
   - the `ChargeFailures`/`Refund` race and refund cases;
   - the charge failure paths: a key the store cannot hold is refused with nothing written; an unstorable typed identifier charges the key alone with `ErrTypedRecordNotStored` and a refund removes it; a `Refund` of an unreadable or foreign charge errors and deletes nothing;
@@ -120,22 +120,22 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
   Verified by `(cd test && go test -race -count=1 ./storetest/)`.
 
-- [ ] 6.5 Amend the unreleased migration `20261210000000_handoff_binding_attempt_retention.sql` (D21): back-fill `scrty_login_failure_streaks.retain_until` with `newest_failure_at + interval '30 days'` and give that column `DEFAULT now() + interval '30 days'`; attempts keep `+ 24 hours`. Add the partial index `ON scrty_login_failure_streaks (retain_until) WHERE held_at IS NULL` (and drop it in Down). Update the migration pins.
+- [x] 6.5 Amend the unreleased migration `20261210000000_handoff_binding_attempt_retention.sql` (D21): back-fill `scrty_login_failure_streaks.retain_until` with `newest_failure_at + interval '30 days'` and give that column `DEFAULT now() + interval '30 days'`; attempts keep `+ 24 hours`. Add the partial index `ON scrty_login_failure_streaks (retain_until) WHERE held_at IS NULL` (and drop it in Down). Update the migration pins.
   - Red: the populated-database migration test gains a streak whose newest failure is 3 days old; after the migration, `DeleteExpiredStreaks(now)` keeps it.
   - Verified by `(cd store/migrate && go test -count=1 ./...)` and `(cd test && go test -race -count=1 -run 'Migration' .)`.
 
-- [ ] 6.6 Only a judged-wrong password advances the consecutive count (D20): `Charge` takes the window slot only; `Policy.Fail(ctx, Charge) error` advances the streak and emits the lock/held reports and events, and refuses a zero, not-admitted or already-failed charge; a charge that finds its identifier held after `Fail` is refused as held; `Charge` formats without its identifiers. Godoc: `ChargeRule` caller obligations (non-zero `Since`, `RetainUntil` after `at`), `ChargeFailures` second connection inside a caller's transaction, `PurgeExpired` and the durable stores' shared-identifier limit (D22).
+- [x] 6.6 Only a judged-wrong password advances the consecutive count (D20): `Charge` takes the window slot only; `Policy.Fail(ctx, Charge) error` advances the streak and emits the lock/held reports and events, and refuses a zero, not-admitted or already-failed charge; a charge that finds its identifier held after `Fail` is refused as held; `Charge` formats without its identifiers. Godoc: `ChargeRule` caller obligations (non-zero `Since`, `RetainUntil` after `at`), `ChargeFailures` second connection inside a caller's transaction, `PurgeExpired` and the durable stores' shared-identifier limit (D22).
   - Red: `TestPolicy_RefundedChargesDoNotHold` (cap 6; six charge+refund pairs; the seventh charge is admitted, no hold, no lock reported); `TestPolicy_FailAdvancesTheStreak` (table: wrong password holds at the cap; double `Fail` refused; not-admitted refused); `TestPolicy_ChargeRefusedWhenHeldMeanwhile`.
   - Verified by `go test -race -count=1 ./policy/lockout/` and `(cd test && go test -race -count=1 ./storetest/)`.
 
 ## 7. Lockout charge and retention on durable stores
 
-- [ ] 7.1 sqlstore implements `ChargeFailures`/`Refund`: per-key `pg_advisory_xact_lock` in its own READ COMMITTED transaction, recording only while no wait is owed and the window is under the ceiling. It also writes `retain_until` and purges by `retain_until <= cutoff` for attempts and streaks (D20, D22).
+- [x] 7.1 sqlstore implements `ChargeFailures`/`Refund`: per-key `pg_advisory_xact_lock` in its own READ COMMITTED transaction, recording only while no wait is owed and the window is under the ceiling. It also writes `retain_until` and purges by `retain_until <= cutoff` for attempts and streaks (D20, D22).
   - Red: the attempt suite from 6.4 run against sqlstore, plus `TestLockoutPurge_SharedStoreKeepsWhatAnotherPolicyCounts` (the sqlstore row, and the streaks row).
   - Verified by `(cd test && go test -race -count=1 -run 'TestAttemptStore|TestLockoutPurge|TestIsolation' ./sqlstore/ .)`.
-- [ ] 7.2 pgxstore: the same as 7.1. It can run in parallel with 7.3.
+- [x] 7.2 pgxstore: the same as 7.1. It can run in parallel with 7.3.
   - Verified by `(cd store/pgxstore && go test -race -count=1 ./...)` and `(cd test && go test -race -count=1 -run 'TestAttemptStore|TestLockoutPurge' ./pgxstore/ .)`.
-- [ ] 7.3 gormstore: the same as 7.1, including the gorm model columns.
+- [x] 7.3 gormstore: the same as 7.1, including the gorm model columns.
   - Verified by `(cd store/gormstore && go test -race -count=1 ./...)` and `(cd test && go test -race -count=1 -run 'TestAttemptStore|TestLockoutPurge' ./gormstore/ .)`.
 
 ## 8. Store and limiter robustness
