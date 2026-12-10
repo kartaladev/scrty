@@ -1,6 +1,7 @@
 package password_test
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"testing"
@@ -102,6 +103,84 @@ func TestMatch_ShortDerivedKeyRecordIsNotAVerifier(t *testing.T) {
 			},
 		},
 		{
+			name:   "argon2id at the floor, a 16-byte key and an 8-byte salt, verifies",
+			enc:    argonEnc,
+			record: func(*testing.T) []byte { return argonRecord(saltOf(8), 16) },
+			assert: func(t *testing.T, enc password.Encoder, record []byte) {
+				assert.True(t, enc.Recognizes(record))
+				assert.True(t, enc.Match(secret, record))
+				assert.False(t, enc.Match("wrong", record))
+			},
+		},
+		{
+			name:   "argon2id with a 15-byte key",
+			enc:    argonEnc,
+			record: func(*testing.T) []byte { return argonRecord(saltOf(16), 15) },
+			assert: refused,
+		},
+		{
+			name:   "argon2id with a 7-byte salt",
+			enc:    argonEnc,
+			record: func(*testing.T) []byte { return argonRecord(saltOf(7), 32) },
+			assert: refused,
+		},
+		{
+			name:   "argon2id at the ceiling, a 64-byte key and a 64-byte salt, verifies",
+			enc:    argonEnc,
+			record: func(*testing.T) []byte { return argonRecord(saltOf(64), 64) },
+			assert: func(t *testing.T, enc password.Encoder, record []byte) {
+				assert.True(t, enc.Recognizes(record))
+				assert.True(t, enc.Match(secret, record))
+				assert.False(t, enc.Match("wrong", record))
+			},
+		},
+		{
+			name:   "argon2id with a 65-byte key",
+			enc:    argonEnc,
+			record: func(*testing.T) []byte { return argonRecord(saltOf(16), 65) },
+			assert: refused,
+		},
+		{
+			name:   "argon2id with a 65-byte salt",
+			enc:    argonEnc,
+			record: func(*testing.T) []byte { return argonRecord(saltOf(65), 32) },
+			assert: refused,
+		},
+		{
+			name:   "scrypt with a 15-byte key",
+			enc:    scryptEnc,
+			record: func(t *testing.T) []byte { return scryptRecord(t, saltOf(16), 15) },
+			assert: refused,
+		},
+		{
+			name:   "scrypt with a 7-byte salt",
+			enc:    scryptEnc,
+			record: func(t *testing.T) []byte { return scryptRecord(t, saltOf(7), 32) },
+			assert: refused,
+		},
+		{
+			name:   "scrypt at the ceiling, a 64-byte key and a 64-byte salt, verifies",
+			enc:    scryptEnc,
+			record: func(t *testing.T) []byte { return scryptRecord(t, saltOf(64), 64) },
+			assert: func(t *testing.T, enc password.Encoder, record []byte) {
+				assert.True(t, enc.Recognizes(record))
+				assert.True(t, enc.Match(secret, record))
+				assert.False(t, enc.Match("wrong", record))
+			},
+		},
+		{
+			name:   "scrypt with a 65-byte key",
+			enc:    scryptEnc,
+			record: func(t *testing.T) []byte { return scryptRecord(t, saltOf(16), 65) },
+			assert: refused,
+		},
+		{
+			name:   "scrypt with a 65-byte salt",
+			enc:    scryptEnc,
+			record: func(t *testing.T) []byte { return scryptRecord(t, saltOf(65), 32) },
+			assert: refused,
+		},
+		{
 			name: "scrypt with a 1 MiB key is refused without deriving",
 			enc:  scryptEnc,
 			record: func(*testing.T) []byte {
@@ -139,3 +218,5 @@ func TestMatch_ShortDerivedKeyRecordIsNotAVerifier(t *testing.T) {
 }
 
 func rawB64(b []byte) string { return base64.RawStdEncoding.EncodeToString(b) }
+
+func saltOf(n int) []byte { return bytes.Repeat([]byte{0x5a}, n) }

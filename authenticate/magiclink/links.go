@@ -170,9 +170,9 @@ type Links struct {
 // submitted address passed to the user loader as a username
 // (WithAddressResolver), a neutral plain-text message naming no product
 // (WithRenderer), same-device binding on (WithSameDeviceBinding), crypto/rand
-// for the binding value (WithRandom), the chain's logger, else slog.Default, for the log (WithLogger),
-// and delivery that must not block (WithSynchronousDelivery accepts one that
-// does).
+// for the binding value (WithRandom), the chain's logger, else slog.Default,
+// for the log (WithLogger), and delivery that must not block
+// (WithSynchronousDelivery accepts one that does).
 //
 // The link's lifetime is the token manager's TTL, configured there rather than
 // here: there is one place a one-time credential's lifetime is set.

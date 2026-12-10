@@ -1141,6 +1141,8 @@ func TestManagerRotate(t *testing.T) {
 		name string
 		// lifetime is how long the key rotated lives; zero is no expiry.
 		lifetime time.Duration
+		// rotateLifetime is the lifetime Rotate is given for the replacement.
+		rotateLifetime time.Duration
 		// advance moves the manager's clock once the key is issued.
 		advance time.Duration
 		// store wraps the inner store; clk is the manager's clock and cancel
@@ -1201,6 +1203,22 @@ func TestManagerRotate(t *testing.T) {
 
 				_, _, oldErr := m.Verify(t.Context(), old)
 				assert.ErrorIs(t, oldErr, apikey.ErrVerificationFailed)
+			},
+		},
+		{
+			name:           "a negative lifetime is refused, no replacement is stored and the old key stays live",
+			rotateLifetime: -time.Hour,
+			target:         sameKey,
+			assert: func(t *testing.T, m *apikey.Keys, old, fresh string, _ apikey.Key, err error) {
+				require.ErrorIs(t, err, apikey.ErrConfig)
+				assert.Empty(t, fresh)
+
+				keys, listErr := m.List(t.Context(), "svc-billing")
+				require.NoError(t, listErr)
+				assert.Len(t, keys, 1, "nothing was stored for the replacement")
+
+				_, _, oldErr := m.Verify(t.Context(), old)
+				assert.NoError(t, oldErr, "the old key was not revoked")
 			},
 		},
 		{
@@ -1362,7 +1380,7 @@ func TestManagerRotate(t *testing.T) {
 
 			clk.Advance(tc.advance)
 
-			fresh, rec, rotateErr := m.Rotate(ctx, tc.target(t, issued), 0)
+			fresh, rec, rotateErr := m.Rotate(ctx, tc.target(t, issued), tc.rotateLifetime)
 			tc.assert(t, m, old, fresh, rec, rotateErr)
 		})
 	}

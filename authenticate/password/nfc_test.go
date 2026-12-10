@@ -1,27 +1,15 @@
 package password_test
 
 import (
-	"sync/atomic"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/kartaladev/scrty/authenticate/password"
 )
-
-// countingEncoder wraps an encoder and counts Match calls, so a test can see how
-// many derivations a Match through a wrapper costs.
-type countingEncoder struct {
-	password.Encoder
-	matches atomic.Int32
-}
-
-func (c *countingEncoder) Match(input string, encoded []byte) bool {
-	c.matches.Add(1)
-
-	return c.Encoder.Match(input, encoded)
-}
 
 func TestWithNFC(t *testing.T) {
 	t.Parallel()
@@ -32,24 +20,18 @@ func TestWithNFC(t *testing.T) {
 		invalid    = "\xff\xfe"
 	)
 
-	newInner := func(t *testing.T) *countingEncoder {
-		t.Helper()
-
-		inner, err := password.NewScryptEncoder()
-		require.NoError(t, err)
-
-		return &countingEncoder{Encoder: inner}
-	}
-
 	type testCase struct {
-		name   string
-		assert func(t *testing.T, inner *countingEncoder, wrapped password.Encoder)
+		name string
+		// matchCalls is how many times the wrapped encoder's Match must be called;
+		// zero means any number.
+		matchCalls int
+		assert     func(t *testing.T, plain password.Encoder, wrapped password.Encoder)
 	}
 
 	cases := []testCase{
 		{
 			name: "a decomposed password encoded matches its composed form",
-			assert: func(t *testing.T, _ *countingEncoder, wrapped password.Encoder) {
+			assert: func(t *testing.T, _ password.Encoder, wrapped password.Encoder) {
 				encoded, err := wrapped.Encode(decomposed)
 				require.NoError(t, err)
 
@@ -60,8 +42,8 @@ func TestWithNFC(t *testing.T) {
 		},
 		{
 			name: "a hash stored before the opt-in still matches and needs an upgrade",
-			assert: func(t *testing.T, inner *countingEncoder, wrapped password.Encoder) {
-				raw, err := inner.Encoder.Encode(decomposed)
+			assert: func(t *testing.T, plain password.Encoder, wrapped password.Encoder) {
+				raw, err := plain.Encode(decomposed)
 				require.NoError(t, err)
 
 				assert.True(t, wrapped.Match(decomposed, raw), "the raw fallback matches")
@@ -69,33 +51,29 @@ func TestWithNFC(t *testing.T) {
 			},
 		},
 		{
-			name: "a match costs two derivations",
-			assert: func(t *testing.T, inner *countingEncoder, wrapped password.Encoder) {
+			name:       "a match costs two derivations",
+			matchCalls: 2,
+			assert: func(t *testing.T, _ password.Encoder, wrapped password.Encoder) {
 				encoded, err := wrapped.Encode(composed)
 				require.NoError(t, err)
 
-				inner.matches.Store(0)
-
 				assert.True(t, wrapped.Match(composed, encoded))
-				assert.EqualValues(t, 2, inner.matches.Load())
 			},
 		},
 		{
-			name: "a mismatch costs two derivations",
-			assert: func(t *testing.T, inner *countingEncoder, wrapped password.Encoder) {
+			name:       "a mismatch costs two derivations",
+			matchCalls: 2,
+			assert: func(t *testing.T, _ password.Encoder, wrapped password.Encoder) {
 				encoded, err := wrapped.Encode(composed)
 				require.NoError(t, err)
 
-				inner.matches.Store(0)
-
 				assert.False(t, wrapped.Match("other", encoded))
-				assert.EqualValues(t, 2, inner.matches.Load())
 			},
 		},
 		{
 			name: "input that is not valid UTF-8 does not panic and matches its raw hash",
-			assert: func(t *testing.T, inner *countingEncoder, wrapped password.Encoder) {
-				raw, err := inner.Encoder.Encode(invalid)
+			assert: func(t *testing.T, plain password.Encoder, wrapped password.Encoder) {
+				raw, err := plain.Encode(invalid)
 				require.NoError(t, err)
 
 				assert.NotPanics(t, func() {
@@ -109,16 +87,16 @@ func TestWithNFC(t *testing.T) {
 		},
 		{
 			name: "the unwrapped encoder still refuses a different form",
-			assert: func(t *testing.T, inner *countingEncoder, _ password.Encoder) {
-				encoded, err := inner.Encoder.Encode(decomposed)
+			assert: func(t *testing.T, plain password.Encoder, _ password.Encoder) {
+				encoded, err := plain.Encode(decomposed)
 				require.NoError(t, err)
 
-				assert.False(t, inner.Encoder.Match(composed, encoded))
+				assert.False(t, plain.Match(composed, encoded))
 			},
 		},
 		{
 			name: "recognition is the wrapped encoder's",
-			assert: func(t *testing.T, _ *countingEncoder, wrapped password.Encoder) {
+			assert: func(t *testing.T, _ password.Encoder, wrapped password.Encoder) {
 				assert.False(t, wrapped.Recognizes([]byte("not a hash")))
 
 				encoded, err := wrapped.Encode("x")
@@ -132,8 +110,75 @@ func TestWithNFC(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			inner := newInner(t)
-			tc.assert(t, inner, password.WithNFC(inner))
+			plain, err := password.NewScryptEncoder()
+			require.NoError(t, err)
+
+			ctrl := gomock.NewController(t)
+			mock := NewMockEncoder(ctrl)
+			mock.EXPECT().Encode(gomock.Any()).DoAndReturn(plain.Encode).AnyTimes()
+			mock.EXPECT().Recognizes(gomock.Any()).DoAndReturn(plain.Recognizes).AnyTimes()
+			mock.EXPECT().NeedsUpgrade(gomock.Any()).DoAndReturn(plain.NeedsUpgrade).AnyTimes()
+
+			match := mock.EXPECT().Match(gomock.Any(), gomock.Any()).DoAndReturn(plain.Match)
+			if tc.matchCalls > 0 {
+				match.Times(tc.matchCalls)
+			} else {
+				match.AnyTimes()
+			}
+
+			tc.assert(t, plain, password.WithNFC(mock))
+		})
+	}
+}
+
+func TestWithNFC_KeepsBcryptInputLimit(t *testing.T) {
+	t.Parallel()
+
+	bcrypt, err := password.NewBcryptEncoder(password.WithBcryptCost(10))
+	require.NoError(t, err)
+
+	wrapped := password.WithNFC(bcrypt)
+
+	limiter, ok := wrapped.(password.InputLimiter)
+	require.True(t, ok, "the wrapper forwards the limit rather than hiding it")
+	assert.Equal(t, 72, limiter.MaxInputBytes())
+
+	p, err := password.NewPolicy(password.WithEncoder(wrapped))
+	require.NoError(t, err)
+
+	err = p.Check(t.Context(), checkUser(), strings.Repeat("x", 90))
+	rejectedBy(password.RuleTooLong)(t, err)
+}
+
+func TestWithNFC_InputLimitIsZeroWhenInnerStatesNone(t *testing.T) {
+	t.Parallel()
+
+	wrapped := password.WithNFC(forwardingEncoder{inner: fastArgon2id(t)})
+
+	limiter, ok := wrapped.(password.InputLimiter)
+	require.True(t, ok)
+	assert.Zero(t, limiter.MaxInputBytes(), "no limit stated by the wrapped encoder means none")
+}
+
+func TestWithNFC_RefusesANilEncoder(t *testing.T) {
+	t.Parallel()
+
+	var typedNil *password.Argon2idEncoder
+
+	cases := []struct {
+		name string
+		enc  password.Encoder
+	}{
+		{name: "nil", enc: nil},
+		{name: "typed nil", enc: typedNil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.PanicsWithError(t, "password: parameters the algorithm will refuse: WithNFC: encoder is nil",
+				func() { password.WithNFC(tc.enc) })
 		})
 	}
 }

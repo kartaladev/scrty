@@ -2,9 +2,12 @@ package password
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"sync"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/kartaladev/scrty/internal/nilcheck"
 )
 
 // maxRawOnlyRemembered bounds how many raw-form-only matches the wrapper keeps
@@ -29,13 +32,35 @@ const maxRawOnlyRemembered = 1024
 //     such hashes, a bounded number of them, from the Match that found them.
 //     Everything else is the wrapped encoder's answer.
 //
-// The cost is the price of the opt-in: every Match costs twice what enc's
-// does, so size the verification slots and memory for double. Input that is
-// not valid UTF-8 is left as it is by normalization and does not panic. A nil
-// enc is a wiring mistake and panics at construction.
+// # The record
+//
+// NeedsUpgrade is asked about a stored hash alone, so it cannot tell a hash of
+// the as-given form from a hash of the NFC form. The wrapper therefore records,
+// per instance and in process, each hash a Match found only in the as-given
+// form. The record is bounded (1024 hashes, an arbitrary one dropped when
+// full) and an entry is consumed when NeedsUpgrade reads it. A lost entry, from
+// the bound or a restart, only skips an upgrade: the hash still verifies, and
+// the next login that finds it again records it afresh.
+//
+// # Where to wrap
+//
+// Wrap the encoder everywhere it writes or matches the same users' passwords:
+// authenticate.WithPasswordEncoder, [WithEncoder] and admin.WithPasswordEncoder.
+// A password set through an unwrapped path is hashed as given, and a wrapped
+// path still matches it through the raw fallback, but one set through a wrapped
+// path in NFC does not match an unwrapped encoder when typed in another form.
+//
+// # Cost and limits
+//
+// Every Match costs twice what enc's does, so size the verification slots and
+// memory for double. A limit enc states through [InputLimiter] is forwarded,
+// and it applies to the NFC form, which can be longer or shorter than the input
+// in bytes. Input that is not valid UTF-8 is left as it is by normalization and
+// does not panic. A nil enc, typed nil included, is a wiring mistake and panics
+// at construction with an error wrapping [ErrInvalidParameters].
 func WithNFC(enc Encoder) Encoder {
-	if enc == nil {
-		panic("password: WithNFC: encoder is nil")
+	if nilcheck.IsNil(enc) {
+		panic(fmt.Errorf("%w: WithNFC: encoder is nil", ErrInvalidParameters))
 	}
 
 	return &nfcEncoder{Encoder: enc, rawOnly: make(map[[32]byte]struct{})}
@@ -46,6 +71,18 @@ type nfcEncoder struct {
 
 	mu      sync.Mutex
 	rawOnly map[[32]byte]struct{}
+}
+
+var _ InputLimiter = (*nfcEncoder)(nil)
+
+// MaxInputBytes forwards the wrapped encoder's limit, or zero, meaning none,
+// when it states none.
+func (n *nfcEncoder) MaxInputBytes() int {
+	if l, ok := n.Encoder.(InputLimiter); ok {
+		return l.MaxInputBytes()
+	}
+
+	return 0
 }
 
 // Encode hashes the NFC form of input.

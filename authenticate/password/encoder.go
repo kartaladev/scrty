@@ -22,7 +22,9 @@
 // Passwords are hashed exactly as given — no trimming, case folding or Unicode
 // normalization — because any of those would silently let a different string
 // through. "café" written as one code point and as "e" plus a combining accent
-// are two different passwords, as are "hunter2" and " hunter2".
+// are two different passwords, as are "hunter2" and " hunter2". A consumer who
+// wants Unicode Normalization Form C opts in with [WithNFC], at twice the cost
+// of a match.
 //
 // Every encoder's parameters have a floor, taken from the OWASP password-storage
 // minimums; see [ErrWeakParameters]. They also have a ceiling, far above any
@@ -31,12 +33,17 @@
 // anything is accepted, including parameters far stronger than the defaults.
 // The ceilings are not options: a bound the consumer could raise would reopen
 // the process-killing allocation they exist to prevent. A stored record above a
-// ceiling is not recognised and never matches.
+// ceiling is not recognised and never matches. A stored Argon2id or scrypt
+// record also has floors, a derived key of at least 16 bytes and a salt of at
+// least 8, because a shorter key is a lottery rather than a verifier; a record
+// below a floor is not recognised and never matches either.
 //
 // Memory is the parameter worth planning for, because verification costs as much
 // of it as encoding does and concurrent logins multiply it; see
 // [NewArgon2idEncoder] for the sizing.
 package password
+
+//go:generate mockgen -source=encoder.go -destination=encoder_mock_test.go -package=password_test -typed
 
 import (
 	"encoding/base64"
@@ -198,7 +205,9 @@ var b64 = base64.RawStdEncoding
 // recorded parameters are below its own current ones, or that belongs to
 // another algorithm the caller still accepts. It reports false for a hash with
 // stronger parameters, for one it cannot parse, and for one at the current
-// parameters. It derives nothing and never reports on any password.
+// parameters. It derives nothing and reports on no password given to it; an
+// encoder wrapping another, such as [WithNFC], may also remember what an
+// earlier Match learned about a hash.
 //
 // Until a user's hash is upgraded, that user costs the hash's older
 // parameters while an unknown user costs the encoder's current ones, a timing

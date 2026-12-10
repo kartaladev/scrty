@@ -577,8 +577,9 @@ func keyStoreFailed(err error, text string) error {
 // old one.
 //
 // The replacement carries the same principal reference, name and scopes, with
-// whatever lifetime the caller gives — rotation replaces a secret, it does not
-// change what a key may do. An identifier that was never issued is
+// whatever lifetime the caller gives (zero never expires; a negative lifetime is
+// refused with ErrConfig, before anything is stored or revoked) — rotation
+// replaces a secret, it does not change what a key may do. An identifier that was never issued is
 // ErrKeyNotFound, and nothing is issued for it.
 //
 // Only a live key rotates. A key already revoked, or past its expiry, is
