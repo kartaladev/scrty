@@ -16,7 +16,7 @@ The host matcher SHALL ignore ASCII letter case and no other case mapping. A hos
 - **THEN** the rule matches
 
 ### Requirement: The chain normalises the request host before the rules and the handler see it
-On net/http and gin, the chain SHALL hand its rules and the consumer's handler a request whose host has its ASCII letters lower-cased and every trailing dot removed, so the rules and a host router match the same host, and normalising twice changes nothing. The port SHALL be kept, a host holding a non-ASCII byte SHALL be left unchanged, and the caller's own request value SHALL NOT be mutated. On fiber, the host fasthttp already lower-cases SHALL be used as it is.
+On net/http and gin, the chain SHALL hand its rules and the consumer's handler a request whose host has its ASCII letters lower-cased and every trailing dot removed, so the rules and a host router match the same host, and normalising twice changes nothing. The port SHALL be kept, a host holding a non-ASCII byte SHALL be left unchanged, and the caller's own request value SHALL NOT be mutated. On fiber, the rules SHALL see the host normalised the same way.
 
 #### Scenario: Upper-case host behind a case-sensitive router
 - **WHEN** a permit rule matches host `docs.example`, every other request needs authentication, the consumer's `ServeMux` routes `docs.example/` to a public handler and `/` to a private one, and an anonymous request arrives with host `DOCS.example`
@@ -45,7 +45,7 @@ On net/http and gin, the chain SHALL hand its rules and the consumer's handler a
 ## MODIFIED Requirements
 
 ### Requirement: The host matcher
-The host matcher SHALL match a request whose resolved host equals the given host. The comparison SHALL ignore ASCII letter case, and a single trailing dot on the given host. The request's host SHALL be compared as the chain hands it: normalised on net/http and gin, and as fasthttp gives it on fiber, with no further trailing dot removed, so the matcher sees the host the router sees. When the given host carries no port, the request's port SHALL be ignored. When it carries a port, the request's host SHALL carry that same port. An argument that is empty, holds a scheme, a path or user information, or ends in more than one dot, SHALL be refused at construction.
+The host matcher SHALL match a request whose resolved host equals the given host. The comparison SHALL ignore ASCII letter case, and a single trailing dot on the given host. The request's host SHALL be compared as the chain hands it: normalised by the adapter, with no further trailing dot removed, so the matcher sees the host the router sees. When the given host carries no port, the request's port SHALL be ignored. When it carries a port, the request's host SHALL carry that same port. An argument that is empty, holds a scheme, a path or user information, or ends in more than one dot, SHALL be refused at construction.
 
 #### Scenario: Case and port
 - **WHEN** the host matcher is built for `Example.COM`, and requests for host `example.com:8443` and `api.example.com` arrive
@@ -67,7 +67,11 @@ The host matcher SHALL match a request whose resolved host equals the given host
 - **WHEN** the host matcher is built for `example.com.`, and a request for host `example.com` arrives
 - **THEN** it matches
 
-#### Scenario: Trailing dot left on the request by the adapter
-- **WHEN** the host matcher is built for `example.com`, and a fiber request arrives whose host is `example.com.`
+#### Scenario: Trailing dot left on a request that was not normalised
+- **WHEN** the host matcher is built for `example.com`, and it is given a request built with `NewHTTPRequest` alone, outside the chain, whose host is `example.com.`
 - **THEN** it does not match
+
+#### Scenario: Trailing dot behind fiber's host router
+- **WHEN** a fiber chain's rule requires authentication for host `admin.example`, every other request is permitted, fiber's `Domain("admin.example")` routes to a private handler, and an anonymous request arrives with host `admin.example.`
+- **THEN** the rule matches and the request is refused as unauthenticated
 

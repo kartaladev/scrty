@@ -69,7 +69,7 @@ Lanes in one phase run in parallel, in one message. Dispatches within a lane run
 | 3 | H-b: httpsec | 13.4 | Opus | First-time recency and current-password refusal |
 | 3 | H-c: httpsec | 13.7, 13.8, 13.9 | Opus | 13.9 threads run context through `Assemble` |
 | 3 | H-d: httpsec | 13.10, 13.11 | Sonnet | Clone sites, duplicate-key set |
-| 3 | H-e: httpsec | 13.12 | Opus | Security-critical request rewrite at chain entry, both routing directions |
+| 3 | H-e: httpsec, fibersec host view | 13.12 | Opus | Security-critical request rewrite at chain entry, both routing directions |
 | 4 | A1: fibersec | 14.1 | Sonnet | Copies and wiring checks the design states |
 | 4 | A2: ginsec | 14.2 | Sonnet | Same |
 | 4 | C: conformance | 14.3 | Sonnet | Rows in an existing suite |
@@ -536,6 +536,7 @@ Before naming them, check the option type with `go doc ./httpsec Option`, and ma
   - Red `TestRequestWithHost` row: `RequestWithHost("docs.example..")` panics with an error matching `ErrConfig` (a rule that could never match fails at construction); `docs.example.` still builds and matches `docs.example`.
   - Red (reproduce first) a CORS row: an `Origin` whose host holds the Kelvin sign (U+212A, `https://Key.example`) is not trusted for a trusted origin `https://key.example`; the trusted-origin and origin parsing in `cors.go` fold ASCII only (`internal/ascii`). If the row passes before the change, record it as not reproduced and leave `cors.go` unchanged.
   - A test pins the OIDC provider construction check's host normalisation (`oidc_provider.go` through the shared helper): a provider URL differing only in host case or trailing dot is treated as the same host.
+  - Red `fibersec` table (each row anonymous; rules `RequestWithHost("admin.example")` → authenticated, everything else permitted; `app.Domain("admin.example").Get("/", private)`, `app.Get("/", public)`): hosts `admin.example.`, `ADMIN.Example.`, `admin.example..`, `admin.example.:8443` → 401, never the private handler; `admin.example` → 401; `docs.example` → public 200. Implement: the fibersec exchange's `Host()` returns `ascii.NormaliseHost` of the fasthttp host (rules' view only; fiber's own context is not rewritten).
   - FAIL. Implement `NormaliseHost`, then apply it where the net/http adapter builds the chain's request copy, setting `Host` and, when non-empty, `URL.Host`; the rules evaluate the normalised host. The matcher strips a trailing dot from the rule's host only. `csrf.go` `sameOriginAsRequest` and DPoP's `htu` comparison normalise both hosts with `ascii.NormaliseHost`. Godoc on `RequestWithHost`: rules assume the chain sits in front of the host router; the request's host is normalised by `Middleware` (not by `NewHTTPRequest` alone). PASS.
   - Run `go test -race -count=1 -run 'TestHostRule|TestRequestWith' ./httpsec/` and `go test -race -count=1 ./internal/ascii/`, then the full `./httpsec/` and the fibersec, ginsec and `test/httpsecconformance` dependents.
 
