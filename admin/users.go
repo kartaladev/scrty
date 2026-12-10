@@ -710,6 +710,13 @@ func (u *Users) callEmailNotice(
 	return u.cfg.emailNotice(ctx, userID, previous, at)
 }
 
+// revokers are the revokers a service ends a user's sign-ins with; either may
+// be nil, which ends nothing of its kind.
+type revokers struct {
+	sessions SessionRevoker
+	grants   GrantRevoker
+}
+
 // signOut is what endSignIns ends after a committed change.
 type signOut struct {
 	// actor is the change's actor, named on a failure's event.
@@ -750,31 +757,37 @@ const (
 // otherwise an error matching ErrSessionsNotRevoked and each failure's cause;
 // when a bound ended a revocation, the text says so.
 func (u *Users) endSignIns(ctx context.Context, o signOut) error {
+	return u.cfg.endSignIns(ctx, revokers{sessions: u.cfg.revoker, grants: u.cfg.grants}, o)
+}
+
+// endSignIns is Users.endSignIns over the revokers r, so the Importer ends
+// sign-ins the same way.
+func (c *common) endSignIns(ctx context.Context, r revokers, o signOut) error {
 	var (
 		errs    []error
 		limited bool
 	)
 
-	if o.sessions && u.cfg.revoker != nil {
-		bound, err := u.revocationStep(ctx, func(bc context.Context) error {
-			return u.cfg.revoker.DeleteByUser(bc, o.user)
+	if o.sessions && r.sessions != nil {
+		bound, err := c.revocationStep(ctx, func(bc context.Context) error {
+			return r.sessions.DeleteByUser(bc, o.user)
 		})
 		if err != nil {
-			u.cfg.logger.LogAttrs(ctx, slog.LevelError, msgSessionsFailed, diag.Failure("session-revoker", err)...)
+			c.logger.LogAttrs(ctx, slog.LevelError, msgSessionsFailed, diag.Failure("session-revoker", err)...)
 			errs, limited = append(errs, err), limited || bound
 		}
 	}
 
-	if o.grants && u.cfg.grants != nil {
-		bound, err := u.revocationStep(ctx, func(bc context.Context) error {
-			return u.cfg.grants.RevokeUserGrants(bc, o.user, o.cause)
+	if o.grants && r.grants != nil {
+		bound, err := c.revocationStep(ctx, func(bc context.Context) error {
+			return r.grants.RevokeUserGrants(bc, o.user, o.cause)
 		})
 		if err != nil {
-			u.cfg.logger.LogAttrs(ctx, slog.LevelError, msgGrantsFailed, diag.Failure("grant-revoker", err)...)
-			u.cfg.events.Report(ctx, event.Event{
-				Name: event.GrantRevokeFailed, At: u.cfg.clock.Now(), Outcome: event.OutcomeFailure,
+			c.logger.LogAttrs(ctx, slog.LevelError, msgGrantsFailed, diag.Failure("grant-revoker", err)...)
+			c.events.Report(ctx, event.Event{
+				Name: event.GrantRevokeFailed, At: c.clock.Now(), Outcome: event.OutcomeFailure,
 				User: o.user, Actor: o.actor,
-			}, u.cfg.logger)
+			}, c.logger)
 
 			errs, limited = append(errs, err), limited || bound
 		}
@@ -799,11 +812,11 @@ func (u *Users) endSignIns(ctx context.Context, o signOut) error {
 // bounded to detach.RevocationTimeout, and returns whether the bound is what
 // ended it and its sanitised error. ctx only tags the abort record of an
 // error that cannot be inspected.
-func (u *Users) revocationStep(ctx context.Context, step func(context.Context) error) (bool, error) {
+func (c *common) revocationStep(ctx context.Context, step func(context.Context) error) (bool, error) {
 	bc, cancel := detach.Bounded(ctx, detach.RevocationTimeout)
 	defer cancel()
 
-	err := porterr.SanitizeTo(ctx, u.cfg.logger, step(bc), porterr.ErrUnwalkable)
+	err := porterr.SanitizeTo(ctx, c.logger, step(bc), porterr.ErrUnwalkable)
 	if err == nil {
 		return false, nil
 	}

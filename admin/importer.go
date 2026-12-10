@@ -3,6 +3,7 @@ package admin
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -25,6 +26,91 @@ type importerConfig struct {
 	attributeLimits
 	// reserve is how long a renamed-away username is reserved; zero is off.
 	reserve time.Duration
+	// revokers end the sign-ins of a user whose import changed the password
+	// hash or deactivated them; nil ends nothing of its kind.
+	revokers revokers
+}
+
+// causeImport is the cause an import's grant revocation records.
+const causeImport = "admin_import"
+
+// WithImportSessionRevocation makes an Importer end every session of a user
+// whose import changed the stored password hash, or turned the user from
+// active to inactive, as Users does after SetPassword and Deactivate
+// (WithSessionRevocation). The store reports what an import changed
+// (ImportStore.ImportUser); after it commits and UserImported is reported,
+// Import calls revoker.DeleteByUser with the user's identifier, on a context
+// detached from the caller's cancellation (its values are kept) and bounded
+// to the library's revocation limit (ten seconds), so a caller that hangs up
+// after the commit still ends the sessions.
+//
+// Any other import ends nothing: a creation, an unchanged import, a
+// reactivation, and an update that changes only the username, the email or
+// other values. A rename ends nothing here, unlike Users.Update, because
+// sessions are keyed by the identifier, which an import never changes.
+//
+// When the revocation fails, the import stays committed and its event and
+// audit record are delivered, the failure is logged at error level, and
+// Import returns the result with an error matching ErrSessionsNotRevoked that
+// wraps the cause. Importing the same payload again finds it unchanged and
+// ends nothing, so retry by calling revoker.DeleteByUser directly.
+//
+// The revoker runs when the store returns, not when a transaction the caller
+// holds commits. A caller that wraps imports in its own transaction, which
+// scrty's stores join, leaves this option out and revokes after its own
+// commit, reading what changed from the ImportResult.
+//
+// A nil revoker, typed nil included, fails NewImporter with an error matching
+// ErrConfig.
+//
+// Default: no revoker; no import ends a session.
+func WithImportSessionRevocation(revoker SessionRevoker) ImporterOption {
+	return importerOption(func(c *importerConfig) error {
+		if nilcheck.IsNil(revoker) {
+			return fmt.Errorf(
+				"%w: session revoker is nil; leave admin.WithImportSessionRevocation out to revoke nothing", ErrConfig)
+		}
+
+		c.revokers.sessions = revoker
+
+		return nil
+	})
+}
+
+// WithImportGrantRevocation makes an Importer revoke every provider grant of
+// a user, offline grants included, after an import that changed the stored
+// password hash or turned the user from active to inactive: it calls
+// revoker.RevokeUserGrants with the user's identifier and the cause
+// "admin_import", after the session revoker when
+// WithImportSessionRevocation gives one, on a context of its own detached
+// from the caller's cancellation and bounded to the library's revocation
+// limit. It works with or without a session revoker. Any other import
+// revokes no grant.
+//
+// When the revocation fails, the import stays committed and its event is
+// delivered; the failure is logged at error level and reported as
+// event.GrantRevokeFailed, and Import returns the result with an error
+// matching ErrSessionsNotRevoked that wraps every cause. Retry by calling
+// RevokeUserGrants directly. Like the session revoker, it runs when the store
+// returns, not when a transaction the caller holds commits.
+//
+// *oidcprovider.Provider satisfies GrantRevoker as it is.
+//
+// A nil revoker, typed nil included, fails NewImporter with an error matching
+// ErrConfig.
+//
+// Default: no revoker; no import revokes a provider grant.
+func WithImportGrantRevocation(revoker GrantRevoker) ImporterOption {
+	return importerOption(func(c *importerConfig) error {
+		if nilcheck.IsNil(revoker) {
+			return fmt.Errorf(
+				"%w: grant revoker is nil; leave admin.WithImportGrantRevocation out to revoke nothing", ErrConfig)
+		}
+
+		c.revokers.grants = revoker
+
+		return nil
+	})
 }
 
 // maxImportRoles bounds the roles of one imported user, and maxHashBytes the
@@ -99,8 +185,14 @@ func NewImporter(store ImportStore, recognizer password.Recognizer, opts ...Impo
 }
 
 // Import writes the user by its identifier and reports whether it was
-// created, updated or unchanged. A created or updated user is reported as
-// event.UserImported; an unchanged one reports nothing.
+// created, updated or unchanged, and, for an update, which of the password
+// hash, the active flag, the username and the email it changed and whether it
+// deactivated the user (ImportResult). A created or updated user is reported as
+// event.UserImported, whose Changed names those changed fields ("password",
+// "active", "username", "email") and never a value; an unchanged one reports
+// nothing. A store result whose outcome is undefined, or whose change report
+// contradicts itself or the payload, is an error: nothing is reported or
+// revoked, although the store may have committed the write.
 //
 // The identifier is opaque to the service: it must be neither blank nor over
 // the length bound, and its form is the store's to judge (scrty's stores
@@ -124,43 +216,84 @@ func NewImporter(store ImportStore, recognizer password.Recognizer, opts ...Impo
 // consumer that wants the policy on imported names runs
 // DefaultUsernamePolicy().CheckUsername on its rows first.
 //
-// Import never revokes sessions, even when it changes a username; sessions are
-// keyed by the user identifier, which an import leaves alone. A consumer who
-// wants them ended revokes after an import that changes a username (see
-// WithSessionRevocation).
-func (im *Importer) Import(ctx context.Context, user ImportedUser) (ImportOutcome, error) {
+// By default Import ends no sign-in. With WithImportSessionRevocation or
+// WithImportGrantRevocation, an update that changed the password hash or
+// turned the user inactive ends the user's sessions or revokes their provider
+// grants after the store returns and the event is reported; a failure returns
+// the result with an error matching ErrSessionsNotRevoked, the import kept.
+// Any other import ends nothing, a rename included: sessions are keyed by the
+// user identifier, which an import leaves alone.
+func (im *Importer) Import(ctx context.Context, user ImportedUser) (ImportResult, error) {
 	actor, err := ActorFrom(ctx)
 	if err != nil {
-		return 0, err
+		return ImportResult{}, err
 	}
 
 	user = copyImported(user)
 
 	if err := im.validate(user); err != nil {
-		return 0, err
+		return ImportResult{}, err
 	}
 
-	out, err := im.store.ImportUser(ctx, user, release(im.cfg.common, im.cfg.reserve))
+	res, err := im.store.ImportUser(ctx, user, release(im.cfg.common, im.cfg.reserve))
 	if err != nil {
-		return 0, fmt.Errorf("admin: import user: %w", err)
+		return ImportResult{}, fmt.Errorf("admin: import user: %w", err)
 	}
 
-	switch out {
-	case ImportUnchanged:
-		return out, nil
-	case ImportCreated, ImportUpdated:
-	default:
-		return 0, fmt.Errorf("admin: import user: the store reported outcome %d, which is none of the defined outcomes", out)
+	if err := checkImportResult(res, user); err != nil {
+		return ImportResult{}, fmt.Errorf("admin: import user: %w", err)
 	}
 
-	r := changeReport{actor: actor, name: event.UserImported, user: user.ID, target: string(user.ID)}
+	if res.Outcome == ImportUnchanged {
+		return res, nil
+	}
+
+	r := changeReport{
+		actor: actor, name: event.UserImported, user: user.ID, target: string(user.ID), changed: res.Changed.Fields(),
+	}
 	if im.cfg.auditing() {
 		r.after = importedRecord(user)
 	}
 
 	im.cfg.report(ctx, r)
 
-	return out, nil
+	if !res.Changed.Has(ImportChangedPasswordHash) && !res.Deactivated {
+		return res, nil
+	}
+
+	return res, im.cfg.endSignIns(ctx, im.cfg.revokers, signOut{
+		actor: actor, user: user.ID, sessions: true, grants: true, cause: causeImport,
+	})
+}
+
+// checkImportResult refuses a store's result that is no defined outcome, or
+// whose change report contradicts itself or the payload: a changed field on a
+// creation or an unchanged import, a bit no constant defines, or a
+// deactivation that does not match the active flag changing to the payload's
+// false. Sign-ins are ended on that report, so one that cannot be trusted is
+// an error, not a guess.
+func checkImportResult(res ImportResult, user ImportedUser) error {
+	switch res.Outcome {
+	case ImportCreated, ImportUnchanged:
+		if res.Changed != 0 || res.Deactivated {
+			return fmt.Errorf("the store reported changed fields for outcome %v", res.Outcome)
+		}
+
+		return nil
+	case ImportUpdated:
+	default:
+		return fmt.Errorf("the store reported outcome %d, which is none of the defined outcomes", res.Outcome)
+	}
+
+	if res.Changed&^importChangesAll != 0 {
+		return fmt.Errorf("the store reported changed-field bits %#x, which no field defines", uint8(res.Changed&^importChangesAll))
+	}
+
+	if res.Deactivated != (res.Changed.Has(ImportChangedActive) && !user.Active) {
+		return errors.New("the store reported a deactivation that does not match the active flag it changed")
+	}
+
+	return nil
 }
 
 func (im *Importer) validate(u ImportedUser) error {

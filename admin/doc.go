@@ -263,8 +263,9 @@
 // a protected privilege (ProtectedPrivilege), or with the write guards on the
 // super role, with no holder; nothing is written. ErrEscalation, returned only
 // by a guarded store, reports a write that exceeds what the actor may do.
-// ErrSessionsNotRevoked reports a committed rename, deactivation, deletion or
-// administrator password set whose opted-in session or grant revocation failed;
+// ErrSessionsNotRevoked reports a committed rename, deactivation, deletion,
+// administrator password set, or import that changed a password hash or
+// deactivated, whose opted-in session or grant revocation failed;
 // the error also wraps the revoker's cause, so the change is stored and only the
 // sign-out is in doubt. A storage failure matches none of them. Error text never
 // contains a username, an email, an attribute value or a password hash.

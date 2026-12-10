@@ -111,8 +111,8 @@ func (stubStore) SetPassword(context.Context, identity.UserID, int64, []byte, ti
 	return admin.User{}, admin.ErrNotFound
 }
 
-func (stubStore) ImportUser(context.Context, admin.ImportedUser, admin.UsernameRelease) (admin.ImportOutcome, error) {
-	return 0, admin.ErrNotFound
+func (stubStore) ImportUser(context.Context, admin.ImportedUser, admin.UsernameRelease) (admin.ImportResult, error) {
+	return admin.ImportResult{}, admin.ErrNotFound
 }
 
 func (stubStore) ListRoles(context.Context, string) ([]admin.Role, error) {

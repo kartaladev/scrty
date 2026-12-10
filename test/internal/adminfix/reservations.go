@@ -254,13 +254,13 @@ func runReservationCaseFolding(t *testing.T, h Harness) {
 				in := admin.ImportedUser{ID: ada.ID, Username: capitalised(held), Name: "Imported", Active: true}
 				out, err := h.Imports.ImportUser(ctx, in, liveRelease())
 				require.NoError(t, err)
-				require.Equal(t, admin.ImportUpdated, out)
+				require.Equal(t, admin.ImportUpdated, out.Outcome)
 				assert.Equal(t, 0, reservationsFolded(t, h.DB, held), "a case-only import rename reserves nothing")
 
 				in.Username = uniq("away")
 				out, err = h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 				require.NoError(t, err)
-				require.Equal(t, admin.ImportUpdated, out)
+				require.Equal(t, admin.ImportUpdated, out.Outcome)
 				_, err = h.Users.CreateUser(ctx, admin.NewUser{ID: newID(t), Username: strings.ToUpper(held)})
 				return err
 			},

@@ -266,7 +266,7 @@ func (h *brokeredHarness) apply(
 		if err != nil {
 			return err
 		}
-		if createOnly && outcome != admin.ImportCreated {
+		if createOnly && outcome.Outcome != admin.ImportCreated {
 			return errors.New("the provisioned user already existed")
 		}
 
@@ -311,7 +311,7 @@ func (h *brokeredHarness) importUser(t *testing.T, active bool, email, name, has
 		Attributes:      map[string]string{"dept": "legacy"},
 	})
 	require.NoError(t, err)
-	require.Equal(t, admin.ImportCreated, outcome)
+	require.Equal(t, admin.ImportCreated, outcome.Outcome)
 
 	return user
 }

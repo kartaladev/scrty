@@ -42,10 +42,10 @@ func (m *MockImportStore) EXPECT() *MockImportStoreMockRecorder {
 }
 
 // ImportUser mocks base method.
-func (m *MockImportStore) ImportUser(ctx context.Context, user admin.ImportedUser, release admin.UsernameRelease) (admin.ImportOutcome, error) {
+func (m *MockImportStore) ImportUser(ctx context.Context, user admin.ImportedUser, release admin.UsernameRelease) (admin.ImportResult, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ImportUser", ctx, user, release)
-	ret0, _ := ret[0].(admin.ImportOutcome)
+	ret0, _ := ret[0].(admin.ImportResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -63,19 +63,19 @@ type MockImportStoreImportUserCall struct {
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockImportStoreImportUserCall) Return(arg0 admin.ImportOutcome, arg1 error) *MockImportStoreImportUserCall {
+func (c *MockImportStoreImportUserCall) Return(arg0 admin.ImportResult, arg1 error) *MockImportStoreImportUserCall {
 	c.Call = c.Call.Return(arg0, arg1)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockImportStoreImportUserCall) Do(f func(context.Context, admin.ImportedUser, admin.UsernameRelease) (admin.ImportOutcome, error)) *MockImportStoreImportUserCall {
+func (c *MockImportStoreImportUserCall) Do(f func(context.Context, admin.ImportedUser, admin.UsernameRelease) (admin.ImportResult, error)) *MockImportStoreImportUserCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockImportStoreImportUserCall) DoAndReturn(f func(context.Context, admin.ImportedUser, admin.UsernameRelease) (admin.ImportOutcome, error)) *MockImportStoreImportUserCall {
+func (c *MockImportStoreImportUserCall) DoAndReturn(f func(context.Context, admin.ImportedUser, admin.UsernameRelease) (admin.ImportResult, error)) *MockImportStoreImportUserCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

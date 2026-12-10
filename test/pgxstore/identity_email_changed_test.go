@@ -152,7 +152,7 @@ func TestIdentityStore_EmailChangedAt(t *testing.T) {
 
 				out, err := s.ImportUser(ctx, in, admin.UsernameRelease{})
 				require.NoError(t, err)
-				require.Equal(t, admin.ImportCreated, out)
+				require.Equal(t, admin.ImportCreated, out.Outcome)
 
 				assert.True(t, stored(t, ctx, conn.DB, string(in.ID)).IsZero())
 			},

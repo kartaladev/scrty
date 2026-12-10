@@ -869,7 +869,7 @@ func runImport(t *testing.T, h Harness) {
 
 		out, err := h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 		require.NoError(t, err)
-		assert.Equal(t, admin.ImportCreated, out)
+		assert.Equal(t, admin.ImportCreated, out.Outcome)
 
 		got, err := h.Users.GetUser(ctx, in.ID)
 		require.NoError(t, err)
@@ -884,7 +884,7 @@ func runImport(t *testing.T, h Harness) {
 
 		out, err = h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 		require.NoError(t, err)
-		assert.Equal(t, admin.ImportUnchanged, out)
+		assert.Equal(t, admin.ImportUnchanged, out.Outcome)
 		again, err := h.Users.GetUser(ctx, in.ID)
 		require.NoError(t, err)
 		assert.Equal(t, got, again)
@@ -894,7 +894,7 @@ func runImport(t *testing.T, h Harness) {
 		in.UpdatedAt = in.UpdatedAt.Add(time.Hour)
 		out, err = h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 		require.NoError(t, err)
-		assert.Equal(t, admin.ImportUpdated, out)
+		assert.Equal(t, admin.ImportUpdated, out.Outcome)
 		updated, err := h.Users.GetUser(ctx, in.ID)
 		require.NoError(t, err)
 		assert.Equal(t, "Changed", updated.Name)
@@ -916,7 +916,7 @@ func runImport(t *testing.T, h Harness) {
 		lower := time.Now().Add(-time.Minute)
 		out, err := h.Imports.ImportUser(ctx, bare, admin.UsernameRelease{})
 		require.NoError(t, err)
-		require.Equal(t, admin.ImportCreated, out)
+		require.Equal(t, admin.ImportCreated, out.Outcome)
 		got, err := h.Users.GetUser(ctx, bare.ID)
 		require.NoError(t, err)
 		assert.True(t, got.CreatedAt.After(lower), "a creation time not given is the time of the import, got %v", got.CreatedAt)
@@ -925,7 +925,7 @@ func runImport(t *testing.T, h Harness) {
 		// Reimported without times: nothing to compare or write, so unchanged.
 		out, err = h.Imports.ImportUser(ctx, bare, admin.UsernameRelease{})
 		require.NoError(t, err)
-		assert.Equal(t, admin.ImportUnchanged, out, "times not given are not compared")
+		assert.Equal(t, admin.ImportUnchanged, out.Outcome, "times not given are not compared")
 
 		// An existing user with stored times, reimported without them and
 		// with a changed name: updated, and the stored times are kept.
@@ -935,12 +935,12 @@ func runImport(t *testing.T, h Harness) {
 		timed.CreatedAt, timed.UpdatedAt = time.Time{}, time.Time{}
 		out, err = h.Imports.ImportUser(ctx, timed, admin.UsernameRelease{})
 		require.NoError(t, err)
-		assert.Equal(t, admin.ImportUnchanged, out, "times not given are not compared with the stored ones")
+		assert.Equal(t, admin.ImportUnchanged, out.Outcome, "times not given are not compared with the stored ones")
 
 		timed.Name = "Renamed"
 		out, err = h.Imports.ImportUser(ctx, timed, admin.UsernameRelease{})
 		require.NoError(t, err)
-		assert.Equal(t, admin.ImportUpdated, out)
+		assert.Equal(t, admin.ImportUpdated, out.Outcome)
 		kept, err := h.Users.GetUser(ctx, timed.ID)
 		require.NoError(t, err)
 		assert.True(t, time.Date(2021, 3, 4, 5, 6, 7, 0, time.UTC).Equal(kept.CreatedAt), "got %v", kept.CreatedAt)
@@ -1071,8 +1071,8 @@ func runImport(t *testing.T, h Harness) {
 		in := newImported(t, role)
 		outs := make([]admin.ImportOutcome, 8)
 		errs := race(8, func(i int) error {
-			var err error
-			outs[i], err = h.Imports.ImportUser(t.Context(), in, admin.UsernameRelease{})
+			res, err := h.Imports.ImportUser(t.Context(), in, admin.UsernameRelease{})
+			outs[i] = res.Outcome
 			return err
 		})
 		created := 0

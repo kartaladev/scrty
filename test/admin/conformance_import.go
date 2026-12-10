@@ -1,6 +1,7 @@
 package admintest
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -32,6 +33,8 @@ func runImportSuite(t *testing.T, newFixture Factory) {
 	t.Run("Reservation", func(t *testing.T) { runImportReservationCases(t, newFixture) })
 	t.Run("ImportUsernameCase", func(t *testing.T) { runImportUsernameCaseCase(t, newFixture) })
 	t.Run("ImportEmailChangedAt", func(t *testing.T) { runImportEmailChangedAtCases(t, newFixture) })
+	t.Run("ImportReportsChangedFields", func(t *testing.T) { runImportChangedFieldsCases(t, newFixture) })
+	t.Run("ImportChangeRace", func(t *testing.T) { runImportChangeRaceCase(t, newFixture) })
 }
 
 // importHashes are two password hashes an import stores as given.
@@ -100,7 +103,9 @@ func requireImported(ctx context.Context, t *testing.T, f Fixture, in admin.Impo
 
 	hash, err := f.Users().CurrentPasswordHash(ctx, in.ID)
 	require.NoError(t, err)
-	assert.Equal(t, in.PasswordHash, hash, "the hash is stored unchanged")
+	// No hash may come back nil or empty: CurrentPasswordHash promises an
+	// empty hash for a user without one, not either spelling.
+	assert.True(t, bytes.Equal(in.PasswordHash, hash), "the hash is stored unchanged")
 
 	return got
 }
@@ -112,6 +117,11 @@ type importChange struct {
 	// change returns the payload with one field changed. roles are the roles
 	// the case created, a and b held by the first import and c not.
 	change func(t *testing.T, in admin.ImportedUser, roles [3]string) admin.ImportedUser
+	// changed is the security-relevant field the change must be reported as
+	// changing, zero for any other field.
+	changed admin.ImportChanges
+	// deactivated is whether the change turns the user inactive.
+	deactivated bool
 }
 
 // importFieldChanges change one field each, every field of ImportedUser but
@@ -122,67 +132,67 @@ var importFieldChanges = []importChange{
 		in.Name = "Renamed upstream"
 
 		return in
-	}},
+	}, 0, false},
 	{"username", func(t *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.Username = username(t, 50)
 
 		return in
-	}},
+	}, admin.ImportChangedUsername, false},
 	{"email", func(t *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.Email = email(t, 50)
 
 		return in
-	}},
+	}, admin.ImportChangedEmail, false},
 	{"email verification time", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.EmailVerifiedAt = verifiedAt.Add(time.Hour)
 
 		return in
-	}},
+	}, 0, false},
 	{"email verification cleared", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.EmailVerifiedAt = time.Time{}
 
 		return in
-	}},
+	}, 0, false},
 	{"password hash", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.PasswordHash = slices.Clone(importHashes[1])
 
 		return in
-	}},
+	}, admin.ImportChangedPasswordHash, false},
 	{"deactivated", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.Active = false
 
 		return in
-	}},
+	}, admin.ImportChangedActive, true},
 	{"attribute value changed", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.Attributes["source"] = "ldap"
 
 		return in
-	}},
+	}, 0, false},
 	{"attribute added", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.Attributes["phone"] = "+62 21 555"
 
 		return in
-	}},
+	}, 0, false},
 	{"attribute removed", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		delete(in.Attributes, "department")
 
 		return in
-	}},
+	}, 0, false},
 	{"every attribute removed", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.Attributes = map[string]string{}
 
 		return in
-	}},
+	}, 0, false},
 	{"creation time", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.CreatedAt = importCreatedAt.Add(-24 * time.Hour)
 
 		return in
-	}},
+	}, 0, false},
 	{"update time", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.UpdatedAt = importUpdatedAt.Add(48 * time.Hour)
 
 		return in
-	}},
+	}, 0, false},
 }
 
 // importRoleChanges change the roles the payload names. They run in the role
@@ -192,22 +202,22 @@ var importRoleChanges = []importChange{
 		in.Roles = []string{r[0], r[1], r[2]}
 
 		return in
-	}},
+	}, 0, false},
 	{"role removed", func(_ *testing.T, in admin.ImportedUser, r [3]string) admin.ImportedUser {
 		in.Roles = []string{r[0]}
 
 		return in
-	}},
+	}, 0, false},
 	{"role swapped for another", func(_ *testing.T, in admin.ImportedUser, r [3]string) admin.ImportedUser {
 		in.Roles = []string{r[0], r[2]}
 
 		return in
-	}},
+	}, 0, false},
 	{"every role removed", func(_ *testing.T, in admin.ImportedUser, _ [3]string) admin.ImportedUser {
 		in.Roles = nil
 
 		return in
-	}},
+	}, 0, false},
 }
 
 // runImportChangeCases checks the three outcomes over one changed field per
@@ -244,13 +254,17 @@ func runImportChangeCases(t *testing.T, newFixture Factory, rows []importChange,
 
 			out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 			require.NoError(t, err)
-			require.Equal(t, admin.ImportCreated, out, "the first import of an identifier creates the user")
+			require.Equal(t, admin.ImportCreated, out.Outcome, "the first import of an identifier creates the user")
+			assert.Equal(t, admin.ImportResult{Outcome: admin.ImportCreated}, out,
+				"a creation names no changed field and reports no deactivation")
 
 			created := requireImported(ctx, t, f, in)
 
 			out, err = f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 			require.NoError(t, err)
-			assert.Equal(t, admin.ImportUnchanged, out, "re-importing equal values changes nothing")
+			assert.Equal(t, admin.ImportUnchanged, out.Outcome, "re-importing equal values changes nothing")
+			assert.Equal(t, admin.ImportResult{Outcome: admin.ImportUnchanged}, out,
+				"an unchanged import names no changed field")
 
 			same := mustGetUser(ctx, t, f, in.ID)
 			assert.Equal(t, created.Version, same.Version, "an unchanged import must not write: the version moved")
@@ -263,15 +277,20 @@ func runImportChangeCases(t *testing.T, newFixture Factory, rows []importChange,
 			// higher version, and unchanged when imported again.
 			out, err = f.Importer().ImportUser(ctx, cloneImport(changed), admin.UsernameRelease{})
 			require.NoError(t, err)
-			assert.Equal(t, admin.ImportUpdated, out,
+			assert.Equal(t, admin.ImportUpdated, out.Outcome,
 				"an import whose %s differs from the stored one must update the user", row.name)
+			assert.Equal(t, row.changed, out.Changed,
+				"an import whose %s differs reports %v as changed, want %v", row.name, out.Changed.Fields(), row.changed.Fields())
+			assert.Equal(t, row.deactivated, out.Deactivated,
+				"an import whose %s differs reports deactivated=%v", row.name, out.Deactivated)
 
 			updated := requireImported(ctx, t, f, changed)
 			assert.Greater(t, updated.Version, created.Version, "an updating import increases the version")
 
 			out, err = f.Importer().ImportUser(ctx, cloneImport(changed), admin.UsernameRelease{})
 			require.NoError(t, err)
-			assert.Equal(t, admin.ImportUnchanged, out, "re-importing the updated values changes nothing")
+			assert.Equal(t, admin.ImportUnchanged, out.Outcome, "re-importing the updated values changes nothing")
+			assert.Zero(t, out.Changed, "re-importing the updated values names no changed field")
 			assert.Equal(t, updated.Version, mustGetUser(ctx, t, f, in.ID).Version,
 				"an unchanged import must not write: the version moved")
 		})
@@ -294,7 +313,7 @@ func runImportUnknownRoleCase(t *testing.T, newFixture Factory) {
 	known := importedUser(t, 0, role)
 	out, err := f.Importer().ImportUser(ctx, known, admin.UsernameRelease{})
 	require.NoError(t, err)
-	require.Equal(t, admin.ImportCreated, out)
+	require.Equal(t, admin.ImportCreated, out.Outcome)
 
 	in := importedUser(t, 1, role, roleName(t, "ghost"))
 
@@ -325,7 +344,7 @@ func runImportRaceCase(t *testing.T, newFixture Factory) {
 
 		errs := together(t, importers, func(i int) error {
 			out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
-			outcomes[i] = out
+			outcomes[i] = out.Outcome
 
 			return err
 		})
@@ -462,7 +481,7 @@ func runImportDeletedUserRefusedCase(t *testing.T, newFixture Factory) {
 
 	out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 	require.NoError(t, err)
-	require.Equal(t, admin.ImportCreated, out)
+	require.Equal(t, admin.ImportCreated, out.Outcome)
 
 	u := mustGetUser(ctx, t, f, in.ID)
 	require.NoError(t, f.Users().DeleteUser(ctx, u.ID, u.Version))
@@ -546,7 +565,7 @@ func runImportIdentifierAsGivenCases(t *testing.T, newFixture Factory) {
 				return
 			}
 
-			require.Equal(t, admin.ImportCreated, out)
+			require.Equal(t, admin.ImportCreated, out.Outcome)
 			got := mustGetUser(ctx, t, f, in.ID)
 			assert.Equal(t, in.ID, got.ID, "an accepted identifier is returned exactly as given")
 
@@ -600,7 +619,7 @@ func runImportAfterRenameCase(t *testing.T, newFixture Factory) {
 	in := importedUser(t, 0)
 	out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 	require.NoError(t, err)
-	require.Equal(t, admin.ImportCreated, out)
+	require.Equal(t, admin.ImportCreated, out.Outcome)
 
 	users, err := admin.NewUsers(f.Users())
 	require.NoError(t, err)
@@ -626,7 +645,7 @@ func runImportAfterRenameCase(t *testing.T, newFixture Factory) {
 
 	out, err = importer.Import(ctx, again)
 	require.NoError(t, err, "the import after a rename must succeed (reason matched: %s)", reasonOf(err))
-	assert.Equal(t, admin.ImportUnchanged, out,
+	assert.Equal(t, admin.ImportUnchanged, out.Outcome,
 		"an import equal to the renamed user, the new username included, changes nothing")
 	assert.Empty(t, rec.names(), "an unchanged import emits no event")
 

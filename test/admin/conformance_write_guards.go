@@ -1526,8 +1526,8 @@ func guardOutside(t *testing.T, f Fixture) {
 					return err
 				}
 
-				if out != admin.ImportCreated {
-					return fmt.Errorf("the import reported %v, not created", out)
+				if out.Outcome != admin.ImportCreated {
+					return fmt.Errorf("the import reported %v, not created", out.Outcome)
 				}
 
 				return w.deactivate(sys, t, w.g, carol)

@@ -196,12 +196,12 @@ func runImportRenames(t *testing.T, s ReservationService) {
 
 	out, err := im.Import(serviceCtx(t), in)
 	require.NoError(t, err)
-	require.Equal(t, admin.ImportCreated, out)
+	require.Equal(t, admin.ImportCreated, out.Outcome)
 
 	in.Username = next
 	out, err = im.Import(serviceCtx(t), in)
 	require.NoError(t, err)
-	require.Equal(t, admin.ImportUpdated, out)
+	require.Equal(t, admin.ImportUpdated, out.Outcome)
 
 	_, err = s.Users.CreateUser(t.Context(), admin.NewUser{ID: newID(t), Username: old, Name: "Taker"})
 	requireExists(t, err, admin.FieldUsername)

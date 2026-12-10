@@ -266,7 +266,8 @@ func WithIDGenerator(generator id.Generator) ListOption {
 //	Delete       the soft deletion committed
 //	SetPassword  the password was written and the caller is not the user
 //
-// Reactivate, Importer.Import and any other update revoke nothing. A
+// Reactivate and any other update revoke nothing. Importer.Import revokes only
+// under its own option (WithImportSessionRevocation). A
 // deactivation of a user already inactive writes nothing and reports no event,
 // but revokes again and returns the outcome, so repeating it retries a failed
 // revocation.
@@ -401,7 +402,8 @@ func WithEmailChangeNotice(notify EmailChangeNotifier) UsersOption {
 //
 // *oidcprovider.Provider satisfies GrantRevoker as it is.
 //
-// Rename, Reactivate and Importer.Import revoke no grant: grants belong to
+// Rename and Reactivate revoke no grant, and Importer.Import revokes only
+// under its own option (WithImportGrantRevocation): grants belong to
 // the user's identifier, which a rename does not change. A password set the
 // user makes herself revokes her grants too, unlike her sessions (see
 // WithSessionRevocation): an offline refresh token taken before the change,

@@ -1,6 +1,7 @@
 package admin_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -190,25 +191,42 @@ func ExampleUsers() {
 }
 
 // exampleImportStore holds imported users by identifier and writes only what
-// differs.
+// differs, reporting the security-relevant fields it changed.
 type exampleImportStore struct {
 	users map[identity.UserID]admin.ImportedUser
 }
 
 func (s *exampleImportStore) ImportUser(
 	_ context.Context, u admin.ImportedUser, _ admin.UsernameRelease,
-) (admin.ImportOutcome, error) {
+) (admin.ImportResult, error) {
 	old, ok := s.users[u.ID]
 	s.users[u.ID] = u
 
 	switch {
 	case !ok:
-		return admin.ImportCreated, nil
+		return admin.ImportResult{Outcome: admin.ImportCreated}, nil
 	case reflect.DeepEqual(old, u):
-		return admin.ImportUnchanged, nil
-	default:
-		return admin.ImportUpdated, nil
+		return admin.ImportResult{Outcome: admin.ImportUnchanged}, nil
 	}
+
+	res := admin.ImportResult{Outcome: admin.ImportUpdated, Deactivated: old.Active && !u.Active}
+	if !bytes.Equal(old.PasswordHash, u.PasswordHash) {
+		res.Changed |= admin.ImportChangedPasswordHash
+	}
+
+	if old.Active != u.Active {
+		res.Changed |= admin.ImportChangedActive
+	}
+
+	if old.Username != u.Username {
+		res.Changed |= admin.ImportChangedUsername
+	}
+
+	if old.Email != u.Email {
+		res.Changed |= admin.ImportChangedEmail
+	}
+
+	return res, nil
 }
 
 // ExampleImporter imports a user with a bcrypt hash from another system, twice:
@@ -240,7 +258,7 @@ func ExampleImporter() {
 
 	for range 2 {
 		out, err := importer.Import(ctx, ada)
-		fmt.Println(out, err)
+		fmt.Println(out.Outcome, err)
 	}
 
 	ada.PasswordHash = []byte("plain-text-is-not-a-hash")

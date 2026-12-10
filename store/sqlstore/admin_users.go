@@ -741,6 +741,12 @@ func (s *IdentityStore) SetPassword(
 // written only when one differs. The identifier of a deleted user is
 // admin.ErrAlreadyExists: an import never undeletes a user.
 //
+// The result's change report (admin.ImportResult Changed and Deactivated)
+// compares the row locked above with the payload, before the write and in the
+// same transaction, so concurrent imports of one identifier, which the
+// identifier lock queues, each report only what their own write changed: the
+// first to write names the change, the rest find it stored.
+//
 // Roles are granted in the order given, the first primary; repeated and
 // empty names are skipped. A role the catalogue (scrty_roles) does not hold
 // is admin.ErrNotFound. A new grant takes its super-role flag from the
@@ -748,7 +754,7 @@ func (s *IdentityStore) SetPassword(
 // flags and window.
 func (s *IdentityStore) ImportUser(
 	ctx context.Context, in admin.ImportedUser, release admin.UsernameRelease,
-) (admin.ImportOutcome, error) {
+) (admin.ImportResult, error) {
 	const op = "import user"
 
 	// The identifier is returned as given, so only the one spelling the
@@ -756,16 +762,16 @@ func (s *IdentityStore) ImportUser(
 	// the nil UUID (design D14).
 	uid, ok := storekit.ParseUserID(in.ID)
 	if !ok || uid.IsZero() {
-		return 0, s.refuseInput(ctx, op, in.ID, "the identifier is not a non-nil UUID in canonical lowercase text")
+		return admin.ImportResult{}, s.refuseInput(ctx, op, in.ID, "the identifier is not a non-nil UUID in canonical lowercase text")
 	}
 	if in.Username == "" {
-		return 0, s.refuseInput(ctx, op, in.ID, "the username is empty")
+		return admin.ImportResult{}, s.refuseInput(ctx, op, in.ID, "the username is empty")
 	}
 	if !storekit.Storable(in.Username, in.Name, in.Email) || !storekit.Storable(in.Roles...) {
-		return 0, s.refuseInput(ctx, op, in.ID, "a field holds text that cannot be stored")
+		return admin.ImportResult{}, s.refuseInput(ctx, op, in.ID, "a field holds text that cannot be stored")
 	}
 	if err := checkAttributes(op, in.Attributes); err != nil {
-		return 0, s.refuse(ctx, op, in.ID, err)
+		return admin.ImportResult{}, s.refuse(ctx, op, in.ID, err)
 	}
 
 	roles := storekit.SurvivingRoles(in.Roles)
@@ -779,7 +785,7 @@ func (s *IdentityStore) ImportUser(
 		primary = roles[0]
 	}
 
-	var outcome admin.ImportOutcome
+	var outcome admin.ImportResult
 	// An import can deactivate a user or rebuild their grants: judged.
 	w := judgedWrite{
 		op: op, administrative: true, holder: true, super: true, target: in.ID, importID: uid.String(),
@@ -836,7 +842,7 @@ func (s *IdentityStore) ImportUser(
 				if err := writeAttributes(ctx, q, op, uid, in.Attributes); err != nil {
 					return err
 				}
-				outcome = admin.ImportCreated
+				outcome = admin.ImportResult{Outcome: admin.ImportCreated}
 
 				return nil
 			}
@@ -869,9 +875,11 @@ func (s *IdentityStore) ImportUser(
 		rolesDiffer := !sameRoles(stored, roles)
 		attrsDiffer := !sameAttributes(attrs, in.Attributes)
 		if cur.values.equal(want) && !rolesDiffer && !attrsDiffer {
-			outcome = admin.ImportUnchanged
+			outcome = admin.ImportResult{Outcome: admin.ImportUnchanged}
 			return nil
 		}
+		// The report compares the row locked above, in this transaction.
+		report := cur.values.changes(want)
 
 		var setUsername, setEmail string
 		if want.username != cur.values.username {
@@ -943,12 +951,13 @@ func (s *IdentityStore) ImportUser(
 				return err
 			}
 		}
-		outcome = admin.ImportUpdated
+		report.Outcome = admin.ImportUpdated
+		outcome = report
 
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		return admin.ImportResult{}, err
 	}
 
 	return outcome, nil
@@ -993,6 +1002,29 @@ func (v importValues) equal(o importValues) bool {
 		v.verifiedAt.Equal(o.verifiedAt) && bytes.Equal(v.password, o.password) && v.active == o.active &&
 		(o.createdAt.IsZero() || v.createdAt.Equal(o.createdAt)) &&
 		(o.updatedAt.IsZero() || v.updatedAt.Equal(o.updatedAt))
+}
+
+// changes reports the security-relevant fields o changes on v, as stored,
+// each compared byte for byte, and whether it turns an active user inactive.
+// The caller compares the row it locked, in the transaction that writes o,
+// so the report describes that write.
+func (v importValues) changes(o importValues) admin.ImportResult {
+	var res admin.ImportResult
+	if !bytes.Equal(v.password, o.password) {
+		res.Changed |= admin.ImportChangedPasswordHash
+	}
+	if v.active != o.active {
+		res.Changed |= admin.ImportChangedActive
+		res.Deactivated = v.active
+	}
+	if v.username != o.username {
+		res.Changed |= admin.ImportChangedUsername
+	}
+	if v.email != o.email {
+		res.Changed |= admin.ImportChangedEmail
+	}
+
+	return res
 }
 
 // givenOr is t, or fallback when t is zero: a time an import did not give.
