@@ -220,7 +220,10 @@ func TestSecurityEvents_LockReportedOnce(t *testing.T) {
 				}
 				wg.Wait()
 
-				require.Equal(t, int32(concurrent), store.charges.Load(),
+				// A refused charge waits for the admitted one to settle and
+				// charges again (lockout.WithChargeSettleWait), so the
+				// barrier sees each login at least once.
+				require.GreaterOrEqual(t, store.charges.Load(), int32(concurrent),
 					"every concurrent failure crossed the barrier through the charge")
 
 				return lockRun{events: w.rec.all()}

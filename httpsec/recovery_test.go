@@ -1241,6 +1241,7 @@ func lockRecovery(t *testing.T, h *recoveryHarness) {
 	require.NoError(t, err)
 
 	h.chainOpts = append(h.chainOpts, httpsec.WithPolicyEngine(engineOf(t, lockoutPolicy)))
+	h.attemptsView = lockoutPolicy.Attempts()
 	// Locked under the account e2eAddress resolves to.
 	require.NoError(t, h.attempts.RecordFailure(t.Context(), acctKey(e2eUser), time.Now()))
 }

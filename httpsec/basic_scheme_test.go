@@ -61,6 +61,11 @@ func TestBasicAuth_AcceptsCredentialsInRFC9110Shapes(t *testing.T) {
 		{name: "the scheme with no credential", header: "Basic", assert: passedThrough},
 		{name: "the scheme and a space with no credential", header: "Basic ", assert: passedThrough},
 		{name: "a scheme that only starts like Basic", header: "Basically " + cred, assert: passedThrough},
+		// U+017F (long s) folds to "s" under Unicode case folding, which RFC
+		// 9110's ASCII-only scheme comparison does not do.
+		{name: "a look-alike scheme with a long s", header: "Ba\u017fic " + cred, assert: passedThrough},
+		// U+00A0 is no separator: only SP is (1*SP).
+		{name: "a no-break space after the scheme", header: "Basic\u00a0" + cred, assert: passedThrough},
 		{
 			name:   "a credential that is not base64",
 			header: "BASIC not-base64!!",

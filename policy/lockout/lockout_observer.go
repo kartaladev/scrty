@@ -503,6 +503,7 @@ func (o *observedAttempts) charge(
 		err = fmt.Errorf("%w: %w", ErrTypedRecordNotStored, err)
 	}
 	c.life = &chargeLife{p: p, text: keyText, key: key, at: at, count: count}
+	p.settles.add(keyText)
 
 	return c, nil, err
 }

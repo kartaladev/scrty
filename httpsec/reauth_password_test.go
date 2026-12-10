@@ -666,7 +666,9 @@ func TestReauthPassword(t *testing.T) {
 			// behind a decoy verification by default.
 			name: "a locked account is refused as a locked login and its password is not compared",
 			wire: func(t *testing.T, f *pwFixture) {
-				f.chainOpts = append(f.chainOpts, httpsec.WithPolicyEngine(lockingAda(t)))
+				engine, view := lockingAda(t)
+				f.attemptStore = view
+				f.chainOpts = append(f.chainOpts, httpsec.WithPolicyEngine(engine))
 			},
 			request: passwordOf(reauthAdaPassword),
 			assert: func(t *testing.T, f *pwFixture, s *session.Session, out served) {
@@ -838,7 +840,9 @@ func TestReauthPassword(t *testing.T) {
 			name: "a locked account is charged to the source, which is then throttled",
 			wire: func(t *testing.T, f *pwFixture) {
 				f.loginOpts = append(f.loginOpts, httpsec.WithLoginLimiter(memLimiter(t, 1, time.Hour)))
-				f.chainOpts = append(f.chainOpts, httpsec.WithPolicyEngine(lockingAda(t)))
+				engine, view := lockingAda(t)
+				f.attemptStore = view
+				f.chainOpts = append(f.chainOpts, httpsec.WithPolicyEngine(engine))
 			},
 			before: func(t *testing.T, _ *pwFixture, c *httpsec.Chain, tok string) {
 				out := serve(t, c, passwordOf(reauthAdaPassword)(t.Context(), t, tok))
@@ -1213,7 +1217,10 @@ func TestReauthPasswordReportsReleaseWithoutResolver(t *testing.T) {
 	// The view's charge refuses a held identifier before its password is
 	// checked, so a held ada never re-proves through it: the store here is a
 	// consumer's wrapper that does not forward lockout.Charger, which records
-	// after the check, and clears and reports through the view as before.
+	// after the check, and clears and reports through the view as before. The
+	// chain still builds because no lockout policy is registered in its engine
+	// (newPwFixture registers none): with one registered, New refuses a store
+	// that offers no Charger (TestNew_RefusesLockoutAttemptsWithoutCharger).
 	f.attemptStore = unchargedAttempts{AttemptStore: lockoutPolicy.Attempts()}
 
 	s := f.newSession(t, factor.Password, session.MFANone)

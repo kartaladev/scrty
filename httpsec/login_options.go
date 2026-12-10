@@ -53,24 +53,26 @@ type FormLoginDeps struct {
 	// from New.
 	Tokens token.Generator
 
-	// Attempts is where a failed login is recorded and a successful one clears
-	// what came before. Supply the account-lockout policy's own view,
+	// Attempts is where a failed login is charged, before its password is
+	// checked, and where a successful one clears what came before. Supply the
+	// account-lockout policy's own view,
 	// [github.com/kartaladev/scrty/policy/lockout.Policy.Attempts]: it records
-	// into the store the policy reads, it charges each login before its
+	// into the store the policy reads; it charges each login before its
 	// password is checked (lockout.Charger), so concurrent guesses at the
-	// moment a wait lapses get one password check between them, and it is what reports lockout transitions
-	// to an observer the policy was given and a lock as the security events
-	// authn_login_fail_max and authn_login_lock. A bare store the policy also
-	// reads locks just the same, but nothing recorded through it is reported. A failure
-	// recorded in one store and counted in another locks nothing.
+	// moment a wait lapses get one password check between them; and it is what
+	// reports lockout transitions to an observer the policy was given and a
+	// lock as the security events authn_login_fail_max and authn_login_lock.
+	// A failure recorded in one store and counted in another locks nothing.
 	//
-	// When the policy has a consecutive-failure cap (lockout.WithFailureStreakLimit),
-	// its view is required: only the view advances the consecutive count, so
-	// any other store here, the policy's own bare store included, fails New
-	// with a configuration error naming this field. That check covers only
-	// the policies registered in the engine before New runs: a capped policy
-	// added later is not checked, and its view must still be what this login
-	// records into.
+	// While a lockout policy is registered in the engine, this store must offer
+	// lockout.Charger: a bare store, or a wrapper around the view that does not
+	// forward it, fails New with a configuration error naming this field, since
+	// it could only record after the check. When the policy has a
+	// consecutive-failure cap (lockout.WithFailureStreakLimit), the view itself
+	// is required: only the view advances the consecutive count. Both checks
+	// cover only the policies registered in the engine before New runs. On a
+	// chain with no lockout policy any store will do, and a refused password is
+	// recorded into it after the check.
 	Attempts policy.AttemptStore
 }
 

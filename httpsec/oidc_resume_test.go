@@ -876,6 +876,8 @@ func TestOIDCResume(t *testing.T) {
 					func(r *http.Request) { r.Header.Add("Authorization", "Basic dTpw") })
 				require.ErrorIs(t, a.err, httpsec.ErrMalformedRequest)
 				assert.Equal(t, http.StatusBadRequest, a.status)
+				assert.Equal(t, []string{`Bearer error="invalid_request"`}, a.header.Values("WWW-Authenticate"),
+					"RFC 6750 §3.1's challenge for a malformed request")
 				flowUnspent(t, w, handle, flow)
 			},
 		},

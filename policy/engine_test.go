@@ -1614,3 +1614,73 @@ func TestDecisionConstructors(t *testing.T) {
 		policy.Decision{Outcome: policy.Challenge, Challenge: policy.ChallengeMFA},
 		policy.ChallengeDecision(policy.ChallengeMFA))
 }
+
+// chargerStub is a consumer's policy that reports whether it needs failures
+// charged before the credential is checked.
+type chargerStub struct {
+	stubPolicy
+	requires bool
+}
+
+func (s chargerStub) RequiresAttemptCharge() bool { return s.requires }
+
+// TestRequiredAttemptChargers pins the wiring-time question a chain asks
+// before it lets a password login record after the check: which registered
+// policies need each failure charged before the credential is checked.
+func TestRequiredAttemptChargers(t *testing.T) {
+	t.Parallel()
+
+	pre := []policy.Phase{policy.PreAuthentication}
+
+	type testCase struct {
+		name     string
+		policies func(t *testing.T) []policy.Policy
+		assert   func(t *testing.T, got []string)
+	}
+
+	cases := []testCase{
+		{
+			name: "a lockout policy, capped or not, needs the charge",
+			policies: func(t *testing.T) []policy.Policy {
+				t.Helper()
+
+				return []policy.Policy{must.Must(lockout.New()), must.Must(lockout.New(lockout.WithFailureStreakLimit(10)))}
+			},
+			assert: func(t *testing.T, got []string) {
+				assert.Equal(t, []string{"account-lockout", "account-lockout"}, got)
+			},
+		},
+		{
+			name: "a consumer policy says for itself",
+			policies: func(*testing.T) []policy.Policy {
+				return []policy.Policy{
+					chargerStub{stubPolicy: stubPolicy{name: "needs", phases: pre}, requires: true},
+					chargerStub{stubPolicy: stubPolicy{name: "does-not", phases: pre}},
+				}
+			},
+			assert: func(t *testing.T, got []string) {
+				assert.Equal(t, []string{"needs"}, got)
+			},
+		},
+		{
+			name: "a policy that does not implement the interface needs nothing",
+			policies: func(*testing.T) []policy.Policy {
+				return []policy.Policy{stubPolicy{name: "plain", phases: pre}}
+			},
+			assert: func(t *testing.T, got []string) {
+				assert.Nil(t, got)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e, err := policy.NewEngine(tc.policies(t)...)
+			require.NoError(t, err)
+
+			tc.assert(t, e.RequiredAttemptChargers())
+		})
+	}
+}

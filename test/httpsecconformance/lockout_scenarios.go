@@ -29,13 +29,14 @@ func unknownAndKnownUsernamesLockAlike() Scenario {
 	return Scenario{
 		Name: "an unknown username is locked exactly like a known one",
 		Build: func(t *testing.T) ChainSpec {
-			// The chain records into the same store the policy counts in.
+			// The chain charges through the policy's view, into the store the
+			// policy counts in.
 			attempts := must.Must(lockout.NewMemoryAttemptStore())
 			effects := newEffects(t)
-			effects.Attempts = attempts
 
 			lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(attempts))
 			require.NoError(t, err)
+			effects.Attempts = lockoutPolicy.Attempts()
 			engine, err := policy.NewEngine(lockoutPolicy)
 			require.NoError(t, err)
 

@@ -448,3 +448,30 @@ func noTimeDenied(name string) Decision {
 		Reason:  fmt.Errorf("%w: the %s policy was given no evaluation time", ErrDenied, name),
 	}
 }
+
+// RequiredAttemptChargers reports, by Name, every registered policy that needs
+// each failed credential charged before the credential is checked, in
+// registration order, one entry per registration.
+//
+// It is how a component that checks credentials, such as an HTTP security
+// chain with form login or Basic authentication, checks its wiring before it
+// serves: an account-lockout policy counts concurrent guesses correctly only
+// when each is charged atomically before its check, and a login that can only
+// record after the check would let every guess racing at a lapse through. The
+// answer is drawn from the optional AttemptChargeRequirer interface, and a
+// policy that does not implement it needs nothing. A policy registered for no
+// phase is never asked anything, so it is never reported.
+//
+// It returns a fresh slice, nil when nothing is required, and is meant for
+// wiring time rather than for the request path.
+func (e *Engine) RequiredAttemptChargers() []string {
+	var names []string
+
+	for _, p := range e.asked {
+		if r, ok := p.(AttemptChargeRequirer); ok && r.RequiresAttemptCharge() {
+			names = append(names, p.Name())
+		}
+	}
+
+	return names
+}

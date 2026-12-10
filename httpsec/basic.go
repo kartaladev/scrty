@@ -435,25 +435,26 @@ type BasicAuthDeps struct {
 	// establishes no session and no token, so nothing it writes needs one.
 	Authenticator authenticate.Authenticator
 
-	// Attempts is where a refused credential is recorded. Supply the
-	// account-lockout policy's own view, [lockout.Policy.Attempts]: it records
-	// into the store the policy reads, it charges each request before its
-	// password is checked (lockout.Charger), and it is what reports lockout transitions
-	// to an observer the policy was given and a lock as the security events
-	// authn_login_fail_max and authn_login_lock. A bare store the policy also
-	// reads locks just the same, but nothing recorded through it is reported. A password
-	// guessed at over Basic counts towards the same lockout as one guessed at over
-	// the login form. A successful authentication clears the account's failures
-	// (or the identifier's, for an authenticator that resolves no account)
-	// through it, as form login does.
+	// Attempts is where a refused credential is charged, before its password
+	// is checked. Supply the account-lockout policy's own view,
+	// [lockout.Policy.Attempts]: it records into the store the policy reads;
+	// it charges each request before its password is checked
+	// (lockout.Charger); and it is what reports lockout transitions to an
+	// observer the policy was given and a lock as the security events
+	// authn_login_fail_max and authn_login_lock. A password guessed at over
+	// Basic counts towards the same lockout as one guessed at over the login
+	// form. A successful authentication clears the account's failures (or the
+	// identifier's, for an authenticator that resolves no account) through it,
+	// as form login does.
 	//
-	// When the policy has a consecutive-failure cap (lockout.WithFailureStreakLimit),
-	// its view is required: only the view advances the consecutive count, so
-	// any other store here, the policy's own bare store included, fails New
-	// with a configuration error naming this field. That check covers only
-	// the policies registered in the engine before New runs: a capped policy
-	// added later is not checked, and its view must still be what this login
-	// records into.
+	// While a lockout policy is registered in the engine, this store must offer
+	// lockout.Charger: a bare store, or a wrapper around the view that does not
+	// forward it, fails New with a configuration error naming this field. When
+	// the policy has a consecutive-failure cap (lockout.WithFailureStreakLimit),
+	// the view itself is required: only the view advances the consecutive
+	// count. Both checks cover only the policies registered in the engine
+	// before New runs. On a chain with no lockout policy any store will do, and
+	// a refused password is recorded into it after the check.
 	Attempts policy.AttemptStore
 }
 

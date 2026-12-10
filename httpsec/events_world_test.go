@@ -143,8 +143,12 @@ func newEventsWorldOf(t *testing.T, spec eventsWorldSpec, extra ...httpsec.Optio
 	users.EXPECT().LoadByUserID(gomock.Any(), e2eUser).AnyTimes().
 		DoAndReturn(func(any, identity.UserID) (*identity.Details, error) { return details(), nil })
 
+	// Slots enough for every concurrent login a row sends, with a wait no
+	// row reaches, whatever GOMAXPROCS is: a login that waited out the
+	// default slot count would be answered busy before its charge.
 	authn, err := authenticate.NewUsernamePasswordAuthenticator(users,
-		authenticate.WithPasswordEncoder(e2eEncoder(t)))
+		authenticate.WithPasswordEncoder(e2eEncoder(t)),
+		authenticate.WithPasswordVerificationLimit(8, time.Minute))
 	require.NoError(t, err)
 
 	lock, err := lockout.New(append([]lockout.Option{lockout.WithClock(w.clk)}, spec.lockout...)...)

@@ -703,6 +703,13 @@ func (c *config) build() (*Chain, error) {
 		return nil, err
 	}
 
+	// A lockout policy counts racing guesses only when each login charges it
+	// before the password check, which needs an attempt store offering the
+	// charge.
+	if err := c.checkAttemptChargers(); err != nil {
+		return nil, err
+	}
+
 	// An interval that coalesces activity writes leaves the stored last-access
 	// time up to one interval stale, which an idle policy no longer than that
 	// would read as an idle session.
@@ -1607,6 +1614,48 @@ func (c *config) checkAttemptViews() error {
 		}
 
 		return nil
+	}
+
+	if err := eachInterceptor(c, func(l *formLogin) error {
+		return check("FormLoginDeps.Attempts", l.attempts)
+	}); err != nil {
+		return err
+	}
+
+	return eachInterceptor(c, func(b *basicAuth) error {
+		return check("BasicAuthDeps.Attempts", b.attempts)
+	})
+}
+
+// checkAttemptChargers refuses a chain whose password logins cannot charge a
+// registered policy that needs each failure charged before the credential is
+// checked (policy.AttemptChargeRequirer, which the account-lockout policy
+// is): a login whose attempt store offers no lockout.Charger, a bare store or
+// a consumer's wrapper around the policy's view that does not forward it,
+// could only record after the check, and every guess racing for an identifier
+// at the moment its wait lapses would have its password checked. Accepting it
+// would silently drop that guarantee, so it is a configuration error naming
+// the field. A chain with no such policy keeps recording after the check.
+//
+// Only policies registered in the engine before New runs are checked.
+func (c *config) checkAttemptChargers() error {
+	if c.engine == nil {
+		return nil
+	}
+
+	required := c.engine.RequiredAttemptChargers()
+	if len(required) == 0 {
+		return nil
+	}
+
+	check := func(field string, attempts policy.AttemptStore) error {
+		if _, ok := chargerOf(attempts); ok {
+			return nil
+		}
+
+		return newConfigError("%s offers no lockout.Charger, which the %q policy needs to charge each login "+
+			"before its password is checked: give it that policy's view (lockout.Policy.Attempts), "+
+			"or forward lockout.Charger from a wrapper around it", field, required[0])
 	}
 
 	if err := eachInterceptor(c, func(l *formLogin) error {

@@ -1055,7 +1055,7 @@ func TestChangePasswordEndpointLetsTheNewPasswordIn(t *testing.T) {
 	h.expectSessionOpened("a-new-token")
 
 	login := h.formLoginDeps()
-	login.Attempts = store
+	login.Attempts = lockoutPolicy.Attempts()
 
 	chain, err := httpsec.New(
 		httpsec.WithLogger(h.logger()),
@@ -1366,7 +1366,7 @@ func TestChangePasswordEndpointLetsTheNewPasswordInAfterARename(t *testing.T) {
 
 	login := h.formLoginDeps()
 	login.Authenticator = consumerResolvingAuthenticator{MockAuthenticator: authn, MockIdentifierResolver: resolver}
-	login.Attempts = store
+	login.Attempts = lockoutPolicy.Attempts()
 
 	chain, err := httpsec.New(
 		httpsec.WithLogger(h.logger()),

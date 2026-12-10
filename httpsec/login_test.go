@@ -905,8 +905,11 @@ func newLockResponseHarness(t *testing.T, decoy bool) *lockResponseHarness {
 }
 
 // chain builds form login and Basic over the harness's authenticator, judged
-// by engine, with opts applied last.
-func (h *lockResponseHarness) chain(t *testing.T, engine *policy.Engine, opts ...httpsec.Option) (*httpsec.Chain, error) {
+// by engine and recording into attempts (a fresh memory store when nil), with
+// opts applied last.
+func (h *lockResponseHarness) chain(
+	t *testing.T, engine *policy.Engine, attempts policy.AttemptStore, opts ...httpsec.Option,
+) (*httpsec.Chain, error) {
 	t.Helper()
 
 	ctrl := gomock.NewController(t)
@@ -914,7 +917,9 @@ func (h *lockResponseHarness) chain(t *testing.T, engine *policy.Engine, opts ..
 	sessions, err := session.New(session.WithStore(NewMockStore(ctrl)))
 	require.NoError(t, err)
 
-	attempts := must.Must(lockout.NewMemoryAttemptStore())
+	if attempts == nil {
+		attempts = must.Must(lockout.NewMemoryAttemptStore())
+	}
 
 	base := []httpsec.Option{
 		httpsec.WithLogger(slog.New(h.logs)),
@@ -936,8 +941,10 @@ const lockedAdaID identity.UserID = "u-1"
 // lockingAda is an engine whose sliding lockout holds ada locked: her account
 // (lockedAdaID), which a chain over scrty's provider resolves her to, and the
 // identifier ada, which a chain over an authenticator exposing no resolver
-// keys her by.
-func lockingAda(t *testing.T) *policy.Engine {
+// keys her by. It returns the lockout's view too, which a password login on
+// the chain records into: a chain with a lockout policy refuses any store
+// that cannot charge it.
+func lockingAda(t *testing.T) (*policy.Engine, policy.AttemptStore) {
 	t.Helper()
 
 	attempts := must.Must(lockout.NewMemoryAttemptStore())
@@ -948,7 +955,7 @@ func lockingAda(t *testing.T) *policy.Engine {
 		lockout.WithAttemptStore(attempts), lockout.WithSliding(1, time.Hour))
 	require.NoError(t, err)
 
-	return engineOf(t, lockoutPolicy)
+	return engineOf(t, lockoutPolicy), lockoutPolicy.Attempts()
 }
 
 // TestChain_LockResponse pins how form login and Basic answer a locked
@@ -960,7 +967,7 @@ func TestChain_LockResponse(t *testing.T) {
 
 	type testCase struct {
 		name    string
-		engine  func(t *testing.T) *policy.Engine
+		engine  func(t *testing.T) (*policy.Engine, policy.AttemptStore)
 		opts    []httpsec.Option
 		basic   bool
 		matches int
@@ -1024,8 +1031,8 @@ func TestChain_LockResponse(t *testing.T) {
 		},
 		{
 			name: "another pre-authentication deny is unchanged",
-			engine: func(t *testing.T) *policy.Engine {
-				return denyingIn(t, policy.PreAuthentication, errPreAuthStoreDown)
+			engine: func(t *testing.T) (*policy.Engine, policy.AttemptStore) {
+				return denyingIn(t, policy.PreAuthentication, errPreAuthStoreDown), nil
 			},
 			assert: func(t *testing.T, out served) {
 				require.ErrorIs(t, out.err, errPreAuthStoreDown)
@@ -1051,7 +1058,8 @@ func TestChain_LockResponse(t *testing.T) {
 				h.enc.EXPECT().Match(lockedGuess, lockReferenceHash).Return(false).Times(tc.matches)
 			}
 
-			c, err := h.chain(t, tc.engine(t), tc.opts...)
+			engine, attempts := tc.engine(t)
+			c, err := h.chain(t, engine, attempts, tc.opts...)
 			require.NoError(t, err)
 
 			if tc.basic {
@@ -1141,7 +1149,7 @@ func TestChain_LockResponseWarning(t *testing.T) {
 				h.authn = tc.authn(t)
 			}
 
-			_, err := h.chain(t, nil, tc.opts...)
+			_, err := h.chain(t, nil, nil, tc.opts...)
 			require.NoError(t, err)
 
 			var warnings []slog.Record

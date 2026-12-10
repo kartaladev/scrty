@@ -68,14 +68,24 @@ func (*chargeEncoder) NeedsUpgrade([]byte) bool { return false }
 type hookedLockoutStore struct {
 	lockout.Store
 
-	chargeErr   error
-	refundErr   error
-	streakErr   error
-	afterCharge func()
+	chargeErr error
+	refundErr error
+
+	// hangUpInCharge, when set, ends the caller's request inside the charge,
+	// which then fails with the context's error, as a driver does.
+	hangUpInCharge func()
+	streakErr      error
+	afterCharge    func()
 
 	// heldMeanwhile has the streak write find the identifier held by another
 	// attempt.
 	heldMeanwhile bool
+
+	// streakEntered, when set, is closed as the first streak write begins,
+	// and streakBlock holds that write until it is closed.
+	streakEntered chan struct{}
+	streakBlock   chan struct{}
+	enterOnce     sync.Once
 
 	charges atomic.Int32
 	refunds atomic.Int32
@@ -88,6 +98,12 @@ func (s *hookedLockoutStore) ChargeFailures(
 
 	if s.chargeErr != nil {
 		return lockout.Charge{}, s.chargeErr
+	}
+
+	if s.hangUpInCharge != nil {
+		s.hangUpInCharge()
+
+		return lockout.Charge{}, fmt.Errorf("charge_test: charge: %w", ctx.Err())
 	}
 
 	c, err := s.Store.ChargeFailures(ctx, key, typed, at, rule)
@@ -115,6 +131,11 @@ func (s *hookedLockoutStore) AddStreakFailure(
 		return lockout.FailureStreak{}, false, s.streakErr
 	}
 
+	if s.streakBlock != nil {
+		s.enterOnce.Do(func() { close(s.streakEntered) })
+		<-s.streakBlock
+	}
+
 	if s.heldMeanwhile {
 		return lockout.FailureStreak{Failures: limit, Newest: at, HeldAt: at.Add(-time.Second)}, false, nil
 	}
@@ -134,8 +155,9 @@ func (f chargeAuthn) Authenticate(ctx context.Context, c identity.Credentials) (
 type chargeRigSpec struct {
 	// slots is the authenticator's verification slot count, and 0 the default
 	// count (runtime.GOMAXPROCS), each with a wait long enough that no request
-	// is answered busy.
-	slots int
+	// is answered busy unless slotWait replaces it.
+	slots    int
+	slotWait time.Duration
 	// delay is how long a check of ada's password takes.
 	delay time.Duration
 	// authn replaces the built-in authenticator.
@@ -187,10 +209,15 @@ func newChargeRig(t *testing.T, spec chargeRigSpec) *chargeRig {
 			slots = runtime.GOMAXPROCS(0)
 		}
 
+		wait := spec.slotWait
+		if wait == 0 {
+			wait = time.Minute
+		}
+
 		authn = must.Must(authenticate.NewUsernamePasswordAuthenticator(users,
 			authenticate.WithPasswordEncoder(r.enc),
 			authenticate.WithPasswordLogger(discardLogger()),
-			authenticate.WithPasswordVerificationLimit(slots, time.Minute)))
+			authenticate.WithPasswordVerificationLimit(slots, wait)))
 	} else {
 		r.key = policy.IdentifierKey(chargeUsername).String()
 	}
@@ -292,21 +319,47 @@ func (r *chargeRig) burst(t *testing.T, flow chargeFlow, n int) []error {
 	return errs
 }
 
+// burstOutcome is what a burst of wrong passwords left behind.
+type burstOutcome struct {
+	errs []error
+	// checks is how many passwords were checked, failures ada's window
+	// count afterwards.
+	checks   int32
+	failures int
+}
+
 // burstAtALapse pins the spec's burst: ada has five failures whose wait has
 // just passed, and 40 wrong passwords arrive at once. Exactly one has its
 // password checked, ada has six failures, and the other 39 are refused as
-// locked.
+// locked, with 4 slots and with the default slot count.
 func burstAtALapse(t *testing.T, flow chargeFlow) {
 	t.Helper()
 
+	oneGuess := func(t *testing.T, got burstOutcome) {
+		t.Helper()
+
+		locked := 0
+		for _, err := range got.errs {
+			require.ErrorIs(t, err, authenticate.ErrAuthenticationFailed, "every guess is refused as a failure")
+			if errors.Is(err, lockout.ErrAccountLocked) {
+				locked++
+			}
+		}
+
+		assert.Equal(t, int32(1), got.checks, "exactly one password was checked")
+		assert.Equal(t, 6, got.failures, "exactly one failure was recorded")
+		assert.Equal(t, 39, locked, "the other 39 were refused as locked")
+	}
+
 	type testCase struct {
-		name  string
-		slots int
+		name   string
+		slots  int
+		assert func(t *testing.T, got burstOutcome)
 	}
 
 	cases := []testCase{
-		{name: "4 slots", slots: 4},
-		{name: "default slots"},
+		{name: "4 slots", slots: 4, assert: oneGuess},
+		{name: "default slots", assert: oneGuess},
 	}
 
 	for _, tc := range cases {
@@ -318,17 +371,7 @@ func burstAtALapse(t *testing.T, flow chargeFlow) {
 
 			errs := r.burst(t, flow, 40)
 
-			locked := 0
-			for _, err := range errs {
-				require.ErrorIs(t, err, authenticate.ErrAuthenticationFailed, "every guess is refused as a failure")
-				if errors.Is(err, lockout.ErrAccountLocked) {
-					locked++
-				}
-			}
-
-			assert.Equal(t, int32(1), r.enc.checks.Load(), "exactly one password was checked")
-			assert.Equal(t, 6, r.failures(t), "exactly one failure was recorded")
-			assert.Equal(t, 39, locked, "the other 39 were refused as locked")
+			tc.assert(t, burstOutcome{errs: errs, checks: r.enc.checks.Load(), failures: r.failures(t)})
 		})
 	}
 }
@@ -466,6 +509,20 @@ func TestPasswordLogin_SettlesItsCharge(t *testing.T) {
 			},
 		},
 		{
+			name: "a caller that hangs up during the charge is answered as one, not as an outage",
+			spec: func(cancel context.CancelFunc) chargeRigSpec {
+				return chargeRigSpec{store: &hookedLockoutStore{hangUpInCharge: cancel}}
+			},
+			assert: func(t *testing.T, r *chargeRig, err error) {
+				require.ErrorIs(t, err, authenticate.ErrAuthenticationFailed)
+				require.ErrorIs(t, err, context.Canceled)
+				require.NotErrorIs(t, err, policy.ErrDenied)
+				assert.Zero(t, r.enc.checks.Load(), "no password was checked")
+				assert.False(t, r.recordsWith("httpsec: a login attempt could not be charged to the lockout"),
+					"a hang-up is no outage")
+			},
+		},
+		{
 			name: "a streak write that fails still refuses the wrong password, and is logged",
 			spec: func(context.CancelFunc) chargeRigSpec {
 				return chargeRigSpec{lockOpts: capped, store: &hookedLockoutStore{streakErr: errChargeStoreDown}}
@@ -560,6 +617,82 @@ func TestPasswordLogin_PanicAfterChargeRefundsIt(t *testing.T) {
 			assert.Panics(t, func() { _ = r.send(t.Context(), flow, "wrong guess") })
 			assert.Equal(t, int32(1), r.store.refunds.Load(), "the charge was refunded")
 			assert.Equal(t, 2, r.failures(t), "the window is what it was")
+		})
+	}
+}
+
+// concurrentCorrectLogins sends 8 logins of ada with her correct password at
+// once, under the default threshold of 5, with every login holding its own
+// slot while its password is checked: each charge counts until it settles,
+// and a charge refused while others are in flight waits for them
+// (lockout.WithChargeSettleWait), so every login succeeds and leaves no
+// failure behind. lockOpts are added to the rig's lockout options.
+func concurrentCorrectLogins(t *testing.T, flow chargeFlow, lockOpts ...lockout.Option) burstOutcome {
+	t.Helper()
+
+	r := newChargeRig(t, chargeRigSpec{slots: 8, delay: 20 * time.Millisecond, lockOpts: lockOpts})
+
+	errs := make([]error, 8)
+
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { errs[i] = r.send(t.Context(), flow, chargePassword) })
+	}
+	wg.Wait()
+
+	return burstOutcome{errs: errs, checks: r.enc.checks.Load(), failures: r.failures(t)}
+}
+
+// allLoggedIn asserts every login of a concurrentCorrectLogins run succeeded.
+func allLoggedIn(t *testing.T, got burstOutcome) {
+	t.Helper()
+
+	for i, err := range got.errs {
+		assert.NoError(t, err, "login %d", i+1)
+	}
+	assert.Equal(t, int32(8), got.checks, "every password was checked")
+	assert.Zero(t, got.failures, "no failure is left behind")
+}
+
+func TestFormLogin_ConcurrentCorrectLoginsSucceed(t *testing.T) {
+	t.Parallel()
+
+	allLoggedIn(t, concurrentCorrectLogins(t, chargeFlows[0]))
+}
+
+func TestBasicAuth_ConcurrentCorrectLoginsSucceed(t *testing.T) {
+	t.Parallel()
+
+	allLoggedIn(t, concurrentCorrectLogins(t, chargeFlows[1]))
+}
+
+// TestPasswordLogin_SettlesItsChargeWithoutASlot pins that a wrong password's
+// Fail, which may take up to a minute against a slow store, runs once the
+// verification slot is given back: with one slot, a second login while the
+// first one's Fail is stuck is checked, not answered busy.
+func TestPasswordLogin_SettlesItsChargeWithoutASlot(t *testing.T) {
+	t.Parallel()
+
+	for _, flow := range chargeFlows {
+		t.Run(flow.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &hookedLockoutStore{streakEntered: make(chan struct{}), streakBlock: make(chan struct{})}
+			r := newChargeRig(t, chargeRigSpec{
+				slots: 1, slotWait: 200 * time.Millisecond, store: store,
+				lockOpts: []lockout.Option{lockout.WithFailureStreakLimit(10)},
+			})
+
+			first := make(chan error, 1)
+			go func() { first <- r.send(t.Context(), flow, "wrong guess") }()
+
+			<-store.streakEntered
+
+			err := r.send(t.Context(), flow, chargePassword)
+			close(store.streakBlock)
+
+			require.NoError(t, err, "the second login was checked while the first one's Fail was stuck")
+			assert.ErrorIs(t, <-first, authenticate.ErrAuthenticationFailed)
 		})
 	}
 }

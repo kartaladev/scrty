@@ -540,7 +540,7 @@ func (l *formLogin) attemptPasswordAs(
 	}
 	defer release()
 
-	return l.judgePassword(held, username, password, now, func() {
+	return l.judgePassword(held, username, password, now, release, func() {
 		recordSourceFailure(ctx, l.guard, src)
 	}, refused)
 }
@@ -572,7 +572,7 @@ func (l *formLogin) authenticatePassword(
 	password []byte,
 	now time.Time,
 ) (*authenticate.Authentication, error) {
-	auth, _, err := l.judgePassword(ctx, username, password, now, func() {}, nil)
+	auth, _, err := l.judgePassword(ctx, username, password, now, func() {}, func() {}, nil)
 
 	return auth, err
 }
@@ -618,6 +618,7 @@ func (l *formLogin) judgePassword(
 	username string,
 	password []byte,
 	now time.Time,
+	release func(),
 	chargeSource func(),
 	refused func(ctx context.Context),
 ) (*authenticate.Authentication, passwordAttempt, error) {
@@ -666,11 +667,23 @@ func (l *formLogin) judgePassword(
 	}
 
 	auth, err := l.verifyPassword(ctx, at, password, now, charge)
+
+	// The slot is given back once the authenticator has answered: settling
+	// the charge (Fail may take up to a minute against a slow store, and the
+	// deferred refund) holds none, as at Basic.
+	release()
+
 	if err != nil {
 		chargeSource()
 
-		if credentialRefused(ctx, err) {
-			reportRefused(ctx, refused)
+		if !credentialRefused(ctx, err) {
+			return nil, at, discloseInactive(l.discloseInactive, err)
+		}
+
+		reportRefused(ctx, refused)
+
+		if held := charge.fail(ctx, l.log, factor.Password); held != nil {
+			return nil, at, refuseHeld(l.discloseLocks, err, held)
 		}
 
 		return nil, at, discloseInactive(l.discloseInactive, err)
@@ -1059,10 +1072,9 @@ func evaluatePreAuthentication(ctx context.Context, engine *policy.Engine, at pa
 // store hold an account. Both are returned as they are, for the caller to
 // charge to the source.
 //
-// With an active charge (chargeAttempt), a refused password fails the charge
-// instead of recording a failure (attemptCharge.fail), and an identifier
-// another attempt held meanwhile is refused as held (refuseHeld); every other
-// outcome leaves the charge for judgePassword to settle.
+// With an active charge (chargeAttempt), a refused password records nothing
+// here: judgePassword settles the charge, failing it for a refused password
+// (attemptCharge.fail) once the verification slot is released.
 func (l *formLogin) verifyPassword(
 	ctx context.Context,
 	at passwordAttempt,
@@ -1083,12 +1095,6 @@ func (l *formLogin) verifyPassword(
 	if err != nil {
 		if !charge.active() {
 			l.recordFailure(ctx, at, now)
-
-			return nil, err
-		}
-
-		if held := charge.fail(ctx, l.log, factor.Password); held != nil {
-			return nil, refuseHeld(l.discloseLocks, err, held)
 		}
 
 		return nil, err

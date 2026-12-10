@@ -848,14 +848,19 @@ func TestChallenge_Signals(t *testing.T) {
 	}
 
 	// lockoutWindows is an engine holding one lockout policy per window.
+	// lockoutWindows is an engine reporting each window as a lockout policy
+	// does (policy.Engine.FailureWindows), through a stand-in that allows
+	// every request: a real lockout registered here would need the login to
+	// record through its view, while these rows count the harness's own
+	// strict store.
 	lockoutWindows := func(windows ...time.Duration) func(t *testing.T) *policy.Engine {
 		return func(t *testing.T) *policy.Engine {
 			t.Helper()
 
 			var policies []policy.Policy
 
-			for _, w := range windows {
-				policies = append(policies, must.Must(lockout.New(lockout.WithFailureWindow(w))))
+			for i, w := range windows {
+				policies = append(policies, windowPolicy{name: fmt.Sprintf("test: window %d", i), window: w})
 			}
 
 			return engineOf(t, policies...)
@@ -1223,7 +1228,9 @@ func TestChallenge_AsksBeforeThePreAuthenticationPhase(t *testing.T) {
 			sessions, err := session.New(session.WithStore(NewMockStore(ctrl)))
 			require.NoError(t, err)
 
-			attempts := must.Must(lockout.NewMemoryAttemptStore())
+			// The lockout's view: a chain with a lockout policy refuses a store
+			// that cannot charge it.
+			engine, attempts := lockingAda(t)
 
 			// Strict: a source charge, a RecordFailure, fails the case.
 			limiter := newMockLimiter(ctrl)
@@ -1235,7 +1242,7 @@ func TestChallenge_AsksBeforeThePreAuthenticationPhase(t *testing.T) {
 
 			chain, err := httpsec.New(
 				httpsec.WithLogger(slog.New(h.logs)),
-				httpsec.WithPolicyEngine(lockingAda(t)),
+				httpsec.WithPolicyEngine(engine),
 				httpsec.EnableFormLogin(httpsec.FormLoginDeps{
 					Authenticator: h.authn, Sessions: sessions, Tokens: newMockGenerator(ctrl), Attempts: attempts,
 				}, httpsec.WithLoginLimiter(limiter)),
@@ -1630,3 +1637,20 @@ func TestEnableAutomationChallenge_BasicNamedAsksOncePerRequest(t *testing.T) {
 		require.True(t, out.handlerRan, "request %d was not let through", i)
 	}
 }
+
+// windowPolicy is a pre-authentication policy that allows every request and
+// reports a failure window, as the account-lockout policy reports its own.
+type windowPolicy struct {
+	name   string
+	window time.Duration
+}
+
+func (p windowPolicy) Name() string { return p.name }
+
+func (windowPolicy) Phases() []policy.Phase { return []policy.Phase{policy.PreAuthentication} }
+
+func (windowPolicy) Evaluate(context.Context, *policy.Input) policy.Decision {
+	return policy.Decision{}
+}
+
+func (p windowPolicy) FailureWindow() time.Duration { return p.window }

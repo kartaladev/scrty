@@ -237,6 +237,12 @@ type Policy struct {
 	// attempts is the view Attempts hands out, and the one RecordFailure,
 	// Charge and Reset go through.
 	attempts *observedAttempts
+
+	// settleWait bounds how long Charge waits for this process's unsettled
+	// charges of an identifier (WithChargeSettleWait), and settles tracks
+	// them.
+	settleWait time.Duration
+	settles    settleWaits
 }
 
 // New returns a policy that makes an account wait, longer
@@ -284,6 +290,7 @@ func New(opts ...Option) (*Policy, error) {
 		logger:      ctxlog.Routing(),
 
 		capRetention: defaultLockoutCapRetention,
+		settleWait:   DefaultChargeSettleWait,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -346,6 +353,11 @@ func New(opts ...Option) (*Policy, error) {
 		if err := p.validateCap(); err != nil {
 			return nil, err
 		}
+	}
+
+	if p.settleWait < 0 {
+		return nil, fmt.Errorf("%w: WithChargeSettleWait was given a negative wait, %s: "+
+			"pass zero to turn the wait off", policy.ErrConfig, p.settleWait)
 	}
 
 	if err := p.events.Err("WithSecurityEvents"); err != nil {
@@ -491,7 +503,46 @@ func (p *Policy) FailureStreakRetention() time.Duration { return p.capRetention 
 // recorded". A store error whose chain cannot be inspected (a cycle, a
 // fan-out, an Unwrap that panics) is denied the same way, with a fault of
 // fixed text in its place, reported once to the policy's logger (WithLogger).
+//
+// A window lock judged while this process holds unsettled charges of the
+// identifier (Charge) is waited out as Charge waits it out
+// (WithChargeSettleWait): the judgement is made again once one settles, until
+// it allows, nothing of this process's is pending, the bound passes or ctx
+// ends, when the lock is returned as judged.
 func (p *Policy) Evaluate(ctx context.Context, in *policy.Input) policy.Decision {
+	if in == nil {
+		return p.evaluate(ctx, in)
+	}
+
+	// A window lock this process's own unsettled charges may be holding up is
+	// waited out as Charge waits it out (WithChargeSettleWait), so a burst of
+	// concurrent logins of one identifier is not refused here for charges of
+	// its own that are about to be given back. Evaluating still never writes.
+	w := p.settleWaiter(in.AttemptKey().String())
+
+	defer w.stop()
+
+	for {
+		w.begin()
+
+		d := p.evaluate(ctx, in)
+
+		var locked *Error
+		if d.Outcome != policy.Deny || !errors.As(d.Reason, &locked) || locked.held {
+			return d
+		}
+
+		// A caller that leaves while waiting is answered as it would have been
+		// without the wait.
+		if retry, err := w.await(ctx); err != nil || !retry {
+			return d
+		}
+	}
+}
+
+// evaluate is one evaluation of in, as Evaluate documents it, without the
+// wait for unsettled charges.
+func (p *Policy) evaluate(ctx context.Context, in *policy.Input) policy.Decision {
 	if in == nil {
 		// Nothing to key on, and allowing would make a wiring mistake look
 		// exactly like an account in good standing.
@@ -677,19 +728,46 @@ func (p *Policy) RecordFailure(ctx context.Context, key policy.AttemptKey) error
 //
 // A charge reports nothing, to the observer or as a security event: Fail
 // reports what the failure decided once the password is judged wrong.
+//
+// A charge refused by the window while this process holds unsettled charges
+// of the same identifier waits for one of them to settle and charges again,
+// bounded by WithChargeSettleWait (DefaultChargeSettleWait) and by ctx, so
+// concurrent correct logins of one identifier are not refused for each
+// other's charges. A caller whose ctx ends while waiting gets ctx's error,
+// and nothing is charged. A held identifier is refused without waiting.
 func (p *Policy) Charge(ctx context.Context, key, typed policy.AttemptKey) (Charge, error) {
 	if key.IsZero() || typed.IsZero() {
 		return Charge{}, ErrInvalidAttemptKey
 	}
 
-	c, refused, err := p.attempts.charge(ctx, key.String(), typed.String(), key, p.clock.Now())
-	switch {
-	case refused != nil:
-		return Charge{}, refused
-	case err != nil:
-		return c, diag.Wrap(err, "lockout: charge a failed attempt")
-	default:
-		return c, nil
+	text := key.String()
+	w := p.settleWaiter(text)
+
+	defer w.stop()
+
+	for {
+		w.begin()
+
+		c, refused, err := p.attempts.charge(ctx, text, typed.String(), key, p.clock.Now())
+		switch {
+		case err != nil:
+			return c, diag.Wrap(err, "lockout: charge a failed attempt")
+		case refused == nil:
+			return c, nil
+		case refused.held:
+			// A hold does not lift when a charge settles.
+			return Charge{}, refused
+		}
+
+		// Refused: wait for one of this process's unsettled charges of the
+		// identifier to settle, then charge again (WithChargeSettleWait).
+		retry, err := w.await(ctx)
+		switch {
+		case err != nil:
+			return Charge{}, diag.Wrap(err, "lockout: charge a failed attempt")
+		case !retry:
+			return Charge{}, refused
+		}
 	}
 }
 
@@ -760,6 +838,9 @@ func (p *Policy) Fail(ctx context.Context, charge Charge) error {
 		return errChargeSettled
 	}
 
+	// Waiting charges retry once the failure is counted (WithChargeSettleWait).
+	defer p.settles.settle(l.text)
+
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failTimeout)
 	defer cancel()
 
@@ -802,7 +883,13 @@ func (p *Policy) Refund(ctx context.Context, charge Charge) error {
 		if l.p != p {
 			return errChargeNotIssued
 		}
-		if !l.state.CompareAndSwap(chargeOpen, chargeRefunded) && l.state.Load() == chargeFailed {
+		if l.state.CompareAndSwap(chargeOpen, chargeRefunded) {
+			// Waiting charges retry once the failure is given back
+			// (WithChargeSettleWait), whatever the store answered: a refund
+			// that failed leaves the failure counted, and the retry is
+			// refused as it would be.
+			defer p.settles.settle(l.text)
+		} else if l.state.Load() == chargeFailed {
 			return errChargeSettled
 		}
 	}
@@ -945,7 +1032,17 @@ func (p *Policy) RequiredAttemptView() (policy.AttemptStore, bool) {
 	return p.attempts, p.capLimit > 0
 }
 
-var _ policy.Policy = (*Policy)(nil)
+// RequiresAttemptCharge reports true: the policy counts concurrent guesses
+// correctly only when each is charged before its credential is checked
+// (Charge), which a component handed its view does through Charger. The
+// httpsec chain refuses, at construction, a password login whose attempt store
+// offers no Charger while this policy is registered.
+func (p *Policy) RequiresAttemptCharge() bool { return true }
+
+var (
+	_ policy.Policy                = (*Policy)(nil)
+	_ policy.AttemptChargeRequirer = (*Policy)(nil)
+)
 
 // ExpiryTask returns the task that deletes the login failures of policy whose
 // retention has ended, through policy.PurgeExpired.

@@ -241,3 +241,31 @@ func WithFailureStreakRetention(retention time.Duration) Option {
 		p.setCapRetention = true
 	}
 }
+
+// WithChargeSettleWait replaces how long Charge waits, for a charge refused
+// while this process holds unsettled charges of the same identifier, for one of
+// them to settle before it charges again. The default is DefaultChargeSettleWait
+// (2 seconds, the password provider's default verification-slot wait).
+//
+// A charge counts in the window from the moment it is admitted until it is
+// settled, so without the wait a burst of concurrent logins of one identifier,
+// all with the right password, would see each other's charges and refuse the
+// ones beyond the threshold as locked. A login whose password was right
+// settles by refunding (Refund), so the waiting charge is admitted on its
+// retry; a wrong guess settles with Fail, so the retry stays refused and one
+// guess per lapse still holds. The wait ends with ctx, with Charge returning
+// ctx's error and charging nothing, and it repeats until the charge is
+// admitted, the identifier has nothing of this process's left unsettled, or
+// the bound passes.
+//
+// Only this process's charges are waited for: a charge in flight on another
+// replica sharing the store is not, so concurrent logins of one identifier
+// spread across replicas can still be refused as locked. A held identifier is
+// never waited for: its hold does not lift when a charge settles.
+//
+// Zero turns the wait off. A negative wait is a configuration error.
+func WithChargeSettleWait(wait time.Duration) Option {
+	return func(p *Policy) {
+		p.settleWait = wait
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/eventsink"
+	"github.com/kartaladev/scrty/internal/hangup"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/internal/porterr"
 	"github.com/kartaladev/scrty/policy"
@@ -61,6 +62,9 @@ func chargerOf(store policy.AttemptStore) (lockout.Charger, bool) {
 // chargeAttempt takes the lockout's charge for the attempt at, through store
 // when it offers one (chargerOf), and returns it.
 //
+// A caller that hung up during the charge is answered as a load its hang-up
+// ended (resolveEndedByCaller), logged at debug.
+//
 // A charge the lockout does not admit is returned as its refusal, a
 // *lockout.Error matching lockout.ErrAccountLocked, for the caller to refuse
 // as a lock. A store that cannot charge is denied, as the pre-authentication
@@ -99,6 +103,16 @@ func chargeAttempt(
 
 	if !errors.Is(err, lockout.ErrAccountLocked) {
 		err = porterr.SanitizeTo(ctx, log, err, porterr.ErrUnwalkable)
+
+		// A caller that hung up while its charge was taken, or while it
+		// waited for another to settle, found no outage: it is answered as
+		// any load its hang-up ended, and recorded at debug.
+		if hangup.ByCaller(ctx, err) {
+			log.LogAttrs(ctx, slog.LevelDebug, msgChargeCallerEnded, diag.Failure("attempt-store", err)...)
+
+			return nil, resolveEndedByCaller(ctx)
+		}
+
 		log.LogAttrs(ctx, slog.LevelError, msgAttemptNotCharged, diag.Failure("attempt-store", err)...)
 
 		return nil, diag.Wrap(err, msgAttemptNotCharged, policy.ErrDenied)
@@ -173,4 +187,5 @@ func (c *attemptCharge) refundUnsettled(ctx context.Context, log *slog.Logger) {
 const (
 	msgAttemptNotCharged  = "httpsec: a login attempt could not be charged to the lockout"
 	msgAttemptNotRefunded = "httpsec: a login attempt's lockout charge could not be refunded"
+	msgChargeCallerEnded  = "httpsec: the caller left while its login attempt was charged to the lockout"
 )

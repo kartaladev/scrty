@@ -1545,6 +1545,13 @@ func (h *loginGuardHarness) tryChain(
 ) (*httpsec.Chain, error) {
 	t.Helper()
 
+	// With a lockout registered, the logins record through its view: a chain
+	// with a lockout policy refuses a store that cannot charge it.
+	var attempts policy.AttemptStore = h.attempts
+	if l, ok := h.lockout.(*lockout.Policy); ok {
+		attempts = l.Attempts()
+	}
+
 	return httpsec.New(append([]httpsec.Option{
 		httpsec.WithLogger(slog.New(h.logs)),
 		httpsec.WithRefusalLogReporter(h.report),
@@ -1553,9 +1560,9 @@ func (h *loginGuardHarness) tryChain(
 			Authenticator: h.authn,
 			Sessions:      h.sessions,
 			Tokens:        h.tokens,
-			Attempts:      h.attempts,
+			Attempts:      attempts,
 		}, loginOpts...),
-		httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{Authenticator: h.authn, Attempts: h.attempts}, basicOpts...),
+		httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{Authenticator: h.authn, Attempts: attempts}, basicOpts...),
 	}, opts...)...)
 }
 
@@ -3550,6 +3557,11 @@ type recoveryHarness struct {
 	tokens   *MockGenerator
 	attempts *lockout.MemoryAttemptStore
 
+	// attemptsView, when set, is what form login records into in place of
+	// attempts: the view of a lockout policy over it, which a chain with that
+	// policy registered requires.
+	attemptsView policy.AttemptStore
+
 	// users is what the chain and the core load users through, and
 	// authn what form login judges passwords with. Both are real-backed by
 	// default; a case may replace either before build.
@@ -3711,6 +3723,9 @@ func (h *recoveryHarness) options(t *testing.T) []httpsec.Option {
 			Sessions:      h.sessions,
 			Tokens:        h.tokens,
 			Attempts:      h.attempts,
+		}
+		if h.attemptsView != nil {
+			deps.Attempts = h.attemptsView
 		}
 		if h.reference || h.cookie {
 			deps.Tokens = nil

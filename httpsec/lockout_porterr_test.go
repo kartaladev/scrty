@@ -82,16 +82,25 @@ func lockoutPortLoginThrough(t *testing.T, in lockoutPortLogin) lockoutPortOutco
 	// calls its streak methods, so none is expected.
 	attempts := NewMockLockoutStore(ctrl)
 	attempts.EXPECT().FailureCount(gomock.Any(), identKey("ada"), gomock.Any()).Return(in.count, in.countErr).AnyTimes()
-	// The chain records through the store's pair write: the consumer's
-	// authenticator exposes no resolver, so both keys are ada as typed.
-	attempts.EXPECT().RecordFailures(gomock.Any(), identKey("ada"), identKey("ada"), gomock.Any()).
-		DoAndReturn(func(context.Context, string, string, time.Time) error {
+	// The chain charges through the policy's view before the password
+	// check, into the store's atomic charge: the consumer's authenticator
+	// exposes no resolver, so both keys are ada as typed. The charge is
+	// admitted when the policy's rule admits the count the store answers.
+	attempts.EXPECT().ChargeFailures(gomock.Any(), identKey("ada"), identKey("ada"), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _, _ string, _ time.Time, rule lockout.ChargeRule) (lockout.Charge, error) {
+			if in.countErr != nil {
+				return lockout.Charge{}, in.countErr
+			}
+			if !rule.Admit(in.count, time.Time{}) {
+				return lockout.Charge{}, nil
+			}
+
 			mu.Lock()
 			defer mu.Unlock()
 
 			out.recorded++
 
-			return nil
+			return lockout.NewCharge("charge"), nil
 		}).AnyTimes()
 	attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).
 		DoAndReturn(func(context.Context, string) error {
@@ -118,7 +127,7 @@ func lockoutPortLoginThrough(t *testing.T, in lockoutPortLogin) lockoutPortOutco
 			Authenticator: authn,
 			Sessions:      must.Must(session.New(session.WithStore(must.Must(session.NewMemoryStore())))),
 			Tokens:        newMockGenerator(ctrl),
-			Attempts:      attempts,
+			Attempts:      lp.Attempts(),
 		}),
 	}
 	if in.disclose {

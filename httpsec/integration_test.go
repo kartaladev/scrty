@@ -3066,8 +3066,11 @@ func TestReturnedErrorsCarryFixedText(t *testing.T) {
 				lockoutPolicy, err := lockout.New(lockout.WithAttemptStore(attempts))
 				require.NoError(t, err)
 
+				login := h.formLoginDeps()
+				login.Attempts = lockoutPolicy.Attempts()
+
 				return refusedBy(t, loginRequest(t),
-					httpsec.WithLogger(h.logger()), httpsec.EnableFormLogin(h.formLoginDeps()),
+					httpsec.WithLogger(h.logger()), httpsec.EnableFormLogin(login),
 					httpsec.WithPolicyEngine(engineOf(t, lockoutPolicy)))
 			},
 			assert: func(t *testing.T, s *errorSink) {
