@@ -116,7 +116,7 @@ func expectProbe(ctrl *gomock.Controller, r *MockRunner, now any, lockTimeout, f
 	calls := []any{
 		r.EXPECT().QueryRow(gomock.Any(), pgschema.LimiterServerFacts).Return(factsRow(ctrl, healthyFacts)),
 		r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterRecord, "", key.first(), 1, int64(1), now, lockTimeout).
-			Return(errAt("record")),
+			Return(int64(0), errAt("record")),
 	}
 	if failing != "record" {
 		calls = append(calls, r.EXPECT().QueryRow(gomock.Any(), pgschema.LimiterCheck, "", key.same(), int64(1), now).
@@ -499,7 +499,7 @@ func TestBackend_RecordFailure(t *testing.T) {
 			script: func(_ *gomock.Controller, r *MockRunner) {
 				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterRecord,
 					backendNamespace, pgschema.LimiterKey("k"), backendLimit, backendWindowUS, testNow, "400ms").
-					Return(nil)
+					Return(int64(0), nil)
 			},
 			assert: accepted,
 		},
@@ -508,7 +508,7 @@ func TestBackend_RecordFailure(t *testing.T) {
 			script: func(_ *gomock.Controller, r *MockRunner) {
 				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterRecord,
 					backendNamespace, pgschema.LimiterKey("k"), backendLimit, backendWindowUS, gomock.Nil(), "250ms").
-					Return(nil)
+					Return(int64(0), nil)
 			},
 			assert: accepted,
 		},
@@ -516,7 +516,7 @@ func TestBackend_RecordFailure(t *testing.T) {
 			name: "a record error is wrapped with the prefix", prefix: "sqlstore",
 			script: func(_ *gomock.Controller, r *MockRunner) {
 				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterRecord, gomock.Any(), gomock.Any(), gomock.Any(),
-					gomock.Any(), gomock.Any(), gomock.Any()).Return(errRecord)
+					gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(0), errRecord)
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, errRecord)
@@ -666,7 +666,7 @@ func TestBackend_Refund(t *testing.T) {
 			script: func(r *MockRunner) {
 				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterRefund,
 					backendNamespace, pgschema.LimiterKey(strings.Repeat("k", 600)), stamp, backendWindowUS, testNow, "250ms").
-					Return(nil)
+					Return(int64(0), nil)
 			},
 			assert: accepted,
 		},
@@ -674,7 +674,7 @@ func TestBackend_Refund(t *testing.T) {
 			name: "the database clock is a nil now", prefix: "sqlstore", receipt: ratelimit.NewReceipt("k", stamp),
 			script: func(r *MockRunner) {
 				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterRefund,
-					backendNamespace, "k", stamp, backendWindowUS, gomock.Nil(), "250ms").Return(nil)
+					backendNamespace, "k", stamp, backendWindowUS, gomock.Nil(), "250ms").Return(int64(0), nil)
 			},
 			assert: accepted,
 		},
@@ -687,7 +687,7 @@ func TestBackend_Refund(t *testing.T) {
 			name: "a refund error is wrapped with the prefix", prefix: "sqlstore", receipt: ratelimit.NewReceipt("k", stamp),
 			script: func(r *MockRunner) {
 				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterRefund, gomock.Any(), gomock.Any(), gomock.Any(),
-					gomock.Any(), gomock.Any(), gomock.Any()).Return(errRefund)
+					gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(0), errRefund)
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, errRefund)
@@ -824,13 +824,6 @@ func TestFactsCheck(t *testing.T) {
 // dbNow is the time the database clock reports to a prune.
 var dbNow = time.Date(2026, 10, 10, 12, 0, 0, 654321000, time.UTC)
 
-// counted is an Exec result reporting n rows affected.
-func counted(ctrl *gomock.Controller, n int64) pglimiter.Result {
-	res := NewMockResult(ctrl)
-	res.EXPECT().RowsAffected().Return(n, nil)
-	return res
-}
-
 // expectClock scripts the one read of the database clock a prune makes.
 func expectClock(ctrl *gomock.Controller, r *MockRunner) any {
 	return r.EXPECT().QueryRow(gomock.Any(), pgschema.LimiterClock).Return(rowScanning(ctrl, nil, dbNow)).Times(1)
@@ -841,7 +834,7 @@ func expectClock(ctrl *gomock.Controller, r *MockRunner) any {
 func expectBatches(ctrl *gomock.Controller, r *MockRunner, now any, batch int, counts ...int64) []any {
 	calls := make([]any, 0, len(counts))
 	for _, n := range counts {
-		calls = append(calls, r.EXPECT().Exec(gomock.Any(), pgschema.LimiterPrune, now, batch).Return(counted(ctrl, n), nil))
+		calls = append(calls, r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, now, batch).Return(n, nil))
 	}
 	return calls
 }
@@ -851,7 +844,6 @@ func TestPrune(t *testing.T) {
 
 	errBatch := errors.New("server says secret-xyz")
 	errClock := errors.New("server says secret-abc")
-	errCount := errors.New("driver says secret-rows")
 
 	type testCase struct {
 		name     string
@@ -925,10 +917,10 @@ func TestPrune(t *testing.T) {
 			batch:    2,
 			appClock: true,
 			script: func(ctrl *gomock.Controller, r *MockRunner, cancel context.CancelFunc) {
-				r.EXPECT().Exec(gomock.Any(), pgschema.LimiterPrune, testNow, 2).
-					DoAndReturn(func(context.Context, string, ...any) (pglimiter.Result, error) {
+				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).
+					DoAndReturn(func(context.Context, string, ...any) (int64, error) {
 						cancel() // the batch commits, and ctx ends before the next
-						return counted(ctrl, 2), nil
+						return 2, nil
 					})
 			},
 			assert: func(t *testing.T, removed int, err error) {
@@ -943,8 +935,8 @@ func TestPrune(t *testing.T) {
 			appClock: true,
 			script: func(ctrl *gomock.Controller, r *MockRunner, _ context.CancelFunc) {
 				gomock.InOrder(
-					r.EXPECT().Exec(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(counted(ctrl, 2), nil),
-					r.EXPECT().Exec(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(nil, errBatch),
+					r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(int64(2), nil),
+					r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(int64(0), errBatch),
 				)
 			},
 			assert: func(t *testing.T, removed int, err error) {
@@ -961,8 +953,8 @@ func TestPrune(t *testing.T) {
 			appClock: true,
 			script: func(ctrl *gomock.Controller, r *MockRunner, _ context.CancelFunc) {
 				gomock.InOrder(
-					r.EXPECT().Exec(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(counted(ctrl, 2), nil),
-					r.EXPECT().Exec(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(nil, context.DeadlineExceeded),
+					r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(int64(2), nil),
+					r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(int64(0), context.DeadlineExceeded),
 				)
 			},
 			assert: func(t *testing.T, removed int, err error) {
@@ -972,20 +964,16 @@ func TestPrune(t *testing.T) {
 			},
 		},
 		{
-			name:     "unreadable row count fails the batch",
+			name:     "an unknown row count fails the batch",
 			batch:    2,
 			appClock: true,
 			script: func(ctrl *gomock.Controller, r *MockRunner, _ context.CancelFunc) {
-				res := NewMockResult(ctrl)
-				res.EXPECT().RowsAffected().Return(int64(0), errCount)
-				r.EXPECT().Exec(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(res, nil)
+				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterPrune, testNow, 2).Return(pglimiter.UnknownRows, nil)
 			},
 			assert: func(t *testing.T, removed int, err error) {
 				assert.Zero(t, removed)
 				require.Error(t, err)
 				assert.EqualError(t, err, "pgxstore: rate-limit prune: a batch's row count could not be read")
-				assert.NotContains(t, err.Error(), "secret-rows")
-				assert.ErrorIs(t, err, errCount, "the cause is kept")
 			},
 		},
 		{

@@ -372,20 +372,30 @@ func (r limiterRunner) Exec(ctx context.Context, q string, args ...any) (pglimit
 
 // ExecReadCommitted runs q as the only statement of a READ COMMITTED
 // transaction of its own on the *sql.DB, whatever the database's default
-// isolation is, and commits it. The transaction is rolled back on every other
-// way out.
-func (r limiterRunner) ExecReadCommitted(ctx context.Context, q string, args ...any) error {
+// isolation is, and commits it, reporting the rows the statement affected, or
+// pglimiter.UnknownRows when the driver cannot report a count: the statement
+// still commits, and only a caller that needs the count (the prune) fails on
+// it. The transaction is rolled back on every other way out.
+func (r limiterRunner) ExecReadCommitted(ctx context.Context, q string, args ...any) (int64, error) {
 	tx, err := beginReadCommitted(ctx, r.db)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
-		return err
+	res, err := tx.ExecContext(ctx, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, countErr := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if countErr != nil {
+		return pglimiter.UnknownRows, nil
 	}
 
-	return tx.Commit()
+	return n, nil
 }
 
 func (r limiterRunner) QueryRow(ctx context.Context, q string, args ...any) pglimiter.Row {

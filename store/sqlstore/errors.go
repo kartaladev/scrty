@@ -16,3 +16,12 @@ var ErrConfig = errors.New("sqlstore: invalid configuration")
 // statement. It marks a defect in the consumer's resolver, not a database
 // failure, and its text carries no values.
 var ErrNilTransaction = errors.New("sqlstore: the transaction resolver reported a transaction with a nil handle")
+
+// ErrNotATransaction is wrapped by the error an operation returns when the
+// handle it resolved as the caller's transaction is not one: a *sql.DB or a
+// *sql.Conn reported by the configured TxResolver, or a wrapper whose
+// statements run outside any transaction block. It marks a wiring mistake in
+// the consumer's resolver, not a database failure. The operation writes
+// nothing, because on such a handle a lock taken inside the operation is
+// released with its statement and the operation's atomicity would be lost.
+var ErrNotATransaction = errors.New("sqlstore: the handle resolved as the caller's transaction is not a transaction")

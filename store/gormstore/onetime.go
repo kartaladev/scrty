@@ -164,6 +164,12 @@ func (s *OneTimeStore) CountRecentBySubject(
 // stronger than READ COMMITTED is refused with ErrIsolationTooStrong and
 // nothing is written: its snapshot would predate the lock, so the count could
 // miss a racer's committed record.
+//
+// A handle supplied as the caller's transaction that is none (a *gorm.DB on a
+// pool, attached with WithTx or reported by the resolver) is refused with
+// ErrNotATransaction and nothing is written: outside a transaction the lock
+// would not outlast its statement, and the bound would not hold.
+
 func (s *OneTimeStore) InsertWithin(ctx context.Context, tok onetime.Token, since time.Time, limit int) (bool, error) {
 	const op = "insert one-time token within a limit"
 

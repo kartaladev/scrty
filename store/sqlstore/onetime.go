@@ -135,6 +135,12 @@ func (s *OneTimeStore) CountRecentBySubject(
 // stronger than READ COMMITTED is refused with ErrIsolationTooStrong and
 // nothing is written: its snapshot would predate the lock, so the count could
 // miss a racer's committed record.
+//
+// A handle the transaction resolver reports that is no transaction (a
+// *sql.DB, a *sql.Conn, or a wrapper over a pool) is refused with
+// ErrNotATransaction and nothing is written: outside a transaction the lock
+// would not outlast its statement, and the bound would not hold.
+
 func (s *OneTimeStore) InsertWithin(ctx context.Context, tok onetime.Token, since time.Time, limit int) (bool, error) {
 	const op = "insert one-time token within a limit"
 
@@ -184,13 +190,15 @@ func (s *OneTimeStore) InsertWithin(ctx context.Context, tok onetime.Token, sinc
 		return nil
 	}
 
-	q, _, ambient, err := s.c.conn(ctx)
+	q, tx, ambient, err := s.c.conn(ctx)
 	if err != nil {
 		return false, failed(op, err)
 	}
 	if ambient {
-		if err = s.c.requireReadCommitted(ctx, q); err == nil {
-			err = decide(q)
+		if err = requireTransaction(ctx, q, tx); err == nil {
+			if err = s.c.requireReadCommitted(ctx, q); err == nil {
+				err = decide(q)
+			}
 		}
 	} else {
 		err = s.c.readCommitted(ctx, func(tx *sql.Tx) error { return decide(tx) })

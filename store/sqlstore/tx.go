@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/kartaladev/scrty/internal/nilcheck"
@@ -33,6 +34,12 @@ type DBTX interface {
 // A consumer whose transaction manager already carries the current transaction
 // in the context supplies one with WithTxResolver, so the transaction needs no
 // second attachment through WithTx.
+//
+// A resolver that reports a *sql.DB or a *sql.Conn makes the operation fail
+// with an error wrapping ErrNotATransaction, and run no statement. An opaque
+// wrapper over a pool is caught by the operations that depend on a transaction
+// for their atomicity (the bounded inserts of one-time tokens and passkey
+// credentials), which probe it with a savepoint.
 type TxResolver func(ctx context.Context) (DBTX, bool)
 
 // txKey is the context key WithTx attaches under. It is unexported and belongs
@@ -78,7 +85,8 @@ func WithTx(ctx context.Context, tx *sql.Tx) context.Context {
 //
 // A resolver reporting a transaction with a nil handle yields ErrNilTransaction
 // and no handle; the calling store wraps it with its operation name and runs no
-// statement.
+// statement. A resolver reporting a *sql.DB or a *sql.Conn yields
+// ErrNotATransaction and no handle, on the same terms.
 func (c *config) conn(ctx context.Context) (q DBTX, tx *sql.Tx, ambient bool, err error) {
 	q, tx, ambient, err = c.resolveConn(ctx)
 	if err != nil {
@@ -97,6 +105,11 @@ func (c *config) resolveConn(ctx context.Context) (q DBTX, tx *sql.Tx, ambient b
 		}
 		if nilcheck.IsNil(h) {
 			return nil, nil, false, ErrNilTransaction
+		}
+
+		switch h.(type) {
+		case *sql.DB, *sql.Conn:
+			return nil, nil, false, ErrNotATransaction
 		}
 
 		t, _ := h.(*sql.Tx)
@@ -180,6 +193,38 @@ func (c *config) requireReadCommitted(ctx context.Context, q DBTX) error {
 	}
 	if !pgschema.ReadCommittedOrWeaker(level) {
 		return fmt.Errorf("%w: it runs at %s", ErrIsolationTooStrong, level)
+	}
+
+	return nil
+}
+
+// notInTransactionState is the SQLSTATE PostgreSQL reports for a statement that
+// is only valid inside a transaction block, such as SAVEPOINT, run outside one.
+const notInTransactionState = "25P01"
+
+// requireTransaction refuses a handle that is not a transaction, for the
+// operations whose atomicity depends on one: those that take a
+// transaction-scoped lock and decide under it. tx is the *sql.Tx conn found,
+// which needs no probe. An opaque handle (a consumer's own DBTX) is probed
+// with a SAVEPOINT, which PostgreSQL accepts only inside a transaction block,
+// and the savepoint is released again. A refusal is ErrNotATransaction; a
+// probe that fails for any other reason is returned as the driver gave it,
+// never taken for a refusal.
+func requireTransaction(ctx context.Context, q DBTX, tx *sql.Tx) error {
+	if tx != nil {
+		return nil
+	}
+
+	if _, err := q.ExecContext(ctx, "SAVEPOINT scrty_tx_probe"); err != nil {
+		var coded interface{ SQLState() string }
+		if errors.As(err, &coded) && coded.SQLState() == notInTransactionState {
+			return ErrNotATransaction
+		}
+
+		return err
+	}
+	if _, err := q.ExecContext(ctx, "RELEASE SAVEPOINT scrty_tx_probe"); err != nil {
+		return err
 	}
 
 	return nil

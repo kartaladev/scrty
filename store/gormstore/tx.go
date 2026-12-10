@@ -121,10 +121,20 @@ func (c *config) resolveConn(ctx context.Context) (q *gorm.DB, ambient bool, err
 
 // usable returns a session for one operation on h, tagged with ambient, or h's
 // error when h already carries one: gorm skips every statement on such a
-// handle, and a row read on it would return no row to scan.
+// handle, and a row read on it would return no row to scan. An ambient h (one
+// supplied as the caller's transaction) whose connection is not a transaction
+// is refused with ErrNotATransaction, whichever way it was supplied.
 func usable(ctx context.Context, h *gorm.DB, ambient bool) (*gorm.DB, bool, error) {
 	if h.Error != nil {
 		return nil, false, h.Error
+	}
+	if ambient {
+		if h.Statement == nil {
+			return nil, false, ErrNotATransaction
+		}
+		if _, ok := h.Statement.ConnPool.(gorm.TxCommitter); !ok {
+			return nil, false, ErrNotATransaction
+		}
 	}
 
 	return opSession(ctx, h), ambient, nil

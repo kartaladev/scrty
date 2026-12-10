@@ -215,15 +215,16 @@ func (c *MockRunnerExecCall) DoAndReturn(f func(context.Context, string, ...any)
 }
 
 // ExecReadCommitted mocks base method.
-func (m *MockRunner) ExecReadCommitted(ctx context.Context, sql string, args ...any) error {
+func (m *MockRunner) ExecReadCommitted(ctx context.Context, sql string, args ...any) (int64, error) {
 	m.ctrl.T.Helper()
 	varargs := []any{ctx, sql}
 	for _, a := range args {
 		varargs = append(varargs, a)
 	}
 	ret := m.ctrl.Call(m, "ExecReadCommitted", varargs...)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // ExecReadCommitted indicates an expected call of ExecReadCommitted.
@@ -240,19 +241,19 @@ type MockRunnerExecReadCommittedCall struct {
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockRunnerExecReadCommittedCall) Return(arg0 error) *MockRunnerExecReadCommittedCall {
-	c.Call = c.Call.Return(arg0)
+func (c *MockRunnerExecReadCommittedCall) Return(rowsAffected int64, err error) *MockRunnerExecReadCommittedCall {
+	c.Call = c.Call.Return(rowsAffected, err)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockRunnerExecReadCommittedCall) Do(f func(context.Context, string, ...any) error) *MockRunnerExecReadCommittedCall {
+func (c *MockRunnerExecReadCommittedCall) Do(f func(context.Context, string, ...any) (int64, error)) *MockRunnerExecReadCommittedCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockRunnerExecReadCommittedCall) DoAndReturn(f func(context.Context, string, ...any) error) *MockRunnerExecReadCommittedCall {
+func (c *MockRunnerExecReadCommittedCall) DoAndReturn(f func(context.Context, string, ...any) (int64, error)) *MockRunnerExecReadCommittedCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
