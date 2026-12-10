@@ -37,6 +37,10 @@ See `proposal.md` (Why) for the motivation. This change fixes the findings of a 
 
 A challenge sent while the option is off is a malformed start. This keeps an unexpected parameter from silently changing the binding.
 
+**Accepted.**
+- A second login started in the same browser before the first code is redeemed replaces the binding cookie (`__Host-scrty-handoff`), so the first code is refused. That fails closed, and the user signs in again.
+- Turning the verifier option off while verifier-bound flows are in flight leaves those codes unredeemable, which also fails closed.
+
 **Never unbound.** A consumer who wants no handoff at all uses `WithOIDCCallbackSuccess`, which is unchanged. No option issues an unbound code: offering one would reopen login CSRF with no gain over the success handler.
 
 **Alternatives rejected.**
