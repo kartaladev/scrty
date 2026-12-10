@@ -547,6 +547,109 @@ func TestIssue(t *testing.T) {
 	}
 }
 
+// TestIssue_ExplicitEmptyBindingIsRefused pins that a binding the caller gives
+// is never silently dropped. A caller that passes WithBinding meant the token
+// to be bound; an empty value there is a session with no identifier or a
+// nonce that was never set, and issuing unbound would hand out a token anyone
+// can redeem without presenting anything. Leaving the option out is how a
+// caller asks for an unbound token, and that path is unchanged.
+func TestIssue_ExplicitEmptyBindingIsRefused(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name    string
+		issue   []onetime.IssueOption
+		within  bool // issue through IssueWithin rather than Issue
+		manager func(t *testing.T, clk *clockwork.FakeClock) *onetime.Tokens
+		assert  func(t *testing.T, m *onetime.Tokens, presented string, tok onetime.Token, err error)
+	}
+
+	// storesNothing is a manager whose store fails the test if anything is
+	// written to it.
+	storesNothing := func(t *testing.T, clk *clockwork.FakeClock) *onetime.Tokens {
+		t.Helper()
+
+		store := NewMockStore(gomock.NewController(t))
+		store.EXPECT().Insert(gomock.Any(), gomock.Any()).Times(0)
+		store.EXPECT().InsertWithin(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+		m, err := onetime.New("magic-link", onetime.WithStore(store), onetime.WithClock(clk))
+		require.NoError(t, err)
+
+		return m
+	}
+	refused := func(t *testing.T, _ *onetime.Tokens, presented string, tok onetime.Token, err error) {
+		t.Helper()
+
+		require.ErrorIs(t, err, onetime.ErrConfig)
+		assert.Empty(t, presented, "a refused issuance handed back a token")
+		assert.Zero(t, tok, "a refused issuance handed back a record")
+	}
+
+	cases := []testCase{
+		{
+			name:    "an explicitly empty binding is refused and nothing is stored",
+			issue:   []onetime.IssueOption{onetime.WithBinding("")},
+			manager: storesNothing,
+			assert:  refused,
+		},
+		{
+			name:    "an explicitly empty binding is refused by a bounded issue too",
+			issue:   []onetime.IssueOption{onetime.WithBinding("")},
+			within:  true,
+			manager: storesNothing,
+			assert:  refused,
+		},
+		{
+			name:    "an empty binding after a real one is still refused",
+			issue:   []onetime.IssueOption{onetime.WithBinding("device-nonce-a"), onetime.WithBinding("")},
+			manager: storesNothing,
+			assert:  refused,
+		},
+		{
+			name: "no binding issues an unbound token that redeems without one",
+			manager: func(t *testing.T, clk *clockwork.FakeClock) *onetime.Tokens {
+				t.Helper()
+
+				m, _ := newManager(t, clk)
+
+				return m
+			},
+			assert: func(t *testing.T, m *onetime.Tokens, presented string, tok onetime.Token, err error) {
+				t.Helper()
+
+				require.NoError(t, err)
+				assert.Nil(t, tok.BindingHash, "a token issued without a binding was stored bound")
+
+				redeemed, err := m.Redeem(t.Context(), presented, "")
+				require.NoError(t, err, "an unbound token did not redeem without a binding")
+				assert.Equal(t, tok.ID, redeemed.ID)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			clk := clockwork.NewFakeClockAt(issuedAt)
+			m := tc.manager(t, clk)
+
+			var (
+				presented string
+				tok       onetime.Token
+				err       error
+			)
+			if tc.within {
+				presented, tok, err = m.IssueWithin(t.Context(), "ada@example.com", 5, tc.issue...)
+			} else {
+				presented, tok, err = m.Issue(t.Context(), "ada@example.com", tc.issue...)
+			}
+			tc.assert(t, m, presented, tok, err)
+		})
+	}
+}
+
 // TestIssueDefaultClockIsTheSystemClock is the time-source scenario "System
 // clock by default": with no clock option, a manager and the default
 // in-memory store behind it both read the system clock, so an issued token's

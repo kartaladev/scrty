@@ -656,7 +656,7 @@ func TestVerifyErrorClassification(t *testing.T) {
 
 				return keys
 			},
-			token: func(_ *testing.T, _ signingkey.KeySource) string { return "any.token.here" },
+			token: func(_ *testing.T, _ signingkey.KeySource) string { return wellFormedUnsigned },
 			assert: func(t *testing.T, claims *token.Claims, err error) {
 				require.ErrorIs(t, err, unreachable)
 				assert.Nil(t, claims)
@@ -781,6 +781,12 @@ func TestVerifyErrorClassification(t *testing.T) {
 	}
 }
 
+// wellFormedUnsigned is a canonical three-segment compact JWS that no key
+// verifies: the header {"alg":"none"}, the payload {} and the signature "sig".
+// A row that must reach the key source presents it, since a string that fails
+// the encoding check is refused before the keys are asked for.
+const wellFormedUnsigned = "eyJhbGciOiJub25lIn0.e30.c2ln"
+
 // TestVerifyRejectsNonCanonicalEncoding pins that one issued token has exactly
 // one presentation that verifies. jwt.Parse is lenient: it trims surrounding
 // whitespace and rebuilds the signing input from the decoded segments, so
@@ -790,9 +796,17 @@ func TestVerifyErrorClassification(t *testing.T) {
 // recognise a re-encoded presentation of a token it has already seen and
 // refused.
 //
-// Every row is the issued token as far as the JOSE stack is concerned — the
-// shared body proves that first — so a row rejected below is rejected for its
-// encoding alone and the rejections are not vacuous.
+// Unused bits set in the last character of a segment are the subtlest form:
+// the string decodes to the same bytes, and jwx verifies against a signing
+// input rebuilt from those bytes, so every segment of one token would have up
+// to sixteen spellings that verify.
+//
+// Every decodable row is the issued token as far as the JOSE stack is
+// concerned — the shared body proves that first — so a row rejected below is
+// rejected for its encoding alone and the rejections are not vacuous. A row
+// with no decoding at all (a segment length of 1 mod 4) cannot be accepted by
+// anyone; what it pins is that it is refused before the key source is asked,
+// which every non-canonical row asserts.
 // Standalone, a table of its own: each row re-encodes an issued token and proves a naive verifier accepts it first.
 func TestVerifyRejectsNonCanonicalEncoding(t *testing.T) {
 	t.Parallel()
@@ -820,12 +834,57 @@ func TestVerifyRejectsNonCanonicalEncoding(t *testing.T) {
 	surround := func(prefix, suffix string) func(*testing.T, string) string {
 		return func(_ *testing.T, issued string) string { return prefix + issued + suffix }
 	}
+	// segmentEdit presents the token with one segment rewritten by edit.
+	segmentEdit := func(index int, edit func(*testing.T, string) string) func(*testing.T, string) string {
+		return func(t *testing.T, issued string) string {
+			t.Helper()
+
+			parts := strings.Split(issued, ".")
+			require.Len(t, parts, 3)
+			parts[index] = edit(t, parts[index])
+
+			return strings.Join(parts, ".")
+		}
+	}
+	// flipUnusedBit sets the lowest unused bit of the segment's last
+	// character. That bit is unused at both lengths that have unused bits, so
+	// the segment still decodes to the same bytes under a lenient decoder.
+	flipUnusedBit := func(t *testing.T, segment string) string {
+		t.Helper()
+
+		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+		require.NotZero(t, len(segment)%4,
+			"a segment whose length is a multiple of 4 has no unused bits to set")
+		last := strings.IndexByte(alphabet, segment[len(segment)-1])
+		require.GreaterOrEqual(t, last, 0)
+		flipped := segment[:len(segment)-1] + string(alphabet[last^1])
+
+		want, err := base64.RawURLEncoding.DecodeString(segment)
+		require.NoError(t, err)
+		got, err := base64.RawURLEncoding.DecodeString(flipped)
+		require.NoError(t, err, "the lenient decoder must still read the flipped segment")
+		require.Equal(t, want, got, "flipping an unused bit must not change the decoded bytes")
+
+		return flipped
+	}
+	// lengthOneModFour pads the segment until its length is 1 mod 4, which
+	// no byte string encodes to.
+	lengthOneModFour := func(_ *testing.T, segment string) string {
+		for len(segment)%4 != 1 {
+			segment += "A"
+		}
+
+		return segment
+	}
 
 	type testCase struct {
 		name      string
 		present   func(t *testing.T, issued string) string
 		canonical bool // the row presents the issued string unchanged
-		assert    func(t *testing.T, claims *token.Claims, err error)
+		// undecodable marks a row no decoder can read, so the naive
+		// verifier's acceptance cannot be its provenance.
+		undecodable bool
+		assert      func(t *testing.T, claims *token.Claims, err error)
 	}
 
 	cases := []testCase{
@@ -854,6 +913,27 @@ func TestVerifyRejectsNonCanonicalEncoding(t *testing.T) {
 			name:    "the standard base64 alphabet on the signature",
 			present: rebuild(2, base64.StdEncoding),
 			assert:  rejected,
+		},
+		{
+			name:    "header unused bits set",
+			present: segmentEdit(0, flipUnusedBit),
+			assert:  rejected,
+		},
+		{
+			name:    "payload unused bits set",
+			present: segmentEdit(1, flipUnusedBit),
+			assert:  rejected,
+		},
+		{
+			name:    "signature unused bits set",
+			present: segmentEdit(2, flipUnusedBit),
+			assert:  rejected,
+		},
+		{
+			name:        "segment length ≡ 1 mod 4",
+			present:     segmentEdit(2, lengthOneModFour),
+			undecodable: true,
+			assert:      rejected,
 		},
 		{
 			name:    "a trailing newline",
@@ -895,12 +975,25 @@ func TestVerifyRejectsNonCanonicalEncoding(t *testing.T) {
 			// Provenance: a verifier that only pins the key set accepts this
 			// exact string, so it carries the issued token's claims and its
 			// valid signature. Rejecting it is a deliberate strictness.
-			_, naive := jwt.Parse([]byte(presented),
-				jwt.WithKeySet(set), jwt.WithRequiredClaim(jwt.ExpirationKey))
-			require.NoError(t, naive,
-				"the presentation must be one a naive verifier accepts, or its rejection proves nothing")
+			if !tc.undecodable {
+				_, naive := jwt.Parse([]byte(presented),
+					jwt.WithKeySet(set), jwt.WithRequiredClaim(jwt.ExpirationKey))
+				require.NoError(t, naive,
+					"the presentation must be one a naive verifier accepts, or its rejection proves nothing")
+			}
 
-			ver, err := token.NewVerifier(token.WithVerifyKeySource(keys), token.WithoutVerifyIssuer(), token.WithoutVerifyAudience())
+			// The encoding is decidable from the string alone, so a
+			// non-canonical presentation is refused before the key source is
+			// asked for anything.
+			source := NewMockKeySource(gomock.NewController(t))
+			fetch := source.EXPECT().VerificationKeys(gomock.Any()).DoAndReturn(keys.VerificationKeys)
+			if tc.canonical {
+				fetch.Times(1)
+			} else {
+				fetch.Times(0)
+			}
+
+			ver, err := token.NewVerifier(token.WithVerifyKeySource(source), token.WithoutVerifyIssuer(), token.WithoutVerifyAudience())
 			require.NoError(t, err)
 
 			claims, err := ver.Verify(t.Context(), presented)
@@ -1134,7 +1227,7 @@ func TestVerifierReturnedErrors(t *testing.T) {
 				ver, err := token.NewVerifier(token.WithVerifyKeySource(keys), token.WithoutVerifyIssuer(), token.WithoutVerifyAudience())
 				require.NoError(t, err)
 
-				_, verifyErr := ver.Verify(t.Context(), "any.token.here")
+				_, verifyErr := ver.Verify(t.Context(), wellFormedUnsigned)
 
 				return verifyErr
 			},
