@@ -188,9 +188,12 @@ var sessionTableColumns = []column{
 	optional("persistent_cookie", colBoolean),
 }
 
-// defRetainWindow is the default the retention migration gives retain_until,
-// as PostgreSQL renders it.
-const defRetainWindow = "(now() + '24:00:00'::interval)"
+// defRetainWindow is the default the retention migration gives an attempt's
+// retain_until, and defStreakRetention a streak's, as PostgreSQL renders them.
+const (
+	defRetainWindow    = "(now() + '24:00:00'::interval)"
+	defStreakRetention = "(now() + '30 days'::interval)"
+)
 
 // securityStateColumns pins each table's exact columns, with their types,
 // nullability and defaults, against design.md's table model (decision 2) and
@@ -417,7 +420,7 @@ var securityStateColumns = map[string][]column{
 		required("failures", colInteger),
 		required("newest_failure_at", colTimestamptz),
 		optional("held_at", colTimestamptz),
-		defaulted("retain_until", colTimestamptz, defRetainWindow),
+		defaulted("retain_until", colTimestamptz, defStreakRetention),
 	},
 	"scrty_mfa_enrolments": {
 		required("id", colUUID),
@@ -649,6 +652,7 @@ var securityStateIndexes = map[string][]string{
 		"CREATE UNIQUE INDEX scrty_login_failure_streaks_pkey ON scrty_login_failure_streaks USING btree (id)",
 		"CREATE UNIQUE INDEX scrty_login_failure_streaks_username_key ON scrty_login_failure_streaks USING btree (username)",
 		"CREATE INDEX scrty_login_failure_streaks_inactive ON scrty_login_failure_streaks USING btree (newest_failure_at) WHERE (held_at IS NULL)",
+		"CREATE INDEX scrty_login_failure_streaks_retain_until_idx ON scrty_login_failure_streaks USING btree (retain_until) WHERE (held_at IS NULL)",
 	},
 	"scrty_mfa_enrolments": {
 		"CREATE UNIQUE INDEX scrty_mfa_enrolments_pkey ON scrty_mfa_enrolments USING btree (id)",

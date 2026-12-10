@@ -79,6 +79,7 @@ var securityStateInventory = relationInventory{
 		"login_attempts_username",
 		"login_failure_streaks_inactive",
 		"login_failure_streaks_pkey",
+		"login_failure_streaks_retain_until_idx",
 		"login_failure_streaks_username_key",
 		"mfa_enrolments_pkey",
 		"mfa_enrolments_user_id_key",
