@@ -119,17 +119,20 @@ type Request struct {
 // with authenticate.ErrAuthenticationFailed, is refused like a wrong password
 // and still reads as a lock to the consumer's handler. Any other error is
 // returned by the recovery unchanged, so a lock returned alone is disclosed as
-// itself. Either way it is counted against the user, and marked as a
-// refusal after a valid code (see RefusedAfterValidCode), so it is counted
-// against the source too.
+// itself. Either way it is marked as a refusal after a valid code (see
+// RefusedAfterValidCode), so it is counted against the source. Only a refused
+// password is counted against the user's recovery limit: any other error
+// judged no password, so the recovery's charge on that limit is refunded.
 //
 // A refused password whose error also matches the request context's error or
 // its cause, with that context ended, is the check reporting a user load the
 // caller's own context cut short, as the password provider does by joining
 // the two: no password was compared. It is refused and marked as above, so
 // the source pays for it, but it is not counted against the user's recovery
-// limit. A refusal whose error names a cancellation while the caller still
-// waits is counted against the user as any other.
+// limit. A refused password whose error names a cancellation while the caller
+// still waits is counted against the user as any other, and so is a refused
+// password the caller left after: once a password is judged wrong, the charge
+// stands whatever happens next.
 //
 // An error matching authenticate.ErrUnavailable is the one exception: the
 // check could not judge the password, because the user store could not
@@ -186,19 +189,20 @@ type verified struct {
 func (v *verified) has(k ProofKind) bool { return slices.Contains(v.proofs, k) }
 
 // userCharge is the charge one recovery took on its user's recovery limit,
-// before any proof was checked, and whether the recovery's outcome counts it.
+// before any proof was checked, and whether a presented proof was judged
+// wrong.
 //
-// Recover settles it once, when the recovery has returned: a counted refusal
-// keeps it, and every other outcome, a success included, refunds it. It is
-// owned by one recovery's goroutine.
+// Recover settles it once, when the recovery has returned (see settle): the
+// charge is kept exactly when a proof was judged wrong, and every other
+// outcome refunds it. It is owned by one recovery's goroutine.
 type userCharge struct {
 	receipt ratelimit.Receipt
 	// taken is set when the limiter accepted the charge, and cleared when it
 	// is settled, so a charge is refunded at most once.
 	taken bool
-	// counted is set by refuse: the recovery ended in a refusal the limit
-	// counts, so the charge stands.
-	counted bool
+	// wrongProof is set by rejectProof, once a presented proof is judged
+	// wrong, and never cleared: whatever happens next, the charge stands.
+	wrongProof bool
 }
 
 // UserThrottleKey is the limiter key failed recoveries for user are counted
@@ -258,8 +262,8 @@ func RefusedAfterValidCode(err error) bool {
 //
 // The shape is checked first and counted nowhere. Once the user is resolved the
 // recovery charges the user's limit, before any proof is checked, into charge;
-// every refusal after that marks the charge counted, and a dependency outage
-// leaves it to be refunded (see Recoverer.settle).
+// a proof judged wrong marks the charge kept (rejectProof), and every other
+// outcome leaves it to be refunded (see Recoverer.settle).
 func (r *Recoverer) verify(ctx context.Context, req Request, charge *userCharge) (*verified, error) {
 	proofs, method, reported, err := r.shape(req)
 	if err != nil {
@@ -298,8 +302,10 @@ func (r *Recoverer) verify(ctx context.Context, req Request, charge *userCharge)
 				return nil, err
 			}
 
+			// An error that is no refused password judged no password: the
+			// check failed, or the caller left. Refused, and not counted.
 			if !errors.Is(err, authenticate.ErrAuthenticationFailed) {
-				return nil, r.refuse(v, err, true)
+				return nil, refuse(err, true)
 			}
 
 			// The caller's own context ended the check's user load, so no
@@ -309,7 +315,7 @@ func (r *Recoverer) verify(ctx context.Context, req Request, charge *userCharge)
 				return nil, &refusedAfterCode{err: refusedByCheck(err)}
 			}
 
-			return nil, r.refuse(v, refusedByCheck(err), true)
+			return nil, r.rejectProof(v, refusedByCheck(err), true)
 		}
 	}
 
@@ -533,8 +539,12 @@ func (r *Recoverer) checkUserLimit(ctx context.Context, v *verified) error {
 }
 
 // settle settles the charge a recovery took on its user's recovery limit,
-// once the recovery has returned: a charge the recovery's outcome counts
-// stands, and any other is refunded, so only failed recoveries spend the
+// once the recovery has returned. This is the one place the rule is applied:
+// the charge stands exactly when a presented proof was judged wrong
+// (rejectProof), and every other outcome refunds it, a success, a dependency
+// failure, a caller that left, a busy check, a risk hook that failed, a hold
+// that cannot be represented, a consumer check's refusal and any failure
+// during or after the spend among them. So only wrong guesses spend the
 // user's allowance. A charge never taken, or already settled, is left alone.
 //
 // The limiter is given a context with the caller's cancellation stripped, as
@@ -543,7 +553,7 @@ func (r *Recoverer) checkUserLimit(ctx context.Context, v *verified) error {
 // the charge stays counted until its window passes, so the user loses one
 // attempt.
 func (r *Recoverer) settle(ctx context.Context, c *userCharge) {
-	if !c.taken || c.counted {
+	if !c.taken || c.wrongProof {
 		return
 	}
 
@@ -558,7 +568,9 @@ func (r *Recoverer) settle(ctx context.Context, c *userCharge) {
 
 // checkCodes checks every recovery code presented, spending nothing. A code
 // that is not good, another user's issued code and a throttled saved-code
-// presentation are all ErrRefused. A store outage is returned, uncounted.
+// presentation are all ErrRefused; only the first two judged a code wrong. A
+// saved-code store outage is returned, and an issued-code store that failed,
+// or a check the caller ended, is refused; none of these judged a code.
 func (r *Recoverer) checkCodes(ctx context.Context, v *verified, req Request) error {
 	if v.has(ProofSaved) {
 		hash, err := r.codes.check(ctx, v.user, req.Saved)
@@ -577,9 +589,9 @@ func (r *Recoverer) checkCodes(ctx context.Context, v *verified, req Request) er
 				refusal = depfault.Refusal(failed.cause, ErrRefused)
 			}
 
-			return r.refuse(v, refusal, false)
+			return refuse(refusal, false)
 		case errors.Is(err, ErrRefused):
-			return r.refuse(v, ErrRefused, false)
+			return r.rejectProof(v, ErrRefused, false)
 		default:
 			return err
 		}
@@ -588,7 +600,13 @@ func (r *Recoverer) checkCodes(ctx context.Context, v *verified, req Request) er
 	if v.has(ProofIssued) {
 		checked, err := r.checkIssued(ctx, v.user, req.Issued)
 		if err != nil {
-			return r.refuse(v, err, false)
+			// A refusal answering the store's failure, which a check the
+			// caller ended is too, judged no code.
+			if errors.Is(err, depfault.ErrFailed) {
+				return refuse(err, false)
+			}
+
+			return r.rejectProof(v, err, false)
 		}
 
 		v.issued = checked
@@ -640,8 +658,10 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 
 			return diag.Wrap(err, errTextMFALookup)
 		}
+		// An MFA proof naming a method the user is not enrolled on cannot be
+		// right: it is judged wrong.
 		if !enrolled {
-			return r.refuse(v, ErrRefused, true)
+			return r.rejectProof(v, ErrRefused, true)
 		}
 	}
 
@@ -653,7 +673,7 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 
 		return err
 	case err != nil:
-		return r.refuse(v, err, true)
+		return refuse(err, true)
 	}
 
 	v.plan = plan
@@ -664,7 +684,7 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 		if err != nil {
 			r.logger.LogAttrs(ctx, slog.LevelError, msgRiskFailed, diag.Failure("risk", err)...)
 
-			return r.refuse(v, diag.Wrap(err, errTextRisk, ErrRefused, depfault.ErrFailed), true)
+			return refuse(diag.Wrap(err, errTextRisk, ErrRefused, depfault.ErrFailed), true)
 		}
 
 		// The hold tokens live for the hold plus the completion window. A hold
@@ -674,7 +694,7 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 		if hold > time.Duration(math.MaxInt64)-r.window {
 			r.logger.LogAttrs(ctx, slog.LevelError, msgRiskFailed, diag.Failure("risk-hold-out-of-range", errHoldOutOfRange)...)
 
-			return r.refuse(v, diag.Wrap(errHoldOutOfRange, errTextRisk, ErrRefused, depfault.ErrFailed), true)
+			return refuse(diag.Wrap(errHoldOutOfRange, errTextRisk, ErrRefused, depfault.ErrFailed), true)
 		}
 
 		v.hold = max(hold, 0)
@@ -686,7 +706,7 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 		// be walked is replaced by a fixed error, refused as any other.
 		err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
 		if err != nil {
-			return r.refuse(v, err, true)
+			return refuse(err, true)
 		}
 	}
 
@@ -696,8 +716,9 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 // spend spends a verified recovery's proofs, last and in this order: the MFA
 // proof, whose verification records its time step as it accepts it, so a
 // wrong code spends nothing else; then the issued code; then the saved code.
-// The first failure stops it. A refusal is ErrRefused, and keeps its charge on
-// the per-user limiter; a saved-code store outage is returned uncounted. Of racing
+// The first failure stops it. A refusal is ErrRefused; only a wrong MFA code
+// keeps the charge on the per-user limiter, since the codes were already judged
+// good. A saved-code store outage is returned uncounted. Of racing
 // recoveries presenting the same code, at most one gets through.
 //
 // The whole phase runs detached from the caller's cancellation: once one
@@ -776,7 +797,15 @@ func (r *Recoverer) spendMFA(ctx context.Context, v *verified) error {
 	})
 	err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
-		return r.spendRefused(ctx, v, "mfa-verify", err, mfaRefusal(err))
+		r.logSpendFailed(ctx, "mfa-verify", err)
+
+		// The verification is the MFA proof's check: a code it refused is
+		// the one proof judged wrong here.
+		if errors.Is(err, mfa.ErrInvalidCode) {
+			return r.rejectProof(v, ErrRefused, true)
+		}
+
+		return refuse(mfaRefusal(err), true)
 	}
 
 	return nil
@@ -792,7 +821,9 @@ func (r *Recoverer) spendCodes(ctx context.Context, v *verified) error {
 			return r.issued.Consume(c, v.issued)
 		})
 		if err != nil {
-			return r.spendRefused(ctx, v, "token-consume", err, refusedByStore(watch))
+			r.logSpendFailed(ctx, "token-consume", err)
+
+			return refuse(refusedByStore(watch), true)
 		}
 	}
 
@@ -809,7 +840,9 @@ func (r *Recoverer) spendCodes(ctx context.Context, v *verified) error {
 				return err
 			}
 
-			return r.spendFailed(ctx, v, "code-spend", err)
+			r.logSpendFailed(ctx, "code-spend", err)
+
+			return refuse(ErrRefused, true)
 		}
 	}
 
@@ -841,28 +874,27 @@ func mfaRefusal(err error) error {
 	return depfault.Refusal(err, ErrRefused)
 }
 
-// spendFailed logs a failed spend at debug level — the usual cause is a wrong
-// MFA code or a racing recovery, not an outage, and each store logs its own
-// outage — and refuses.
-func (r *Recoverer) spendFailed(ctx context.Context, v *verified, reason string, err error) error {
-	return r.spendRefused(ctx, v, reason, err, ErrRefused)
-}
-
-// spendRefused is spendFailed answering with refusal, which names the store
-// failure a spend of an issued code met, if it met one.
-func (r *Recoverer) spendRefused(ctx context.Context, v *verified, reason string, err, refusal error) error {
+// logSpendFailed logs a failed spend at debug level: the usual cause is a
+// wrong MFA code or a racing recovery, not an outage, and each store logs its
+// own outage.
+func (r *Recoverer) logSpendFailed(ctx context.Context, reason string, err error) {
 	r.logger.LogAttrs(ctx, slog.LevelDebug, msgSpendFailed, diag.Failure(reason, err)...)
-
-	return r.refuse(v, refusal, true)
 }
 
-// refuse marks v's charge on the user's recovery limit as counted, so the
-// refusal keeps it, and returns err, marked when the recovery codes had passed
-// their check. It records nothing itself: the charge was taken before any proof
-// was checked (checkUserLimit).
-func (r *Recoverer) refuse(v *verified, err error, afterCodes bool) error {
-	v.charge.counted = true
+// rejectProof refuses a recovery because a presented proof was judged wrong,
+// and marks v's charge on the user's recovery limit to stand, whatever happens
+// next (see settle). err and afterCodes are as refuse takes them.
+func (r *Recoverer) rejectProof(v *verified, err error, afterCodes bool) error {
+	v.charge.wrongProof = true
 
+	return refuse(err, afterCodes)
+}
+
+// refuse returns err, marked when the recovery codes had passed their check
+// (see RefusedAfterValidCode). It touches no charge: a refusal that judged no
+// proof wrong leaves the charge to be refunded, and one that did goes through
+// rejectProof.
+func refuse(err error, afterCodes bool) error {
 	if afterCodes {
 		return &refusedAfterCode{err: err}
 	}

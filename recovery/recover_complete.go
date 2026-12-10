@@ -239,13 +239,17 @@ type issuedSession struct {
 //
 // Once the user is resolved, and before any proof is checked, the recovery
 // charges the user's recovery limit (see WithUserLimiter). The charge is
-// settled once the recovery returns. Every refusal after the charge keeps it,
-// a risk hook's failure and a saved-code limiter's among them. A success
-// refunds it, and so does every outcome the limit does not count: a dependency
-// failure the recovery tells apart (a password check, user store, saved-code
-// store, MFA enrolment lookup, authenticator listing, credential issuer, grant
-// revoker or a write after the spend), a caller that ended its request, and a
-// busy password check. A panic from a port propagates with the charge kept.
+// settled once the recovery returns, and kept exactly when a presented proof
+// was judged wrong: a saved or issued code that is not good, a refused
+// password, an MFA method the user is not enrolled on, or an MFA code its
+// verification refused. Once a proof is judged wrong the charge stands
+// whatever happens next, so a caller who leaves after a wrong guess buys no
+// uncounted guess. Every other outcome refunds it: a success, a dependency
+// failure, a caller that ended its request, a busy password check, a throttled
+// saved code, a risk hook that failed or asked for a hold that cannot be
+// represented, a consumer check's refusal, and any failure during or after the
+// spend, which all come after the proofs were judged good. A panic from a port
+// propagates with the charge kept.
 //
 // A refusal (ErrRefused) is reported as event.RecoveryRefused
 // (WithSecurityEvents); a dependency failure, and a request whose own context

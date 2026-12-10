@@ -383,10 +383,11 @@ func WithChecks(checks ...Check) Option {
 // cannot answer refuses the recovery.
 //
 // A recovery charges the limit (ratelimit.Charger) once the user is resolved and
-// before any proof is checked, and refunds the charge when the recovery
-// succeeds or ends in an outcome the limit does not count: a dependency
-// failure, a caller that ended its request, or a busy password check. A refused
-// proof keeps it. So however many recoveries for one user run at once, no more
+// before any proof is checked. It keeps the charge exactly when a presented
+// proof was judged wrong, and refunds it on every other outcome: a success, a
+// dependency failure, a caller that ended its request, a busy password check, a
+// risk hook's failure and anything that fails once the proofs were judged good
+// (see Recoverer.Recover). So however many recoveries for one user run at once, no more
 // of them check a proof than the limit allows in its window, provided the
 // limiter's Charge is the one indivisible step that port requires. A refund the
 // limiter cannot make is logged, and the charge stays counted until its window
