@@ -35,6 +35,15 @@ func TestCanonicalSegment(t *testing.T) {
 
 		assert.False(t, got)
 	}
+	// outsideAlphabet rows must be refused for a byte, not their length: at a
+	// multiple of 4 the length rule and the unused bits accept any sextets,
+	// so only the alphabet check can refuse them.
+	outsideAlphabet := func(t *testing.T, seg string, got bool) {
+		t.Helper()
+
+		require.Zero(t, len(seg)%4, "the row's length would refuse it before its bytes are judged")
+		assert.False(t, got)
+	}
 
 	cases := []testCase{
 		{name: "the empty segment encodes zero bytes", seg: "", assert: canonical},
@@ -55,18 +64,18 @@ func TestCanonicalSegment(t *testing.T) {
 		{name: "length 3, highest unused bit set", seg: "QUK", assert: refused},
 		{name: "length 6, lowest unused bit set", seg: "QUJDRB", assert: refused},
 		{name: "length 7, lowest unused bit set", seg: "QUJDREV", assert: refused},
-		{name: "padding", seg: "QQ==", assert: refused},
-		{name: "a single padding character", seg: "QUI=", assert: refused},
-		{name: "the standard alphabet's plus", seg: "QU+D", assert: refused},
-		{name: "the standard alphabet's slash", seg: "QU/D", assert: refused},
-		{name: "a leading space", seg: " QUJD", assert: refused},
-		{name: "a trailing newline", seg: "QUJD\n", assert: refused},
-		{name: "an interior carriage return", seg: "QU\rJD", assert: refused},
-		{name: "a dot", seg: "QU.D", assert: refused},
-		{name: "a no-break space", seg: "QUJ ", assert: refused},
-		{name: "a NUL byte", seg: "QUJ\x00", assert: refused},
-		{name: "a high byte that is not UTF-8", seg: "QUJ\xff", assert: refused},
-		{name: "a long segment with one bad byte at the end", seg: strings.Repeat("A", 4096) + "*", assert: refused},
+		{name: "padding", seg: "QQ==", assert: outsideAlphabet},
+		{name: "a single padding character", seg: "QUI=", assert: outsideAlphabet},
+		{name: "the standard alphabet's plus", seg: "QU+D", assert: outsideAlphabet},
+		{name: "the standard alphabet's slash", seg: "QU/D", assert: outsideAlphabet},
+		{name: "a leading space", seg: " QUJ", assert: outsideAlphabet},
+		{name: "a trailing newline", seg: "QUJ\n", assert: outsideAlphabet},
+		{name: "an interior carriage return", seg: "QU\rJ", assert: outsideAlphabet},
+		{name: "a dot", seg: "QU.D", assert: outsideAlphabet},
+		{name: "a no-break space, two bytes", seg: "QU\u00a0", assert: outsideAlphabet},
+		{name: "a NUL byte", seg: "QUJ\x00", assert: outsideAlphabet},
+		{name: "a high byte that is not UTF-8", seg: "QUJ\xff", assert: outsideAlphabet},
+		{name: "a long segment with one bad byte at the end", seg: strings.Repeat("A", 4095) + "*", assert: outsideAlphabet},
 	}
 
 	for _, tc := range cases {
