@@ -41,6 +41,8 @@ func TestMagicLinkOptions(t *testing.T) {
 		{name: "empty confirm path", opts: []magiclink.Option{magiclink.WithConfirmPath("")}, assert: configError},
 		{name: "protocol-relative confirm path", opts: []magiclink.Option{magiclink.WithConfirmPath("//evil.example/confirm")}, assert: configError},
 		{name: "backslash confirm path", opts: []magiclink.Option{magiclink.WithConfirmPath("/\\evil.example/confirm")}, assert: configError},
+		{name: "confirm path with a fragment", opts: []magiclink.Option{magiclink.WithConfirmPath("/confirm#done")}, assert: configError},
+		{name: "confirm path with a query", opts: []magiclink.Option{magiclink.WithConfirmPath("/confirm?step=1")}, assert: configError},
 		{name: "nil renderer", opts: []magiclink.Option{magiclink.WithRenderer(nil)}, assert: configError},
 		{name: "nil random source", opts: []magiclink.Option{magiclink.WithRandom(nil)}, assert: configError},
 		{

@@ -318,7 +318,8 @@ func normalizeBaseURL(raw string) (string, error) {
 // The link carries a live credential, so where it points is not somewhere a
 // configuration mistake may quietly widen. A second slash or a backslash after
 // the first character is refused because a browser reads either as the start
-// of a host, and whitespace and control characters are refused because they
+// of a host, a '?' or '#' is refused because the link adds its own query and a
+// fragment would hide it from the server, and whitespace and control characters are refused because they
 // are how those shapes are smuggled past a reader.
 func validateConfirmPath(path string) error {
 	switch {
@@ -332,6 +333,10 @@ func validateConfirmPath(path string) error {
 		return fmt.Errorf(
 			"%w: WithConfirmPath entry %q is not host-relative: a browser reads a second "+
 				"slash or a backslash here as the start of a host", ErrConfig, path)
+	case strings.ContainsAny(path, "?#"):
+		return fmt.Errorf(
+			"%w: WithConfirmPath entry %q contains a query or a fragment; the link appends its own "+
+				"token query, and a fragment would swallow it", ErrConfig, path)
 	case strings.ContainsFunc(path, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	}):

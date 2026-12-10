@@ -26,8 +26,11 @@ const defaultVerificationWait = 2 * time.Second
 // included), and the encode of a hash upgrade (PasswordUpgrade.Result).
 //
 // The bound is for memory. Each derivation allocates what the encoder is
-// configured for, 64 MiB with the default Argon2id, so the peak is that
-// amount times slots; a host with many CPUs and little memory sets slots from
+// configured for, 64 MiB with the default Argon2id, and a verification uses
+// what its stored record demands, since a stronger record is not downgraded.
+// The peak is therefore slots times the largest memory any stored record
+// demands, at most 1 GiB, which is the encoder's own figure only while no
+// stored record is stronger; a host with many CPUs and little memory sets slots from
 // its memory budget rather than its CPU count. The budget belongs to this
 // authenticator alone: separate authenticators, for login and for Basic
 // authentication say, each have their own.

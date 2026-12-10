@@ -423,12 +423,15 @@ func TestManagerIssue(t *testing.T) {
 			},
 		},
 		{
-			name:      "a negative lifetime never expires",
+			name:      "a negative lifetime is refused and stores nothing",
 			principal: "svc-billing",
 			lifetime:  -time.Hour,
-			assert: func(t *testing.T, _ string, rec apikey.Key, err error, _ int) {
-				require.NoError(t, err)
-				assert.Nil(t, rec.ExpiresAt, "a lifetime of zero or less means no expiry")
+			assert: func(t *testing.T, presented string, _ apikey.Key, err error, stored int) {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, apikey.ErrConfig,
+					"a past deadline gives a negative lifetime, and minting a permanent key from it is the wrong reading")
+				assert.Empty(t, presented)
+				assert.Zero(t, stored)
 			},
 		},
 		{
@@ -727,7 +730,7 @@ func TestManagerExpiry(t *testing.T) {
 	clk.Advance(base.AddDate(5, 0, 0).Sub(clk.Now()))
 
 	_, _, err = m.Verify(ctx, never)
-	assert.NoError(t, err, "a lifetime of zero or less never expires")
+	assert.NoError(t, err, "a lifetime of zero never expires")
 }
 
 // Standalone: it verifies, revokes and verifies again in sequence, then revokes an unknown key.
