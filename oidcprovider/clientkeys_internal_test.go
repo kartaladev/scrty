@@ -36,6 +36,8 @@ func TestClientKeySets_RetainsOnlyLiveEntries(t *testing.T) {
 		clk  *flightClock
 		base string
 		hits *atomic.Int64
+		// missing counts the fetches of the document that answers 404.
+		missing *atomic.Int64
 	}
 
 	size := func(c *clientKeySets) int {
@@ -109,7 +111,7 @@ func TestClientKeySets_RetainsOnlyLiveEntries(t *testing.T) {
 			},
 		},
 		{
-			name: "a client with an open failure backoff is kept",
+			name: "an entry whose backoff has closed is swept",
 			run: func(t *testing.T, f fixture) {
 				t.Helper()
 				_, err := f.c.get(t.Context(), "broken", f.base+"/missing", kid)
@@ -127,6 +129,24 @@ func TestClientKeySets_RetainsOnlyLiveEntries(t *testing.T) {
 				defer f.c.mu.Unlock()
 				_, kept := f.c.entries["broken"]
 				assert.False(t, kept, "the backoff has closed by now, so the entry is idle")
+			},
+		},
+		{
+			name: "an open failure window survives a sweep",
+			run: func(t *testing.T, f fixture) {
+				t.Helper()
+				f.c.cooldown = 5 * time.Minute
+				_, err := f.c.get(t.Context(), "broken", f.base+"/missing", kid)
+				require.Error(t, err)
+				f.clk.advance(2 * time.Minute) // the window is open and a sweep is due
+				_, err = f.c.get(t.Context(), "other", f.base+"/jwks", kid)
+				require.NoError(t, err)
+				_, err = f.c.get(t.Context(), "broken", f.base+"/missing", kid)
+				require.Error(t, err)
+			},
+			assert: func(t *testing.T, f fixture) {
+				t.Helper()
+				assert.EqualValues(t, 1, f.missing.Load(), "the failure was answered from the open window, not fetched")
 			},
 		},
 		{
@@ -154,7 +174,12 @@ func TestClientKeySets_RetainsOnlyLiveEntries(t *testing.T) {
 			},
 			assert: func(t *testing.T, f fixture) {
 				t.Helper()
-				assert.LessOrEqual(t, size(f.c), 8*5)
+				assert.Greater(t, f.hits.Load(), int64(8*5), "swept clients were fetched again")
+				before := size(f.c)
+				f.clk.advance(2 * time.Hour)
+				_, err := f.c.get(t.Context(), "latecomer", f.base+"/jwks", kid)
+				require.NoError(t, err)
+				assert.Less(t, size(f.c), before+1, "an idle write sweeps the cache")
 			},
 		},
 	}
@@ -165,8 +190,10 @@ func TestClientKeySets_RetainsOnlyLiveEntries(t *testing.T) {
 
 			body := flightKeySet(t, kid)
 			hits := &atomic.Int64{}
+			missing := &atomic.Int64{}
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/missing" {
+					missing.Add(1)
 					http.NotFound(w, r)
 
 					return
@@ -189,11 +216,158 @@ func TestClientKeySets_RetainsOnlyLiveEntries(t *testing.T) {
 				},
 				clk:  clk,
 				base: srv.URL,
-				hits: hits,
+				hits: hits, missing: missing,
 			}
 
 			tc.run(t, f)
 			tc.assert(t, f)
+		})
+	}
+}
+
+// TestClientKeySets_SweepDuringFlight pins that a sweep dropping an entry while its
+// refetch is in flight loses neither the failure window that refetch opens nor leaves
+// an empty entry behind for a client that never asks again.
+func TestClientKeySets_SweepDuringFlight(t *testing.T) {
+	t.Parallel()
+
+	const (
+		kid      = "flight-sweep-key"
+		ttl      = time.Hour
+		cooldown = 5 * time.Minute
+	)
+
+	type fixture struct {
+		c       *clientKeySets
+		clk     *flightClock
+		base    string
+		hits    *atomic.Int64
+		fail    *atomic.Bool
+		arrived chan struct{}
+		release chan struct{}
+	}
+
+	// staleAndRefetching leaves client "a" with a stale set and a refetch parked at the
+	// server, after a sweep ran on another client's write. It returns the first caller's
+	// result channel.
+	staleAndRefetching := func(t *testing.T, f fixture) chan error {
+		t.Helper()
+		_, err := f.c.get(t.Context(), "a", f.base+"/a", kid)
+		require.NoError(t, err)
+		f.clk.advance(ttl - 30*time.Second)
+		_, err = f.c.get(t.Context(), "c", f.base+"/c", kid) // sweeps while a is fresh
+		require.NoError(t, err)
+		f.clk.advance(40 * time.Second) // a is stale, no sweep is due
+		f.fail.Store(true)
+
+		first := make(chan error, 1)
+		go func() {
+			_, err := f.c.get(t.Context(), "a", f.base+"/a", kid)
+			first <- err
+		}()
+		<-f.arrived
+		f.clk.advance(30 * time.Second) // a sweep is due
+		_, err = f.c.get(t.Context(), "b", f.base+"/b", kid)
+		require.NoError(t, err)
+
+		return first
+	}
+
+	type testCase struct {
+		name string
+		run  func(t *testing.T, f fixture)
+	}
+
+	cases := []testCase{
+		{
+			name: "the failure window the swept refetch opens is kept",
+			run: func(t *testing.T, f fixture) {
+				t.Helper()
+				first := staleAndRefetching(t, f)
+				close(f.release)
+				require.Error(t, <-first)
+
+				before := f.hits.Load()
+				f.fail.Store(false) // a fetch now would succeed, and must not be made
+				_, err := f.c.get(t.Context(), "a", f.base+"/a", kid)
+				require.Error(t, err, "inside the window the failure is answered")
+				assert.Equal(t, before, f.hits.Load(), "no fetch inside the failure window")
+			},
+		},
+		{
+			name: "an empty entry made beside the flight is dropped once idle",
+			run: func(t *testing.T, f fixture) {
+				t.Helper()
+				first := staleAndRefetching(t, f)
+				f.fail.Store(false)
+				second := make(chan error, 1)
+				go func() {
+					_, err := f.c.get(t.Context(), "a", f.base+"/a", kid) // a new entry, joins the flight
+					second <- err
+				}()
+				require.Eventually(t, func() bool {
+					f.c.mu.Lock()
+					defer f.c.mu.Unlock()
+
+					return f.c.entries["a"] != nil
+				}, 5*time.Second, time.Millisecond)
+				close(f.release)
+				assert.Error(t, <-first, "the parked fetch failed")
+				assert.Error(t, <-second, "the joiner shares its answer")
+
+				// "a" is deleted and never asks again; later writes sweep.
+				for range 3 {
+					f.clk.advance(24 * time.Hour)
+					_, err := f.c.get(t.Context(), "b", f.base+"/b", kid)
+					require.NoError(t, err)
+				}
+				f.c.mu.Lock()
+				_, kept := f.c.entries["a"]
+				f.c.mu.Unlock()
+				assert.False(t, kept, "an idle entry for a client that never asks again is dropped")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := flightKeySet(t, kid)
+			f := fixture{
+				hits:    &atomic.Int64{},
+				fail:    &atomic.Bool{},
+				arrived: make(chan struct{}, 4),
+				release: make(chan struct{}),
+			}
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/a" {
+					f.hits.Add(1)
+					if f.fail.Load() {
+						f.arrived <- struct{}{}
+						<-f.release
+						http.Error(w, "down", http.StatusInternalServerError)
+
+						return
+					}
+				}
+				_, _ = w.Write(body)
+			}))
+			t.Cleanup(srv.Close)
+
+			out, err := outbound.New(outbound.WithHTTPClient(srv.Client()))
+			require.NoError(t, err)
+			f.clk = &flightClock{now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), to: -1}
+			f.c = &clientKeySets{
+				out:      out,
+				logger:   slog.New(slog.DiscardHandler),
+				clock:    f.clk,
+				ttl:      ttl,
+				cooldown: cooldown,
+			}
+			f.base = srv.URL
+
+			tc.run(t, f)
 		})
 	}
 }
