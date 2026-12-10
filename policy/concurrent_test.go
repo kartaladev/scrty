@@ -3,6 +3,7 @@ package policy_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,6 +133,8 @@ func TestConcurrentSessionPolicyEvaluate(t *testing.T) {
 
 				require.Equal(t, policy.Deny, d.Outcome, "an impossible count was read as under the cap")
 				assert.ErrorIs(t, d.Reason, policy.ErrTooManySessions)
+				assert.True(t, chainMentions(d.Reason, "-1"),
+					"the reason's cause does not name the impossible count")
 			},
 		},
 		{
@@ -268,4 +271,30 @@ func TestConcurrentSessionPolicyCountsEnrolmentOnlySessionsUntilTheyExpire(t *te
 			tc.assert(t, p.Evaluate(t.Context(), &policy.Input{User: concurrentUser}))
 		})
 	}
+}
+
+// chainMentions reports whether any error in err's wrap tree, the reason's own
+// fixed text included, has text containing sub. The policy's reason text never
+// repeats the cause, so the cause is found by walking down to it.
+func chainMentions(err error, sub string) bool {
+	if err == nil {
+		return false
+	}
+
+	if strings.Contains(err.Error(), sub) {
+		return true
+	}
+
+	switch u := err.(type) { //nolint:errorlint // walking the tree is the point
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			if chainMentions(e, sub) {
+				return true
+			}
+		}
+	case interface{ Unwrap() error }:
+		return chainMentions(u.Unwrap(), sub)
+	}
+
+	return false
 }

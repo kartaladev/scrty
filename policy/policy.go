@@ -526,7 +526,9 @@ func DenyDecision(reason error) Decision {
 	return Decision{Outcome: Deny, Reason: reason}
 }
 
-// ChallengeDecision is the Decision that asks for the challenge of kind.
+// ChallengeDecision is the Decision that asks for the challenge of kind. kind
+// should not be ChallengeNone: a Challenge that asks for nothing names no
+// challenge for a caller to enforce.
 func ChallengeDecision(kind ChallengeKind) Decision {
 	return Decision{Outcome: Challenge, Challenge: kind}
 }

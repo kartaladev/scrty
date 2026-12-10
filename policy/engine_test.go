@@ -1519,12 +1519,37 @@ func TestEngine_RefusesContradictoryAllow(t *testing.T) {
 	t.Parallel()
 
 	type testCase struct {
-		name     string
+		name string
+		// before is registered ahead of the policy under test, to put the
+		// engine in a state (a held challenge) the contradictory allow meets.
+		before   []policy.Decision
 		decision policy.Decision
 		assert   func(t *testing.T, d policy.Decision)
 	}
 
 	cases := []testCase{
+		{
+			name:     "a contradictory allow after a held challenge is still denied",
+			before:   []policy.Decision{policy.ChallengeDecision(policy.ChallengeMFA)},
+			decision: policy.Decision{Reason: errDenied},
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				require.Equal(t, policy.Deny, d.Outcome, "a held challenge let a contradictory allow through")
+				assert.ErrorIs(t, d.Reason, errDenied)
+			},
+		},
+		{
+			name:     "an allow carrying a reason and a challenge is denied, keeping the reason",
+			decision: policy.Decision{Reason: errDenied, Challenge: policy.ChallengeMFA},
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				require.Equal(t, policy.Deny, d.Outcome)
+				assert.ErrorIs(t, d.Reason, errDenied)
+				assert.Equal(t, policy.ChallengeNone, d.Challenge)
+			},
+		},
 		{
 			name:     "an allow carrying a reason is denied, keeping the reason",
 			decision: policy.Decision{Reason: errDenied},
@@ -1562,7 +1587,16 @@ func TestEngine_RefusesContradictoryAllow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			e, err := policy.NewEngine(stubPolicy{phases: []policy.Phase{policy.PostAuthentication}, decision: tc.decision})
+			phases := []policy.Phase{policy.PostAuthentication}
+
+			var policies []policy.Policy
+			for _, d := range tc.before {
+				policies = append(policies, stubPolicy{phases: phases, decision: d})
+			}
+
+			policies = append(policies, stubPolicy{phases: phases, decision: tc.decision})
+
+			e, err := policy.NewEngine(policies...)
 			require.NoError(t, err)
 
 			tc.assert(t, e.EvaluatePhase(t.Context(), policy.PostAuthentication, &policy.Input{}))
