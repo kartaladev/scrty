@@ -629,6 +629,14 @@ type Exchange struct {
 	// exchange did not already: the run's context derives from ctx, and an
 	// exchange is built per request (NewExchange) and never pooled.
 	runCtx context.Context //nolint:containedctx // read after the run's step returns, see above
+
+	// finalCtx is the context the outermost run's step ended with, taken just
+	// before the step put the exchange's scope back, nil before one has
+	// returned. It carries everything the run resolved (the client, the CSP
+	// nonce, the chain's logger), which the restored ctx no longer does, and
+	// is what a refusal the run returned is answered on (answerContext). Like
+	// runCtx it is not in runScope and is cleared as an outermost run starts.
+	finalCtx context.Context //nolint:containedctx // read after the run's step returns, see above
 }
 
 // runContextOf is how guardauth.RunContext reads an exchange's runCtx: the

@@ -612,6 +612,30 @@ func TestRequestWithHost(t *testing.T) {
 	})
 }
 
+// TestRequestWithHost_FoldsOnlyASCIILetters pins that a host rule folds the
+// case of ASCII letters only. Unicode simple folding equates U+212A (the Kelvin
+// sign) with "k" and U+017F (long s) with "s", so a request for a host no DNS
+// name or router equates with the rule's would otherwise be selected by it.
+func TestRequestWithHost_FoldsOnlyASCIILetters(t *testing.T) {
+	t.Parallel()
+
+	host := func(h string) func() httpsec.RequestMatcher {
+		return func() httpsec.RequestMatcher { return httpsec.RequestWithHost(h) }
+	}
+
+	runMatcherCases(t, []matcherCase{
+		{name: "mixed-case ASCII matches", build: host("docs.example"), req: requestWithHost("DOCS.Example"), assert: matches(true)},
+		{name: "mixed-case ASCII with a port matches", build: host("docs.example:8443"), req: requestWithHost("Docs.EXAMPLE:8443"), assert: matches(true)},
+		{name: "long s is not s", build: host("docs.example"), req: requestWithHost("doc\u017f.example"), assert: matches(false)},
+		{name: "long s with a port is not s", build: host("docs.example"), req: requestWithHost("doc\u017f.example:443"), assert: matches(false)},
+		{name: "Kelvin sign is not k", build: host("key.example"), req: requestWithHost("\u212aey.example"), assert: matches(false)},
+		{name: "Kelvin sign is not K", build: host("KEY.example"), req: requestWithHost("\u212aEY.example"), assert: matches(false)},
+		{name: "another non-ASCII letter matches nothing", build: host("docs.example"), req: requestWithHost("d\u00f6cs.example"), assert: matches(false)},
+		{name: "a stray non-ASCII byte matches nothing", build: host("docs.example"), req: requestWithHost("docs.example\xff"), assert: matches(false)},
+		{name: "an empty host matches nothing", build: host("docs.example"), req: requestWithHost(""), assert: matches(false)},
+	})
+}
+
 func TestRequestWithHost_RefusesInvalidHosts(t *testing.T) {
 	t.Parallel()
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/origin"
 )
 
@@ -23,6 +24,11 @@ const (
 
 // defaultCORSMethods are the methods allowed when the policy names none.
 var defaultCORSMethods = []string{"GET", "HEAD", "POST"}
+
+// fetchNormalisedMethods are the methods Fetch upper-cases, in any spelling,
+// before a browser sends or asks for them (the Fetch standard's "normalize"
+// of a method). Every other method is sent as the page wrote it.
+var fetchNormalisedMethods = []string{"DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"}
 
 // CORSPolicy is what EnableCORS allows. Each field names its default.
 type CORSPolicy struct {
@@ -45,6 +51,12 @@ type CORSPolicy struct {
 
 	// AllowedMethods are the methods a preflight may ask for, compared
 	// case-sensitively. Default: GET, HEAD and POST.
+	//
+	// A browser upper-cases DELETE, GET, HEAD, OPTIONS, POST and PUT in any
+	// spelling before it asks, so another spelling of one of those six, such
+	// as "put" or "Delete", could never be allowed and makes New fail. Any
+	// other method is sent as the page wrote it and is kept as given: "patch"
+	// allows only "patch", and "PATCH" only "PATCH".
 	AllowedMethods []string
 
 	// AllowedHeaders are the request headers a preflight may ask for, compared
@@ -318,6 +330,13 @@ func newCORSLayer(p CORSPolicy, opts []CORSOption) (*corsLayer, error) {
 			if !isCORSToken(n) {
 				return nil, newConfigError("EnableCORS: %s lists %q, which is not a single header name or method", list.field, n)
 			}
+		}
+	}
+
+	for _, m := range p.AllowedMethods {
+		if upper := ascii.ToUpper(m); upper != m && slices.Contains(fetchNormalisedMethods, upper) {
+			return nil, newConfigError("EnableCORS: AllowedMethods lists %q, which a browser always sends as %q; "+
+				"write it in upper case", m, upper)
 		}
 	}
 

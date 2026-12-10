@@ -514,8 +514,12 @@ func matchSegments(segs []patternSegment, path string, caseFold bool) bool {
 }
 
 // RequestWithHost returns a matcher that accepts a request whose Request.Host
-// names host. The comparison ignores letter case and one trailing dot on
-// either side ("Example.COM" matches "example.com." too), and checks the port
+// names host. The comparison ignores the case of the ASCII letters A to Z only,
+// as DNS does (RFC 4343), and one trailing dot on either side ("Example.COM"
+// matches "example.com." too). A request whose host holds any non-ASCII byte
+// matches nothing, so neither U+017F (long s) nor U+212A (the Kelvin sign)
+// stands in for "s" or "k", as a Unicode case fold would let them, and the
+// rule never selects a host a router routes elsewhere. It checks the port
 // only when host gives one: "example.com" matches "example.com:8443", while
 // "example.com:8443" matches only that port and not a request with none. A
 // bracketed IPv6 address works with and without a port ("[::1]", "[::1]:8080").
@@ -559,8 +563,12 @@ func RequestWithHost(host string) RequestMatcher {
 	}
 
 	return func(r Request) bool {
+		// The rule is ASCII, so a host holding any other byte cannot be the
+		// one it names: DNS folds the case of ASCII letters only (RFC 4343),
+		// and a Unicode fold would equate U+017F with "s" and U+212A with
+		// "k", selecting a host the router routes elsewhere.
 		got, gotPort, _, ok := splitHostPort(r.Host())
-		if !ok || !strings.EqualFold(strings.TrimSuffix(got, "."), name) {
+		if !ok || !isASCII(got) || !ascii.EqualFold(strings.TrimSuffix(got, "."), name) {
 			return false
 		}
 

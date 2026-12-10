@@ -960,7 +960,11 @@ func (h *httpResponseWriter) committed() bool { return h.wrote }
 // cancellation both survive.
 //
 // A refusal is answered by the error handler: the mapped status and no body by
-// default, and whatever WithErrorHandler was given instead.
+// default, and whatever WithErrorHandler was given instead. The request a
+// consumer's handler is given carries the run's context as the run ended,
+// without its cancellation: it reads the resolved client (ClientFromContext)
+// and the CSP nonce (CSPNonce) as the route would have, and its context is not
+// done because the client went away first.
 //
 // The chain reads the path as the client sent it, encoding included, while the
 // request's URL is untouched. A handler in front of the chain that changes the
@@ -995,6 +999,21 @@ func (c *Chain) Middleware() func(http.Handler) http.Handler {
 	}
 }
 
+// answerContext is the context a refusal the exchange's outermost run returned
+// is answered on: the run's final context, else the exchange's own when no
+// run has returned on it, without its cancellation either way. The answer is
+// written after the run, often because the client went away or a deadline
+// passed, and a handler rendering it must not find its context already done;
+// it keeps every value, so it still reads the run's client, nonce and logger.
+func (e *Exchange) answerContext() context.Context {
+	ctx := e.finalCtx
+	if ctx == nil {
+		ctx = e.Context()
+	}
+
+	return context.WithoutCancel(ctx)
+}
+
 // handleError answers a refusal.
 //
 // The default is the mapped status and nothing else: a body would either leak
@@ -1006,16 +1025,24 @@ func (c *Chain) Middleware() func(http.Handler) http.Handler {
 // status, so an interceptor that already answered the request keeps the status
 // it chose. A consumer's handler is handed the framework's writer and owns the
 // whole response, including that decision.
+//
+// Both are given the run's values without its cancellation (answerContext):
+// the consumer's handler reads them on r.Context(), the client the chain
+// resolved, the CSP nonce the response's policy carries and the chain's
+// logger included, and is not cut short when the request's own context ended
+// before the refusal is answered.
 func (c *Chain) handleError(ex *Exchange, w http.ResponseWriter, r *http.Request, err error) {
+	ctx := ex.answerContext()
+
 	if c.errorHandler != nil {
-		c.errorHandler(w, r, err)
+		c.errorHandler(w, r.WithContext(ctx), err)
 
 		return
 	}
 
 	status, _, abort := lookup(err)
 	if abort != nil {
-		c.logClassificationAborted(ex.Context(), abort)
+		c.logClassificationAborted(ctx, abort)
 	}
 
 	ex.Writer.WriteHeader(status)
