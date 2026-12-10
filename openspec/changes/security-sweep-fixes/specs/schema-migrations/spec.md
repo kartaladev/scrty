@@ -15,11 +15,15 @@ The security-state set SHALL consist of one baseline migration, followed by the 
 ## ADDED Requirements
 
 ### Requirement: The security-state set records handoff bindings and attempt retention
-A migration after the baseline SHALL add the handoff binding's kind and digest to the handoff table, the handoff verifier's challenge to the flow table, and each attempt row's and consecutive-failure count's retention to the attempt tables. It SHALL apply to a database whose tables hold rows: existing attempts SHALL keep the retention the lockout's longest default window gives them, and an existing handoff, which has no binding, SHALL be refused when redeemed. Rolling it back SHALL remove only what it added.
+A migration after the baseline SHALL add the handoff binding's kind and digest, the flow's verifier challenge, and the retention of each attempt and consecutive-failure count. It SHALL apply to a populated database without shortening what a lockout still counts, and rolling it back SHALL remove only what it added.
 
 #### Scenario: Populated database
 - **WHEN** the migration is applied to a database holding login attempts and an unexpired handoff
-- **THEN** the migration applies, every attempt reads back with a retention, and redeeming the handoff fails with the invalid-handoff outcome
+- **THEN** the migration applies, every attempt reads back with a retention of its attempt time plus 24 hours, and redeeming the handoff fails with the invalid-handoff outcome
+
+#### Scenario: Existing consecutive counts keep the default retention
+- **WHEN** the migration is applied to a database holding a consecutive-failure count whose newest failure is 3 days old, and a purge runs right after
+- **THEN** the count reads back with a retention of its newest failure plus 30 days, and the purge keeps it
 
 #### Scenario: Rollback
 - **WHEN** the migration is applied and then rolled back
