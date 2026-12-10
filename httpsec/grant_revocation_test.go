@@ -304,6 +304,20 @@ func TestPasswordChange_RevokesGrants(t *testing.T) {
 			},
 		},
 		{
+			name:   "a stale session is refused before any revocation",
+			opts:   revoking,
+			arm:    func(w *world) { w.clk.Advance(2 * time.Hour) },
+			change: writes,
+			assert: func(t *testing.T, w *world, rec *httptest.ResponseRecorder) {
+				t.Helper()
+
+				assert.Equal(t, http.StatusForbidden, rec.Code)
+				assert.Empty(t, w.order, "neither the revocation nor the function ran")
+				assert.Empty(t, w.grants.causes())
+				w.assertGrantWorks(t, w.refresh)
+			},
+		},
+		{
 			name: "a change the consumer refuses has already revoked: the revocation comes first",
 			opts: revoking,
 			change: func(*world) httpsec.ChangePasswordFunc {

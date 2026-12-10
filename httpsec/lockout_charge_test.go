@@ -754,9 +754,19 @@ func TestPasswordLogin_BurstOnOneIdentifierDoesNotStarveAnother(t *testing.T) {
 				t.Fatal("bob's login never finished")
 			}
 
+			// Read before the request context ends, so a waiter that kept its
+			// slot past the settlement it waited for is seen: the settle wait
+			// is a minute, so such a waiter would hold the burst far past this
+			// timeout.
+			var errs []error
+			select {
+			case errs = <-burst:
+			case <-time.After(10 * time.Second):
+				t.Fatal("ada's waiters held their slots past the settlement they waited for")
+			}
+
 			cancel()
 
-			errs := <-burst
 			assert.Equal(t, int32(2), enc.checks.Load(), "only the two admitted guesses were checked")
 			for i, err := range errs {
 				assert.Error(t, err, "guess %d was refused or judged wrong", i+1)

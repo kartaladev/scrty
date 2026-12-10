@@ -209,12 +209,20 @@ func refuseReproofChallenge(enforced map[policy.ChallengeKind]bool, kind policy.
 // when the form yields none. Every other field, a username included, is
 // ignored.
 func readPassword(ctx context.Context, l *formLogin, r Request) ([]byte, error) {
+	return readPostedPassword(ctx, l, r, l.passwordParam)
+}
+
+// readPostedPassword is readPassword reading the field named field instead of
+// form login's password field: the password change's current password reads
+// its own. A missing or empty value is ErrCredentialsMissing, so a password
+// nobody presented is never judged, or charged, as a wrong one.
+func readPostedPassword(ctx context.Context, l *formLogin, r Request, field string) ([]byte, error) {
 	body, err := readBody(ctx, r, l.bodyLimit)
 	if err != nil {
 		return nil, err
 	}
 
-	password, _ := l.bindForm(r, body)[l.passwordParam].(string)
+	password, _ := l.bindForm(r, body)[field].(string)
 
 	if password == "" {
 		fields, err := l.bindJSON(r, body)
@@ -222,7 +230,7 @@ func readPassword(ctx context.Context, l *formLogin, r Request) ([]byte, error) 
 			return nil, err
 		}
 
-		password, _ = fields[l.passwordParam].(string)
+		password, _ = fields[field].(string)
 	}
 
 	if password == "" {

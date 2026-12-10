@@ -132,8 +132,8 @@ type settleWaiter struct {
 	// settled is the settlement channel read by begin.
 	settled <-chan struct{}
 
-	// deadline is when the bound passes, and timer fires then; both are
-	// set at the first refusal.
+	// deadline is when the bound passes, set at the first refusal; timer
+	// fires then, and is made only at the first refusal that waits.
 	deadline time.Time
 	timer    *time.Timer
 }
@@ -164,15 +164,22 @@ func (w *settleWaiter) await(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
-	if w.timer == nil {
+	// The bound starts at the first refusal. Only its deadline is set here:
+	// the timer is made once a wait is actually owed, so a refusal with
+	// nothing pending, the usual answer for a locked identifier, allocates
+	// none.
+	if w.deadline.IsZero() {
 		w.deadline = time.Now().Add(w.p.settleWait)
-		w.timer = time.NewTimer(w.p.settleWait)
 	}
 
 	next, pending := w.p.settles.watch(w.text)
 	if w.settled == next {
 		if !pending {
 			return false, nil
+		}
+
+		if w.timer == nil {
+			w.timer = time.NewTimer(time.Until(w.deadline))
 		}
 
 		if w.p.settleParked != nil {
