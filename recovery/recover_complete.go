@@ -237,21 +237,36 @@ type issuedSession struct {
 // the grants it ended stay ended. With one it
 // follows the verification, so it runs detached too.
 //
+// Once the user is resolved, and before any proof is checked, the recovery
+// charges the user's recovery limit (see WithUserLimiter). The charge is
+// settled once the recovery returns. Every refusal after the charge keeps it,
+// a risk hook's failure and a saved-code limiter's among them. A success
+// refunds it, and so does every outcome the limit does not count: a dependency
+// failure the recovery tells apart (a password check, user store, saved-code
+// store, MFA enrolment lookup, authenticator listing, credential issuer, grant
+// revoker or a write after the spend), a caller that ended its request, and a
+// busy password check. A panic from a port propagates with the charge kept.
+//
 // A refusal (ErrRefused) is reported as event.RecoveryRefused
 // (WithSecurityEvents); a dependency failure, and a request whose own context
 // ended before the verdict, are not, even when the failure is answered as
 // ErrRefused (an issued-code store, the user limiter or the risk hook that
 // failed): the error is still ErrRefused, with the failure beneath it.
 func (r *Recoverer) Recover(ctx context.Context, req Request) (*Result, error) {
-	res, err := r.recover(ctx, req)
+	charge := &userCharge{}
+
+	res, err := r.recover(ctx, req, charge)
+	r.settle(ctx, charge)
 	r.reportRefused(ctx, err)
 
 	return res, err
 }
 
-// recover is Recover's work.
-func (r *Recoverer) recover(ctx context.Context, req Request) (*Result, error) {
-	v, err := r.verify(ctx, req)
+// recover is Recover's work. charge receives the charge the recovery takes on
+// the user's recovery limit, which Recover settles once recover has returned,
+// whichever path it returned by.
+func (r *Recoverer) recover(ctx context.Context, req Request, charge *userCharge) (*Result, error) {
+	v, err := r.verify(ctx, req, charge)
 	if err != nil {
 		return nil, err
 	}
@@ -485,26 +500,16 @@ func (r *Recoverer) complete(ctx context.Context, c completion, now time.Time) (
 	return res, nil
 }
 
-// notify sends a notice to the user's contact address. A notice that cannot be
+// notifyDetached sends a notice to the user's contact address, from a context
+// already detached from the caller's cancellation. A notice that cannot be
 // addressed or queued is logged and otherwise ignored: it never undoes what it
 // reports. The recipient is always the resolver's, whatever the builder wrote.
-func (r *Recoverer) notify(ctx context.Context, details *identity.Details, subject, body string) {
-	r.deliver(ctx, details, subject, body, 0)
-}
-
-// notifyDetached is notify for a notice sent from a context already detached
-// from the caller's cancellation: the contact resolver is bounded by
-// detach.WriteTimeout. The sender is not: it owns its own bound (the SMTP
-// timeout, or a queue that only enqueues), and a cap here would cut a
-// synchronous send short of it.
+//
+// The contact resolver is bounded by detach.WriteTimeout. The sender is not:
+// it owns its own bound (the SMTP timeout, or a queue that only enqueues), and
+// a cap here would cut a synchronous send short of it.
 func (r *Recoverer) notifyDetached(ctx context.Context, details *identity.Details, subject, body string) {
-	r.deliver(ctx, details, subject, body, detach.WriteTimeout)
-}
-
-// deliver resolves the address under a bound of resolveBound when it is above
-// zero, and sends the notice on ctx.
-func (r *Recoverer) deliver(ctx context.Context, details *identity.Details, subject, body string, resolveBound time.Duration) {
-	address, err := maybeBoundedValue(ctx, resolveBound, func(rc context.Context) (string, error) {
+	address, err := boundedValue(ctx, detach.WriteTimeout, func(rc context.Context) (string, error) {
 		return r.resolver(rc, details)
 	})
 	err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)

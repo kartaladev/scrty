@@ -895,7 +895,7 @@ func TestRecoveryComplete_VerificationBusy(t *testing.T) {
 	chargesNothing := func(_ *testing.T, h *recoveryHarness) {
 		h.recOpts = append(h.recOpts,
 			httpsec.WithRecoveryLimiter(countingLimiter(t, 0)),
-			httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)))
+			httpsec.WithRecoveryUserLimiter(userChargingLimiter(t, 0)))
 	}
 
 	busyAnswer := func(t *testing.T, rec *httptest.ResponseRecorder) {
@@ -980,7 +980,7 @@ func TestRecoveryComplete_VerificationBusy(t *testing.T) {
 			arrange: func(t *testing.T, h *recoveryHarness) {
 				h.recOpts = append(h.recOpts,
 					httpsec.WithRecoveryLimiter(countingLimiter(t, 1)),
-					httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)))
+					httpsec.WithRecoveryUserLimiter(userChargingLimiter(t, 0)))
 				consumerCheck(errors.Join(authenticate.ErrVerificationBusy, errors.New("consumer: pool exhausted")))(t, h)
 			},
 			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {
@@ -1025,7 +1025,7 @@ func TestRecoveryComplete_VerificationBusy(t *testing.T) {
 			arrange: func(t *testing.T, h *recoveryHarness) {
 				h.recOpts = append(h.recOpts,
 					httpsec.WithRecoveryLimiter(countingLimiter(t, 1)),
-					httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)))
+					httpsec.WithRecoveryUserLimiter(userChargingLimiter(t, 0)))
 				consumerCheck(errors.Join(authenticate.ErrUnavailable, authenticate.ErrVerificationBusy))(t, h)
 			},
 			act: func(t *testing.T, h *recoveryHarness) []*httptest.ResponseRecorder {

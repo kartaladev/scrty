@@ -16,14 +16,27 @@ import (
 // Verified is the outcome of the check phase.
 type Verified = verified
 
-// Verify exposes the check phase: steps 1 to 5, nothing spent.
+// Verify exposes the check phase: steps 1 to 5, nothing spent. A check phase
+// that fails settles its charge on the user's recovery limit there, as Recover
+// would; one that passes leaves it for Spend.
 func (r *Recoverer) Verify(ctx context.Context, req Request) (*Verified, error) {
-	return r.verify(ctx, req)
+	charge := &userCharge{}
+
+	v, err := r.verify(ctx, req, charge)
+	if err != nil {
+		r.settle(ctx, charge)
+	}
+
+	return v, err
 }
 
-// Spend exposes the spend phase.
+// Spend exposes the spend phase, and settles the recovery's charge on the
+// user's recovery limit afterwards, as Recover would.
 func (r *Recoverer) Spend(ctx context.Context, v *Verified) error {
-	return r.spend(ctx, v)
+	err := r.spend(ctx, v)
+	r.settle(ctx, v.charge)
+
+	return err
 }
 
 // CheckIssued exposes the write-free check of an issued code for user.

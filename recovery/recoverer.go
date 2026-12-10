@@ -15,6 +15,7 @@ import (
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/ctxlog"
 	"github.com/kartaladev/scrty/internal/depfault"
+	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/eventsink"
 	"github.com/kartaladev/scrty/internal/nilcheck"
@@ -381,6 +382,16 @@ func WithChecks(checks ...Check) Option {
 // WithUserLimiterFactory. A nil limiter is a configuration error. A limiter that
 // cannot answer refuses the recovery.
 //
+// A recovery charges the limit (ratelimit.Charger) once the user is resolved and
+// before any proof is checked, and refunds the charge when the recovery
+// succeeds or ends in an outcome the limit does not count: a dependency
+// failure, a caller that ended its request, or a busy password check. A refused
+// proof keeps it. So however many recoveries for one user run at once, no more
+// of them check a proof than the limit allows in its window, provided the
+// limiter's Charge is the one indivisible step that port requires. A refund the
+// limiter cannot make is logged, and the charge stays counted until its window
+// passes.
+//
 // For this second-factor flow, a shared limiter in
 // ratelimit.UnavailableFallbackToLocal mode is the recommended choice: during an
 // outage of the shared store each replica still bounds guessing on its own, and
@@ -454,8 +465,11 @@ func WithResetPolicy(policy ResetPolicy) Option {
 // The hook is a dependency, so an error from it is answered as a refusal but
 // is reported as no event: a failed hook refused no proof. A hook that means to
 // refuse a recovery, and wants the refusal reported, belongs in WithChecks,
-// whose errors are reported. A negative duration is taken as none. A nil hook
-// is a configuration error.
+// whose errors are reported. A negative duration is taken as none. A hold that,
+// added to the completion window (WithHoldCompletionWindow), cannot be
+// represented as a time.Duration is a hook failure, answered as an error is:
+// the hold tokens could not live that long. A nil hook is a configuration
+// error.
 func WithRisk(fn func(ctx context.Context, in RiskInput) (time.Duration, error)) Option {
 	return func(c *config) { c.risk, c.riskSet = fn, true }
 }
@@ -816,6 +830,11 @@ func (r *Recoverer) ExpiryTasks() []expiry.Task {
 // that refuses the notice are logged, and the codes are still returned. No log
 // record or error carries a code.
 //
+// Loading the user and sending the notice run detached from ctx's
+// cancellation, so a caller that leaves once the set is written still has the
+// user told of it. The user load and the contact resolver are each bounded by
+// the library's detached-write deadline; the sender owns its own bound.
+//
 // Calling it on a recoverer without ProofSaved enabled is a wiring mistake,
 // and returns an error wrapping ErrConfig rather than a dedicated sentinel: no
 // request can make it succeed, only a different configuration.
@@ -829,9 +848,15 @@ func (r *Recoverer) Regenerate(ctx context.Context, user identity.UserID) ([]str
 		return nil, err
 	}
 
+	// The set is written and stands, and what follows only tells the user of
+	// it: a caller that leaves now must not keep the notice from going. So it
+	// runs detached from the caller's cancellation, each call under its bound.
+	ctx = context.WithoutCancel(ctx)
 	now := r.clock.Now()
 
-	details, err := r.users.LoadByUserID(ctx, user)
+	details, err := boundedValue(ctx, detach.WriteTimeout, func(lc context.Context) (*identity.Details, error) {
+		return r.users.LoadByUserID(lc, user)
+	})
 	err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
 
 	switch {
@@ -846,7 +871,7 @@ func (r *Recoverer) Regenerate(ctx context.Context, user identity.UserID) ([]str
 	}
 
 	subject, body := r.messages.Regenerated(now)
-	r.notify(ctx, details, subject, body)
+	r.notifyDetached(ctx, details, subject, body)
 
 	return codes, nil
 }

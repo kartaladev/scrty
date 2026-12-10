@@ -455,9 +455,6 @@ func TestRecoverer_DetachedCallsCarryDeadline(t *testing.T) {
 		// revocation marks a call bounded by the revocation timeout, which
 		// is longer than the write timeout.
 		revocation bool
-		// preArm is a fault armed for the deadline run, to reach a call only a
-		// failed proof makes.
-		preArm error
 		// assert sees the outcome of a run in which the call returned
 		// DeadlineExceeded. Nil for a call with no library bound.
 		assert func(t *testing.T, w *deadlineWorld, res *recovery.Result, err error)
@@ -544,8 +541,8 @@ func TestRecoverer_DetachedCallsCarryDeadline(t *testing.T) {
 		{name: "held: notice sender is not bounded", hold: withHold, scenario: held, op: "sender.Send", nth: 1},
 		{name: "cancel: notice sender is not bounded", hold: withHold, scenario: cancel, op: "sender.Send", nth: 1},
 		// Class 5: limiter calls are bounded by the port's own contract.
-		{name: "user limiter exceeded is not bounded", scenario: immediate, op: "user.Exceeded", nth: 1},
-		{name: "user limiter record failure is not bounded", scenario: immediate, op: "user.RecordFailure", nth: 1, preArm: mfa.ErrInvalidCode},
+		{name: "user limiter charge is not bounded", scenario: immediate, op: "user.Charge", nth: 1},
+		{name: "user limiter refund is not bounded", scenario: immediate, op: "user.Refund", nth: 1},
 		{name: "codes limiter charge is not bounded", scenario: immediate, op: "codes.Charge", nth: 1},
 		{name: "codes limiter refund is not bounded", scenario: immediate, op: "codes.Refund", nth: 1},
 	}
@@ -597,10 +594,6 @@ func TestRecoverer_DetachedCallsCarryDeadline(t *testing.T) {
 
 				p := newProbe()
 				w := newDeadlineWorld(t, p, tc.hold)
-
-				if tc.preArm != nil {
-					w.fault = &armSpec{op: "mfa.Verify", nth: 1, err: tc.preArm}
-				}
 
 				_, _ = tc.scenario(t.Context(), w)
 

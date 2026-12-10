@@ -24,6 +24,7 @@ import (
 	"github.com/kartaladev/scrty/internal/must"
 	"github.com/kartaladev/scrty/notify"
 	"github.com/kartaladev/scrty/pkg/id"
+	"github.com/kartaladev/scrty/ratelimit"
 	"github.com/kartaladev/scrty/recovery"
 	"github.com/kartaladev/scrty/session"
 	"github.com/kartaladev/scrty/token/onetime"
@@ -448,12 +449,7 @@ func newCompleteEnv(t *testing.T) *completeEnv {
 	}).AnyTimes()
 	e.kind.EXPECT().Held(gomock.Any(), anaID).DoAndReturn(e.held.held).AnyTimes()
 	e.kind.EXPECT().Remove(gomock.Any(), anaID, gomock.Any()).DoAndReturn(e.held.remove).AnyTimes()
-	e.limiter.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
-	e.limiter.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, string) error {
-		e.failures.Add(1)
-
-		return nil
-	}).AnyTimes()
+	e.chargesUser(gomock.Any())
 	e.sender.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(e.out.send).AnyTimes()
 
 	return e
@@ -606,7 +602,9 @@ type recoverEnv struct {
 	// password; otherwise it accepts anaPassword only.
 	passwordErr   error
 	passwordCalls atomic.Int32
-	failures      atomic.Int32
+	// failures counts the charges on ana's recovery limit that stand: those
+	// taken and not refunded (see chargesUser).
+	failures atomic.Int32
 }
 
 func newRecoverEnv(t *testing.T) *recoverEnv {
@@ -668,9 +666,24 @@ func (e *recoverEnv) opts(extra ...recovery.Option) []recovery.Option {
 func (e *recoverEnv) defaults() {
 	e.users.EXPECT().LoadByUsername(gomock.Any(), anaUsername).Return(anaDetails(), nil).AnyTimes()
 	e.kind.EXPECT().Held(gomock.Any(), anaID).Return([]recovery.AuthenticatorRef{refTOTP, refEmail}, nil).AnyTimes()
-	e.limiter.EXPECT().Exceeded(gomock.Any(), recovery.UserThrottleKey(anaID)).Return(false, nil).AnyTimes()
-	e.limiter.EXPECT().RecordFailure(gomock.Any(), recovery.UserThrottleKey(anaID)).DoAndReturn(func(context.Context, string) error {
-		e.failures.Add(1)
+	e.chargesUser(recovery.UserThrottleKey(anaID))
+}
+
+// chargesUser makes the env's user limiter accept every charge under key and
+// every refund, keeping in failures the charges that stand: a charge adds one,
+// and its refund takes it back. Each charge's receipt carries its own stamp,
+// so a refund can be traced to the charge it settles.
+func (e *recoverEnv) chargesUser(key any) {
+	var stamps atomic.Int64
+
+	e.limiter.EXPECT().Charge(gomock.Any(), key).DoAndReturn(
+		func(_ context.Context, k string) (ratelimit.Receipt, bool, error) {
+			e.failures.Add(1)
+
+			return ratelimit.NewReceipt(k, monday1000.Add(time.Duration(stamps.Add(1)))), false, nil
+		}).AnyTimes()
+	e.limiter.EXPECT().Refund(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, ratelimit.Receipt) error {
+		e.failures.Add(-1)
 
 		return nil
 	}).AnyTimes()
@@ -821,8 +834,7 @@ var errFactory = errors.New("factory: backend refused the namespace")
 // be consulted under key at least once.
 func refusingLimiter(ctrl *gomock.Controller, key string) *MockLimiter {
 	l := NewMockLimiter(ctrl)
-	l.EXPECT().Exceeded(gomock.Any(), key).Return(true, nil).MinTimes(1)
-	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	l.EXPECT().Charge(gomock.Any(), key).Return(ratelimit.Receipt{}, true, nil).MinTimes(1)
 
 	return l
 }

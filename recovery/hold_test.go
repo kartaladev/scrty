@@ -3,6 +3,7 @@ package recovery_test
 import (
 	"context"
 	"errors"
+	"math"
 	"net/url"
 	"strings"
 	"sync"
@@ -1094,5 +1095,123 @@ func TestRecoverer_FinishCancelRace(t *testing.T) {
 		assert.Equal(t, []recovery.AuthenticatorRef{refTOTP, refEmail}, e.held.snapshot(), "a cancel changes nothing")
 	} else {
 		assert.Empty(t, e.held.snapshot())
+	}
+}
+
+// maxHold is the longest hold whose hold tokens' lifetime, the hold plus the
+// default 24-hour completion window, can still be represented.
+const maxHold = time.Duration(math.MaxInt64) - 24*time.Hour
+
+// TestRecover_RiskHoldOutOfRangeStrandsNoProof pins the line between a risk
+// hook's hold the recovery can represent and one it cannot: a hold whose token
+// lifetime would overflow is a hook failure, refused before any proof is spent
+// and before a pending record is written. It stands apart from
+// TestRecoverer_Hold because it pins the record by a fixed identifier and the
+// hook's outcome on its own sink.
+func TestRecover_RiskHoldOutOfRangeStrandsNoProof(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		hold   time.Duration
+		assert func(t *testing.T, e *completeEnv, r *recovery.Recoverer, rid id.ID, own *recoveryEvents, res *recovery.Result, err error)
+	}
+
+	strandsNothing := func(t *testing.T, e *completeEnv, r *recovery.Recoverer, rid id.ID, own *recoveryEvents, res *recovery.Result, err error) {
+		t.Helper()
+
+		require.ErrorIs(t, err, recovery.ErrRefused, "the hook failure is refused")
+		assert.True(t, recovery.RefusedAfterValidCode(err), "refused after the codes passed, as a hook failure is")
+		assert.Nil(t, res)
+		assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code stays redeemable")
+		assert.True(t, e.issuedUsable(t.Context(), t, r, anaID, e.issued), "the issued code stays redeemable")
+
+		_, ferr := e.records.Find(t.Context(), rid)
+		require.ErrorIs(t, ferr, recovery.ErrRecordNotFound, "no pending record is written")
+
+		assert.Empty(t, own.all(), "a hook failure reports no event")
+		assert.Empty(t, e.out.messages(), "no notice is sent")
+		assert.Contains(t, e.logs.String(), "recovery: risk hook failed", "the hook failure is logged")
+	}
+
+	cases := []testCase{
+		{name: "the longest duration is refused", hold: time.Duration(math.MaxInt64), assert: strandsNothing},
+		{name: "one past the longest representable hold is refused", hold: maxHold + 1, assert: strandsNothing},
+		{
+			name: "the longest representable hold is held",
+			hold: maxHold,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Recoverer, rid id.ID, _ *recoveryEvents, res *recovery.Result, err error) {
+				require.NoError(t, err)
+				require.NotNil(t, res.Held)
+				assert.True(t, res.Held.CompletableAt.Equal(monday1000.Add(maxHold)))
+
+				rec, ferr := e.records.Find(t.Context(), rid)
+				require.NoError(t, ferr)
+				assert.True(t, rec.CompletedAt.IsZero(), "the record is pending")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newCompleteEnv(t)
+			own := &recoveryEvents{}
+			rid := newRecordID(t)
+
+			r := e.recoverer(t, append(riskOf(tc.hold, nil),
+				recovery.WithIDGenerator(fixedIDs{rid: rid}),
+				recovery.WithSecurityEvents(own.sink))...)
+
+			res, err := r.Recover(t.Context(), savedAndIssuedReq(e))
+			tc.assert(t, e, r, rid, own, res, err)
+		})
+	}
+}
+
+// TestNewRecoverer_RefusesHoldWhoseTokenLifetimeOverflows pins the line
+// between a hold delay and completion window whose sum, the hold tokens'
+// lifetime, can be represented and one that cannot, which fails construction.
+// It stands apart from TestNewRecoverer because its rows are the boundary of
+// one sum rather than independent wiring mistakes.
+func TestNewRecoverer_RefusesHoldWhoseTokenLifetimeOverflows(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		opts   []recovery.Option
+		assert func(t *testing.T, err error)
+	}
+
+	refused := func(t *testing.T, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, recovery.ErrConfig)
+	}
+
+	cases := []testCase{
+		{name: "the longest delay is refused", opts: holdFor(time.Duration(math.MaxInt64)), assert: refused},
+		{name: "one past the longest representable delay is refused", opts: holdFor(maxHold + 1), assert: refused},
+		{
+			name:   "the longest window beside a delay is refused",
+			opts:   append(holdFor(time.Hour), recovery.WithHoldCompletionWindow(time.Duration(math.MaxInt64))),
+			assert: refused,
+		},
+		{
+			name:   "the longest representable delay is accepted",
+			opts:   holdFor(maxHold),
+			assert: func(t *testing.T, err error) { require.NoError(t, err) },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newCompleteEnv(t)
+
+			_, err := recovery.NewRecoverer(e.completeDeps(), e.recovererOpts(tc.opts...)...)
+			tc.assert(t, err)
+		})
 	}
 }

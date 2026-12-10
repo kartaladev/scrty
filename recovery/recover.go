@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/hangup"
 	"github.com/kartaladev/scrty/internal/porterr"
+	"github.com/kartaladev/scrty/ratelimit"
 	"github.com/kartaladev/scrty/session"
 	"github.com/kartaladev/scrty/token/onetime"
 )
@@ -36,7 +38,7 @@ const (
 	msgRecoverNoReference  = "recovery: the resolved account carries no user reference"
 	msgUserThrottled       = "recovery: refused: the user is at the recovery limit"
 	msgUserLimiterError    = "recovery: user limiter could not be consulted"
-	msgUserRecordError     = "recovery: user failure could not be recorded"
+	msgUserRefundError     = "recovery: the user's recovery charge could not be refunded"
 	msgCodeThrottled       = "recovery: refused: saved-code presentations throttled"
 	msgMFALookupFailed     = "recovery: mfa enrolment lookup failed"
 	msgListingFailed       = "recovery: authenticator listing failed"
@@ -50,6 +52,11 @@ const (
 	errTextUserLookup = "recovery: user lookup failed"
 	errTextRisk       = "recovery: risk assessment failed"
 )
+
+// errHoldOutOfRange is the risk hook's failure when the hold it returned,
+// added to the completion window, cannot be represented as a duration: the
+// hold tokens' lifetime would overflow.
+var errHoldOutOfRange = errors.New("recovery: the risk hook's hold plus the completion window cannot be represented")
 
 // Request is one recovery attempt, as the HTTP layer parsed it. A proof is
 // present when its field is not empty; exactly two must be.
@@ -172,9 +179,27 @@ type verified struct {
 	proven    []AuthenticatorRef
 	reported  []AuthenticatorRef
 	hold      time.Duration
+	// charge is the charge the recovery took on the user's recovery limit.
+	charge *userCharge
 }
 
 func (v *verified) has(k ProofKind) bool { return slices.Contains(v.proofs, k) }
+
+// userCharge is the charge one recovery took on its user's recovery limit,
+// before any proof was checked, and whether the recovery's outcome counts it.
+//
+// Recover settles it once, when the recovery has returned: a counted refusal
+// keeps it, and every other outcome, a success included, refunds it. It is
+// owned by one recovery's goroutine.
+type userCharge struct {
+	receipt ratelimit.Receipt
+	// taken is set when the limiter accepted the charge, and cleared when it
+	// is settled, so a charge is refunded at most once.
+	taken bool
+	// counted is set by refuse: the recovery ended in a refusal the limit
+	// counts, so the charge stands.
+	counted bool
+}
 
 // UserThrottleKey is the limiter key failed recoveries for user are counted
 // under: "recovery|" followed by the user reference, unparsed.
@@ -231,9 +256,11 @@ func RefusedAfterValidCode(err error) bool {
 // per-user limit, the recovery codes, the password, and the side-effect-free
 // checks.
 //
-// The shape is checked first and counted nowhere. Every refusal after the user
-// is resolved is recorded on the per-user limiter; a dependency outage is not.
-func (r *Recoverer) verify(ctx context.Context, req Request) (*verified, error) {
+// The shape is checked first and counted nowhere. Once the user is resolved the
+// recovery charges the user's limit, before any proof is checked, into charge;
+// every refusal after that marks the charge counted, and a dependency outage
+// leaves it to be refunded (see Recoverer.settle).
+func (r *Recoverer) verify(ctx context.Context, req Request, charge *userCharge) (*verified, error) {
 	proofs, method, reported, err := r.shape(req)
 	if err != nil {
 		return nil, err
@@ -244,13 +271,13 @@ func (r *Recoverer) verify(ctx context.Context, req Request) (*verified, error) 
 		return nil, err
 	}
 
-	v := &verified{user: details.ID, details: details, proofs: proofs, mfa: method, reported: reported}
+	v := &verified{user: details.ID, details: details, proofs: proofs, mfa: method, reported: reported, charge: charge}
 	if method != nil {
 		v.mfaCode = []byte(req.MFACode)
 		v.proven = []AuthenticatorRef{{Kind: MFAKind, ID: method.Name()}}
 	}
 
-	if err := r.checkUserLimit(ctx, v.user); err != nil {
+	if err := r.checkUserLimit(ctx, v); err != nil {
 		return nil, err
 	}
 
@@ -272,7 +299,7 @@ func (r *Recoverer) verify(ctx context.Context, req Request) (*verified, error) 
 			}
 
 			if !errors.Is(err, authenticate.ErrAuthenticationFailed) {
-				return nil, r.refuse(ctx, v.user, err, true)
+				return nil, r.refuse(v, err, true)
 			}
 
 			// The caller's own context ended the check's user load, so no
@@ -282,7 +309,7 @@ func (r *Recoverer) verify(ctx context.Context, req Request) (*verified, error) 
 				return nil, &refusedAfterCode{err: refusedByCheck(err)}
 			}
 
-			return nil, r.refuse(ctx, v.user, refusedByCheck(err), true)
+			return nil, r.refuse(v, refusedByCheck(err), true)
 		}
 	}
 
@@ -476,11 +503,18 @@ func (r *Recoverer) resolveForRecover(ctx context.Context, username string) (*id
 	return nil, ErrRefused
 }
 
-// checkUserLimit refuses a user at the recovery limit, or when the limiter
-// cannot say. The refusal is ErrRefused, like any other, and is not recorded
-// again.
-func (r *Recoverer) checkUserLimit(ctx context.Context, user identity.UserID) error {
-	exceeded, err := r.userLimiter.Exceeded(context.WithoutCancel(ctx), UserThrottleKey(user))
+// checkUserLimit charges v's user's recovery limit, in the limiter's one
+// indivisible step, before any proof is checked, so concurrent recoveries for
+// one user check no more proofs than the limit allows in its window. It
+// refuses a user at the limit, and one the limiter cannot charge. The refusal
+// is ErrRefused, like any other, and nothing was charged for it, so there is
+// nothing to refund.
+//
+// The charge is made with the caller's cancellation stripped, as the port
+// expects, so a client that hangs up cannot slip past the limit. An accepted
+// charge is kept in v.charge for Recoverer.settle.
+func (r *Recoverer) checkUserLimit(ctx context.Context, v *verified) error {
+	receipt, exceeded, err := r.userLimiter.Charge(context.WithoutCancel(ctx), UserThrottleKey(v.user))
 	err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
 		r.logger.LogAttrs(ctx, slog.LevelError, msgUserLimiterError, diag.Failure("limiter", err)...)
@@ -493,7 +527,33 @@ func (r *Recoverer) checkUserLimit(ctx context.Context, user identity.UserID) er
 		return ErrRefused
 	}
 
+	v.charge.receipt, v.charge.taken = receipt, true
+
 	return nil
+}
+
+// settle settles the charge a recovery took on its user's recovery limit,
+// once the recovery has returned: a charge the recovery's outcome counts
+// stands, and any other is refunded, so only failed recoveries spend the
+// user's allowance. A charge never taken, or already settled, is left alone.
+//
+// The limiter is given a context with the caller's cancellation stripped, as
+// that port says to expect, and it bounds its own I/O. A refund that fails is
+// logged and otherwise ignored: it never changes the recovery's outcome, and
+// the charge stays counted until its window passes, so the user loses one
+// attempt.
+func (r *Recoverer) settle(ctx context.Context, c *userCharge) {
+	if !c.taken || c.counted {
+		return
+	}
+
+	c.taken = false
+
+	err := r.userLimiter.Refund(context.WithoutCancel(ctx), c.receipt)
+	err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
+	if err != nil {
+		r.logger.LogAttrs(ctx, slog.LevelError, msgUserRefundError, diag.Failure("limiter", err)...)
+	}
 }
 
 // checkCodes checks every recovery code presented, spending nothing. A code
@@ -517,9 +577,9 @@ func (r *Recoverer) checkCodes(ctx context.Context, v *verified, req Request) er
 				refusal = depfault.Refusal(failed.cause, ErrRefused)
 			}
 
-			return r.refuse(ctx, v.user, refusal, false)
+			return r.refuse(v, refusal, false)
 		case errors.Is(err, ErrRefused):
-			return r.refuse(ctx, v.user, ErrRefused, false)
+			return r.refuse(v, ErrRefused, false)
 		default:
 			return err
 		}
@@ -528,7 +588,7 @@ func (r *Recoverer) checkCodes(ctx context.Context, v *verified, req Request) er
 	if v.has(ProofIssued) {
 		checked, err := r.checkIssued(ctx, v.user, req.Issued)
 		if err != nil {
-			return r.refuse(ctx, v.user, err, false)
+			return r.refuse(v, err, false)
 		}
 
 		v.issued = checked
@@ -581,7 +641,7 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 			return diag.Wrap(err, errTextMFALookup)
 		}
 		if !enrolled {
-			return r.refuse(ctx, v.user, ErrRefused, true)
+			return r.refuse(v, ErrRefused, true)
 		}
 	}
 
@@ -593,7 +653,7 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 
 		return err
 	case err != nil:
-		return r.refuse(ctx, v.user, err, true)
+		return r.refuse(v, err, true)
 	}
 
 	v.plan = plan
@@ -604,7 +664,17 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 		if err != nil {
 			r.logger.LogAttrs(ctx, slog.LevelError, msgRiskFailed, diag.Failure("risk", err)...)
 
-			return r.refuse(ctx, v.user, diag.Wrap(err, errTextRisk, ErrRefused, depfault.ErrFailed), true)
+			return r.refuse(v, diag.Wrap(err, errTextRisk, ErrRefused, depfault.ErrFailed), true)
+		}
+
+		// The hold tokens live for the hold plus the completion window. A hold
+		// that sum would overflow is a hook failure, refused here, before
+		// anything is spent, rather than once the proofs are gone. Saturating
+		// it instead would change what the hook asked for silently.
+		if hold > time.Duration(math.MaxInt64)-r.window {
+			r.logger.LogAttrs(ctx, slog.LevelError, msgRiskFailed, diag.Failure("risk-hold-out-of-range", errHoldOutOfRange)...)
+
+			return r.refuse(v, diag.Wrap(errHoldOutOfRange, errTextRisk, ErrRefused, depfault.ErrFailed), true)
 		}
 
 		v.hold = max(hold, 0)
@@ -616,7 +686,7 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 		// be walked is replaced by a fixed error, refused as any other.
 		err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
 		if err != nil {
-			return r.refuse(ctx, v.user, err, true)
+			return r.refuse(v, err, true)
 		}
 	}
 
@@ -626,8 +696,8 @@ func (r *Recoverer) checkRest(ctx context.Context, v *verified, req Request) err
 // spend spends a verified recovery's proofs, last and in this order: the MFA
 // proof, whose verification records its time step as it accepts it, so a
 // wrong code spends nothing else; then the issued code; then the saved code.
-// The first failure stops it. A refusal is ErrRefused, recorded on the
-// per-user limiter; a saved-code store outage is returned uncounted. Of racing
+// The first failure stops it. A refusal is ErrRefused, and keeps its charge on
+// the per-user limiter; a saved-code store outage is returned uncounted. Of racing
 // recoveries presenting the same code, at most one gets through.
 //
 // The whole phase runs detached from the caller's cancellation: once one
@@ -706,7 +776,7 @@ func (r *Recoverer) spendMFA(ctx context.Context, v *verified) error {
 	})
 	err = porterr.SanitizeTo(ctx, r.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
-		return r.spendRefused(ctx, v.user, "mfa-verify", err, mfaRefusal(err))
+		return r.spendRefused(ctx, v, "mfa-verify", err, mfaRefusal(err))
 	}
 
 	return nil
@@ -722,7 +792,7 @@ func (r *Recoverer) spendCodes(ctx context.Context, v *verified) error {
 			return r.issued.Consume(c, v.issued)
 		})
 		if err != nil {
-			return r.spendRefused(ctx, v.user, "token-consume", err, refusedByStore(watch))
+			return r.spendRefused(ctx, v, "token-consume", err, refusedByStore(watch))
 		}
 	}
 
@@ -739,7 +809,7 @@ func (r *Recoverer) spendCodes(ctx context.Context, v *verified) error {
 				return err
 			}
 
-			return r.spendFailed(ctx, v.user, "code-spend", err)
+			return r.spendFailed(ctx, v, "code-spend", err)
 		}
 	}
 
@@ -774,26 +844,24 @@ func mfaRefusal(err error) error {
 // spendFailed logs a failed spend at debug level — the usual cause is a wrong
 // MFA code or a racing recovery, not an outage, and each store logs its own
 // outage — and refuses.
-func (r *Recoverer) spendFailed(ctx context.Context, user identity.UserID, reason string, err error) error {
-	return r.spendRefused(ctx, user, reason, err, ErrRefused)
+func (r *Recoverer) spendFailed(ctx context.Context, v *verified, reason string, err error) error {
+	return r.spendRefused(ctx, v, reason, err, ErrRefused)
 }
 
 // spendRefused is spendFailed answering with refusal, which names the store
 // failure a spend of an issued code met, if it met one.
-func (r *Recoverer) spendRefused(ctx context.Context, user identity.UserID, reason string, err, refusal error) error {
+func (r *Recoverer) spendRefused(ctx context.Context, v *verified, reason string, err, refusal error) error {
 	r.logger.LogAttrs(ctx, slog.LevelDebug, msgSpendFailed, diag.Failure(reason, err)...)
 
-	return r.refuse(ctx, user, refusal, true)
+	return r.refuse(v, refusal, true)
 }
 
-// refuse records a failure for user and returns err, marked when the recovery
-// codes had passed their check.
-func (r *Recoverer) refuse(ctx context.Context, user identity.UserID, err error, afterCodes bool) error {
-	rerr := r.userLimiter.RecordFailure(context.WithoutCancel(ctx), UserThrottleKey(user))
-	rerr = porterr.SanitizeTo(ctx, r.logger, rerr, porterr.ErrUnwalkable)
-	if rerr != nil {
-		r.logger.LogAttrs(ctx, slog.LevelError, msgUserRecordError, diag.Failure("limiter", rerr)...)
-	}
+// refuse marks v's charge on the user's recovery limit as counted, so the
+// refusal keeps it, and returns err, marked when the recovery codes had passed
+// their check. It records nothing itself: the charge was taken before any proof
+// was checked (checkUserLimit).
+func (r *Recoverer) refuse(v *verified, err error, afterCodes bool) error {
+	v.charge.counted = true
 
 	if afterCodes {
 		return &refusedAfterCode{err: err}
