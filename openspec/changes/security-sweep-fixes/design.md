@@ -100,11 +100,21 @@ A challenge sent while the option is off is a malformed start. This keeps an une
 
 **Override.**
 - `WithPasswordChangeRecency(d)`; zero or less is a configuration error.
-- `WithPasswordChangeCurrentPassword()` (optional field name) verifies the current password through the chain's password login, with lockout, failure recording and verification slots, before anything else. Enabling it without password login fails construction.
+- `WithPasswordChangeCurrentPassword()` (optional field name) verifies the current password through the chain's password login, with lockout, failure recording and verification slots, right after the recency check and before anything else. Enabling it without password login fails construction.
 
 **Compliance line.** ASVS 5.0 6.2.3 requires the current password. The godoc states that conformance needs either the opt-in or the consumer's function. The recency default closes the ordering gap for every consumer: no grant is revoked for a stale or hijacked session.
 
-**Tests.** About 12 fixtures use a zero `AuthenticatedAt` (`touchableSession`) and must set a recent time.
+**Rulings made in implementation** (the main session, 2026-12-11; cost if wrong: a status code or a configuration error a consumer meets at `New`):
+- Both options are `PasswordChangeOption`s, like the endpoint's other options; either one without `WithPasswordChangeEndpoint` is a configuration error, as for its siblings. An empty field name, or more than one, is a configuration error.
+- "Password login" means form login (`EnableFormLogin`), as the reauthentication re-proof reads it; a chain with only Basic is refused at construction when the opt-in is on.
+- Order: the recency check runs first, then the current-password check, then everything else.
+- A missing or empty current password is 400 `ErrCredentialsMissing` and counts nothing, as the re-proof does; only a presented wrong password is a judged failure (D13).
+- A proven current password clears the user's failures (D20: success refunds, then resets), even when the consumer's function then refuses the new password.
+- The check does not run the post-authentication phase (an expired-password challenge would block the change that cures it), does not cancel held recoveries and does not upgrade the stored hash; those belong to a sign-in.
+- A sign-in time in the future counts as recent, which is `session.AuthenticatedWithin`'s rule throughout the library (accepted; clock skew bounded by the consumer's clock).
+- Breaking for consumers: a session signed in more than 15 minutes ago is refused at the endpoint (CHANGELOG).
+
+**Tests.** Two fixtures needed a recent `AuthenticatedAt` (`owingPasswordChange`, which every harness-based resolve test goes through, and the cookie-deadline test), not the about 12 first estimated.
 
 **Cross-reference.** `sign-in-pages` gains a current-password field and handling of reauthentication-required.
 

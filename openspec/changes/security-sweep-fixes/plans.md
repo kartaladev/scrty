@@ -460,8 +460,8 @@ Lanes O-b (13.5, 13.6) and H-a … H-d.
 **Interfaces:**
 - Consumes: `lockout.Policy.Charge`/`Refund`/`Fail` (Task 6), `oidc.HandoffBinding`/`BindingProof`/`Handoff.Redeem` (Task 9), `jose.CanonicalSegment` (Task 2).
 - Produces:
-  - `func WithPasswordChangeRecency(d time.Duration) Option` (≤ 0 gives `ErrConfig`)
-  - `func WithPasswordChangeCurrentPassword(field ...string) Option` (default field `current_password`)
+  - `func WithPasswordChangeRecency(d time.Duration) PasswordChangeOption` (≤ 0 gives `ErrConfig`)
+  - `func WithPasswordChangeCurrentPassword(field ...string) PasswordChangeOption` (default field `current_password`)
   - `func WithOIDCLoginStartLimiter(l ratelimit.Limiter) Option`
   - `func WithOIDCHandoffVerifier() Option`
   - `const oidcLoginStartLimit = 300` (per minute)
