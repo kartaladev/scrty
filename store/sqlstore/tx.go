@@ -1,5 +1,3 @@
-//go:generate mockgen -source=tx.go -package=sqlstore -destination=tx_mock_test.go -typed
-
 package sqlstore
 
 import (
@@ -17,6 +15,8 @@ import (
 // DBTX is the subset of *sql.DB and *sql.Tx a store runs its statements on.
 // Both satisfy it, as does any consumer handle offering the same three methods,
 // which is what a TxResolver returns.
+//
+//go:generate mockgen -source=tx.go -package=sqlstore -destination=tx_mock_test.go -typed
 type DBTX interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)

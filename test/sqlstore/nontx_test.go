@@ -11,7 +11,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kartaladev/scrty/internal/must"
+	"github.com/kartaladev/scrty/oidcprovider"
 	"github.com/kartaladev/scrty/pkg/id"
+	"github.com/kartaladev/scrty/session"
 	"github.com/kartaladev/scrty/store/sqlstore"
 	"github.com/kartaladev/scrty/test/internal/storefix"
 )
@@ -216,13 +219,17 @@ func TestInsertWithin_RefusesAHandleThatIsNoTransaction(t *testing.T) {
 // TestSavepointOperations_RefuseAHandleThatIsNoTransaction: the operations
 // that run under a savepoint inside a caller's transaction map PostgreSQL's
 // "no transaction block" (SQLSTATE 25P01) to ErrNotATransaction, whichever
-// wrapper hides the pool, and write nothing.
+// wrapper hides the pool. Where the operation would leave a row, the row is
+// asserted absent.
 func TestSavepointOperations_RefuseAHandleThatIsNoTransaction(t *testing.T) {
 	t.Parallel()
 
 	type testCase struct {
 		name string
 		run  func(t *testing.T, db *sql.DB, opt sqlstore.Option) error
+		// held is a count query and the rows it must find after the refusal.
+		held string
+		want int
 	}
 
 	cases := []testCase{
@@ -239,6 +246,42 @@ func TestSavepointOperations_RefuseAHandleThatIsNoTransaction(t *testing.T) {
 				s := newRecoveryCodeStore(t, db, opt)
 				return s.ReplaceSet(t.Context(), "nontx-user", [][]byte{[]byte("0123456789abcdef0123456789abcdef")}, time.Now())
 			},
+			held: `SELECT count(*) FROM scrty_recovery_codes`,
+		},
+		{
+			name: "sessions: supersede",
+			run: func(t *testing.T, db *sql.DB, opt sqlstore.Option) error {
+				now := time.Now()
+				c := storefix.TestCipher(t)
+				old := storefix.DurableSession("nontx-old", now)
+				require.NoError(t, newSessionStore(t, db, c).Create(t.Context(), old))
+
+				successor := storefix.DurableSession("nontx-new", now)
+				successor.UserID, successor.FamilyID, successor.FamilyCreatedAt = old.UserID, old.FamilyID, old.FamilyCreatedAt
+				return newSessionStore(t, db, c, opt).Supersede(t.Context(), session.Supersession{
+					Old: old.ID, AcceptUntil: now.Add(30 * time.Second), RetainUntil: now.Add(time.Minute),
+					Successor: successor, Now: now,
+				})
+			},
+			held: `SELECT count(*) FROM scrty_sessions`,
+			want: 1, // the old session alone
+		},
+		{
+			name: "OIDC device authorizations: create",
+			run: func(t *testing.T, db *sql.DB, opt sqlstore.Option) error {
+				return newDeviceStore(t, db, opt).Create(t.Context(), opDevice(1), opTime)
+			},
+			held: `SELECT count(*) FROM scrty_op_device_authorizations`,
+		},
+		{
+			name: "OIDC grants: revoke by user",
+			run: func(t *testing.T, db *sql.DB, opt sqlstore.Option) error {
+				grants := newGrantStore(t, db, opt)
+				require.NoError(t, grants.UseCodes(must.Must(oidcprovider.NewMemoryCodeStore())))
+				_, err := grants.RevokeByUser(t.Context(), "u-1", oidcprovider.CauseRecovery, opTime)
+				return err
+			},
+			held: `SELECT count(*) FROM scrty_op_grants`,
 		},
 	}
 
@@ -254,6 +297,11 @@ func TestSavepointOperations_RefuseAHandleThatIsNoTransaction(t *testing.T) {
 			err := tc.run(t, conn.DB, wrapper)
 
 			require.ErrorIs(t, err, sqlstore.ErrNotATransaction)
+			if tc.held != "" {
+				var rows int
+				require.NoError(t, conn.DB.QueryRowContext(t.Context(), tc.held).Scan(&rows))
+				assert.Equal(t, tc.want, rows, "the refused operation left rows behind")
+			}
 		})
 	}
 }

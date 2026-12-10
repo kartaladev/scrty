@@ -107,6 +107,10 @@ func (p *probeKey) same() gomock.Matcher {
 func expectProbe(ctrl *gomock.Controller, r *MockRunner, now any, lockTimeout, failing string, stepErr error) {
 	key := &probeKey{}
 	errAt := func(step string) error {
+		// The record committed, but the driver reports no row count: not a failure.
+		if failing == "record-uncounted" && step == "record" {
+			return fmt.Errorf("%w: driver has no count", pglimiter.ErrRowCountUnknown)
+		}
 		if step == failing {
 			return stepErr
 		}
@@ -180,6 +184,14 @@ func TestVerify(t *testing.T) {
 			},
 			script: func(ctrl *gomock.Controller, r *MockRunner) {
 				expectProbe(ctrl, r, testNow, "1500ms", "", nil)
+			},
+			assert: accepted,
+		},
+		{
+			name:   "a record whose driver reports no row count still passes the probe",
+			prefix: "sqlstore",
+			script: func(ctrl *gomock.Controller, r *MockRunner) {
+				expectProbe(ctrl, r, gomock.Nil(), "250ms", "record-uncounted", nil)
 			},
 			assert: accepted,
 		},
@@ -513,6 +525,15 @@ func TestBackend_RecordFailure(t *testing.T) {
 			assert: accepted,
 		},
 		{
+			name: "a record whose driver reports no row count is accepted", prefix: "sqlstore",
+			script: func(_ *gomock.Controller, r *MockRunner) {
+				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterRecord, gomock.Any(), gomock.Any(), gomock.Any(),
+					gomock.Any(), gomock.Any(), gomock.Any()).
+					Return(pglimiter.UnknownRows, fmt.Errorf("%w: driver has no count", pglimiter.ErrRowCountUnknown))
+			},
+			assert: accepted,
+		},
+		{
 			name: "a record error is wrapped with the prefix", prefix: "sqlstore",
 			script: func(_ *gomock.Controller, r *MockRunner) {
 				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterRecord, gomock.Any(), gomock.Any(), gomock.Any(),
@@ -681,6 +702,15 @@ func TestBackend_Refund(t *testing.T) {
 		{
 			name: "the zero receipt runs nothing", prefix: "sqlstore",
 			script: func(*MockRunner) {}, // any call fails the mock
+			assert: accepted,
+		},
+		{
+			name: "a refund whose driver reports no row count is accepted", prefix: "sqlstore", receipt: ratelimit.NewReceipt("k", stamp),
+			script: func(r *MockRunner) {
+				r.EXPECT().ExecReadCommitted(gomock.Any(), pgschema.LimiterRefund, gomock.Any(), gomock.Any(), gomock.Any(),
+					gomock.Any(), gomock.Any(), gomock.Any()).
+					Return(pglimiter.UnknownRows, fmt.Errorf("%w: driver has no count", pglimiter.ErrRowCountUnknown))
+			},
 			assert: accepted,
 		},
 		{

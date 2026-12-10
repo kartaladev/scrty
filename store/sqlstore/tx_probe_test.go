@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -65,7 +66,7 @@ func TestRequireTransaction(t *testing.T) {
 			name: "SQLSTATE 25P01 wrapped by the consumer's handle is still a refusal",
 			script: func(q *MockDBTX) {
 				q.EXPECT().ExecContext(gomock.Any(), "SAVEPOINT scrty_tx_probe").
-					Return(nil, errors.Join(errLost, &codedError{state: "25P01"}))
+					Return(nil, fmt.Errorf("handle: %w", &codedError{state: "25P01"}))
 			},
 			assert: func(t *testing.T, err error) {
 				require.ErrorIs(t, err, ErrNotATransaction)
