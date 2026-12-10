@@ -468,6 +468,15 @@ func (o *observedAttempts) charge(
 		}
 	}
 
+	// The charge counts for this process's settle wait from before the store
+	// can admit it, so a charge refused while this one's failure already
+	// counts in the store always finds it to wait for (WithChargeSettleWait).
+	// Every path out that leaves no admitted charge records it ended refused.
+	ended := p.settles.charge(keyText)
+	admitted := false
+
+	defer func() { ended(admitted) }()
+
 	var (
 		judged bool
 		count  int
@@ -503,7 +512,7 @@ func (o *observedAttempts) charge(
 		err = fmt.Errorf("%w: %w", ErrTypedRecordNotStored, err)
 	}
 	c.life = &chargeLife{p: p, text: keyText, key: key, at: at, count: count}
-	p.settles.add(keyText)
+	admitted = true
 
 	return c, nil, err
 }

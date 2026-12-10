@@ -272,6 +272,13 @@ func WithFailureStreakRetention(retention time.Duration) Option {
 // unsettled, and that charge's own login is being verified in a slot, so it
 // holds its slot for about one verification, not the whole bound.
 //
+// A charge counts as unsettled from before its store call, so a charge
+// refused while another's failure is already in the store but its Charge has
+// not yet returned still waits for it. A waiter waits only for the charges in
+// their store call when it was refused, never for ones that start after, so a
+// stream of guesses at a locked identifier cannot keep it waiting: once those
+// charges end refused and nothing is pending, it is refused at once.
+//
 // Only this process's charges are waited for: a charge in flight on another
 // replica sharing the store is not, so concurrent logins of one identifier
 // spread across replicas can still be refused as locked. A held identifier is
