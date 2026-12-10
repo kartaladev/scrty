@@ -85,8 +85,8 @@ type Event struct {
 	// "email", or the resources a grant replacement replaced, as
 	// group/resource. It never carries a field's value. It is nil on the
 	// events of every other component, except ActiveRoleSwitched, which carries
-	// "active_role", and where the name says it all: a user's creation, an
-	// import and a deletion. The slice is the sink's own.
+	// "active_role", and where the name says it all: a user's creation and a
+	// deletion. The slice is the sink's own.
 	Changed []string
 
 	// Operation is the identifier of the administration operation an
@@ -516,7 +516,10 @@ const (
 	UserReactivated = "scrty_user_reactivated"
 
 	// UserImported is a user created or changed by an administration import.
-	// An import that found every value equal reports nothing.
+	// An import that found every value equal reports nothing. On an update,
+	// Changed names the security-relevant fields it changed ("password",
+	// "active", "username", "email"), never their values; a creation names
+	// none.
 	UserImported = "scrty_user_imported"
 
 	// IdentifierConflict is an email login refused because the identifier

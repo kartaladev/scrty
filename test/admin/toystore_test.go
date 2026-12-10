@@ -59,6 +59,10 @@ const (
 	// An import that updates a user reports no changed field, whatever it
 	// changed.
 	defectImportReportsNoChange defect = "import-reports-no-change"
+	// An import of an existing user compares and reports against values read
+	// before the lock was released, so concurrent imports each report the
+	// change.
+	defectImportComparesOutsideLock defect = "import-compares-outside-lock"
 	// An update applies whatever version the caller names.
 	defectIgnoresVersionOnUpdate defect = "ignores-version-on-update"
 	// An update naming the email keeps the stored verification whatever the
@@ -1425,6 +1429,14 @@ func (s *toyStore) ImportUser(
 		s.unlockedWindow(defectUnlockedImport)
 	}
 
+	// The defect compares a copy taken before the lock is released.
+	seen := u
+	if exists && s.d == defectImportComparesOutsideLock {
+		snap := *u
+		seen = &snap
+		s.unlockedWindow(defectImportComparesOutsideLock)
+	}
+
 	outcome := admin.ImportCreated
 
 	switch {
@@ -1432,7 +1444,7 @@ func (s *toyStore) ImportUser(
 		u = &toyUser{id: in.ID}
 	case s.d == defectImportRaceReportsUpdated && u.version == 1:
 		return admin.ImportResult{Outcome: admin.ImportUpdated}, nil
-	case !s.importDiffers(u, in) && !u.deleted:
+	case !s.importDiffers(seen, in) && !u.deleted:
 		return admin.ImportResult{Outcome: admin.ImportUnchanged}, nil
 	default:
 		outcome = admin.ImportUpdated
@@ -1460,7 +1472,7 @@ func (s *toyStore) ImportUser(
 	// the store's lock, before the write replaces them.
 	var res admin.ImportResult
 	if exists && s.d != defectImportReportsNoChange {
-		res = importChanges(u, in)
+		res = importChanges(seen, in)
 	}
 
 	res.Outcome = outcome

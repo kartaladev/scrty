@@ -101,6 +101,7 @@ var guards = []guard{
 	{defect: defectImportReportsNoChange, run: "Import/ImportReportsChangedFields",
 		failing: "Import/ImportReportsChangedFields/a_new_hash_and_a_new_email_name_both"},
 	{defect: defectImportReportsNoChange, run: "Import/ImportChangeRace", failing: "Import/ImportChangeRace"},
+	{defect: defectImportComparesOutsideLock, run: "Import/ImportChangeRace", failing: "Import/ImportChangeRace"},
 	{defect: defectHandsPrimaryToLast, run: "Roles/RemovePrimaryHandsOver", failing: "Roles/RemovePrimaryHandsOver"},
 	{defect: defectHandsPrimaryToLast, run: "Roles/ForcedRoleDelete", failing: "Roles/ForcedRoleDelete"},
 	{defect: defectForcedDeleteKeepsVersions, run: "Roles/ForcedRoleDelete", failing: "Roles/ForcedRoleDelete"},

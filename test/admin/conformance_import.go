@@ -103,8 +103,8 @@ func requireImported(ctx context.Context, t *testing.T, f Fixture, in admin.Impo
 
 	hash, err := f.Users().CurrentPasswordHash(ctx, in.ID)
 	require.NoError(t, err)
-	// No hash may come back nil or empty: CurrentPasswordHash promises an
-	// empty hash for a user without one, not either spelling.
+	// Nil and empty both mean no hash, so the comparison is bytes.Equal, which
+	// treats the two as equal.
 	assert.True(t, bytes.Equal(in.PasswordHash, hash), "the hash is stored unchanged")
 
 	return got
@@ -340,11 +340,11 @@ func runImportRaceCase(t *testing.T, newFixture Factory) {
 
 	for round := range raceRounds {
 		in := importedUser(t, round)
-		outcomes := make([]admin.ImportOutcome, importers)
+		results := make([]admin.ImportResult, importers)
 
 		errs := together(t, importers, func(i int) error {
 			out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
-			outcomes[i] = out.Outcome
+			results[i] = out
 
 			return err
 		})
@@ -355,13 +355,16 @@ func runImportRaceCase(t *testing.T, newFixture Factory) {
 			require.NoError(t, err, "round %d: a concurrent import of the same user must not fail "+
 				"(reason matched: %s)", round, reasonOf(err))
 
-			switch outcomes[i] {
+			switch results[i].Outcome {
 			case admin.ImportCreated:
 				created++
 			case admin.ImportUnchanged:
+				assert.Equal(t, admin.ImportResult{Outcome: admin.ImportUnchanged}, results[i],
+					"round %d: import %d lost the creation race with an identical payload, so it names no changed field "+
+						"and reports no deactivation", round, i)
 			default:
 				t.Errorf("round %d: import %d of an identical payload reported %v, want created or unchanged",
-					round, i, outcomes[i])
+					round, i, results[i].Outcome)
 			}
 		}
 
