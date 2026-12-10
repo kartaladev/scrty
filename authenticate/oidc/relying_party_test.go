@@ -134,6 +134,26 @@ func TestNewManagerOptions(t *testing.T) {
 			opts: []oidc.Option{oidc.WithFlowTTL(0)}, assert: refusedConfig("WithFlowTTL")},
 		{name: "a negative flow TTL is refused", registry: reg, broker: stubBroker{},
 			opts: []oidc.Option{oidc.WithFlowTTL(-time.Second)}, assert: refusedConfig("WithFlowTTL")},
+		{name: "a flow TTL of 2 hours is refused", registry: reg, broker: stubBroker{},
+			opts: []oidc.Option{oidc.WithFlowTTL(2 * time.Hour)}, assert: refusedConfig("WithFlowTTL", "30m0s")},
+		{name: "a flow TTL just above MaxFlowTTL is refused", registry: reg, broker: stubBroker{},
+			opts:   []oidc.Option{oidc.WithFlowTTL(oidc.MaxFlowTTL + time.Nanosecond)},
+			assert: refusedConfig("WithFlowTTL")},
+		{name: "a flow TTL of exactly MaxFlowTTL is accepted", registry: reg, broker: stubBroker{},
+			opts: []oidc.Option{oidc.WithFlowTTL(oidc.MaxFlowTTL)},
+			assert: func(t *testing.T, m *oidc.RelyingParty, err error) {
+				require.NoError(t, err)
+				require.NotNil(t, m)
+				assert.Equal(t, 30*time.Minute, oidc.MaxFlowTTL)
+				assert.Equal(t, oidc.MaxFlowTTL, oidc.WiringOf(m).FlowTTL)
+			}},
+		{name: "a flow TTL of 20 minutes is accepted", registry: reg, broker: stubBroker{},
+			opts: []oidc.Option{oidc.WithFlowTTL(20 * time.Minute)},
+			assert: func(t *testing.T, m *oidc.RelyingParty, err error) {
+				require.NoError(t, err)
+				require.NotNil(t, m)
+				assert.Equal(t, 20*time.Minute, oidc.WiringOf(m).FlowTTL)
+			}},
 		{name: "a negative clock skew is refused", registry: reg, broker: stubBroker{},
 			opts: []oidc.Option{oidc.WithClockSkew(-time.Second)}, assert: refusedConfig("WithClockSkew")},
 		{name: "a zero clock skew is accepted", registry: reg, broker: stubBroker{},

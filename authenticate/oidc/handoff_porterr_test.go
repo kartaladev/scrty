@@ -136,7 +136,7 @@ func pe6cRun(t *testing.T, site pe6cSite, portErr error, cancel bool) pe6cOutcom
 	if pe6cRedeems(site) {
 		issuer, err := oidc.NewHandoff(mem, NewMockUserLoader(gomock.NewController(t)), oidc.WithHandoffClock(clk))
 		require.NoError(t, err)
-		code, err = issuer.Issue(t.Context(), handoffCallback())
+		code, err = issuer.Issue(t.Context(), handoffCallback(), handoffBinding())
 		require.NoError(t, err)
 	}
 
@@ -229,11 +229,11 @@ func pe6cRun(t *testing.T, site pe6cSite, portErr error, cancel bool) pe6cOutcom
 			out.purged, rerr = h.PurgeExpired(ctx)
 		case pe6cRedeems(site):
 			var res oidc.HandoffResult
-			res, rerr = h.Redeem(ctx, code)
+			res, rerr = h.Redeem(ctx, code, handoffProof)
 			out.principal = res.Principal.ID
 		default:
 			var issued string
-			issued, rerr = h.Issue(ctx, handoffCallback())
+			issued, rerr = h.Issue(ctx, handoffCallback(), handoffBinding())
 			out.code = issued != ""
 		}
 
@@ -291,9 +291,9 @@ func pe6cRun(t *testing.T, site pe6cSite, portErr error, cancel bool) pe6cOutcom
 		// The state left behind, read through a healthy port: whether the
 		// code can still be redeemed, and that it cannot be redeemed twice.
 		failing.Store(false)
-		_, err = h.Redeem(t.Context(), code)
+		_, err = h.Redeem(t.Context(), code, handoffProof)
 		out.redeemable = err == nil
-		_, err = h.Redeem(t.Context(), code)
+		_, err = h.Redeem(t.Context(), code, handoffProof)
 		out.reused = err == nil
 	}
 

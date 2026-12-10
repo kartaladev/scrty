@@ -187,7 +187,7 @@ func TestLogRoute_SummaryPerKey_Handoff(t *testing.T) { //nolint:paralleltest //
 					}
 
 					for range 3 {
-						_, err := h.Redeem(ctx, code)
+						_, err := h.Redeem(ctx, code, handoffProof)
 						require.Error(t, err)
 					}
 				}, func() {

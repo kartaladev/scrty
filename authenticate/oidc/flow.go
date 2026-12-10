@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,12 @@ import (
 // DefaultFlowTTL is how long a login flow stays completable after Authorize
 // when WithFlowTTL is not given.
 const DefaultFlowTTL = 10 * time.Minute
+
+// MaxFlowTTL is the longest flow lifetime WithFlowTTL accepts. A flow is a
+// pending authorization request, and the bound matches the one the library's
+// OIDC provider puts on its own pending requests. It is fixed: a longer
+// lifetime only lets unfinished flows hold the flow store longer.
+const MaxFlowTTL = 30 * time.Minute
 
 // flowSecretBytes is the length of every random value a flow carries: the
 // state, the nonce, the PKCE verifier and the in-memory store's handle. 32
@@ -173,11 +180,17 @@ func NewMemoryFlowStore(opts ...MemoryFlowStoreOption) (*MemoryFlowStore, error)
 //
 // When the store holds its maximum of flows it first prunes the expired ones;
 // if none has expired it refuses with ErrFlowStoreFull and evicts nothing.
+//
+// The flow's request-derived strings, Next and HandoffChallenge, are copied
+// before they are kept, so a string that views a buffer the caller's framework
+// reuses for its next request cannot change the flow afterwards.
 func (s *MemoryFlowStore) Begin(_ context.Context, flow Flow) (string, error) {
 	h, err := randomURLToken(s.random, flowSecretBytes)
 	if err != nil {
 		return "", err
 	}
+	flow.Next = strings.Clone(flow.Next)
+	flow.HandoffChallenge = strings.Clone(flow.HandoffChallenge)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

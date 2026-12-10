@@ -157,13 +157,14 @@ func stringSet(v any) (set []string, ok bool) {
 // consults the key set. Then the issuer must equal p.Issuer exactly, the
 // audience must contain p.ClientID, and an azp, which several audiences
 // require, must equal p.ClientID. exp, iat and nbf are judged against the
-// manager's clock within its skew (WithClockSkew), and requireExp makes exp
-// mandatory.
+// manager's clock within its skew (WithClockSkew). idToken makes exp and iat
+// mandatory, as OpenID Connect Core 1.0 §2 requires of an ID token; the
+// logout-token verifier requires iat itself and leaves exp optional.
 //
 // A refusal wraps errTokenRefused, including a kid the key set does not hold.
 // A key set that cannot be fetched is returned as ErrDiscoveryFailed, and a
 // context error as itself: neither is a verdict on the token.
-func (m *RelyingParty) parseProviderJWT(ctx context.Context, p Provider, raw string, requireExp bool) (jwt.Token, error) {
+func (m *RelyingParty) parseProviderJWT(ctx context.Context, p Provider, raw string, idToken bool) (jwt.Token, error) {
 	if !compactJWS(raw) {
 		return nil, refused("not a compact JWS")
 	}
@@ -214,8 +215,10 @@ func (m *RelyingParty) parseProviderJWT(ctx context.Context, p Provider, raw str
 		// truncation another package may have set.
 		jwt.WithTruncation(0),
 	}
-	if requireExp {
-		opts = append(opts, jwt.WithRequiredClaim(jwt.ExpirationKey))
+	if idToken {
+		opts = append(opts,
+			jwt.WithRequiredClaim(jwt.ExpirationKey),
+			jwt.WithRequiredClaim(jwt.IssuedAtKey))
 	}
 	tok, err := jwt.Parse([]byte(raw), opts...)
 	if err != nil {

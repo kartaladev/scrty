@@ -35,6 +35,36 @@ type Authorization struct {
 	ExpiresAt time.Time
 }
 
+// AuthorizeOption customises one login start. A nil option is ignored.
+type AuthorizeOption func(*authorizeRequest) error
+
+// authorizeRequest is what the AuthorizeOptions of one start resolved.
+type authorizeRequest struct {
+	handoffChallenge string
+}
+
+// WithAuthorizeHandoffChallenge records challenge, the handoff_challenge a
+// client sent to start the login, in the flow. The callback returns it as
+// CallbackResult.HandoffChallenge, and the caller binds the handoff code to it
+// with VerifierBinding in place of a cookie. Without the option the flow
+// carries no challenge, and the code is bound by cookie.
+//
+// The challenge must be the unpadded base64url SHA-256 of the client's
+// verifier, as VerifierBinding requires; any other value, the empty string
+// included, refuses the start with ErrInvalidHandoffChallenge before a flow is
+// stored. Whether a start may carry a challenge at all is the caller's
+// decision: the library does not offer verifier binding unless the caller
+// passes this option.
+func WithAuthorizeHandoffChallenge(challenge string) AuthorizeOption {
+	return func(r *authorizeRequest) error {
+		if _, err := VerifierBinding(challenge); err != nil {
+			return err
+		}
+		r.handoffChallenge = challenge
+		return nil
+	}
+}
+
 // Authorize starts a login at the named provider for a client that asked to
 // land on next afterwards.
 //
@@ -50,15 +80,28 @@ type Authorization struct {
 // so the login proceeds as if none was requested and ends at the default
 // destination. The bound is fixed.
 //
-// A name the registry does not hold is ErrUnknownProvider, and an unusable
-// provider is ErrDiscoveryFailed; neither stores a flow. A flow store
+// A handoff challenge given with WithAuthorizeHandoffChallenge is stored in
+// the flow and returned by the callback.
+//
+// A name the registry does not hold is ErrUnknownProvider, a malformed handoff
+// challenge is ErrInvalidHandoffChallenge, and an unusable provider is
+// ErrDiscoveryFailed; none of them stores a flow. A flow store
 // refusal, such as ErrFlowStoreFull, comes back wrapped with fixed library
 // text; the store's own error stays reachable by identity, so a consumer who
 // wants its own detail logs it inside their own implementation of FlowStore.
-func (m *RelyingParty) Authorize(ctx context.Context, provider, next string) (Authorization, error) {
+func (m *RelyingParty) Authorize(ctx context.Context, provider, next string, opts ...AuthorizeOption) (Authorization, error) {
 	p, ok := m.registry.Lookup(provider)
 	if !ok {
 		return Authorization{}, ErrUnknownProvider
+	}
+	var req authorizeRequest
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		if err := opt(&req); err != nil {
+			return Authorization{}, err
+		}
 	}
 	md, err := m.metadataFor(ctx, p.Name)
 	if err != nil {
@@ -85,7 +128,8 @@ func (m *RelyingParty) Authorize(ctx context.Context, provider, next string) (Au
 
 	expires := m.clock.Now().Add(m.flowTTL)
 	handle, err := m.flows.Begin(ctx, Flow{
-		Provider: p.Name, State: state, Nonce: nonce, Verifier: verifier, Next: next, ExpiresAt: expires,
+		Provider: p.Name, State: state, Nonce: nonce, Verifier: verifier, Next: next,
+		HandoffChallenge: req.handoffChallenge, ExpiresAt: expires,
 	})
 	err = porterr.SanitizeTo(ctx, m.log, err, porterr.ErrUnwalkable)
 	if err != nil {
@@ -287,6 +331,8 @@ func (m *RelyingParty) Callback(ctx context.Context, params CallbackParams) (Cal
 		Next:      f.Next,
 		AMR:       claims.AMR,
 		ACR:       claims.ACR,
+
+		HandoffChallenge: f.HandoffChallenge,
 	}, nil
 }
 

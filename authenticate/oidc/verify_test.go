@@ -160,6 +160,25 @@ func TestVerifyIDToken(t *testing.T) {
 			assert: refusedFor("a required claim is missing"),
 		},
 		{
+			// OpenID Connect Core 1.0 §2 makes iat required in an ID token.
+			name: "missing issued-at",
+			token: signed(func(_ *testProvider, c map[string]any) map[string]any {
+				return with(c, "iat", nil)
+			}),
+			assert: refusedFor("a required claim is missing"),
+		},
+		{
+			// The control for the row above: the same token, with iat, verifies.
+			name: "a current issued-at is accepted",
+			token: signed(func(_ *testProvider, c map[string]any) map[string]any {
+				return with(c, "iat", now.Unix())
+			}),
+			assert: func(t *testing.T, _ *testProvider, got oidc.IDClaimsView, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, "subject-1", got.Subject)
+			},
+		},
+		{
 			name: "iat 5 minutes in the future",
 			token: signed(func(_ *testProvider, c map[string]any) map[string]any {
 				return with(c, "iat", now.Add(5*time.Minute).Unix(), "exp", now.Add(10*time.Minute).Unix())

@@ -14,9 +14,14 @@ import (
 //
 // Every field but ExpiresAt is secret or untrusted: State, Nonce and Verifier
 // bind the attempt, and Next is the destination the client asked for, not yet
-// allowlisted. None of them is ever logged.
+// allowlisted. HandoffChallenge is the handoff challenge the client sent at
+// the start, or empty; the handoff code issued at the callback is bound to it.
+// A store must keep it with the flow and return it from Complete: one that
+// drops it turns a verifier-bound login into a cookie-bound one, which the
+// client that sent the challenge cannot redeem. None of them is ever logged.
 type Flow struct {
 	Provider, State, Nonce, Verifier, Next string
+	HandoffChallenge                       string
 	ExpiresAt                              time.Time
 }
 
@@ -176,7 +181,8 @@ type LinkStore interface {
 // HandoffRecord is one issued handoff code, as its store holds it.
 //
 // The code itself is never stored: TokenID finds the record and SecretHash
-// verifies the secret half. IDToken is kept for RP-initiated logout.
+// verifies the secret half. Binding names the client the code was issued to.
+// IDToken is kept for RP-initiated logout.
 type HandoffRecord struct {
 	// ID identifies this record, never TokenID or the secret it hashes. It
 	// is minted by the caller, not the store: the library's own
@@ -198,6 +204,12 @@ type HandoffRecord struct {
 	AMR []string
 	ACR string
 
+	// Binding is what the code is bound to: its kind and a digest, never the
+	// cookie binder or the verifier itself. A store keeps both and returns
+	// Digest as a slice the caller owns. A record returned with no binding,
+	// such as a row stored before bindings existed, is refused at redemption.
+	Binding HandoffBinding
+
 	ExpiresAt, CreatedAt time.Time
 	ConsumedAt           *time.Time
 }
@@ -209,7 +221,8 @@ type HandoffRecord struct {
 // one process only.
 type HandoffStore interface {
 	// Insert stores rec. rec.ID must be unique and non-zero (see
-	// HandoffRecord.ID); a store may refuse a zero ID.
+	// HandoffRecord.ID); a store may refuse a zero ID. rec.Binding is stored
+	// with it and returned unchanged by FindByTokenID.
 	Insert(ctx context.Context, rec HandoffRecord) error
 
 	// FindByTokenID returns the record, or ErrHandoffNotFound. It returns a
@@ -237,6 +250,12 @@ type CallbackResult struct {
 	Principal                            *identity.Principal
 	Provider, Issuer, SessionID, IDToken string
 	Next                                 string
+
+	// HandoffChallenge is the handoff challenge the login was started with
+	// (WithAuthorizeHandoffChallenge), already validated, or empty when it
+	// carried none. A caller issuing a handoff binds the code with
+	// VerifierBinding of it when it is set, and with CookieBinding otherwise.
+	HandoffChallenge string
 
 	// AMR and ACR are the assurance the verified ID token asserted: its amr
 	// values in order without duplicates, and its acr. Either may be empty,

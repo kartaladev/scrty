@@ -118,7 +118,7 @@ func pe6rRun(t *testing.T, p *testProvider, site pe6rSite, srcErr error, cancel 
 		require.NoError(t, err)
 
 		call = func() (oidc.Authorization, string, error) {
-			code, err := h.Issue(ctx, handoffCallback())
+			code, err := h.Issue(ctx, handoffCallback(), handoffBinding())
 
 			return oidc.Authorization{}, code, err
 		}

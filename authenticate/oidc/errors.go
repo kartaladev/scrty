@@ -63,6 +63,11 @@ var (
 	// ErrUnknownProvider is returned for a provider name the registry does not
 	// hold. It maps to 404.
 	ErrUnknownProvider = errors.New("oidc: unknown identity provider")
+
+	// ErrInvalidHandoffChallenge is returned for a handoff challenge that is
+	// not the unpadded base64url encoding of a SHA-256 digest. A login start
+	// carrying one is a malformed request, and no flow is stored for it.
+	ErrInvalidHandoffChallenge = errors.New("oidc: malformed handoff challenge")
 )
 
 // Provider failures. They are not refusals of the user, and map to 500.

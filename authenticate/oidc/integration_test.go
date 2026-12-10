@@ -120,7 +120,7 @@ func TestOidcReturnedErrors(t *testing.T) {
 
 				return h.Issue(t.Context(), oidc.CallbackResult{
 					Principal: &identity.Principal{ID: "u-1"},
-				})
+				}, handoffBinding())
 			},
 			assert: func(t *testing.T, _ any, err error) {
 				assertNoLeak(t, err)

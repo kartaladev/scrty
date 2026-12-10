@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/assert"
@@ -455,6 +456,58 @@ func TestFlowExpiryTask(t *testing.T) {
 			removed, err := task.Run(ctx)
 			tc.assert(t, task, removed, err)
 			after(t)
+		})
+	}
+}
+
+// TestMemoryFlowStore_KeepsItsOwnCopyOfRequestValues pins that the store keeps
+// copies of the flow's request-derived strings. A framework may hand the chain
+// strings that view a buffer it reuses for the next request; a store that kept
+// the view would complete a flow carrying whatever the next request wrote.
+func TestMemoryFlowStore_KeepsItsOwnCopyOfRequestValues(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name string
+		// set places the aliased value in the flow's field under test.
+		set func(f *oidc.Flow, v string)
+		// get reads that field back.
+		get func(f oidc.Flow) string
+	}
+
+	cases := []testCase{
+		{
+			name: "next",
+			set:  func(f *oidc.Flow, v string) { f.Next = v },
+			get:  func(f oidc.Flow) string { return f.Next },
+		},
+		{
+			name: "handoff challenge",
+			set:  func(f *oidc.Flow, v string) { f.HandoffChallenge = v },
+			get:  func(f oidc.Flow) string { return f.HandoffChallenge },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, err := oidc.NewMemoryFlowStore(oidc.WithMemoryFlowStoreClock(clockwork.NewFakeClockAt(flowStoreStart)))
+			require.NoError(t, err)
+
+			const want = "/requested-before-the-buffer-was-reused"
+			buf := []byte(want)
+			f := flowStoreFlow("a", "st", 10*time.Minute)
+			// A string viewing buf, as a zero-copy framework accessor returns.
+			tc.set(&f, unsafe.String(unsafe.SliceData(buf), len(buf))) //nolint:gosec // G103: builds the aliased string the test is about
+
+			h, err := s.Begin(t.Context(), f)
+			require.NoError(t, err)
+			copy(buf, "/written-by-the-next-request-on-this-buffer")
+
+			got, err := s.Complete(t.Context(), h, "a", "st")
+			require.NoError(t, err)
+			assert.Equal(t, want, tc.get(got), "the stored value is the one begun, not the reused buffer's")
 		})
 	}
 }
