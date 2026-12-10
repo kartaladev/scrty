@@ -1658,6 +1658,39 @@ func TestMemoryHandoffStore(t *testing.T) {
 			},
 		},
 		{
+			name: "an insert with no binding is refused and nothing is stored",
+			assert: func(t *testing.T, ctx context.Context, s *oidc.MemoryHandoffStore) {
+				rec := handoffStoreRecord("tok-a")
+				rec.Binding = oidc.HandoffBinding{}
+				require.ErrorIs(t, s.Insert(ctx, rec), oidc.ErrHandoffUnbound)
+
+				_, err := s.FindByTokenID(ctx, "tok-a")
+				require.ErrorIs(t, err, oidc.ErrHandoffNotFound, "a refused insert stores nothing")
+			},
+		},
+		{
+			name: "an insert whose binding has an unknown kind is refused",
+			assert: func(t *testing.T, ctx context.Context, s *oidc.MemoryHandoffStore) {
+				rec := handoffStoreRecord("tok-a")
+				rec.Binding.Kind = oidc.BindingVerifier + 1
+				require.ErrorIs(t, s.Insert(ctx, rec), oidc.ErrHandoffUnbound)
+
+				_, err := s.FindByTokenID(ctx, "tok-a")
+				require.ErrorIs(t, err, oidc.ErrHandoffNotFound)
+			},
+		},
+		{
+			name: "an insert whose binding digest is not 32 bytes is refused",
+			assert: func(t *testing.T, ctx context.Context, s *oidc.MemoryHandoffStore) {
+				rec := handoffStoreRecord("tok-a")
+				rec.Binding.Digest = rec.Binding.Digest[:31]
+				require.ErrorIs(t, s.Insert(ctx, rec), oidc.ErrHandoffUnbound)
+
+				_, err := s.FindByTokenID(ctx, "tok-a")
+				require.ErrorIs(t, err, oidc.ErrHandoffNotFound)
+			},
+		},
+		{
 			name: "find of a missing id is not-found, and a present one is still found",
 			seed: []oidc.HandoffRecord{handoffStoreRecord("tok-a")},
 			assert: func(t *testing.T, ctx context.Context, s *oidc.MemoryHandoffStore) {

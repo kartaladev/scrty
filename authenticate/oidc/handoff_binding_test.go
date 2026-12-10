@@ -1,9 +1,11 @@
 package oidc_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -41,9 +43,27 @@ func mustVerifierBinding(t *testing.T, challenge string) oidc.HandoffBinding {
 // bindingEnv is one handoff manager over an in-memory store, with a user
 // loader that resolves u-1 to an active user as often as it is asked.
 type bindingEnv struct {
-	mem  *oidc.MemoryHandoffStore
+	mem *oidc.MemoryHandoffStore
+	// rec keeps the records exactly as Issue handed them to the store, before
+	// the store made its own copy.
+	rec  *recordingHandoffStore
 	m    *oidc.Handoff
 	logs *handoffLogSink
+	// given is the binding Issue was handed, before the caller cleared it.
+	given oidc.HandoffBinding
+}
+
+// bindingLosingStore is a store that loses the binding: every record it
+// returns carries none, as a row written before bindings existed, or a
+// consumer store that does not persist them, would.
+type bindingLosingStore struct{ oidc.HandoffStore }
+
+func (s bindingLosingStore) FindByTokenID(ctx context.Context, tokenID string) (*oidc.HandoffRecord, error) {
+	rec, err := s.HandoffStore.FindByTokenID(ctx, tokenID)
+	if rec != nil {
+		rec.Binding = oidc.HandoffBinding{}
+	}
+	return rec, err
 }
 
 // stored returns the record the code names.
@@ -67,12 +87,18 @@ func TestHandoffs_RedeemRequiresTheBinding(t *testing.T) {
 	const attackerBinder = "binder-of-a-browser-that-never-started-this-login"
 	// A verifier of 42 unreserved characters: one short of RFC 7636's minimum.
 	shortVerifier := strings.Repeat("v", 42)
+	// A verifier of 129 unreserved characters: one past RFC 7636's maximum.
+	longVerifier := strings.Repeat("v", 129)
+	// A verifier of 43 characters, one of them outside the unreserved set.
+	plusVerifier := strings.Repeat("v", 42) + "+"
 
 	type testCase struct {
 		name    string
 		binding func(t *testing.T) oidc.HandoffBinding
 		// before runs between the issue and the redemption.
 		before func(t *testing.T, e *bindingEnv, code string)
+		// store, when set, wraps the recording memory store the manager uses.
+		store  func(base oidc.HandoffStore) oidc.HandoffStore
 		proof  oidc.BindingProof
 		assert func(t *testing.T, e *bindingEnv, code string, issueErr error, res oidc.HandoffResult, err error)
 	}
@@ -167,6 +193,26 @@ func TestHandoffs_RedeemRequiresTheBinding(t *testing.T) {
 			},
 		},
 		{
+			name:    "a verifier longer than RFC 7636 allows is refused even when its hash matches",
+			binding: func(t *testing.T) oidc.HandoffBinding { return mustVerifierBinding(t, s256(longVerifier)) },
+			proof:   oidc.BindingProof{Verifier: longVerifier},
+			assert: func(t *testing.T, e *bindingEnv, code string, issueErr error, res oidc.HandoffResult, err error) {
+				require.NoError(t, issueErr)
+				refusedAsInvalid(t, res, err)
+				e.unspent(t, code)
+			},
+		},
+		{
+			name:    "a verifier with a character outside the unreserved set is refused even when its hash matches",
+			binding: func(t *testing.T) oidc.HandoffBinding { return mustVerifierBinding(t, s256(plusVerifier)) },
+			proof:   oidc.BindingProof{Verifier: plusVerifier},
+			assert: func(t *testing.T, e *bindingEnv, code string, issueErr error, res oidc.HandoffResult, err error) {
+				require.NoError(t, issueErr)
+				refusedAsInvalid(t, res, err)
+				e.unspent(t, code)
+			},
+		},
+		{
 			name:    "the zero binding is refused at issue and nothing is stored",
 			binding: func(*testing.T) oidc.HandoffBinding { return oidc.HandoffBinding{} },
 			assert:  notIssued,
@@ -222,12 +268,25 @@ func TestHandoffs_RedeemRequiresTheBinding(t *testing.T) {
 			assert: redeemed,
 		},
 		{
-			name:    "the caller's digest buffer, changed after issue, changes nothing stored",
+			name:    "Issue hands the store its own copy of the caller's digest",
+			binding: cookie,
+			proof:   handoffProof,
+			before: func(t *testing.T, e *bindingEnv, _ string) {
+				require.Len(t, e.rec.inserted, 1)
+				got := e.rec.inserted[0].Binding.Digest
+				require.Len(t, got, sha256.Size)
+				assert.NotSame(t, &e.given.Digest[0], &got[0],
+					"the record Issue built must not share the caller's backing array")
+				sum := sha256.Sum256([]byte(handoffBinder))
+				assert.Equal(t, sum[:], got, "the caller clearing its buffer changed what Issue built")
+			},
+			assert: redeemed,
+		},
+		{
+			name:    "a read hands out a copy of the stored digest",
 			binding: cookie,
 			proof:   handoffProof,
 			before: func(t *testing.T, e *bindingEnv, code string) {
-				// Issue was handed this env's binding; overwrite a fresh read
-				// and confirm the store kept its own copy.
 				rec := e.stored(t, code)
 				clear(rec.Binding.Digest)
 				sum := sha256.Sum256([]byte(handoffBinder))
@@ -236,24 +295,17 @@ func TestHandoffs_RedeemRequiresTheBinding(t *testing.T) {
 			assert: redeemed,
 		},
 		{
-			name:    "a stored record with no binding is refused, whatever is presented",
+			name:    "a record read back with no binding is refused, whatever is presented",
 			binding: cookie,
+			store:   func(base oidc.HandoffStore) oidc.HandoffStore { return bindingLosingStore{base} },
 			proof:   handoffProof,
-			before: func(t *testing.T, e *bindingEnv, code string) {
-				// A row written before the binding existed: the same record,
-				// unbound.
-				rec := *e.stored(t, code)
-				n, err := e.mem.DeleteExpired(t.Context(), rec.ExpiresAt.Add(1))
-				require.NoError(t, err)
-				require.Equal(t, 1, n)
-				rec.Binding = oidc.HandoffBinding{}
-				require.NoError(t, e.mem.Insert(t.Context(), rec))
-			},
 			assert: func(t *testing.T, e *bindingEnv, code string, issueErr error, res oidc.HandoffResult, err error) {
 				require.NoError(t, issueErr)
 				refusedAsInvalid(t, res, err)
 				e.unspent(t, code)
-				assert.Contains(t, e.logs.String(), "reason=unbound", "an unbound record is named in the log")
+				logs := e.logs.String()
+				assert.Contains(t, logs, "reason=unbound", "an unbound record is named in the log")
+				assert.Contains(t, logs, "level=ERROR", "a store that loses the binding is an operator's problem, logged at ERROR")
 			},
 		},
 	}
@@ -266,13 +318,19 @@ func TestHandoffs_RedeemRequiresTheBinding(t *testing.T) {
 			users := NewMockUserLoader(ctrl)
 			users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(handoffUser(), nil).AnyTimes()
 			e := &bindingEnv{mem: oidc.NewMemoryHandoffStore(), logs: &handoffLogSink{}}
+			e.rec = &recordingHandoffStore{MemoryHandoffStore: e.mem}
+			var store oidc.HandoffStore = e.rec
+			if tc.store != nil {
+				store = tc.store(store)
+			}
 			var err error
-			e.m, err = oidc.NewHandoff(e.mem, users,
+			e.m, err = oidc.NewHandoff(store, users,
 				oidc.WithHandoffClock(clockwork.NewFakeClockAt(handoffT0)),
 				oidc.WithHandoffLogger(e.logs.Logger()))
 			require.NoError(t, err)
 
 			b := tc.binding(t)
+			e.given = b
 			code, issueErr := e.m.Issue(t.Context(), handoffCallback(), b)
 			if issueErr != nil {
 				tc.assert(t, e, code, issueErr, oidc.HandoffResult{}, nil)
@@ -285,6 +343,65 @@ func TestHandoffs_RedeemRequiresTheBinding(t *testing.T) {
 
 			res, err := e.m.Redeem(t.Context(), code, tc.proof)
 			tc.assert(t, e, code, issueErr, res, err)
+		})
+	}
+}
+
+// TestHandoffs_BindingIsJudgedBeforeTheUserAndTheChecks pins where the
+// binding is judged: in step 1, with the code itself, before the user is loaded
+// and before any check runs. A redemption that cannot prove the binding learns
+// nothing about the user and costs the loader and the policies nothing.
+func TestHandoffs_BindingIsJudgedBeforeTheUserAndTheChecks(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name  string
+		store func(base oidc.HandoffStore) oidc.HandoffStore
+		proof oidc.BindingProof
+	}
+
+	cases := []testCase{
+		{name: "another browser's binder", proof: oidc.BindingProof{Cookie: "binder-of-another-browser"}},
+		{name: "no proof at all", proof: oidc.BindingProof{}},
+		{
+			name:  "a record read back with no binding",
+			store: func(base oidc.HandoffStore) oidc.HandoffStore { return bindingLosingStore{base} },
+			proof: handoffProof,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			users := NewMockUserLoader(ctrl)
+			users.EXPECT().LoadByUserID(gomock.Any(), gomock.Any()).Times(0)
+			mem := oidc.NewMemoryHandoffStore()
+			var store oidc.HandoffStore = mem
+			if tc.store != nil {
+				store = tc.store(mem)
+			}
+			m, err := oidc.NewHandoff(store, users,
+				oidc.WithHandoffClock(clockwork.NewFakeClockAt(handoffT0)),
+				oidc.WithHandoffLogger(slog.New(slog.DiscardHandler)))
+			require.NoError(t, err)
+			code, err := m.Issue(t.Context(), handoffCallback(), handoffBinding())
+			require.NoError(t, err)
+
+			mustNotRun := func(context.Context, oidc.RedeemCandidate) error {
+				t.Error("a check ran before the binding was judged")
+				return nil
+			}
+			res, err := m.Redeem(t.Context(), code, tc.proof, mustNotRun)
+
+			// Every row: refused as invalid, the user never loaded (the mock's
+			// Times(0)), no check run, and the code left unspent.
+			refusedAsInvalid(t, res, err)
+			tokenID, _ := splitHandoffCode(t, code)
+			rec, err := mem.FindByTokenID(t.Context(), tokenID)
+			require.NoError(t, err)
+			assert.Nil(t, rec.ConsumedAt, "a refusal at step 1 spends nothing")
 		})
 	}
 }

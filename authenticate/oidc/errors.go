@@ -110,6 +110,11 @@ var (
 	// record, and by Consume for one already consumed.
 	ErrHandoffNotFound = errors.New("oidc: handoff code not found")
 
+	// ErrHandoffUnbound is returned by a HandoffStore asked to insert a record
+	// whose Binding is not a valid one: a kind other than BindingCookie or
+	// BindingVerifier, or a digest that is not 32 bytes. Nothing is stored.
+	ErrHandoffUnbound = errors.New("oidc: a handoff record must be bound to its client")
+
 	// ErrRetainSinceRequired is returned by a store asked to purge expired
 	// records with the zero time as its cutoff. The zero time is what a caller
 	// who forgot to compute a cutoff passes, so it is refused rather than

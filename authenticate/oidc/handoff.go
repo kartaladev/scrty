@@ -143,8 +143,9 @@ func NewHandoff(store HandoffStore, users identity.UserLoader, opts ...HandoffOp
 // victim's browser, cannot be redeemed elsewhere. b is CookieBinding of the
 // binder the caller sets in the browser's binding cookie, or VerifierBinding of
 // the handoff challenge the client sent at the login start; Redeem requires the
-// matching proof. There is no unbound code: the zero binding, or any binding
-// not built by those two, is refused with ErrConfig and nothing is stored. The
+// matching proof. There is no unbound code: a binding whose kind is neither
+// BindingCookie nor BindingVerifier, the zero binding included, or whose
+// digest is not 32 bytes, is refused with ErrConfig and nothing is stored. The
 // digest is copied, so the caller may reuse its buffer.
 //
 // The record carries the principal's user reference, the provider, the
@@ -635,8 +636,13 @@ func copyHandoffRecord(rec HandoffRecord) HandoffRecord {
 
 // Insert stores rec. A token id the store already holds is refused rather than
 // overwritten: replacing a record would invalidate a code already in a
-// holder's hands.
+// holder's hands. A record without a valid binding is refused with
+// ErrHandoffUnbound, matching HandoffStore's contract; nothing is stored.
 func (s *MemoryHandoffStore) Insert(_ context.Context, rec HandoffRecord) error {
+	if !rec.Binding.valid() {
+		return ErrHandoffUnbound
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

@@ -222,7 +222,10 @@ type HandoffRecord struct {
 type HandoffStore interface {
 	// Insert stores rec. rec.ID must be unique and non-zero (see
 	// HandoffRecord.ID); a store may refuse a zero ID. rec.Binding is stored
-	// with it and returned unchanged by FindByTokenID.
+	// with it and returned unchanged by FindByTokenID. A record whose binding
+	// is not valid — a kind other than BindingCookie or BindingVerifier, or a
+	// digest that is not 32 bytes — is refused with ErrHandoffUnbound and
+	// nothing is stored: no store holds an unbound code.
 	Insert(ctx context.Context, rec HandoffRecord) error
 
 	// FindByTokenID returns the record, or ErrHandoffNotFound. It returns a
@@ -252,9 +255,13 @@ type CallbackResult struct {
 	Next                                 string
 
 	// HandoffChallenge is the handoff challenge the login was started with
-	// (WithAuthorizeHandoffChallenge), already validated, or empty when it
-	// carried none. A caller issuing a handoff binds the code with
-	// VerifierBinding of it when it is set, and with CookieBinding otherwise.
+	// (WithAuthorizeHandoffChallenge), as the flow store returned it, or empty
+	// when it carried none. Authorize validated it before storing it, but the
+	// value has since passed through the flow store, which may be the
+	// consumer's own, and Callback does not validate it again. A caller issuing
+	// a handoff binds the code with VerifierBinding of it when it is set, and
+	// must treat VerifierBinding's error as a failed login rather than fall
+	// back to another binding; with no challenge it binds with CookieBinding.
 	HandoffChallenge string
 
 	// AMR and ACR are the assurance the verified ID token asserted: its amr
