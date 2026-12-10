@@ -291,8 +291,8 @@ const (
 	importChangesAll = ImportChangedPasswordHash | ImportChangedActive | ImportChangedUsername | ImportChangedEmail
 )
 
-// Has reports whether c names every field of f.
-func (c ImportChanges) Has(f ImportChanges) bool { return f != 0 && c&f == f }
+// Has reports whether c names every field of fields.
+func (c ImportChanges) Has(fields ImportChanges) bool { return fields != 0 && c&fields == fields }
 
 // Fields returns the names of the fields c names, in the order of the
 // constants: "password", "active", "username" and "email", the names the
