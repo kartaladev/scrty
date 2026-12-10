@@ -322,14 +322,14 @@ func (b *bearerToken) admitBinding(ex *Exchange, underDPoP bool, tok string, cnf
 }
 
 // presentedCredential reports the credential an Authorization header carries
-// under scheme, and whether the header is claimed at all. Both bearer modes
-// extract through it, so they claim exactly the same headers.
+// under scheme, and whether the header is claimed at all. Both bearer modes and
+// Basic authentication extract through it, so they claim headers by one rule.
 //
-// The scheme is compared without regard to case, as RFC 7235 requires, which is
-// deliberately unlike the exact match Basic authentication makes: a bearer
-// credential's scheme is the one this chain issues credentials under, whereas
-// "Basic" names a scheme whose neighbours share the header. A header naming the
-// scheme with nothing after it is not claimed.
+// The scheme is compared without regard to case and separated from the
+// credential by one or more spaces, as RFC 9110 §11.1 and §11.4 define it
+// (auth-scheme [ 1*SP token68 ]). A header naming the scheme with nothing after
+// it is not claimed, nor is one whose scheme is followed by any other
+// whitespace.
 func presentedCredential(header, scheme string, allowEmptyScheme bool) (string, bool) {
 	header = strings.TrimSpace(header)
 	if header == "" {

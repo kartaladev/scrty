@@ -262,6 +262,11 @@ func WithLogger(logger *slog.Logger) Option {
 // when it resolved to another account key, such as a verified email, so that
 // one account's lock or clearing is reported once, under its key.
 //
+// It implements Charger too, forwarding to the policy's Charge, Fail and
+// Refund, so a component handed only the view, such as the httpsec chain's form
+// login and Basic authentication, charges each login before its password is
+// checked.
+//
 // It implements policy.AttemptPairRecorder as well. Its RecordFailures records
 // a login's two keys in one call to the store's RecordFailuresUntil: the key as
 // RecordFailure records it, streak, reports and events included, and the
@@ -290,6 +295,23 @@ type observedAttempts struct {
 	// one lock is reported once in this process.
 	locks identifierLocks
 }
+
+// Charge, Fail and Refund are the policy's (Policy.Charge, Policy.Fail,
+// Policy.Refund), so the view offers Charger to a component handed only the
+// view.
+func (o *observedAttempts) Charge(ctx context.Context, key, typed policy.AttemptKey) (Charge, error) {
+	return o.p.Charge(ctx, key, typed)
+}
+
+func (o *observedAttempts) Fail(ctx context.Context, charge Charge) error {
+	return o.p.Fail(ctx, charge)
+}
+
+func (o *observedAttempts) Refund(ctx context.Context, charge Charge) error {
+	return o.p.Refund(ctx, charge)
+}
+
+var _ Charger = (*observedAttempts)(nil)
 
 // msgReportLost is the record for a failure that was recorded but could not
 // be counted afterwards: the lockout is intact, and only its report is gone.

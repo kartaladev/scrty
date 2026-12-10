@@ -978,3 +978,22 @@ func ExpiryTask(policy *Policy) expiry.Task {
 		},
 	}
 }
+
+// Charger is the charge-first port of an account lockout: Policy.Charge,
+// Policy.Fail and Policy.Refund, as Policy documents them.
+//
+// The policy implements it, and so does its view (Policy.Attempts), which
+// forwards each call to the policy, so a component handed only the view, such
+// as the HTTP chain's form login and Basic authentication, charges a login
+// before its password is checked through the policy that judges the window. A
+// consumer's wrapper around the view should forward it too, as it forwards
+// policy.AttemptPairRecorder: a store that does not offer it is recorded into
+// after the password check, which lets concurrent guesses at a lapse each be
+// checked before any is counted.
+type Charger interface {
+	Charge(ctx context.Context, key, typed policy.AttemptKey) (Charge, error)
+	Fail(ctx context.Context, charge Charge) error
+	Refund(ctx context.Context, charge Charge) error
+}
+
+var _ Charger = (*Policy)(nil)

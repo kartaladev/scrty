@@ -1167,6 +1167,12 @@ type resolverlessAuthenticator struct {
 	authenticate.Authenticator
 }
 
+// unchargedAttempts is a consumer's wrapper around the lockout policy's view
+// that forwards the attempt store and nothing else, lockout.Charger included.
+type unchargedAttempts struct {
+	policy.AttemptStore
+}
+
 // TestReauthPasswordReportsReleaseWithoutResolver pins the spec scenario
 // "Without an account resolver" for a password re-proof: on a chain whose
 // authenticator exposes no identifier resolver, the lockout judges ada under
@@ -1204,7 +1210,11 @@ func TestReauthPasswordReportsReleaseWithoutResolver(t *testing.T) {
 
 	f := newPwFixture(t)
 	f.password = resolverlessAuthenticator{Authenticator: f.password}
-	f.attemptStore = lockoutPolicy.Attempts()
+	// The view's charge refuses a held identifier before its password is
+	// checked, so a held ada never re-proves through it: the store here is a
+	// consumer's wrapper that does not forward lockout.Charger, which records
+	// after the check, and clears and reports through the view as before.
+	f.attemptStore = unchargedAttempts{AttemptStore: lockoutPolicy.Attempts()}
 
 	s := f.newSession(t, factor.Password, session.MFANone)
 	f.clock.Advance(10 * time.Minute)

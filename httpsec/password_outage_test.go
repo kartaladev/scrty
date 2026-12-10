@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -207,19 +208,24 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 			"the account was held for failures its owner never made")
 	}
 
-	// timingOut is a client that gives up on its request shortly after
-	// sending it, as a client or proxy timeout does. The timer's resources are
-	// released once the context ends.
+	// timingOut is a client that gives up on its request shortly after the
+	// user store is asked, as a client or proxy timeout in front of a slow
+	// store does. Its deadline starts inside the load (slowStore arms it),
+	// not when the request is built, so it measures the load and never the
+	// wait for a verification slot: a deadline that ran out in that queue
+	// would be refused as busy before any load, which is another row's case.
 	timingOut := func(ctx context.Context) context.Context {
-		cctx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
-		context.AfterFunc(cctx, cancel)
-
-		return cctx
+		return newLoadDeadline(ctx)
 	}
 
 	// slowStore is a store that cannot answer before the caller's context
 	// ends, and then fails with that context's error, as a SQL driver does.
+	// It starts a timingOut client's deadline as it is asked.
 	slowStore := func(ctx context.Context) error {
+		if d, ok := ctx.Value(loadDeadlineKey{}).(*loadDeadline); ok {
+			d.arm(10 * time.Millisecond)
+		}
+
 		<-ctx.Done()
 
 		return fmt.Errorf("user store: load user: %w", ctx.Err())
@@ -558,4 +564,59 @@ func TestPasswordLoginStoreOutageIsNotACredentialFailure(t *testing.T) {
 			tc.assert(t, run)
 		})
 	}
+}
+
+// loadDeadlineKey is the context key a loadDeadline answers itself under.
+type loadDeadlineKey struct{}
+
+// loadDeadline is a client's context whose deadline is armed later than it
+// is built, by the double it should measure (arm): until then it does not
+// end, and once the armed duration has passed it ends with
+// context.DeadlineExceeded, as a timeout does. Its values are its parent's,
+// and it answers loadDeadlineKey with itself, so a double reached through any
+// context derived from it can arm it.
+type loadDeadline struct {
+	context.Context
+
+	once sync.Once
+	done chan struct{}
+
+	mu  sync.Mutex
+	err error
+}
+
+func newLoadDeadline(parent context.Context) *loadDeadline {
+	return &loadDeadline{Context: parent, done: make(chan struct{})}
+}
+
+// arm starts the deadline, d from now. Only the first call counts.
+func (c *loadDeadline) arm(d time.Duration) {
+	c.once.Do(func() {
+		time.AfterFunc(d, func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+
+			c.err = context.DeadlineExceeded
+			close(c.done)
+		})
+	})
+}
+
+func (*loadDeadline) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func (c *loadDeadline) Done() <-chan struct{} { return c.done }
+
+func (c *loadDeadline) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.err
+}
+
+func (c *loadDeadline) Value(key any) any {
+	if _, ok := key.(loadDeadlineKey); ok {
+		return c
+	}
+
+	return c.Context.Value(key)
 }

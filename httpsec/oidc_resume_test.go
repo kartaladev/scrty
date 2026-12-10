@@ -863,7 +863,9 @@ func TestOIDCResume(t *testing.T) {
 			},
 		},
 		{
-			name: "two Authorization lines are no sign-in, with the handle unspent",
+			// The chain refuses a repeated Authorization header before any
+			// credential is read, so the resume never sees it.
+			name: "two Authorization lines are a malformed request, with the handle unspent",
 			run: func(t *testing.T, w *opFlow) {
 				t.Helper()
 
@@ -872,8 +874,8 @@ func TestOIDCResume(t *testing.T) {
 
 				a := w.resume(t, flowLoginBody(handle), flowCookieOf(flowCookie, flow), flowBearer(s.ID),
 					func(r *http.Request) { r.Header.Add("Authorization", "Basic dTpw") })
-				require.ErrorIs(t, a.err, httpsec.ErrAuthenticationRequired)
-				assert.Equal(t, http.StatusUnauthorized, a.status)
+				require.ErrorIs(t, a.err, httpsec.ErrMalformedRequest)
+				assert.Equal(t, http.StatusBadRequest, a.status)
 				flowUnspent(t, w, handle, flow)
 			},
 		},

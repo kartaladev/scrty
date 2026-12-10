@@ -340,7 +340,7 @@ func (s *recordingLockoutStore) Refund(ctx context.Context, c lockout.Charge) er
 
 // TestLogin_KnownAndUnknownCostTheSame pins that a refused password makes the
 // same lockout-store calls, in the same order, whether its identifier names an
-// account or not, with exactly one pair write each, the same number of user
+// account or not, with exactly one charge each, the same number of user
 // lookups and one password verification each: with and without login by
 // email, a failure-streak cap, an observer and a security-event sink.
 func TestLogin_KnownAndUnknownCostTheSame(t *testing.T) {
@@ -441,17 +441,17 @@ func TestLogin_KnownAndUnknownCostTheSame(t *testing.T) {
 
 			assert.Equal(t, knownCalls, unknownCalls, "the same lockout-store calls in the same order")
 
-			pairs := 0
+			charges := 0
 			for _, c := range knownCalls {
-				// The lockout writes the pair with its window's retention.
-				if c == "RecordFailuresUntil" {
-					pairs++
+				// The lockout charges the pair before the password check.
+				if c == "ChargeFailures" {
+					charges++
 				}
 			}
-			assert.Equal(t, 1, pairs, "exactly one pair write records the refusal: %v", knownCalls)
-			assert.NotContains(t, knownCalls, "RecordFailures", "no pair write without the window's retention")
-			assert.NotContains(t, knownCalls, "RecordFailure", "no single-key write beside the pair")
-			assert.NotContains(t, knownCalls, "RecordFailureUntil", "no single-key write beside the pair")
+			assert.Equal(t, 1, charges, "exactly one charge records the refusal: %v", knownCalls)
+			for _, write := range []string{"RecordFailures", "RecordFailuresUntil", "RecordFailure", "RecordFailureUntil"} {
+				assert.NotContains(t, knownCalls, write, "no write beside the charge")
+			}
 
 			assert.Equal(t, knownLoads, unknownLoads, "the same user lookups")
 			assert.Equal(t, int32(1), knownVerified, "one verification for the known identifier")
@@ -523,7 +523,7 @@ func TestLogin_FullStoreStillLocksTheAccount(t *testing.T) {
 	}
 }
 
-// joinedPairStore is a store whose pair write records both keys and then
+// joinedPairStore is a store whose charge records both keys and then
 // returns one error that joins a failure to the dropped typed record. The
 // lockout's view reads what a store joins to the sentinel as part of the
 // drop's reason.
@@ -531,19 +531,22 @@ type joinedPairStore struct {
 	*lockout.MemoryAttemptStore
 }
 
-// bareDropStore is a consumer store that records the pair and reports the
+// bareDropStore is a consumer store that charges the pair and reports the
 // typed record dropped with the bare lockout.ErrTypedRecordNotStored, giving
-// no reason, while its streak write fails in the same call.
+// no reason, while its streak write fails when the charge is failed.
 type bareDropStore struct {
 	*lockout.MemoryAttemptStore
 }
 
-func (s bareDropStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
-	if err := s.MemoryAttemptStore.RecordFailuresUntil(ctx, key, typed, at, retainUntil); err != nil {
-		return err
+func (s bareDropStore) ChargeFailures(
+	ctx context.Context, key, typed string, at time.Time, rule lockout.ChargeRule,
+) (lockout.Charge, error) {
+	c, err := s.MemoryAttemptStore.ChargeFailures(ctx, key, typed, at, rule)
+	if err != nil || !c.Admitted {
+		return c, err
 	}
 
-	return lockout.ErrTypedRecordNotStored
+	return c, lockout.ErrTypedRecordNotStored
 }
 
 func (bareDropStore) AddStreakFailure(
@@ -560,18 +563,21 @@ func (isOnlyDrop) Error() string { return "test: dropped, matched by Is only" }
 
 func (isOnlyDrop) Is(target error) bool { return target == lockout.ErrTypedRecordNotStored } //nolint:errorlint // identity
 
-// isOnlyDropStore is a consumer store that records the pair and reports the
+// isOnlyDropStore is a consumer store that charges the pair and reports the
 // typed record dropped with an isOnlyDrop, while its streak write fails.
 type isOnlyDropStore struct {
 	*lockout.MemoryAttemptStore
 }
 
-func (s isOnlyDropStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
-	if err := s.MemoryAttemptStore.RecordFailuresUntil(ctx, key, typed, at, retainUntil); err != nil {
-		return err
+func (s isOnlyDropStore) ChargeFailures(
+	ctx context.Context, key, typed string, at time.Time, rule lockout.ChargeRule,
+) (lockout.Charge, error) {
+	c, err := s.MemoryAttemptStore.ChargeFailures(ctx, key, typed, at, rule)
+	if err != nil || !c.Admitted {
+		return c, err
 	}
 
-	return isOnlyDrop{}
+	return c, isOnlyDrop{}
 }
 
 func (isOnlyDropStore) AddStreakFailure(
@@ -580,15 +586,17 @@ func (isOnlyDropStore) AddStreakFailure(
 	return lockout.FailureStreak{}, false, errJoinedStreakDown
 }
 
-// refusingPairStore is a store whose pair write refuses the judged key, as a
+// refusingPairStore is a store whose charge refuses the judged key, as a
 // store does for text it cannot hold: nothing is recorded, and the error is
 // not a dropped typed record.
 type refusingPairStore struct {
 	*lockout.MemoryAttemptStore
 }
 
-func (refusingPairStore) RecordFailuresUntil(context.Context, string, string, time.Time, time.Time) error {
-	return lockout.ErrAttemptStoreFull
+func (refusingPairStore) ChargeFailures(
+	context.Context, string, string, time.Time, lockout.ChargeRule,
+) (lockout.Charge, error) {
+	return lockout.Charge{}, lockout.ErrAttemptStoreFull
 }
 
 var (
@@ -596,20 +604,24 @@ var (
 	errJoinedAlsoFailed = errors.New("test: the typed write failed")
 )
 
-func (s joinedPairStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
-	if err := s.MemoryAttemptStore.RecordFailuresUntil(ctx, key, typed, at, retainUntil); err != nil {
-		return err
+func (s joinedPairStore) ChargeFailures(
+	ctx context.Context, key, typed string, at time.Time, rule lockout.ChargeRule,
+) (lockout.Charge, error) {
+	c, err := s.MemoryAttemptStore.ChargeFailures(ctx, key, typed, at, rule)
+	if err != nil || !c.Admitted {
+		return c, err
 	}
 
-	return errors.Join(errJoinedStreakDown, fmt.Errorf("%w: %w", lockout.ErrTypedRecordNotStored, errJoinedAlsoFailed))
+	return c, errors.Join(errJoinedStreakDown, fmt.Errorf("%w: %w", lockout.ErrTypedRecordNotStored, errJoinedAlsoFailed))
 }
 
 // TestLogin_LogsADroppedTypedRecordAsWhatItIs pins how a store's refusal to
 // record a failed login is logged at both endpoints: a failure counted under
 // the judged key whose record under the identifier as typed was dropped is a
 // warning of its own, in place of the error that a failure was not recorded;
-// a failure the store could not count at all is still that error; and a drop
-// joined with another failure still reaches an error record for the other.
+// a charge the store could not take at all is an error, and the attempt is
+// denied unchecked; and a drop joined with another failure still reaches an
+// error record for the other.
 // No record carries the identifier.
 func TestLogin_LogsADroppedTypedRecordAsWhatItIs(t *testing.T) {
 	t.Parallel()
@@ -620,9 +632,12 @@ func TestLogin_LogsADroppedTypedRecordAsWhatItIs(t *testing.T) {
 	)
 
 	type testCase struct {
-		name   string
-		store  func(t *testing.T) lockout.Store
-		assert func(t *testing.T, recs map[string][]slog.Level)
+		name  string
+		store func(t *testing.T) lockout.Store
+		// refusal is what the attempt is refused with, and nil a wrong
+		// password's refusal (authenticate.ErrAuthenticationFailed).
+		refusal error
+		assert  func(t *testing.T, recs map[string][]slog.Level)
 	}
 
 	tests := []testCase{
@@ -647,16 +662,20 @@ func TestLogin_LogsADroppedTypedRecordAsWhatItIs(t *testing.T) {
 			},
 		},
 		{
+			// A charge the store refuses is denied before the password is
+			// checked: a guess the store could not count is not checked.
 			name: "judged key refused by a full store",
 			store: func(t *testing.T) lockout.Store {
 				t.Helper()
 
 				return refusingPairStore{MemoryAttemptStore: must.Must(lockout.NewMemoryAttemptStore())}
 			},
+			refusal: policy.ErrDenied,
 			assert: func(t *testing.T, recs map[string][]slog.Level) {
 				t.Helper()
 
-				assert.Equal(t, []slog.Level{slog.LevelError}, recs[notRecorded], "an uncounted failure is an error")
+				assert.Equal(t, []slog.Level{slog.LevelError},
+					recs["httpsec: a login attempt could not be charged to the lockout"], "an uncounted charge is an error")
 				assert.Empty(t, recs[dropped], "nothing was counted, so no drop is reported")
 			},
 		},
@@ -722,8 +741,13 @@ func TestLogin_LogsADroppedTypedRecordAsWhatItIs(t *testing.T) {
 
 				c := f.chain(t, true)
 
+				refusal := tc.refusal
+				if refusal == nil {
+					refusal = authenticate.ErrAuthenticationFailed
+				}
+
 				out := ep.present(t, c, emailLoginAddress, emailLoginWrong)
-				require.ErrorIs(t, out.err, authenticate.ErrAuthenticationFailed, "the refusal is unchanged")
+				require.ErrorIs(t, out.err, refusal, "the refusal is unchanged")
 
 				recs := map[string][]slog.Level{}
 				for _, r := range logs.records() {

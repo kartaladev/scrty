@@ -227,20 +227,6 @@ func TestOIDCSignInEndpoints_UnauthorizedCarriesAChallenge(t *testing.T) {
 		{name: "the consents list presenting an unknown bearer token", send: unknownList, want: []string{invalidToken}},
 		{name: "a consent's revocation presenting an unknown bearer token", send: unknownRevoke, want: []string{invalidToken}},
 		{
-			name: "a resume repeating its Authorization line",
-			send: func(t *testing.T, w *opFlow) flowAnswer {
-				t.Helper()
-
-				handle, flow := w.park(t, flowWeb)
-
-				return w.resume(t, flowLoginBody(handle), flowCookieOf(flowCookie, flow), func(r *http.Request) {
-					r.Header.Add("Authorization", "Bearer "+unknownToken)
-					r.Header.Add("Authorization", "Bearer "+unknownToken)
-				})
-			},
-			want: []string{bearer},
-		},
-		{
 			name: "with DPoP on, a resume presenting an unknown bearer token", setup: withDPoP(plainDPoP), send: unknownResume,
 			want: []string{dpopScheme, bareBearer},
 		},

@@ -779,6 +779,10 @@ func (c *config) build() (*Chain, error) {
 		return nil, err
 	}
 
+	// Every built-in that reads the Authorization header is registered by now,
+	// so the one refusal of a repeated header goes in front of them if any is.
+	c.wireAuthorizationRepeat()
+
 	// CSRF protection reads the CORS origins, the OIDC back-channel path and
 	// the cookie authenticators, any of which an option applied after
 	// EnableCSRFProtection may have set, and hands each first factor whether

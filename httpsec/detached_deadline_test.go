@@ -335,14 +335,20 @@ func TestChain_DetachedCallsCarryDeadline(t *testing.T) {
 			assert: failedLogin(slog.LevelError, "httpsec: a failed login attempt could not be recorded"),
 		},
 		{
-			name:   "form login: the lockout observer shares the record's write deadline",
+			// A wrong password counts its charge through lockout.Policy.Fail,
+			// which runs detached under the lockout's own bound of a minute,
+			// so a client that leaves after the check is still counted.
+			name:   "form login: the lockout observer carries the lockout's own bound on a failure",
 			run:    runLoginLockoutObserver,
-			assert: assertBounded(detach.WriteTimeout, 1),
+			assert: assertBounded(time.Minute, 1),
 		},
 		{
-			name:   "Basic: the lockout observer shares the record's write deadline",
+			// A wrong password counts its charge through lockout.Policy.Fail,
+			// which runs detached under the lockout's own bound of a minute,
+			// so a client that leaves after the check is still counted.
+			name:   "Basic: the lockout observer carries the lockout's own bound on a failure",
 			run:    runBasicLockoutObserver,
-			assert: assertBounded(detach.WriteTimeout, 1),
+			assert: assertBounded(time.Minute, 1),
 		},
 		{
 			name:   "enrolment: voiding the emailed code carries the write deadline",
