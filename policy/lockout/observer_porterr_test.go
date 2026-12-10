@@ -152,7 +152,7 @@ func obsSites() []obsSite {
 				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().FailureStreak(gomock.Any(), adaStored, gomock.Any()).
 					Return(lockout.FailureStreak{}, fail)
-				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8).
+				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8, gomock.Any()).
 					Return(lockout.FailureStreak{}, false, nil)
 				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
 				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, nil)
@@ -404,7 +404,7 @@ func obsPassSites() []obsPassSite {
 			name: "RecordStreakWrite",
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8).
+				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8, gomock.Any()).
 					Return(lockout.FailureStreak{}, false, fail)
 				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
 
@@ -419,7 +419,7 @@ func obsPassSites() []obsPassSite {
 			joined: true,
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8).
+				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8, gomock.Any()).
 					Return(lockout.FailureStreak{}, false, fail)
 				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errAttemptStoreDown)
 
@@ -434,7 +434,7 @@ func obsPassSites() []obsPassSite {
 			joined: true,
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8).
+				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8, gomock.Any()).
 					Return(lockout.FailureStreak{}, false, errAttemptStoreDown)
 				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(fail)
 
@@ -449,7 +449,7 @@ func obsPassSites() []obsPassSite {
 			both: true,
 			run: func(t *testing.T, ctx context.Context, fail error, logger *slog.Logger) error {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8).
+				s.EXPECT().AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 8, gomock.Any()).
 					Return(lockout.FailureStreak{}, false, fail)
 				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(fail)
 

@@ -1,0 +1,121 @@
+package test_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/jonboulle/clockwork"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/kartaladev/scrty/internal/must"
+	"github.com/kartaladev/scrty/policy"
+	"github.com/kartaladev/scrty/policy/lockout"
+	"github.com/kartaladev/scrty/store/migrate"
+	"github.com/kartaladev/scrty/store/sqlstore"
+	"github.com/kartaladev/scrty/test"
+)
+
+// TestLockoutPurge_SharedStoreKeepsWhatAnotherPolicyCounts is the
+// expiry-sweeping requirement "A lockout purge keeps what another policy on
+// the same store still counts": two lockout policies with different windows,
+// or different failure-streak retentions, over one store, where the shorter
+// one's purge runs. Each row is one store and one of the requirement's
+// scenarios.
+func TestLockoutPurge_SharedStoreKeepsWhatAnotherPolicyCounts(t *testing.T) {
+	t.Parallel()
+
+	const day = 24 * time.Hour
+	start := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
+	ada := policy.IdentifierKey("ada")
+
+	memoryStore := func(*testing.T) lockout.Store { return must.Must(lockout.NewMemoryAttemptStore()) }
+	sqlStore := func(t *testing.T) lockout.Store {
+		t.Helper()
+
+		set := migrate.SecurityState()
+		conn := test.RunTestPostgres(t, test.WithTestPostgresMigrations(set.FS(), set.Dir, set.VersionTable))
+
+		return must.Must(sqlstore.NewAttemptStore(conn.DB))
+	}
+
+	// windows is the "Hourly and daily policies share a table" scenario: the
+	// daily policy charges ada five failures two hours ago, the hourly
+	// policy's purge runs now, and the daily policy still denies ada.
+	windows := func(t *testing.T, store lockout.Store) {
+		t.Helper()
+
+		ctx := t.Context()
+		clk := clockwork.NewFakeClockAt(start.Add(-2 * time.Hour))
+		daily, err := lockout.New(lockout.WithAttemptStore(store), lockout.WithClock(clk), lockout.WithSliding(5, day))
+		require.NoError(t, err)
+		hourly, err := lockout.New(lockout.WithAttemptStore(store), lockout.WithClock(clk),
+			lockout.WithSliding(5, time.Hour))
+		require.NoError(t, err)
+
+		for i := range 5 {
+			c, err := daily.Charge(ctx, ada, ada)
+			require.NoError(t, err, "charge %d", i)
+			require.True(t, c.Admitted, "charge %d", i)
+		}
+		clk.Advance(2 * time.Hour)
+
+		_, err = lockout.ExpiryTask(hourly).Run(ctx)
+		require.NoError(t, err)
+
+		n, err := store.FailureCount(ctx, ada.String(), start.Add(-day))
+		require.NoError(t, err)
+		assert.Equal(t, 5, n, "the hourly policy's purge removed failures the daily policy still counts")
+		d := daily.Evaluate(ctx, &policy.Input{Username: "ada", Now: clk.Now()})
+		assert.Equal(t, policy.Deny, d.Outcome, "the daily policy no longer denies ada after another policy's purge")
+	}
+
+	// streaks is the "Streaks of two retentions" scenario: a count kept by
+	// the 30-day policy has its newest failure 10 days ago, and the 7-day
+	// policy's purge runs now.
+	streaks := func(t *testing.T, store lockout.Store) {
+		t.Helper()
+
+		ctx := t.Context()
+		clk := clockwork.NewFakeClockAt(start.Add(-10 * day))
+		monthly, err := lockout.New(lockout.WithAttemptStore(store), lockout.WithClock(clk),
+			lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit),
+			lockout.WithFailureStreakRetention(30*day))
+		require.NoError(t, err)
+		weekly, err := lockout.New(lockout.WithAttemptStore(store), lockout.WithClock(clk),
+			lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit),
+			lockout.WithFailureStreakRetention(7*day))
+		require.NoError(t, err)
+
+		require.NoError(t, monthly.RecordFailure(ctx, ada))
+		clk.Advance(10 * day)
+
+		_, err = lockout.ExpiryTask(weekly).Run(ctx)
+		require.NoError(t, err)
+
+		got, err := store.FailureStreak(ctx, ada.String(), clk.Now().Add(-30*day))
+		require.NoError(t, err)
+		assert.Equal(t, 1, got.Failures, "the 7-day policy's purge removed a count the 30-day policy still keeps")
+	}
+
+	type testCase struct {
+		name     string
+		store    func(t *testing.T) lockout.Store
+		scenario func(t *testing.T, store lockout.Store)
+	}
+
+	cases := []testCase{
+		{name: "memory, hourly and daily policies", store: memoryStore, scenario: windows},
+		{name: "sqlstore, hourly and daily policies", store: sqlStore, scenario: windows},
+		{name: "memory, streaks of two retentions", store: memoryStore, scenario: streaks},
+		{name: "sqlstore, streaks of two retentions", store: sqlStore, scenario: streaks},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.scenario(t, tc.store(t))
+		})
+	}
+}

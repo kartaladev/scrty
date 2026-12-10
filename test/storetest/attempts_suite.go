@@ -2,6 +2,8 @@ package storetest
 
 import (
 	"context"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,21 +36,153 @@ func assertFailureCount(
 	assert.Equal(t, want, n, "failures of %q after %v", username, since)
 }
 
+// The attempt suite's charge values: the lockout's default rule, its threshold
+// and first wait, and the instant every charge is made at.
+const (
+	// attemptRacers is how many callers race for one identifier.
+	attemptRacers = 32
+
+	// chargeThreshold is how many failures in the window are free; from it on
+	// a charge owes chargeWait after the newest failure.
+	chargeThreshold = 5
+	chargeWait      = 30 * time.Second
+)
+
+// attemptChargeAt is the instant the suite charges at.
+var attemptChargeAt = suiteStart.Add(2 * time.Hour)
+
+// lockoutRule is the rule the lockout's defaults give a charge at at: below
+// the threshold it is admitted, and from it on only when the newest failure is
+// at least chargeWait behind at. It retains a failure for the default window.
+func lockoutRule(at time.Time) lockout.ChargeRule {
+	return lockout.ChargeRule{
+		Since:       at.Add(-24 * time.Hour),
+		RetainUntil: at.Add(24 * time.Hour),
+		Admit: func(count int, newest time.Time) bool {
+			return count < chargeThreshold || !newest.After(at.Add(-chargeWait))
+		},
+	}
+}
+
+// admitAll is a rule at at that admits every charge, retaining it for the
+// default window.
+func admitAll(at time.Time) lockout.ChargeRule {
+	rule := lockoutRule(at)
+	rule.Admit = func(int, time.Time) bool { return true }
+
+	return rule
+}
+
+// seedLapsed records chargeThreshold failures for key a minute before
+// attemptChargeAt, so a charge at attemptChargeAt owes no wait.
+func seedLapsed(ctx context.Context, t *testing.T, s policy.AttemptStore, key string) {
+	t.Helper()
+
+	recordFailures(ctx, t, s, key, repeat(attemptChargeAt.Add(-time.Minute), chargeThreshold)...)
+}
+
+// chargeRace charges key at attemptChargeAt by the lockout's rule n times at
+// once, racer i through storeFor(i), and returns how many were admitted. A
+// charge that fails fails t.
+func chargeRace(
+	ctx context.Context, t *testing.T, n int, key string, storeFor func(i int) lockout.Store,
+) int {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(ctx, defaultRaceTimeout)
+	defer cancel()
+
+	var (
+		mu       sync.Mutex
+		admitted int
+	)
+	errs := raceAll(ctx, n, func(ctx context.Context, i int) error {
+		c, err := storeFor(i).ChargeFailures(ctx, key, key, attemptChargeAt, lockoutRule(attemptChargeAt))
+		if c.Admitted {
+			mu.Lock()
+			admitted++
+			mu.Unlock()
+		}
+
+		return err
+	})
+	for i, err := range errs {
+		require.NoError(t, err, "charge %d", i)
+	}
+
+	return admitted
+}
+
+// attemptChargeRule is RunAttemptChargeRace's rule: one charge admitted per
+// lapse, out of attemptRacers.
+var attemptChargeRule = raceRule{
+	name:   "exactly one charge is admitted at a lapse of the wait",
+	noun:   "charge",
+	racers: attemptRacers,
+}
+
+// RunAttemptChargeRace holds a durable lockout.Store to the charge being one
+// atomic step per identifier across store instances: for each of a few
+// identifiers whose wait has just lapsed, Racers (32 by default) charges by
+// the lockout's default rule race at once, alternating between harness.New's
+// store and harness.NewReplica's, two instances on one database. Exactly one
+// charge of each identifier must be admitted, and the identifier must then
+// hold exactly one failure more than it was seeded with.
+//
+// Its inputs are checked as RunConsumeRace checks them; harness.PoolSize must
+// be at least the racer count.
+func RunAttemptChargeRace(t *testing.T, harness DurableHarness[lockout.Store]) {
+	t.Helper()
+
+	runRace(t, harness, Race[lockout.Store]{
+		Records: 4,
+		Seed: func(ctx context.Context, t *testing.T, s lockout.Store, i int) string {
+			key := "name:charge-race-" + strconv.Itoa(i)
+			seedLapsed(ctx, t, s, key)
+
+			return key
+		},
+		Attempt: func(ctx context.Context, s lockout.Store, key string, _ int) (bool, error) {
+			c, err := s.ChargeFailures(ctx, key, key, attemptChargeAt, lockoutRule(attemptChargeAt))
+
+			return c.Admitted, err
+		},
+		Check: func(ctx context.Context, t *testing.T, s lockout.Store, key string) {
+			assertFailureCount(ctx, t, s, key, suiteStart, chargeThreshold+1)
+		},
+	}, attemptChargeRule)
+}
+
 // RunAttemptStoreSuite checks a policy.AttemptStore against the contract the
 // account-lockout policy relies on: a failure count is exact and counts
 // strictly after its since, so a failure exactly as old as the window is out
-// of it; Reset clears one identifier and is not an error for one with no
-// failures; identifiers are matched byte for byte, never folded; and one
-// holding a NUL byte, which a PostgreSQL text column cannot hold, is either
-// refused, with errors that do not echo it, or counted as given, and never
-// altered into another.
+// of it; failures recorded concurrently for one identifier are all counted;
+// Reset clears one identifier and is not an error for one with no failures;
+// identifiers are matched byte for byte, never folded; and one holding a NUL
+// byte, which a PostgreSQL text column cannot hold, is either refused, with
+// errors that do not echo it, or counted as given, and never altered into
+// another.
+//
+// When the store also implements lockout.Store, the suite checks the lockout's
+// charge (lockout.Store.ChargeFailures): of charges racing for one identifier
+// at the moment its wait lapses exactly one is admitted and recorded; a charge
+// is judged on the newest failure the store holds, not on its own instant; a
+// refund removes exactly the charge's failures; a charge records the pair, one
+// failure when both keys are the same; and a rule without Admit is refused.
+// For a store that is only a policy.AttemptStore those cases log that they did
+// not run and pass.
 //
 // When the store also implements lockout.AttemptReaper, the suite checks that a
-// zero cutoff is refused and deletes nothing, and that a purge removes exactly
-// the failures recorded strictly before its cutoff, whoever they belong to.
-// For a store without a reaper, those cases log that they did not run and
-// pass, since the reaper is optional in the contract; under RequireReaper
-// they fail instead.
+// zero now is refused and deletes nothing, and that a purge removes exactly
+// the failures whose retention has ended, whoever they belong to: a failure
+// recorded without a rule is kept for lockout.DefaultAttemptRetention, and,
+// for a lockout.Store, a charged one until its rule's RetainUntil, so failures
+// of two retentions each keep their own. For a store without a reaper, those
+// cases log that they did not run and pass, since the reaper is optional in
+// the contract; under RequireReaper they fail instead.
+//
+// The race cases run within one store instance. A durable store proves its
+// charge across instances on one database with RunAttemptChargeRace.
 //
 // newStore is called once per case and must return an empty store. The store
 // takes every instant from its caller, so it needs no clock.
@@ -146,13 +280,91 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				}
 			},
 		},
+		{
+			name: "failures recorded concurrently for one identifier are all counted",
+			assert: func(t *testing.T, ctx context.Context, s policy.AttemptStore, _ *clockwork.FakeClock) {
+				raceCtx, cancel := context.WithTimeout(ctx, defaultRaceTimeout)
+				defer cancel()
+				errs := raceAll(raceCtx, attemptRacers, func(ctx context.Context, i int) error {
+					return s.RecordFailure(ctx, "alice", since.Add(time.Duration(i)*time.Microsecond))
+				})
+				for i, err := range errs {
+					require.NoError(t, err, "racer %d", i)
+				}
+
+				assertFailureCount(ctx, t, s, "alice", suiteStart, attemptRacers)
+			},
+		},
+		optionalCase(false, "racing charges at the moment a wait lapses admit and record exactly one",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
+				seedLapsed(ctx, t, s, "alice")
+
+				admitted := chargeRace(ctx, t, attemptRacers, "alice", func(int) lockout.Store { return ls })
+
+				assert.Equal(t, 1, admitted, "charges admitted at one lapse")
+				assertFailureCount(ctx, t, s, "alice", suiteStart, chargeThreshold+1)
+			}),
+		optionalCase(false, "a charge is judged on the newest failure stored, not on its own earlier instant",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
+				recordFailures(ctx, t, s, "alice", repeat(attemptChargeAt.Add(-time.Hour), chargeThreshold-1)...)
+				recordFailures(ctx, t, s, "alice", attemptChargeAt.Add(10*time.Second))
+
+				c, err := ls.ChargeFailures(ctx, "alice", "alice", attemptChargeAt, lockoutRule(attemptChargeAt))
+				require.NoError(t, err)
+				assert.False(t, c.Admitted, "a charge whose clock lags the stored newest failure was admitted")
+				assertFailureCount(ctx, t, s, "alice", suiteStart, chargeThreshold)
+			}),
+		optionalCase(false, "a refund removes exactly the failures its charge recorded",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
+				seedLapsed(ctx, t, s, "alice")
+				recordFailures(ctx, t, s, "alice", attemptChargeAt.Add(-time.Minute))
+				recordFailures(ctx, t, s, "name:alice", attemptChargeAt)
+
+				c, err := ls.ChargeFailures(ctx, "alice", "name:alice", attemptChargeAt, admitAll(attemptChargeAt))
+				require.NoError(t, err)
+				require.True(t, c.Admitted)
+				assertFailureCount(ctx, t, s, "alice", suiteStart, chargeThreshold+2)
+				assertFailureCount(ctx, t, s, "name:alice", suiteStart, 2)
+
+				require.NoError(t, ls.Refund(ctx, c))
+				assertFailureCount(ctx, t, s, "alice", suiteStart, chargeThreshold+1)
+				assertFailureCount(ctx, t, s, "name:alice", suiteStart, 1)
+
+				require.NoError(t, ls.Refund(ctx, c), "a second refund of one charge")
+				require.NoError(t, ls.Refund(ctx, lockout.Charge{}), "a refund of a charge never admitted")
+				assertFailureCount(ctx, t, s, "alice", suiteStart, chargeThreshold+1)
+				assertFailureCount(ctx, t, s, "name:alice", suiteStart, 1)
+			}),
+		optionalCase(false, "a charge records the pair, and one failure when both keys are the same",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
+				c, err := ls.ChargeFailures(ctx, "user:u-alice", "name:alice", attemptChargeAt, admitAll(attemptChargeAt))
+				require.NoError(t, err)
+				require.True(t, c.Admitted)
+				c, err = ls.ChargeFailures(ctx, "name:bob", "name:bob", attemptChargeAt, admitAll(attemptChargeAt))
+				require.NoError(t, err)
+				require.True(t, c.Admitted)
+
+				assertFailureCount(ctx, t, s, "user:u-alice", suiteStart, 1)
+				assertFailureCount(ctx, t, s, "name:alice", suiteStart, 1)
+				assertFailureCount(ctx, t, s, "name:bob", suiteStart, 1)
+			}),
+		optionalCase(false, "a charge whose rule has no Admit is refused and records nothing",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
+				rule := admitAll(attemptChargeAt)
+				rule.Admit = nil
+
+				c, err := ls.ChargeFailures(ctx, "alice", "alice", attemptChargeAt, rule)
+				require.Error(t, err)
+				assert.False(t, c.Admitted)
+				assertFailureCount(ctx, t, s, "alice", suiteStart, 0)
+			}),
 		optionalCase(
 			cfg.requireReaper,
-			"a purge with a zero cutoff is refused and deletes nothing",
+			"a purge with a zero now is refused and deletes nothing",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, reaper lockout.AttemptReaper, _ *clockwork.FakeClock) {
 				recordFailures(ctx, t, s, "alice", suiteStart, since)
 
-				n, err := reaper.DeleteAttemptsBefore(ctx, time.Time{})
+				n, err := reaper.DeleteExpiredAttempts(ctx, time.Time{})
 				require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)
 				assert.Zero(t, n)
 				assertFailureCount(ctx, t, s, "alice", suiteStart.Add(-time.Second), 2)
@@ -160,18 +372,58 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 		),
 		optionalCase(
 			cfg.requireReaper,
-			"a purge removes exactly the failures recorded strictly before the cutoff, for every identifier",
+			"a purge removes exactly the failures whose retention has ended, for every identifier",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, reaper lockout.AttemptReaper, _ *clockwork.FakeClock) {
-				recordFailures(ctx, t, s, "alice", since.Add(-time.Second), since, since.Add(time.Second))
+				// Recorded without a rule, each is kept for the default
+				// retention: the purge at since plus that retention removes
+				// the failures at or before since, and keeps the one a
+				// microsecond later.
+				recordFailures(ctx, t, s, "alice", since.Add(-time.Second), since, since.Add(time.Microsecond))
 				recordFailures(ctx, t, s, "bob", since.Add(-time.Minute))
 
-				n, err := reaper.DeleteAttemptsBefore(ctx, since)
+				n, err := reaper.DeleteExpiredAttempts(ctx, since.Add(lockout.DefaultAttemptRetention))
 				require.NoError(t, err)
-				assert.Equal(t, 2, n, "one failure of each identifier was before the cutoff")
+				assert.Equal(t, 3, n, "the failures whose retention ended at or before now")
 
-				assertFailureCount(ctx, t, s, "alice", suiteStart, 2)
-				assertFailureCount(ctx, t, s, "alice", since.Add(-time.Microsecond), 2)
+				assertFailureCount(ctx, t, s, "alice", suiteStart, 1)
 				assertFailureCount(ctx, t, s, "bob", suiteStart, 0)
+			},
+		),
+		optionalCase(
+			cfg.requireReaper,
+			"failures charged with two retentions each keep their own through a purge",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, reaper lockout.AttemptReaper, _ *clockwork.FakeClock) {
+				ls, ok := s.(lockout.Store)
+				if !ok {
+					t.Logf("store does not implement lockout.Store: case not run")
+					return
+				}
+
+				hourly, daily := admitAll(attemptChargeAt), admitAll(attemptChargeAt)
+				hourly.RetainUntil = attemptChargeAt.Add(time.Hour)
+				daily.RetainUntil = attemptChargeAt.Add(48 * time.Hour)
+				for key, rule := range map[string]lockout.ChargeRule{"name:hourly": hourly, "name:daily": daily} {
+					c, err := ls.ChargeFailures(ctx, key, key, attemptChargeAt, rule)
+					require.NoError(t, err)
+					require.True(t, c.Admitted)
+				}
+				recordFailures(ctx, t, s, "name:plain", attemptChargeAt)
+
+				n, err := reaper.DeleteExpiredAttempts(ctx, hourly.RetainUntil.Add(-time.Microsecond))
+				require.NoError(t, err)
+				assert.Zero(t, n, "a purge before any retention ended removed a failure")
+
+				n, err = reaper.DeleteExpiredAttempts(ctx, attemptChargeAt.Add(2*time.Hour))
+				require.NoError(t, err)
+				assert.Equal(t, 1, n, "only the hourly failure's retention has ended")
+				assertFailureCount(ctx, t, s, "name:hourly", suiteStart, 0)
+				assertFailureCount(ctx, t, s, "name:daily", suiteStart, 1)
+				assertFailureCount(ctx, t, s, "name:plain", suiteStart, 1)
+
+				n, err = reaper.DeleteExpiredAttempts(ctx, attemptChargeAt.Add(lockout.DefaultAttemptRetention))
+				require.NoError(t, err)
+				assert.Equal(t, 1, n, "the failure recorded without a rule is kept for the default retention")
+				assertFailureCount(ctx, t, s, "name:daily", suiteStart, 1)
 			},
 		),
 	}

@@ -19,7 +19,7 @@ func (p *Policy) StoreForTest() Store { return p.store }
 // IdentifiersLockedForTest reports how many identifiers the policy's view
 // holds a lock for, so a test can show that every failure released its own.
 func (p *Policy) IdentifiersLockedForTest() int {
-	locks := &p.attempts.(*observedAttempts).locks
+	locks := &p.attempts.locks
 
 	locks.mu.Lock()
 	defer locks.mu.Unlock()

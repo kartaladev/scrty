@@ -149,14 +149,17 @@ const (
 //
 // Waiting rather than locking is the point. A hard lock lets anyone who knows
 // a username keep its owner out for as long as they keep failing; an
-// escalating wait slows an attacker to about one guess an hour per request in
-// flight when a wait lapses, while its owner, once the wait has passed, gets
-// in with the right password. Checking and then recording through the
-// policy.AttemptStore port is not atomic, so a concurrent burst gets one guess per
-// in-flight request; the per-source login guard bounds that burst per source.
-// A login flow must therefore not record an attempt this policy refused, or an
-// attacker could keep the wait running without making a guess; the library's
-// own login endpoints record nothing for it.
+// escalating wait slows an attacker to one guess per lapse of the wait, about
+// 24 a day under the default waits, while its owner, once the wait has passed,
+// gets in with the right password. A login spends its guess through Charge,
+// before the password is checked: the attempt store counts, judges and
+// records in one atomic step per identifier, so each lapse admits exactly one
+// guess, across every replica sharing the store, however many requests are in
+// flight when it lapses. Evaluate and RecordFailure alone check and then
+// record, which is not atomic: a flow built on them gives a concurrent burst
+// one guess per request in flight. A login flow must not record an attempt
+// this policy refused, or an attacker could keep the wait running without
+// making a guess; a refused charge records nothing.
 //
 // A consumer replaces the store with WithAttemptStore — which is what a
 // deployment of more than one replica needs — the free failures with
@@ -228,9 +231,9 @@ type Policy struct {
 	capRetention            time.Duration
 	setCap, setCapRetention bool
 
-	// attempts is the view Attempts hands out, and the one RecordFailure and
-	// Reset go through.
-	attempts policy.AttemptStore
+	// attempts is the view Attempts hands out, and the one RecordFailure,
+	// Charge and Reset go through.
+	attempts *observedAttempts
 }
 
 // New returns a policy that makes an account wait, longer
@@ -623,6 +626,93 @@ func (p *Policy) RecordFailure(ctx context.Context, key policy.AttemptKey) error
 	return nil
 }
 
+// Charge records one failed authentication under key, and under typed, the
+// identifier as it was typed, at the policy's own instant, but only while key
+// owes no wait and its window is below the window failure limit: the same rule
+// Evaluate judges by, applied by the attempt store in one atomic step per key
+// (Store.ChargeFailures). It is how a login spends its one guess before the
+// password is checked, so that of any number of attempts racing for one
+// identifier, on one replica or many sharing the store, a lapse of the wait
+// admits exactly one.
+//
+// An admitted charge returns a Charge with Admitted set: the failure is
+// recorded, and counts, before the password is checked. A caller whose
+// password check then succeeds clears it with Reset, as after any login. A
+// caller whose attempt decides nothing, a dependency failure or a caller that
+// ended its request, gives the failure back with Refund.
+//
+// A charge that is not admitted records nothing and returns a *Error that
+// matches ErrAccountLocked and carries the wait owed, or no wait at the window
+// failure limit and under the sliding lock, as Evaluate's refusal does. With a
+// failure-streak limit (WithFailureStreakLimit), a held identifier is refused
+// before anything is charged, with a *Error that also matches ErrAccountHeld.
+// The caller refuses the attempt as locked without checking its password.
+//
+// An identifier that names no account is charged exactly as an account is:
+// its caller passes its key as both key and typed, so known and unknown
+// identifiers make the same store calls. The zero key, or zero typed, is
+// refused with ErrInvalidAttemptKey and nothing is written.
+//
+// A store that cannot charge says so, and nothing is recorded: the caller
+// must deny the attempt, since a guess the store could not count is a guess
+// the attacker got for free. Its error comes back behind fixed library text,
+// reachable through errors.Is and errors.As. A store that reports a charge
+// admitted against the policy's rule breaks its contract: the charge is
+// refunded and refused with an error, never admitted.
+//
+// An admitted charge may still come with an error: ErrTypedRecordNotStored
+// when the store recorded key's failure but not typed's, or the store's error
+// when, under a failure-streak limit, the consecutive count could not be
+// advanced. The failure is recorded and counts either way, and the error is
+// for the caller to log, as RecordFailure's is.
+//
+// It reports as RecordFailure does: an admitted failure that leaves key locked
+// is reported to the observer given by WithObserver, and one that locks it is
+// reported as a security event (see Attempts). A refused charge is reported
+// nowhere, since it recorded nothing.
+func (p *Policy) Charge(ctx context.Context, key, typed policy.AttemptKey) (Charge, error) {
+	if key.IsZero() || typed.IsZero() {
+		return Charge{}, ErrInvalidAttemptKey
+	}
+
+	c, refused, err := p.attempts.charge(ctx, key.String(), typed.String(), key, p.clock.Now())
+	switch {
+	case refused != nil:
+		return Charge{}, refused
+	case err != nil:
+		return c, diag.Wrap(err, "lockout: charge a failed attempt")
+	default:
+		return c, nil
+	}
+}
+
+// Refund gives back the failure an admitted Charge recorded: the attempt store
+// deletes exactly the rows the charge wrote, so the window's count is what it
+// was before the charge. A charge that was not admitted, or was already
+// refunded or cleared by Reset, refunds nothing and is not an error.
+//
+// Under a failure-streak limit (WithFailureStreakLimit) the consecutive count
+// the charge advanced is not given back: the store keeps no record of which
+// add a charge made, so a refunded attempt still counts toward a hold.
+//
+// A store that cannot refund says so, and the error must be surfaced, not
+// swallowed: the failure then still counts against the identifier. Its error
+// comes back behind fixed library text, reachable through errors.Is and
+// errors.As.
+func (p *Policy) Refund(ctx context.Context, charge Charge) error {
+	if !charge.Admitted {
+		return nil
+	}
+
+	err := p.store.Refund(ctx, charge)
+	err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
+	if err != nil {
+		return diag.Wrap(err, "lockout: refund a charged attempt")
+	}
+
+	return nil
+}
+
 // Reset clears key's failures, which is what a successful authentication
 // does: the account is back in good standing, and the failures before it must
 // not be able to lock it on the next mistyped password.
@@ -653,19 +743,29 @@ func (p *Policy) Reset(ctx context.Context, key policy.AttemptKey) error {
 	return nil
 }
 
-// PurgeExpired deletes the failures that have aged out of the window — the
-// policy's own, 24 hours by default or the sliding lock's — and reports how many
-// went.
+// PurgeExpired deletes the failures whose retention has ended at the policy's
+// own now, and reports how many went.
 //
-// With a failure-streak limit (WithFailureStreakLimit) it then deletes the consecutive counts that have
-// aged out of the retention (WithFailureStreakRetention) and adds them to the
-// total. It never deletes a count the policy still counts, nor a hold. Without a failure-streak limit it never touches the counts.
+// Each failure is written with its own retention: the charging policy's window
+// for a charge (Charge), DefaultAttemptRetention (24 hours) for a failure
+// recorded without a rule, and the window for one this policy's view records
+// when that window is longer. The purge hands the store its now and no cutoff,
+// so it never deletes a failure while the policy that recorded it still counts
+// it, whichever policy runs it: two policies with different windows sharing a
+// store never shorten each other's locks. The default in-memory store judges
+// by the longest retention any policy built over it needs instead (see
+// MemoryAttemptStore).
 //
-// It takes no window of its own. The cutoff is this policy's own window behind
-// its own clock, so the failures the policy would still count are exactly the
-// ones the sweep leaves: a caller cannot pass a shorter retention and unlock
-// an account that is locked right now, and a sweep is therefore safe to run at
-// any moment, as often as the deployment likes.
+// With a failure-streak limit (WithFailureStreakLimit) it then deletes the
+// consecutive counts whose retention has ended (each is kept for the
+// failure-streak retention, WithFailureStreakRetention, after its newest
+// failure) and adds them to the total. It never deletes a hold. Without a
+// failure-streak limit it never touches the counts.
+//
+// It takes no instant of its own: now is the policy's clock, so a caller
+// cannot pass a later one and unlock an account that is locked right now, and
+// a sweep is therefore safe to run at any moment, as often as the deployment
+// likes.
 //
 // When an error is returned the count is 0, even if some attempts were already
 // removed.
@@ -679,10 +779,10 @@ func (p *Policy) Reset(ctx context.Context, key policy.AttemptKey) error {
 // A reaper that cannot sweep has its own error returned behind fixed library
 // text; it stays reachable through errors.Is and errors.As, but its text
 // never is. ErrRetainSinceRequired — the sentinel a reaper reports for a zero
-// cutoff, which this policy never passes — is the one bare exception: it
-// comes back as itself, since it carries no dependency text of its own. A
-// reaper's error whose chain cannot be inspected comes back as a fault of
-// fixed text, never as that sentinel, reported once to the policy's logger.
+// now, which this policy never passes — is the one bare exception: it comes
+// back as itself, since it carries no dependency text of its own. A reaper's
+// error whose chain cannot be inspected comes back as a fault of fixed text,
+// never as that sentinel, reported once to the policy's logger.
 func (p *Policy) PurgeExpired(ctx context.Context) (int, error) {
 	reaper, ok := p.store.(AttemptReaper)
 	if !ok {
@@ -691,7 +791,7 @@ func (p *Policy) PurgeExpired(ctx context.Context) (int, error) {
 
 	now := p.clock.Now()
 
-	removed, err := reaper.DeleteAttemptsBefore(ctx, now.Add(-p.window))
+	removed, err := reaper.DeleteExpiredAttempts(ctx, now)
 	err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
 		return 0, purgeFailed(err, "lockout: purge stale failed attempts")
@@ -701,7 +801,7 @@ func (p *Policy) PurgeExpired(ctx context.Context) (int, error) {
 		return removed, nil
 	}
 
-	streaks, err := p.store.DeleteStreaksBefore(ctx, now.Add(-p.capRetention))
+	streaks, err := p.store.DeleteExpiredStreaks(ctx, now)
 	err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
 	if err != nil {
 		return 0, purgeFailed(err, "lockout: purge inactive consecutive failures")
@@ -732,22 +832,24 @@ func (p *Policy) RequiredAttemptView() (policy.AttemptStore, bool) {
 
 var _ policy.Policy = (*Policy)(nil)
 
-// ExpiryTask returns the task that deletes the login failures of policy that
-// have aged out of its lockout window, through policy.PurgeExpired.
+// ExpiryTask returns the task that deletes the login failures of policy whose
+// retention has ended, through policy.PurgeExpired.
 //
 // The task is named "login-attempts". It sets no Interval, because only the
-// deployment knows its cadence, and it accepts no cutoff: the cutoff is policy's own
-// window behind policy's own clock (24 hours by default, or what WithFailureWindow
-// or WithSliding set). It never deletes a failure the policy would still
+// deployment knows its cadence, and it accepts no cutoff: each failure carries
+// the retention its writer gave it, and the task judges them at policy's own
+// clock. It never deletes a failure a policy sharing the store would still
 // count, so a sweep cannot unlock an account that is locked.
 //
-// With a failure-streak limit (WithFailureStreakLimit) the task also deletes the consecutive counts
-// that have aged out of the failure-streak retention (WithFailureStreakRetention), and never
-// a hold: a held identifier stays held however many sweeps run.
+// With a failure-streak limit (WithFailureStreakLimit) the task also deletes the
+// consecutive counts whose failure-streak retention (WithFailureStreakRetention)
+// has ended, and never a hold: a held identifier stays held however many
+// sweeps run.
 //
-// A store that cannot purge, the default in-memory one among them, yields an
-// error that matches both expiry.ErrPurgeUnsupported and ErrReapUnsupported,
-// never a run that removed nothing.
+// A store that cannot purge — a consumer's store that does not implement
+// AttemptReaper — yields an error that matches both expiry.ErrPurgeUnsupported
+// and ErrReapUnsupported, never a run that removed nothing. The default
+// in-memory store can purge.
 func ExpiryTask(policy *Policy) expiry.Task {
 	return expiry.Task{
 		Name: "login-attempts",

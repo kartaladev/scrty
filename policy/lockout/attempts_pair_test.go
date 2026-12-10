@@ -104,7 +104,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 			mock: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
-						lockoutNow.Add(-defaultCapRetention), 20).Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
+						lockoutNow.Add(-defaultCapRetention), 20, gomock.Any()).Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
 					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(nil),
 					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(1, nil),
 				)
@@ -198,7 +198,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 			mock: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
-						lockoutNow.Add(-defaultCapRetention), 20).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
+						lockoutNow.Add(-defaultCapRetention), 20, gomock.Any()).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
 					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(errTypedDropped),
 					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(5, nil),
 				)
@@ -222,7 +222,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 			mock: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
-						lockoutNow.Add(-defaultCapRetention), 20).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
+						lockoutNow.Add(-defaultCapRetention), 20, gomock.Any()).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
 					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(lockout.ErrTypedRecordNotStored),
 					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(5, nil),
 				)
@@ -252,7 +252,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 			mock: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
-						lockoutNow.Add(-defaultCapRetention), 20).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
+						lockoutNow.Add(-defaultCapRetention), 20, gomock.Any()).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
 					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(isOnlyDrop{}),
 					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(5, nil),
 				)

@@ -42,41 +42,41 @@ func (m *MockAttemptReaper) EXPECT() *MockAttemptReaperMockRecorder {
 	return m.recorder
 }
 
-// DeleteAttemptsBefore mocks base method.
-func (m *MockAttemptReaper) DeleteAttemptsBefore(ctx context.Context, retainSince time.Time) (int, error) {
+// DeleteExpiredAttempts mocks base method.
+func (m *MockAttemptReaper) DeleteExpiredAttempts(ctx context.Context, now time.Time) (int, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteAttemptsBefore", ctx, retainSince)
+	ret := m.ctrl.Call(m, "DeleteExpiredAttempts", ctx, now)
 	ret0, _ := ret[0].(int)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// DeleteAttemptsBefore indicates an expected call of DeleteAttemptsBefore.
-func (mr *MockAttemptReaperMockRecorder) DeleteAttemptsBefore(ctx, retainSince any) *MockAttemptReaperDeleteAttemptsBeforeCall {
+// DeleteExpiredAttempts indicates an expected call of DeleteExpiredAttempts.
+func (mr *MockAttemptReaperMockRecorder) DeleteExpiredAttempts(ctx, now any) *MockAttemptReaperDeleteExpiredAttemptsCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteAttemptsBefore", reflect.TypeOf((*MockAttemptReaper)(nil).DeleteAttemptsBefore), ctx, retainSince)
-	return &MockAttemptReaperDeleteAttemptsBeforeCall{Call: call}
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteExpiredAttempts", reflect.TypeOf((*MockAttemptReaper)(nil).DeleteExpiredAttempts), ctx, now)
+	return &MockAttemptReaperDeleteExpiredAttemptsCall{Call: call}
 }
 
-// MockAttemptReaperDeleteAttemptsBeforeCall wrap *gomock.Call
-type MockAttemptReaperDeleteAttemptsBeforeCall struct {
+// MockAttemptReaperDeleteExpiredAttemptsCall wrap *gomock.Call
+type MockAttemptReaperDeleteExpiredAttemptsCall struct {
 	*gomock.Call
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockAttemptReaperDeleteAttemptsBeforeCall) Return(arg0 int, arg1 error) *MockAttemptReaperDeleteAttemptsBeforeCall {
+func (c *MockAttemptReaperDeleteExpiredAttemptsCall) Return(arg0 int, arg1 error) *MockAttemptReaperDeleteExpiredAttemptsCall {
 	c.Call = c.Call.Return(arg0, arg1)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockAttemptReaperDeleteAttemptsBeforeCall) Do(f func(context.Context, time.Time) (int, error)) *MockAttemptReaperDeleteAttemptsBeforeCall {
+func (c *MockAttemptReaperDeleteExpiredAttemptsCall) Do(f func(context.Context, time.Time) (int, error)) *MockAttemptReaperDeleteExpiredAttemptsCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockAttemptReaperDeleteAttemptsBeforeCall) DoAndReturn(f func(context.Context, time.Time) (int, error)) *MockAttemptReaperDeleteAttemptsBeforeCall {
+func (c *MockAttemptReaperDeleteExpiredAttemptsCall) DoAndReturn(f func(context.Context, time.Time) (int, error)) *MockAttemptReaperDeleteExpiredAttemptsCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -106,9 +106,9 @@ func (m *MockStore) EXPECT() *MockStoreMockRecorder {
 }
 
 // AddStreakFailure mocks base method.
-func (m *MockStore) AddStreakFailure(ctx context.Context, key string, at, since time.Time, limit int) (lockout.FailureStreak, bool, error) {
+func (m *MockStore) AddStreakFailure(ctx context.Context, key string, at, since time.Time, limit int, retainUntil time.Time) (lockout.FailureStreak, bool, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AddStreakFailure", ctx, key, at, since, limit)
+	ret := m.ctrl.Call(m, "AddStreakFailure", ctx, key, at, since, limit, retainUntil)
 	ret0, _ := ret[0].(lockout.FailureStreak)
 	ret1, _ := ret[1].(bool)
 	ret2, _ := ret[2].(error)
@@ -116,9 +116,9 @@ func (m *MockStore) AddStreakFailure(ctx context.Context, key string, at, since 
 }
 
 // AddStreakFailure indicates an expected call of AddStreakFailure.
-func (mr *MockStoreMockRecorder) AddStreakFailure(ctx, key, at, since, limit any) *MockStoreAddStreakFailureCall {
+func (mr *MockStoreMockRecorder) AddStreakFailure(ctx, key, at, since, limit, retainUntil any) *MockStoreAddStreakFailureCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddStreakFailure", reflect.TypeOf((*MockStore)(nil).AddStreakFailure), ctx, key, at, since, limit)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddStreakFailure", reflect.TypeOf((*MockStore)(nil).AddStreakFailure), ctx, key, at, since, limit, retainUntil)
 	return &MockStoreAddStreakFailureCall{Call: call}
 }
 
@@ -134,52 +134,91 @@ func (c *MockStoreAddStreakFailureCall) Return(streak lockout.FailureStreak, set
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockStoreAddStreakFailureCall) Do(f func(context.Context, string, time.Time, time.Time, int) (lockout.FailureStreak, bool, error)) *MockStoreAddStreakFailureCall {
+func (c *MockStoreAddStreakFailureCall) Do(f func(context.Context, string, time.Time, time.Time, int, time.Time) (lockout.FailureStreak, bool, error)) *MockStoreAddStreakFailureCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockStoreAddStreakFailureCall) DoAndReturn(f func(context.Context, string, time.Time, time.Time, int) (lockout.FailureStreak, bool, error)) *MockStoreAddStreakFailureCall {
+func (c *MockStoreAddStreakFailureCall) DoAndReturn(f func(context.Context, string, time.Time, time.Time, int, time.Time) (lockout.FailureStreak, bool, error)) *MockStoreAddStreakFailureCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
-// DeleteStreaksBefore mocks base method.
-func (m *MockStore) DeleteStreaksBefore(ctx context.Context, retainSince time.Time) (int, error) {
+// ChargeFailures mocks base method.
+func (m *MockStore) ChargeFailures(ctx context.Context, key, typed string, at time.Time, rule lockout.ChargeRule) (lockout.Charge, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteStreaksBefore", ctx, retainSince)
-	ret0, _ := ret[0].(int)
+	ret := m.ctrl.Call(m, "ChargeFailures", ctx, key, typed, at, rule)
+	ret0, _ := ret[0].(lockout.Charge)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// DeleteStreaksBefore indicates an expected call of DeleteStreaksBefore.
-func (mr *MockStoreMockRecorder) DeleteStreaksBefore(ctx, retainSince any) *MockStoreDeleteStreaksBeforeCall {
+// ChargeFailures indicates an expected call of ChargeFailures.
+func (mr *MockStoreMockRecorder) ChargeFailures(ctx, key, typed, at, rule any) *MockStoreChargeFailuresCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteStreaksBefore", reflect.TypeOf((*MockStore)(nil).DeleteStreaksBefore), ctx, retainSince)
-	return &MockStoreDeleteStreaksBeforeCall{Call: call}
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChargeFailures", reflect.TypeOf((*MockStore)(nil).ChargeFailures), ctx, key, typed, at, rule)
+	return &MockStoreChargeFailuresCall{Call: call}
 }
 
-// MockStoreDeleteStreaksBeforeCall wrap *gomock.Call
-type MockStoreDeleteStreaksBeforeCall struct {
+// MockStoreChargeFailuresCall wrap *gomock.Call
+type MockStoreChargeFailuresCall struct {
 	*gomock.Call
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockStoreDeleteStreaksBeforeCall) Return(arg0 int, arg1 error) *MockStoreDeleteStreaksBeforeCall {
+func (c *MockStoreChargeFailuresCall) Return(arg0 lockout.Charge, arg1 error) *MockStoreChargeFailuresCall {
 	c.Call = c.Call.Return(arg0, arg1)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockStoreDeleteStreaksBeforeCall) Do(f func(context.Context, time.Time) (int, error)) *MockStoreDeleteStreaksBeforeCall {
+func (c *MockStoreChargeFailuresCall) Do(f func(context.Context, string, string, time.Time, lockout.ChargeRule) (lockout.Charge, error)) *MockStoreChargeFailuresCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockStoreDeleteStreaksBeforeCall) DoAndReturn(f func(context.Context, time.Time) (int, error)) *MockStoreDeleteStreaksBeforeCall {
+func (c *MockStoreChargeFailuresCall) DoAndReturn(f func(context.Context, string, string, time.Time, lockout.ChargeRule) (lockout.Charge, error)) *MockStoreChargeFailuresCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// DeleteExpiredStreaks mocks base method.
+func (m *MockStore) DeleteExpiredStreaks(ctx context.Context, now time.Time) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteExpiredStreaks", ctx, now)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteExpiredStreaks indicates an expected call of DeleteExpiredStreaks.
+func (mr *MockStoreMockRecorder) DeleteExpiredStreaks(ctx, now any) *MockStoreDeleteExpiredStreaksCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteExpiredStreaks", reflect.TypeOf((*MockStore)(nil).DeleteExpiredStreaks), ctx, now)
+	return &MockStoreDeleteExpiredStreaksCall{Call: call}
+}
+
+// MockStoreDeleteExpiredStreaksCall wrap *gomock.Call
+type MockStoreDeleteExpiredStreaksCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockStoreDeleteExpiredStreaksCall) Return(arg0 int, arg1 error) *MockStoreDeleteExpiredStreaksCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockStoreDeleteExpiredStreaksCall) Do(f func(context.Context, time.Time) (int, error)) *MockStoreDeleteExpiredStreaksCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockStoreDeleteExpiredStreaksCall) DoAndReturn(f func(context.Context, time.Time) (int, error)) *MockStoreDeleteExpiredStreaksCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -334,6 +373,44 @@ func (c *MockStoreRecordFailuresCall) Do(f func(context.Context, string, string,
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockStoreRecordFailuresCall) DoAndReturn(f func(context.Context, string, string, time.Time) error) *MockStoreRecordFailuresCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// Refund mocks base method.
+func (m *MockStore) Refund(ctx context.Context, charge lockout.Charge) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Refund", ctx, charge)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Refund indicates an expected call of Refund.
+func (mr *MockStoreMockRecorder) Refund(ctx, charge any) *MockStoreRefundCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Refund", reflect.TypeOf((*MockStore)(nil).Refund), ctx, charge)
+	return &MockStoreRefundCall{Call: call}
+}
+
+// MockStoreRefundCall wrap *gomock.Call
+type MockStoreRefundCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockStoreRefundCall) Return(arg0 error) *MockStoreRefundCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockStoreRefundCall) Do(f func(context.Context, lockout.Charge) error) *MockStoreRefundCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockStoreRefundCall) DoAndReturn(f func(context.Context, lockout.Charge) error) *MockStoreRefundCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

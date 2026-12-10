@@ -79,7 +79,7 @@ func addStreak(
 	var got lockout.FailureStreak
 	for _, when := range at {
 		var err error
-		got, _, err = s.AddStreakFailure(ctx, username, when, since, limit)
+		got, _, err = s.AddStreakFailure(ctx, username, when, since, limit, when.Add(streakRetention))
 		require.NoError(t, err, "add a streak failure for %q at %v", username, when)
 	}
 
@@ -152,9 +152,10 @@ func assertStreakEmpty(t *testing.T, got lockout.FailureStreak) {
 //     altered into another;
 //   - the cutoff is inclusive on add: a newest failure exactly at it restarts
 //     the streak;
-//   - a purge refuses a zero cutoff and deletes nothing, and otherwise removes
-//     exactly the streaks that are not held and whose newest failure is
-//     strictly before its cutoff.
+//   - a streak is kept until the latest retention any add gave it; a purge
+//     refuses a zero now and deletes nothing, and otherwise removes exactly
+//     the streaks that are not held and whose retention ended at or before
+//     its now.
 //
 // newStore is called once per case and must return an empty store. The store
 // takes every instant from its caller, so it needs no clock.
@@ -165,7 +166,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 		{
 			name: "counts from one",
 			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
-				got, setHold, err := s.AddStreakFailure(ctx, "ada", suiteStart, streakSince, streakLimit)
+				got, setHold, err := s.AddStreakFailure(ctx, "ada", suiteStart, streakSince, streakLimit, suiteStart.Add(streakRetention))
 				require.NoError(t, err)
 				assert.False(t, setHold, "one failure does not reach the limit")
 				assertStreak(t, got, 1, suiteStart, time.Time{})
@@ -188,7 +189,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 				before := addStreak(ctx, t, s, "ada", streakOldSince, streakLimit, repeat(streakOld, 4)...)
 				require.Equal(t, 4, before.Failures, "the old failures counted while they were recent")
 
-				got, setHold, err := s.AddStreakFailure(ctx, "ada", suiteStart, streakSince, streakLimit)
+				got, setHold, err := s.AddStreakFailure(ctx, "ada", suiteStart, streakSince, streakLimit, suiteStart.Add(streakRetention))
 				require.NoError(t, err)
 				assert.False(t, setHold)
 				assertStreak(t, got, 1, suiteStart, time.Time{})
@@ -203,7 +204,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 				require.Equal(t, 1, before.Failures)
 
 				at := suiteStart
-				got, setHold, err := s.AddStreakFailure(ctx, "ada", at, streakOld, streakLimit)
+				got, setHold, err := s.AddStreakFailure(ctx, "ada", at, streakOld, streakLimit, at.Add(streakRetention))
 				require.NoError(t, err)
 				assert.False(t, setHold)
 				assertStreak(t, got, 1, at, time.Time{})
@@ -225,7 +226,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 				var setters []int
 				for i := range streakLimit + 1 {
 					_, setHold, err := s.AddStreakFailure(ctx, "ada",
-						suiteStart.Add(time.Duration(i)*time.Second), streakSince, streakLimit)
+						suiteStart.Add(time.Duration(i)*time.Second), streakSince, streakLimit, suiteStart.Add(time.Duration(i)*time.Second).Add(streakRetention))
 					require.NoError(t, err)
 					if setHold {
 						setters = append(setters, i+1)
@@ -245,7 +246,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 
 				assertStreak(t, readStreak(ctx, t, s, "ada", streakSince), streakLimit, streakOld, streakOld)
 
-				got, setHold, err := s.AddStreakFailure(ctx, "ada", suiteStart, streakSince, streakLimit)
+				got, setHold, err := s.AddStreakFailure(ctx, "ada", suiteStart, streakSince, streakLimit, suiteStart.Add(streakRetention))
 				require.NoError(t, err)
 				assert.False(t, setHold, "a held streak's hold is not set again")
 				assertStreak(t, got, streakLimit+1, suiteStart, streakOld)
@@ -263,7 +264,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 				require.False(t, before.Held(), "seven failures do not reach a limit of %d", generous)
 
 				at := suiteStart.Add(time.Second)
-				got, setHold, err := s.AddStreakFailure(ctx, "ada", at, streakSince, streakLimit)
+				got, setHold, err := s.AddStreakFailure(ctx, "ada", at, streakSince, streakLimit, at.Add(streakRetention))
 				require.NoError(t, err)
 				assert.True(t, setHold, "the add that first finds the streak at or above the limit sets the hold")
 				assertStreak(t, got, 8, at, at)
@@ -278,7 +279,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 				addStreak(ctx, t, s, "ada", streakSince, streakLimit, suiteStart, suiteStart.Add(-time.Minute))
 				assertStreak(t, readStreak(ctx, t, s, "ada", streakSince), 2, suiteStart, time.Time{})
 
-				got, setHold, err := s.AddStreakFailure(ctx, "ada", streakOld, streakSince, streakLimit)
+				got, setHold, err := s.AddStreakFailure(ctx, "ada", streakOld, streakSince, streakLimit, streakOld.Add(streakRetention))
 				require.NoError(t, err)
 				assert.False(t, setHold)
 				assertStreak(t, got, 3, suiteStart, time.Time{})
@@ -298,7 +299,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 				assertFailureCount(ctx, t, s, "ada", streakSince, 0)
 
 				at := suiteStart.Add(time.Second)
-				got, setHold, err := s.AddStreakFailure(ctx, "ada", at, streakSince, streakLimit)
+				got, setHold, err := s.AddStreakFailure(ctx, "ada", at, streakSince, streakLimit, at.Add(streakRetention))
 				require.NoError(t, err)
 				assert.False(t, setHold)
 				assertStreak(t, got, 1, at, time.Time{})
@@ -336,7 +337,7 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 				const canary = "canary-5d1f"
 				username := "ada\x00" + canary
 
-				_, _, addErr := s.AddStreakFailure(ctx, username, suiteStart, streakSince, streakLimit)
+				_, _, addErr := s.AddStreakFailure(ctx, username, suiteStart, streakSince, streakLimit, suiteStart.Add(streakRetention))
 				got, readErr := s.FailureStreak(ctx, username, streakSince)
 				if addErr == nil {
 					require.NoError(t, readErr, "an added identifier must be readable")
@@ -356,33 +357,59 @@ func RunFailureStreakSuite(t *testing.T, newStore func(t *testing.T) lockout.Sto
 			},
 		},
 		{
-			name: "a purge with a zero cutoff is refused and deletes nothing",
+			name: "a purge with a zero now is refused and deletes nothing",
 			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				addStreak(ctx, t, s, "ada", streakOldSince, streakLimit, streakOld)
 
-				n, err := s.DeleteStreaksBefore(ctx, time.Time{})
+				n, err := s.DeleteExpiredStreaks(ctx, time.Time{})
 				require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)
 				assert.Zero(t, n)
 				assertStreak(t, readStreak(ctx, t, s, "ada", streakOldSince), 1, streakOld, time.Time{})
 			},
 		},
 		{
-			name: "a purge removes inactive streaks strictly before its cutoff, and keeps holds and recent streaks",
+			// Each add keeps the streak for the retention it is given after
+			// its failure (addStreak gives streakRetention): "old" ended an
+			// hour before suiteStart, "edge" exactly at it, "recent" ends a
+			// microsecond after it, and "held" ended long ago but is held.
+			name: "a purge removes streaks whose retention has ended, and keeps holds and the rest",
 			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
 				addStreak(ctx, t, s, "old", streakOldSince, streakLimit, streakOld, streakOld)
 				addStreak(ctx, t, s, "held", streakOldSince, streakLimit, repeat(streakOld, streakLimit)...)
 				addStreak(ctx, t, s, "edge", streakSince.Add(-streakRetention), streakLimit, streakSince)
-				addStreak(ctx, t, s, "recent", streakSince, streakLimit, suiteStart)
+				addStreak(ctx, t, s, "recent", streakSince, streakLimit, streakSince.Add(time.Microsecond))
 
-				n, err := s.DeleteStreaksBefore(ctx, streakSince)
+				n, err := s.DeleteExpiredStreaks(ctx, suiteStart)
 				require.NoError(t, err)
-				assert.Equal(t, 1, n, "only the inactive streak that is not held goes")
+				assert.Equal(t, 2, n, "the streaks not held whose retention ended at or before now go")
 
 				assertStreakEmpty(t, readStreak(ctx, t, s, "old", streakOldSince))
+				assertStreakEmpty(t, readStreak(ctx, t, s, "edge", streakSince.Add(-time.Second)))
 				assertStreak(t, readStreak(ctx, t, s, "held", streakSince), streakLimit, streakOld, streakOld)
-				assertStreak(t, readStreak(ctx, t, s, "edge", streakSince.Add(-time.Second)),
-					1, streakSince, time.Time{})
-				assertStreak(t, readStreak(ctx, t, s, "recent", streakSince), 1, suiteStart, time.Time{})
+				assertStreak(t, readStreak(ctx, t, s, "recent", streakSince.Add(-time.Second)),
+					1, streakSince.Add(time.Microsecond), time.Time{})
+			},
+		},
+		{
+			// Two capped policies keep counts for different retentions in one
+			// store: a count kept for twice the suite's retention is not
+			// removed when the shorter retention has ended, and an add with a
+			// shorter retention never shortens a longer one.
+			name: "a streak keeps the longest retention it was given, whatever a purge or a later add says",
+			assert: func(t *testing.T, ctx context.Context, s lockout.Store, _ *clockwork.FakeClock) {
+				_, _, err := s.AddStreakFailure(ctx, "long", streakOld, streakOldSince, streakLimit,
+					streakOld.Add(2*streakRetention))
+				require.NoError(t, err)
+				addStreak(ctx, t, s, "long", streakOldSince, streakLimit, streakOld)
+
+				n, err := s.DeleteExpiredStreaks(ctx, suiteStart)
+				require.NoError(t, err)
+				assert.Zero(t, n, "a streak was removed before the longest retention it was given")
+				assertStreak(t, readStreak(ctx, t, s, "long", streakOldSince), 2, streakOld, time.Time{})
+
+				n, err = s.DeleteExpiredStreaks(ctx, streakOld.Add(2*streakRetention))
+				require.NoError(t, err)
+				assert.Equal(t, 1, n, "the streak goes once its longest retention has ended")
 			},
 		},
 		{
@@ -541,7 +568,7 @@ func RunFailureStreakRace(t *testing.T, newStore func(t *testing.T) lockout.Stor
 				wg.Go(func() {
 					<-start
 					_, setHold, err := s.AddStreakFailure(raceCtx, username,
-						suiteStart.Add(time.Second), streakSince, raceStreakLimit)
+						suiteStart.Add(time.Second), streakSince, raceStreakLimit, suiteStart.Add(time.Second).Add(streakRetention))
 					results[i][r] = result{setHold: setHold, err: err}
 				})
 			}
@@ -591,7 +618,7 @@ func RunFailureStreakRace(t *testing.T, newStore func(t *testing.T) lockout.Stor
 				wg.Go(func() {
 					<-start
 					_, setHold, err := s.AddStreakFailure(raceCtx, username,
-						suiteStart, streakSince, streakLimit)
+						suiteStart, streakSince, streakLimit, suiteStart.Add(streakRetention))
 					results[i][r] = result{setHold: setHold, err: err}
 				})
 			}
@@ -636,7 +663,7 @@ func RunFailureStreakRace(t *testing.T, newStore func(t *testing.T) lockout.Stor
 					<-start
 					for range stormAddsEach {
 						got, _, err := s.AddStreakFailure(raceCtx, username,
-							suiteStart, streakSince, raceStreakLimit)
+							suiteStart, streakSince, raceStreakLimit, suiteStart.Add(streakRetention))
 						if err != nil {
 							errs <- err
 						} else if got.Failures < 1 {
@@ -714,7 +741,7 @@ func RunFailureStreakRace(t *testing.T, newStore func(t *testing.T) lockout.Stor
 					<-start
 					for range stormAddsEach {
 						if _, _, err := s.AddStreakFailure(raceCtx, username,
-							suiteStart, streakSince, raceStreakLimit); err != nil {
+							suiteStart, streakSince, raceStreakLimit, suiteStart.Add(streakRetention)); err != nil {
 							errs <- err
 						}
 					}

@@ -293,11 +293,11 @@ func (s *recordingLockoutStore) FailureCount(ctx context.Context, key string, si
 }
 
 func (s *recordingLockoutStore) AddStreakFailure(
-	ctx context.Context, key string, at, since time.Time, limit int,
+	ctx context.Context, key string, at, since time.Time, limit int, retainUntil time.Time,
 ) (lockout.FailureStreak, bool, error) {
 	s.record("AddStreakFailure")
 
-	return s.Store.AddStreakFailure(ctx, key, at, since, limit)
+	return s.Store.AddStreakFailure(ctx, key, at, since, limit, retainUntil)
 }
 
 func (s *recordingLockoutStore) FailureStreak(ctx context.Context, key string, since time.Time) (lockout.FailureStreak, error) {
@@ -306,10 +306,24 @@ func (s *recordingLockoutStore) FailureStreak(ctx context.Context, key string, s
 	return s.Store.FailureStreak(ctx, key, since)
 }
 
-func (s *recordingLockoutStore) DeleteStreaksBefore(ctx context.Context, retainSince time.Time) (int, error) {
-	s.record("DeleteStreaksBefore")
+func (s *recordingLockoutStore) DeleteExpiredStreaks(ctx context.Context, now time.Time) (int, error) {
+	s.record("DeleteExpiredStreaks")
 
-	return s.Store.DeleteStreaksBefore(ctx, retainSince)
+	return s.Store.DeleteExpiredStreaks(ctx, now)
+}
+
+func (s *recordingLockoutStore) ChargeFailures(
+	ctx context.Context, key, typed string, at time.Time, rule lockout.ChargeRule,
+) (lockout.Charge, error) {
+	s.record("ChargeFailures")
+
+	return s.Store.ChargeFailures(ctx, key, typed, at, rule)
+}
+
+func (s *recordingLockoutStore) Refund(ctx context.Context, c lockout.Charge) error {
+	s.record("Refund")
+
+	return s.Store.Refund(ctx, c)
 }
 
 // TestLogin_KnownAndUnknownCostTheSame pins that a refused password makes the
@@ -517,7 +531,9 @@ func (s bareDropStore) RecordFailures(ctx context.Context, key, typed string, at
 	return lockout.ErrTypedRecordNotStored
 }
 
-func (bareDropStore) AddStreakFailure(context.Context, string, time.Time, time.Time, int) (lockout.FailureStreak, bool, error) {
+func (bareDropStore) AddStreakFailure(
+	context.Context, string, time.Time, time.Time, int, time.Time,
+) (lockout.FailureStreak, bool, error) {
 	return lockout.FailureStreak{}, false, errJoinedStreakDown
 }
 
@@ -543,7 +559,9 @@ func (s isOnlyDropStore) RecordFailures(ctx context.Context, key, typed string, 
 	return isOnlyDrop{}
 }
 
-func (isOnlyDropStore) AddStreakFailure(context.Context, string, time.Time, time.Time, int) (lockout.FailureStreak, bool, error) {
+func (isOnlyDropStore) AddStreakFailure(
+	context.Context, string, time.Time, time.Time, int, time.Time,
+) (lockout.FailureStreak, bool, error) {
 	return lockout.FailureStreak{}, false, errJoinedStreakDown
 }
 

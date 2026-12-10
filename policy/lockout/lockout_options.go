@@ -192,8 +192,13 @@ const defaultLockoutCapRetention = 30 * 24 * time.Hour
 //   - the per-source password-login guard of the httpsec chain (50 failures
 //     per 15 minutes by default) bounds what one source can send;
 //   - the escalating waits allow one identifier about 24 failures a day after
-//     the first day, so reaching a streak limit of 100 takes about four days, in which
-//     the owner's own successful login clears the count.
+//     the first day, because each lapse of the wait admits one charged guess
+//     (Policy.Charge), across every replica sharing the attempt store, however
+//     many requests arrive at once. Reaching a streak limit of 100 so takes
+//     about four days, in which the owner's own successful login clears the
+//     count. A login flow that records through Evaluate and RecordFailure
+//     instead of Charge gives a concurrent burst one guess per request in
+//     flight at each lapse, and reaches the limit sooner.
 //
 // The policy cannot tell an identifier that names an account from one that
 // does not, and holds them alike. Held records are never pruned, by the

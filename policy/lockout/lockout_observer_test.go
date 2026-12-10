@@ -84,7 +84,7 @@ func heldStreak(id string, n int) func(*testing.T, lockout.Store) {
 
 		for i := range n {
 			at := lockoutNow.Add(-time.Duration(n-i) * time.Hour)
-			_, _, err := s.AddStreakFailure(t.Context(), id, at, at.Add(-defaultCapRetention), n)
+			_, _, err := s.AddStreakFailure(t.Context(), id, at, at.Add(-defaultCapRetention), n, at.Add(30*24*time.Hour))
 			require.NoError(t, err)
 		}
 	}
@@ -442,7 +442,7 @@ func TestLockoutObserver(t *testing.T) {
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
 				s.EXPECT().
-					AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 20).
+					AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 20, gomock.Any()).
 					Return(lockout.FailureStreak{Failures: 20, Newest: lockoutNow, HeldAt: lockoutNow}, true, nil)
 				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errAttemptStoreDown)
 

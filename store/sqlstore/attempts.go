@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/kartaladev/scrty/internal/idgen"
@@ -26,6 +27,14 @@ import (
 // (policy.AttemptKey.String, such as "user:<id>" or "name:<identifier>"),
 // stored in the tables' username column and matched byte for byte, never
 // folded or trimmed. Every instant comes from the caller.
+//
+// Every row carries its retention in retain_until: a charged failure its
+// rule's (lockout.ChargeRule.RetainUntil), a failure recorded without a rule
+// lockout.DefaultAttemptRetention after it, and a streak the latest retention
+// any add gave it. The purges delete by retain_until alone, so lockout
+// policies with different windows can share the tables. The lockout's charge
+// (ChargeFailures) is serialised per identifier across every store instance
+// on the database by a transaction-scoped advisory lock.
 type AttemptStore struct{ c *config }
 
 // NewAttemptStore returns a durable login-attempt store on db.
@@ -49,7 +58,8 @@ func NewAttemptStore(db *sql.DB, opts ...Option) (*AttemptStore, error) {
 	return &AttemptStore{c: c}, nil
 }
 
-// RecordFailure records one failure for username at at.
+// RecordFailure records one failure for username at at, kept for
+// lockout.DefaultAttemptRetention.
 func (s *AttemptStore) RecordFailure(ctx context.Context, username string, at time.Time) error {
 	const op = "record login failure"
 
@@ -61,9 +71,15 @@ func (s *AttemptStore) RecordFailure(ctx context.Context, username string, at ti
 		return failed(op, err)
 	}
 
-	_, err = s.c.exec(ctx, op, pgschema.AttemptInsert, rowID, username, storekit.Time(at))
+	_, err = s.c.exec(ctx, op, pgschema.AttemptInsert, rowID, username, storekit.Time(at), defaultRetention(at))
 
 	return err
+}
+
+// defaultRetention is the retain_until of a failure recorded at at without a
+// rule: lockout.DefaultAttemptRetention after it.
+func defaultRetention(at time.Time) time.Time {
+	return storekit.Time(at.Add(lockout.DefaultAttemptRetention))
 }
 
 // Reset clears username's failures and its streak, hold included, in one
@@ -87,17 +103,175 @@ func (s *AttemptStore) FailureCount(ctx context.Context, username string, since 
 	return s.c.count(ctx, "count login failures", pgschema.AttemptCountSince, username, storekit.Time(since))
 }
 
-// DeleteAttemptsBefore removes every failure recorded strictly before
-// retainSince. A zero retainSince is refused with
-// lockout.ErrRetainSinceRequired, and nothing is deleted.
-func (s *AttemptStore) DeleteAttemptsBefore(ctx context.Context, retainSince time.Time) (int, error) {
-	if retainSince.IsZero() {
+// DeleteExpiredAttempts removes every failure whose retention ended at or
+// before now: retain_until <= now. Each failure carries the retention its
+// writer gave it, so a purge by any policy never removes a failure another
+// policy sharing the table still counts. A zero now is refused with
+// lockout.ErrRetainSinceRequired, and nothing is deleted. It joins a caller's
+// transaction, as the store's other writes do.
+func (s *AttemptStore) DeleteExpiredAttempts(ctx context.Context, now time.Time) (int, error) {
+	if now.IsZero() {
 		return 0, lockout.ErrRetainSinceRequired
 	}
 
-	n, err := s.c.exec(ctx, "purge login failures", pgschema.AttemptDeleteBefore, storekit.Time(retainSince))
+	n, err := s.c.exec(ctx, "purge login failures", pgschema.AttemptDeleteExpired, storekit.Time(now))
 
 	return int(n), err
+}
+
+// errChargeRuleNoAdmit is the refusal of a charge rule with no Admit.
+var errChargeRuleNoAdmit = errors.New("the charge rule has no Admit to judge the charge by")
+
+// errChargeRefUnreadable is the refusal of a charge whose reference names no
+// rows this store writes. Its text names nothing the reference holds.
+var errChargeRefUnreadable = errors.New("the charge was not taken by a SQL attempt store")
+
+// maxChargeRows is how many rows one charge writes at most: the key's and
+// the typed identifier's.
+const maxChargeRows = 2
+
+// ChargeFailures records one failure under key and one under typed at at, each
+// kept until rule.RetainUntil, when rule.Admit admits it, as lockout.Store's
+// contract describes.
+//
+// It runs in a READ COMMITTED transaction of its own on the store's pool,
+// ignoring a transaction the caller attached or a resolver reports, so the
+// per-key lock it takes is never held for longer than the charge. Inside it,
+// it takes a transaction-scoped advisory lock on key (pgschema.AttemptChargeLock),
+// which every charge of key through any store instance on the database waits
+// for; counts key's failures after rule.Since and reads the newest of them;
+// calls rule.Admit with them; and, when admitted, inserts the rows and
+// commits. A charge that is not admitted writes nothing and returns the zero
+// Charge. Since the count is read after the lock is held, at READ COMMITTED,
+// it sees every charge committed before it.
+//
+// The Charge's reference is the comma-separated ids of the rows written,
+// which Refund deletes. typed is best effort: text PostgreSQL cannot hold is
+// dropped before any statement runs, key is charged alone, and the error is
+// lockout.ErrTypedRecordNotStored alongside the admitted Charge. A key it
+// cannot hold is refused and nothing is written. No error names either
+// argument.
+func (s *AttemptStore) ChargeFailures(
+	ctx context.Context, key, typed string, at time.Time, rule lockout.ChargeRule,
+) (lockout.Charge, error) {
+	const op = "charge login failure"
+
+	if rule.Admit == nil {
+		return lockout.Charge{}, failed(op, errChargeRuleNoAdmit)
+	}
+	if err := storekit.CheckStorable(storekit.Text("key", key)); err != nil {
+		return lockout.Charge{}, failed(op, err)
+	}
+	typedErr := storekit.CheckStorable(storekit.Text("typed identifier", typed))
+	keyRowID, err := idgen.New(s.c.ids)
+	if err != nil {
+		return lockout.Charge{}, failed(op, err)
+	}
+	var typedRowID id.ID
+	if typedErr == nil {
+		if typedRowID, err = idgen.New(s.c.ids); err != nil {
+			return lockout.Charge{}, failed(op, err)
+		}
+	}
+
+	var ids []string
+	err = s.c.readCommitted(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, pgschema.AttemptChargeLock, key); err != nil {
+			return err
+		}
+
+		var (
+			count  int
+			newest sql.NullTime
+		)
+		if err := tx.QueryRowContext(ctx, pgschema.AttemptWindow, key, storekit.Time(rule.Since)).
+			Scan(&count, &newest); err != nil {
+			return err
+		}
+		if !rule.Admit(count, fromNull(newest)) {
+			return nil
+		}
+
+		retain := storekit.Time(rule.RetainUntil)
+		var rows *sql.Rows
+		if typedErr != nil {
+			rows, err = tx.QueryContext(ctx, pgschema.AttemptInsert, keyRowID, key, storekit.Time(at), retain)
+		} else {
+			rows, err = tx.QueryContext(ctx, pgschema.AttemptRecordPair,
+				keyRowID, typedRowID, key, typed, storekit.Time(at), retain)
+		}
+		if err != nil {
+			return err
+		}
+		ids, err = scanIDs(rows)
+
+		return err
+	})
+	if err != nil {
+		return lockout.Charge{}, failed(op, err)
+	}
+	if len(ids) == 0 {
+		return lockout.Charge{}, nil
+	}
+
+	c := lockout.NewCharge(strings.Join(ids, ","))
+	if typedErr != nil {
+		return c, failed(op, fmt.Errorf("%w: %w", lockout.ErrTypedRecordNotStored, typedErr))
+	}
+
+	return c, nil
+}
+
+// scanIDs reads the ids rows returns and closes it.
+func scanIDs(rows *sql.Rows) ([]string, error) {
+	defer func() { _ = rows.Close() }()
+
+	var ids []string
+	for rows.Next() {
+		var rowID string
+		if err := rows.Scan(&rowID); err != nil {
+			return nil, err
+		}
+		ids = append(ids, rowID)
+	}
+
+	return ids, rows.Err()
+}
+
+// Refund deletes exactly the rows charge wrote, named by its reference. A charge
+// that was not admitted, or whose rows a Reset or a purge already removed,
+// deletes nothing and is not an error. A reference that is not one or two
+// row ids is refused, and nothing is deleted.
+//
+// It runs on the store's pool, ignoring a transaction the caller attached, as
+// the charge did: a refund rolled back with the caller's transaction would
+// leave a charge that committed on its own.
+func (s *AttemptStore) Refund(ctx context.Context, charge lockout.Charge) error {
+	const op = "refund login failure"
+
+	if !charge.Admitted {
+		return nil
+	}
+	parts := strings.Split(charge.Ref(), ",")
+	if len(parts) > maxChargeRows {
+		return failed(op, errChargeRefUnreadable)
+	}
+	for _, part := range parts {
+		if _, err := id.Parse(part); err != nil {
+			return failed(op, errChargeRefUnreadable)
+		}
+	}
+
+	err := s.c.readCommitted(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, pgschema.AttemptDeleteByIDs, charge.Ref())
+
+		return err
+	})
+	if err != nil {
+		return failed(op, err)
+	}
+
+	return nil
 }
 
 var (
@@ -108,7 +282,9 @@ var (
 
 // AddStreakFailure adds one failure at at to username's streak, in one
 // conditional upsert, and returns the streak after it. setHold is true only
-// for the write that brings a streak not yet held to limit or above.
+// for the write that brings a streak not yet held to limit or above. The
+// streak is kept until retainUntil, or the later retention an earlier add
+// gave it.
 //
 // The statement locks an existing streak before advancing it, so concurrent
 // adds count exactly and exactly one reports setting the hold. A streak another
@@ -122,7 +298,7 @@ var (
 // refuses with an error wrapping ErrIsolationTooStrong and naming the
 // isolation, writes nothing and leaves the transaction usable.
 func (s *AttemptStore) AddStreakFailure(
-	ctx context.Context, username string, at, since time.Time, limit int,
+	ctx context.Context, username string, at, since time.Time, limit int, retainUntil time.Time,
 ) (lockout.FailureStreak, bool, error) {
 	const op = "add to login failure streak"
 
@@ -157,7 +333,7 @@ func (s *AttemptStore) AddStreakFailure(
 		)
 		run := func(q DBTX) error {
 			return q.QueryRowContext(ctx, pgschema.StreakAdd,
-				rowID, username, storekit.Time(at), storekit.Time(since), limit,
+				rowID, username, storekit.Time(at), storekit.Time(since), limit, storekit.Time(retainUntil),
 			).Scan(&got.Failures, &got.Newest, &heldAt, &setHold)
 		}
 		if ambient {
@@ -206,24 +382,24 @@ func (s *AttemptStore) FailureStreak(ctx context.Context, username string, since
 	return got, nil
 }
 
-// DeleteStreaksBefore removes every streak not held whose newest failure is
-// strictly before retainSince; a held streak is never removed. A zero
-// retainSince is refused with lockout.ErrRetainSinceRequired, and nothing is
-// deleted.
-func (s *AttemptStore) DeleteStreaksBefore(ctx context.Context, retainSince time.Time) (int, error) {
-	if retainSince.IsZero() {
+// DeleteExpiredStreaks removes every streak not held whose retention ended at
+// or before now: retain_until <= now. A held streak is never removed. A zero
+// now is refused with lockout.ErrRetainSinceRequired, and nothing is deleted.
+func (s *AttemptStore) DeleteExpiredStreaks(ctx context.Context, now time.Time) (int, error) {
+	if now.IsZero() {
 		return 0, lockout.ErrRetainSinceRequired
 	}
 
-	n, err := s.c.exec(ctx, "purge login failure streaks", pgschema.StreakDeleteBefore, storekit.Time(retainSince))
+	n, err := s.c.exec(ctx, "purge login failure streaks", pgschema.StreakDeleteExpired, storekit.Time(now))
 
 	return int(n), err
 }
 
 // RecordFailures records one failure under key and one under typed at at, in
 // one statement (pgschema.AttemptRecordPair), so both rows are written or
-// neither is. When key and typed are the same string, byte for byte, one row
-// is written. Neither streak is touched.
+// neither is, each kept for lockout.DefaultAttemptRetention. When key and
+// typed are the same string, byte for byte, one row is written. Neither
+// streak is touched.
 //
 // The key the lockout judges is written whenever PostgreSQL can hold it. When
 // typed holds text it cannot (a NUL byte or invalid UTF-8), key's row is
@@ -255,7 +431,8 @@ func (s *AttemptStore) RecordFailures(ctx context.Context, key, typed string, at
 		return failed(op, err)
 	}
 
-	_, err = s.c.exec(ctx, op, pgschema.AttemptRecordPair, keyRowID, typedRowID, key, typed, storekit.Time(at))
+	_, err = s.c.exec(ctx, op, pgschema.AttemptRecordPair,
+		keyRowID, typedRowID, key, typed, storekit.Time(at), defaultRetention(at))
 
 	return err
 }
@@ -263,7 +440,7 @@ func (s *AttemptStore) RecordFailures(ctx context.Context, key, typed string, at
 // recordKeyAlone writes one failure row, rowID, under key at at: the pair
 // write's key when its typed identifier cannot be stored.
 func (s *AttemptStore) recordKeyAlone(ctx context.Context, op string, rowID id.ID, key string, at time.Time) error {
-	_, err := s.c.exec(ctx, op, pgschema.AttemptInsert, rowID, key, storekit.Time(at))
+	_, err := s.c.exec(ctx, op, pgschema.AttemptInsert, rowID, key, storekit.Time(at), defaultRetention(at))
 
 	return err
 }

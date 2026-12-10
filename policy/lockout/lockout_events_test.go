@@ -142,7 +142,7 @@ func countingStreakStore(
 			return under.FailureCount(ctx, username, since)
 		})
 	store.EXPECT().AddStreakFailure(
-		gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
+		gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
 	).DoAndReturn(under.AddStreakFailure).AnyTimes()
 	store.EXPECT().FailureStreak(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(ctx context.Context, username string, since time.Time) (lockout.FailureStreak, error) {

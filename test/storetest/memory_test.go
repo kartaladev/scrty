@@ -94,16 +94,16 @@ func TestMemoryOneTimeStore(t *testing.T) {
 	}, storetest.RequireReaper())
 }
 
-// The in-memory attempt store has no reaper, so it runs without
-// RequireReaper and the suite's purge cases log that they did not run; the
-// conforming store in broken_attempts_test.go runs them.
+// The in-memory attempt store carries a reaper, so its run requires one. A
+// store no policy has been built over purges by each failure's own
+// retention, which is what the suite's purge cases check.
 func TestMemoryAttemptStore(t *testing.T) {
 	t.Parallel()
 
 	storetest.RunAttemptStoreSuite(t, func(t *testing.T) policy.AttemptStore {
 		t.Helper()
 		return must.Must(lockout.NewMemoryAttemptStore())
-	})
+	}, storetest.RequireReaper())
 }
 
 // The in-memory attempt store also keeps consecutive-failure streaks.
