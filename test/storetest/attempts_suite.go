@@ -586,6 +586,28 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				assert.Equal(t, 3, n, "the pair and the single 48-hour failure go at their retention")
 			},
 		),
+		optionalCase(
+			cfg.requireReaper,
+			"a failure written with a zero retention is recorded and counted, and the next purge removes it",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, reaper lockout.AttemptReaper, _ *clockwork.FakeClock) {
+				ls, ok := s.(lockout.Store)
+				if !ok {
+					t.Logf("store does not implement lockout.Store: case not run")
+					return
+				}
+
+				// The caller's obligation is a retention after at, and the
+				// store does not refuse one that breaks it: the failure is
+				// written and counted, as AddStreakFailure takes its own.
+				require.NoError(t, ls.RecordFailureUntil(ctx, "name:zero-retention", attemptChargeAt, time.Time{}))
+				assertFailureCount(ctx, t, s, "name:zero-retention", suiteStart, 1)
+
+				n, err := reaper.DeleteExpiredAttempts(ctx, attemptChargeAt)
+				require.NoError(t, err)
+				assert.Equal(t, 1, n, "the failure kept until the zero time outlived the next purge")
+				assertFailureCount(ctx, t, s, "name:zero-retention", suiteStart, 0)
+			},
+		),
 	}
 
 	runSuite(t, cases, withoutClock(newStore))

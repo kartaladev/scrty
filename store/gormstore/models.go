@@ -124,11 +124,14 @@ type oneTimeTokenRow struct {
 func (oneTimeTokenRow) TableName() string { return "scrty_one_time_tokens" }
 
 // loginAttemptRow is a row of the scrty_login_attempts table: one failure, keyed by
-// an identifier the store mints.
+// an identifier the store mints, kept until RetainUntil. The model carries no
+// default for RetainUntil, so an insert always writes the retention the store
+// was given, never the column's default for writers that predate it.
 type loginAttemptRow struct {
 	ID          id.ID     `gorm:"column:id;type:uuid;primaryKey"`
 	Username    string    `gorm:"column:username;type:text"`
 	AttemptedAt time.Time `gorm:"column:attempted_at;type:timestamptz"`
+	RetainUntil time.Time `gorm:"column:retain_until;type:timestamptz"`
 }
 
 // TableName is the table the migration creates for login attempts.

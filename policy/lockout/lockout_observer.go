@@ -263,7 +263,7 @@ func WithLogger(logger *slog.Logger) Option {
 // one account's lock or clearing is reported once, under its key.
 //
 // It implements policy.AttemptPairRecorder as well. Its RecordFailures records
-// a login's two keys in one call to the store's RecordFailures: the key as
+// a login's two keys in one call to the store's RecordFailuresUntil: the key as
 // RecordFailure records it, streak, reports and events included, and the
 // identifier as typed as RecordFailureUnreported records it, counted and
 // nothing else. Equal keys are one failure. A login whose identifier resolved
@@ -342,9 +342,10 @@ func (p *Policy) writeFailures(ctx context.Context, key, typed string, at time.T
 var _ policy.AttemptPairRecorder = (*observedAttempts)(nil)
 
 // RecordFailures records one failure under the key text keyText and one under
-// typed, the identifier as typed, in one call to the store's RecordFailures,
-// which records one when the two are equal. keyText's failure is recorded,
-// judged and reported exactly as RecordFailure records it: its streak advanced
+// typed, the identifier as typed, in one call to the store's
+// RecordFailuresUntil, kept for the policy's window, which records one when
+// the two are equal. keyText's failure is recorded, judged and reported
+// exactly as RecordFailure records it: its streak advanced
 // under a failure-streak limit, its transitions told to the observer, its lock
 // reported as a security event. typed's is counted in its window and nothing
 // else: no streak, no report, no event, as RecordFailureUnreported records it.

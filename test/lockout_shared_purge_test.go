@@ -4,14 +4,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	gormdb "gorm.io/gorm"
 
 	"github.com/kartaladev/scrty/internal/must"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
+	"github.com/kartaladev/scrty/store/gormstore"
 	"github.com/kartaladev/scrty/store/migrate"
+	"github.com/kartaladev/scrty/store/pgxstore"
 	"github.com/kartaladev/scrty/store/sqlstore"
 	"github.com/kartaladev/scrty/test"
 )
@@ -30,13 +35,37 @@ func TestLockoutPurge_SharedStoreKeepsWhatAnotherPolicyCounts(t *testing.T) {
 	ada := policy.IdentifierKey("ada")
 
 	memoryStore := func(*testing.T) lockout.Store { return must.Must(lockout.NewMemoryAttemptStore()) }
-	sqlStore := func(t *testing.T) lockout.Store {
+	migrated := func(t *testing.T) test.PostgresConn {
 		t.Helper()
 
 		set := migrate.SecurityState()
-		conn := test.RunTestPostgres(t, test.WithTestPostgresMigrations(set.FS(), set.Dir, set.VersionTable))
 
-		return must.Must(sqlstore.NewAttemptStore(conn.DB))
+		return test.RunTestPostgres(t, test.WithTestPostgresMigrations(set.FS(), set.Dir, set.VersionTable))
+	}
+	sqlStore := func(t *testing.T) lockout.Store {
+		t.Helper()
+
+		return must.Must(sqlstore.NewAttemptStore(migrated(t).DB))
+	}
+	pgxStore := func(t *testing.T) lockout.Store {
+		t.Helper()
+
+		pool, err := pgxpool.New(t.Context(), migrated(t).DSN)
+		require.NoError(t, err)
+		t.Cleanup(pool.Close)
+
+		return must.Must(pgxstore.NewAttemptStore(pool))
+	}
+	gormStore := func(t *testing.T) lockout.Store {
+		t.Helper()
+
+		db, err := gormdb.Open(postgres.Open(migrated(t).DSN), &gormdb.Config{DisableAutomaticPing: true})
+		require.NoError(t, err)
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+
+		return must.Must(gormstore.NewAttemptStore(db))
 	}
 
 	// windows is the "Hourly and daily policies share a table" scenario: the
@@ -107,8 +136,12 @@ func TestLockoutPurge_SharedStoreKeepsWhatAnotherPolicyCounts(t *testing.T) {
 	cases := []testCase{
 		{name: "memory, hourly and daily policies", store: memoryStore, scenario: windows},
 		{name: "sqlstore, hourly and daily policies", store: sqlStore, scenario: windows},
+		{name: "pgx, hourly and daily policies", store: pgxStore, scenario: windows},
+		{name: "gorm, hourly and daily policies", store: gormStore, scenario: windows},
 		{name: "memory, streaks of two retentions", store: memoryStore, scenario: streaks},
 		{name: "sqlstore, streaks of two retentions", store: sqlStore, scenario: streaks},
+		{name: "pgx, streaks of two retentions", store: pgxStore, scenario: streaks},
+		{name: "gorm, streaks of two retentions", store: gormStore, scenario: streaks},
 	}
 
 	for _, tc := range cases {

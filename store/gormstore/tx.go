@@ -102,6 +102,20 @@ func (c *config) conn(ctx context.Context) (q *gorm.DB, ambient bool, err error)
 	return c.boundTo(q), ambient, nil
 }
 
+// ownConn is a session on the store's own *gorm.DB for one operation on ctx,
+// bound to the store's table, whatever transaction ctx carries or a resolver
+// would report: the handle an operation that must run in a transaction of its
+// own begins it on. A *gorm.DB that already carries an error yields that
+// error and no handle.
+func (c *config) ownConn(ctx context.Context) (*gorm.DB, error) {
+	q, _, err := usable(ctx, c.base, false)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.boundTo(q), nil
+}
+
 // resolveConn is conn's resolution, before the handle is bound to the store's table.
 func (c *config) resolveConn(ctx context.Context) (q *gorm.DB, ambient bool, err error) {
 	if c.resolver != nil {

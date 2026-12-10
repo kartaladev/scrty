@@ -91,7 +91,7 @@ type inheritingStreaks struct {
 }
 
 func (s inheritingStreaks) AddStreakFailure(
-	ctx context.Context, username string, at, since time.Time, limit int,
+	ctx context.Context, username string, at, since time.Time, limit int, retainUntil time.Time,
 ) (lockout.FailureStreak, bool, error) {
 	q := handle(ctx, s.pool)
 	for range pgschema.StreakAddMaxRuns {
@@ -104,7 +104,7 @@ func (s inheritingStreaks) AddStreakFailure(
 			heldAt  pgtype.Timestamptz
 			setHold bool
 		)
-		err = q.QueryRow(ctx, pgschema.StreakAdd, uuidOf(rowID), username, at, since, limit).
+		err = q.QueryRow(ctx, pgschema.StreakAdd, uuidOf(rowID), username, at, since, limit, retainUntil).
 			Scan(&got.Failures, &got.Newest, &heldAt, &setHold)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
@@ -125,13 +125,13 @@ type oneAtATimeStreaks struct {
 }
 
 func (s *oneAtATimeStreaks) AddStreakFailure(
-	ctx context.Context, username string, at, since time.Time, limit int,
+	ctx context.Context, username string, at, since time.Time, limit int, retainUntil time.Time,
 ) (lockout.FailureStreak, bool, error) {
 	if _, inCallerTx := ctx.Value(callerTxKey{}).(pgx.Tx); !inCallerTx {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
-	return s.inheritingStreaks.AddStreakFailure(ctx, username, at, since, limit)
+	return s.inheritingStreaks.AddStreakFailure(ctx, username, at, since, limit, retainUntil)
 }
 
 // inheritingCodes replaces saved-code sets as the store did before it pinned

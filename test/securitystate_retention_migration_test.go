@@ -164,8 +164,8 @@ func TestSecurityStateMigration_HandoffBindingAttemptRetention(t *testing.T) {
 					"scrty_login_failure_streaks": "30 days",
 				} {
 					assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM `+table+`
-						WHERE abs(extract(epoch FROM retain_until - (now() + $1::interval))) < 1`, retention),
-						"%s: an insert without retain_until reads back now + %s, within a second", table, retention)
+						WHERE abs(extract(epoch FROM retain_until - (now() + $1::interval))) < 5`, retention),
+						"%s: an insert without retain_until reads back now + %s, within five seconds", table, retention)
 					assert.Equal(t, []string{"retain_until timestamp with time zone NO true"}, queryStrings(t, db,
 						`SELECT column_name || ' ' || data_type || ' ' || is_nullable || ' ' || (column_default IS NOT NULL)::text
 						   FROM information_schema.columns

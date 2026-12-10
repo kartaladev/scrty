@@ -19,6 +19,7 @@ import (
 	"github.com/kartaladev/scrty/authenticate/oidc"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/pkg/id"
+	"github.com/kartaladev/scrty/policy/lockout"
 	"github.com/kartaladev/scrty/session"
 	"github.com/kartaladev/scrty/store/gormstore"
 	"github.com/kartaladev/scrty/store/seal"
@@ -329,7 +330,33 @@ func TestStores_OneStatementPerOperation(t *testing.T) {
 
 		{name: "attempt record", run: with(func(ctx context.Context, s storeSet) error {
 			return s.attempts.RecordFailure(ctx, "stmt-user", now)
-		}), assert: one(`INSERT INTO "scrty_login_attempts" ("id","username","attempted_at") VALUES ($1,$2,$3)`)},
+		}), assert: one(`INSERT INTO "scrty_login_attempts" ("id","username","attempted_at","retain_until") VALUES ($1,$2,$3,$4)`)},
+		{name: "attempt record with its own retention", run: with(func(ctx context.Context, s storeSet) error {
+			return s.attempts.RecordFailureUntil(ctx, "stmt-user", now, now.Add(time.Hour))
+		}), assert: one(`INSERT INTO "scrty_login_attempts" ("id","username","attempted_at","retain_until") VALUES ($1,$2,$3,$4)`)},
+		{name: "attempt pair record with its own retention", run: with(func(ctx context.Context, s storeSet) error {
+			return s.attempts.RecordFailuresUntil(ctx, "user:stmt", "name:stmt", now, now.Add(time.Hour))
+		}), assert: one(attemptPairStmt)},
+		{name: "attempt charge admitted", run: with(func(ctx context.Context, s storeSet) error {
+			_, err := s.attempts.ChargeFailures(ctx, "user:stmt-charge", "name:stmt-charge", now, lockout.ChargeRule{
+				Since: now.Add(-time.Hour), RetainUntil: now.Add(time.Hour), Admit: func(int, time.Time) bool { return true },
+			})
+			return err
+		}), assert: statements(nil, beginReadCommittedStmt, attemptChargeLockStmt, attemptWindowStmt, attemptPairStmt, "COMMIT")},
+		{name: "attempt charge refused writes nothing", run: with(func(ctx context.Context, s storeSet) error {
+			_, err := s.attempts.ChargeFailures(ctx, "user:stmt-refused", "name:stmt-refused", now, lockout.ChargeRule{
+				Since: now.Add(-time.Hour), RetainUntil: now.Add(time.Hour), Admit: func(int, time.Time) bool { return false },
+			})
+			return err
+		}), assert: statements(nil, beginReadCommittedStmt, attemptChargeLockStmt, attemptWindowStmt, "COMMIT")},
+		{name: "attempt refund", run: func(ctx context.Context, t *testing.T, seed, counted storeSet, started func()) error {
+			c, err := seed.attempts.ChargeFailures(ctx, "user:stmt-refund", "name:stmt-refund", now, lockout.ChargeRule{
+				Since: now.Add(-time.Hour), RetainUntil: now.Add(time.Hour), Admit: func(int, time.Time) bool { return true },
+			})
+			require.NoError(t, err)
+			started()
+			return counted.attempts.Refund(ctx, c)
+		}, assert: statements(nil, beginReadCommittedStmt, `DELETE FROM scrty_login_attempts WHERE id = ANY(string_to_array($1::text, ',')::uuid[])`, "COMMIT")},
 		{name: "attempt count", run: with(func(ctx context.Context, s storeSet) error {
 			return ignoring(s.attempts.FailureCount(ctx, "stmt-user", now.Add(-time.Hour)))
 		}), assert: one(`SELECT count(*) FROM "scrty_login_attempts" WHERE username = $1 AND attempted_at > $2`)},
@@ -337,22 +364,22 @@ func TestStores_OneStatementPerOperation(t *testing.T) {
 			return s.attempts.Reset(ctx, "stmt-user")
 		}), assert: one(`WITH attempts AS (DELETE FROM scrty_login_attempts WHERE username = $1) DELETE FROM scrty_login_failure_streaks WHERE username = $1`)},
 		{name: "attempt purge", run: with(func(ctx context.Context, s storeSet) error {
-			return ignoring(s.attempts.DeleteAttemptsBefore(ctx, now.Add(-time.Hour)))
-		}), assert: one(`DELETE FROM "scrty_login_attempts" WHERE attempted_at < $1`)},
+			return ignoring(s.attempts.DeleteExpiredAttempts(ctx, now))
+		}), assert: one(`DELETE FROM "scrty_login_attempts" WHERE retain_until <= $1`)},
 		{name: "streak add of a new streak", run: with(func(ctx context.Context, s storeSet) error {
-			return ignoring2(s.attempts.AddStreakFailure(ctx, "stmt-streak-new", now, now.Add(-time.Hour), 5))
+			return ignoring2(s.attempts.AddStreakFailure(ctx, "stmt-streak-new", now, now.Add(-time.Hour), 5, now.Add(time.Hour)))
 		}), assert: statements(nil, beginReadCommittedStmt, streakAddStmt, "COMMIT")},
 		{name: "streak add to a stored streak", run: func(ctx context.Context, t *testing.T, seed, counted storeSet, started func()) error {
-			require.NoError(t, ignoring2(seed.attempts.AddStreakFailure(ctx, "stmt-streak-old", now, now.Add(-time.Hour), 5)))
+			require.NoError(t, ignoring2(seed.attempts.AddStreakFailure(ctx, "stmt-streak-old", now, now.Add(-time.Hour), 5, now.Add(time.Hour))))
 			started()
-			return ignoring2(counted.attempts.AddStreakFailure(ctx, "stmt-streak-old", now, now.Add(-time.Hour), 5))
+			return ignoring2(counted.attempts.AddStreakFailure(ctx, "stmt-streak-old", now, now.Add(-time.Hour), 5, now.Add(time.Hour)))
 		}, assert: statements(nil, beginReadCommittedStmt, streakAddStmt, "COMMIT")},
 		{name: "streak read", run: with(func(ctx context.Context, s storeSet) error {
 			return ignoring(s.attempts.FailureStreak(ctx, "stmt-streak-read", now.Add(-time.Hour)))
 		}), assert: one(`SELECT failures, newest_failure_at, held_at FROM scrty_login_failure_streaks WHERE username = $1 AND (held_at IS NOT NULL OR newest_failure_at > $2)`)},
 		{name: "streak purge", run: with(func(ctx context.Context, s storeSet) error {
-			return ignoring(s.attempts.DeleteStreaksBefore(ctx, now.Add(-time.Hour)))
-		}), assert: one(`DELETE FROM scrty_login_failure_streaks WHERE held_at IS NULL AND newest_failure_at < $1`)},
+			return ignoring(s.attempts.DeleteExpiredStreaks(ctx, now))
+		}), assert: one(`DELETE FROM scrty_login_failure_streaks WHERE held_at IS NULL AND retain_until <= $1`)},
 
 		{name: "signing key store", run: with(func(ctx context.Context, s storeSet) error {
 			return s.keys.Store(ctx, storefix.SigningKey("stmt-kid", []byte("PKCS8")))
@@ -601,8 +628,11 @@ const (
 	// streakAddStmt is the streak upsert, whitespace collapsed: one statement
 	// whether it creates the streak or advances a stored one. It runs in a
 	// transaction of the store's own, begun at READ COMMITTED.
-	streakAddStmt          = `WITH prev AS ( SELECT id, held_at FROM scrty_login_failure_streaks WHERE username = $2::text FOR UPDATE ), advanced AS ( UPDATE scrty_login_failure_streaks AS s SET failures = CASE WHEN s.held_at IS NULL AND s.newest_failure_at <= $4::timestamptz THEN 1 ELSE s.failures + 1 END, newest_failure_at = CASE WHEN s.held_at IS NULL AND s.newest_failure_at <= $4::timestamptz THEN $3::timestamptz ELSE GREATEST(s.newest_failure_at, $3::timestamptz) END, held_at = CASE WHEN s.held_at IS NOT NULL THEN s.held_at WHEN (CASE WHEN s.newest_failure_at <= $4::timestamptz THEN 1 ELSE s.failures + 1 END) >= $5::integer THEN $3::timestamptz END FROM prev WHERE s.id = prev.id RETURNING s.failures, s.newest_failure_at, s.held_at, prev.held_at IS NULL AND s.held_at IS NOT NULL AS set_hold ), created AS ( INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_at, held_at) SELECT $1::uuid, $2::text, 1, $3::timestamptz, CASE WHEN 1 >= $5::integer THEN $3::timestamptz END WHERE NOT EXISTS (SELECT 1 FROM prev) ON CONFLICT (username) DO NOTHING RETURNING failures, newest_failure_at, held_at, held_at IS NOT NULL AS set_hold ) SELECT failures, newest_failure_at, held_at, set_hold FROM advanced UNION ALL SELECT failures, newest_failure_at, held_at, set_hold FROM created`
+	streakAddStmt          = `WITH prev AS ( SELECT id, held_at FROM scrty_login_failure_streaks WHERE username = $2::text FOR UPDATE ), advanced AS ( UPDATE scrty_login_failure_streaks AS s SET failures = CASE WHEN s.held_at IS NULL AND s.newest_failure_at <= $4::timestamptz THEN 1 ELSE s.failures + 1 END, newest_failure_at = CASE WHEN s.held_at IS NULL AND s.newest_failure_at <= $4::timestamptz THEN $3::timestamptz ELSE GREATEST(s.newest_failure_at, $3::timestamptz) END, held_at = CASE WHEN s.held_at IS NOT NULL THEN s.held_at WHEN (CASE WHEN s.newest_failure_at <= $4::timestamptz THEN 1 ELSE s.failures + 1 END) >= $5::integer THEN $3::timestamptz END, retain_until = GREATEST(s.retain_until, $6::timestamptz) FROM prev WHERE s.id = prev.id RETURNING s.failures, s.newest_failure_at, s.held_at, prev.held_at IS NULL AND s.held_at IS NOT NULL AS set_hold ), created AS ( INSERT INTO scrty_login_failure_streaks (id, username, failures, newest_failure_at, held_at, retain_until) SELECT $1::uuid, $2::text, 1, $3::timestamptz, CASE WHEN 1 >= $5::integer THEN $3::timestamptz END, $6::timestamptz WHERE NOT EXISTS (SELECT 1 FROM prev) ON CONFLICT (username) DO NOTHING RETURNING failures, newest_failure_at, held_at, held_at IS NOT NULL AS set_hold ) SELECT failures, newest_failure_at, held_at, set_hold FROM advanced UNION ALL SELECT failures, newest_failure_at, held_at, set_hold FROM created`
 	beginReadCommittedStmt = `BEGIN ISOLATION LEVEL READ COMMITTED`
+	attemptChargeLockStmt  = `SELECT pg_advisory_xact_lock(hashtextextended('scrty.attempt:' || $1::text, 0))`
+	attemptWindowStmt      = `SELECT count(*), max(attempted_at) FROM scrty_login_attempts WHERE username = $1 AND attempted_at > $2`
+	attemptPairStmt        = `INSERT INTO scrty_login_attempts (id, username, attempted_at, retain_until) SELECT $1::uuid, $3::text, $5::timestamptz, $6::timestamptz UNION ALL SELECT $2::uuid, $4::text, $5::timestamptz, $6::timestamptz WHERE $4::text COLLATE "C" <> $3::text COLLATE "C" RETURNING id`
 	verifyRefundStmt       = `UPDATE scrty_mfa_enrolments SET verify_attempts = verify_attempts - 1 WHERE user_id = $1 AND verify_window_until = $2 AND verify_attempts > 0`
 )
 

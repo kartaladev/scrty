@@ -131,7 +131,7 @@ func TestStores_NilGeneratedID(t *testing.T) {
 			name: "streak nil id",
 			assert: func(t *testing.T, ctx context.Context, d database) {
 				s := newAttemptStore(t, d.db, gormstore.WithIDGenerator(sequenceIDs(t, id.Nil)))
-				_, _, err := s.AddStreakFailure(ctx, "nil-streak", at, at.Add(-time.Hour), 5)
+				_, _, err := s.AddStreakFailure(ctx, "nil-streak", at, at.Add(-time.Hour), 5, at.Add(time.Hour))
 				refused(t, err, "add to login failure streak")
 				assert.Zero(t, rowCount(ctx, t, d, `SELECT count(*) FROM scrty_login_failure_streaks WHERE username = $1`, "nil-streak"))
 			},
@@ -140,7 +140,7 @@ func TestStores_NilGeneratedID(t *testing.T) {
 			name: "streak good id",
 			assert: func(t *testing.T, ctx context.Context, d database) {
 				s := newAttemptStore(t, d.db, gormstore.WithIDGenerator(sequenceIDs(t, good)))
-				_, _, err := s.AddStreakFailure(ctx, "good-streak", at, at.Add(-time.Hour), 5)
+				_, _, err := s.AddStreakFailure(ctx, "good-streak", at, at.Add(-time.Hour), 5, at.Add(time.Hour))
 				require.NoError(t, err)
 				assert.Equal(t, 1, rowCount(ctx, t, d, `SELECT count(*) FROM scrty_login_failure_streaks WHERE username = $1`, "good-streak"))
 			},

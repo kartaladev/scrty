@@ -48,7 +48,7 @@ func TestCrossBackendFailureStreak(t *testing.T) {
 
 				var setters int
 				for i := range limit {
-					_, setHold, err := w.AddStreakFailure(ctx, username, start.Add(time.Duration(i)*time.Second), since, limit)
+					_, setHold, err := w.AddStreakFailure(ctx, username, start.Add(time.Duration(i)*time.Second), since, limit, start.Add(48*time.Hour))
 					require.NoError(t, err)
 					if setHold {
 						setters++
@@ -64,7 +64,7 @@ func TestCrossBackendFailureStreak(t *testing.T) {
 				assert.True(t, heldAt.Equal(got.HeldAt), "HeldAt is %v, want %v", got.HeldAt, heldAt)
 				assert.True(t, heldAt.Equal(got.Newest), "Newest is %v, want %v", got.Newest, heldAt)
 
-				next, setHold, err := rd.AddStreakFailure(ctx, username, start.Add(time.Hour), since, limit)
+				next, setHold, err := rd.AddStreakFailure(ctx, username, start.Add(time.Hour), since, limit, start.Add(48*time.Hour))
 				require.NoError(t, err)
 				assert.False(t, setHold, "a hold set through %s is not set again through %s", writer, reader)
 				assert.Equal(t, limit+1, next.Failures)

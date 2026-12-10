@@ -304,13 +304,13 @@ func TestRelationInventory(t *testing.T) {
 		})
 	}
 
-	t.Run("inventories together hold 116 indexes", func(t *testing.T) {
+	t.Run("inventories together hold 117 indexes", func(t *testing.T) {
 		t.Parallel()
 
 		// The counts below are a deliberate tripwire: they are hard-coded so that a
 		// migration adding a table, index or sequence fails here until the inventory
 		// and these numbers are updated together.
-		assert.Len(t, securityStateInventory.Indexes, 93)
+		assert.Len(t, securityStateInventory.Indexes, 94)
 		assert.Len(t, identityInventory.Indexes, 23)
 		assert.Len(t, securityStateInventory.Tables, 25)
 		assert.Len(t, identityInventory.Tables, 9)

@@ -3,6 +3,7 @@ package pgxstore_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -53,6 +54,93 @@ func TestAttemptStore(t *testing.T) {
 
 // The durable login-attempt store keeps consecutive-failure streaks too.
 var _ lockout.Store = (*pgxstore.AttemptStore)(nil)
+
+// TestAttemptStoreChargeRace races the lockout's charge for identifiers whose
+// wait has just lapsed through two store instances on one database, each with
+// its own pool: exactly one charge of each identifier is admitted.
+func TestAttemptStoreChargeRace(t *testing.T) {
+	t.Parallel()
+
+	db := migrated(t)
+
+	t.Run("pgx", func(t *testing.T) {
+		storetest.RunAttemptChargeRace(t, durableHarness(db,
+			func(t *testing.T, pool *pgxpool.Pool, opts ...pgxstore.Option) lockout.Store {
+				return newAttemptStore(t, pool, opts...)
+			}))
+	})
+}
+
+// TestAttemptStore_ChargeCancelled pins that a charge whose context ends
+// rolls back: nothing it would have written is counted, and the error is the
+// context's. The admitted row cancels inside Admit, after the per-key lock is
+// held and the window was read, so the insert or the commit meets the ended
+// context.
+func TestAttemptStore_ChargeCancelled(t *testing.T) {
+	t.Parallel()
+
+	s := newAttemptStore(t, migrated(t).Pool)
+	at := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
+
+	type testCase struct {
+		name string
+		ctx  func(ctx context.Context) context.Context
+		// admit builds the rule's Admit from the cancel of the charge's context.
+		admit  func(cancel context.CancelFunc) func(int, time.Time) bool
+		assert func(t *testing.T, c lockout.Charge, err error)
+	}
+
+	cases := []testCase{
+		{
+			name: "a context ended before the charge writes nothing",
+			ctx: func(ctx context.Context) context.Context {
+				cctx, cancel := context.WithCancel(ctx)
+				cancel()
+				return cctx
+			},
+			admit: func(context.CancelFunc) func(int, time.Time) bool {
+				return func(int, time.Time) bool { return true }
+			},
+			assert: func(t *testing.T, c lockout.Charge, err error) {
+				require.ErrorIs(t, err, context.Canceled)
+				assert.False(t, c.Admitted)
+			},
+		},
+		{
+			name: "a context ended after the charge was admitted rolls it back",
+			admit: func(cancel context.CancelFunc) func(int, time.Time) bool {
+				return func(int, time.Time) bool { cancel(); return true }
+			},
+			assert: func(t *testing.T, c lockout.Charge, err error) {
+				require.ErrorIs(t, err, context.Canceled)
+				assert.False(t, c.Admitted)
+			},
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			if tc.ctx != nil {
+				ctx = tc.ctx(ctx)
+			}
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			key := "name:charge-cancelled-" + strconv.Itoa(i)
+
+			c, err := s.ChargeFailures(ctx, key, key, at, lockout.ChargeRule{
+				Since: at.Add(-time.Hour), RetainUntil: at.Add(time.Hour), Admit: tc.admit(cancel),
+			})
+			tc.assert(t, c, err)
+
+			n, err := s.FailureCount(t.Context(), key, at.Add(-time.Hour))
+			require.NoError(t, err)
+			assert.Zero(t, n, "a cancelled charge left a failure counted")
+		})
+	}
+}
 
 // TestAttemptStoreStreaks runs the streak conformance suite and its race
 // against the store, each case on emptied attempt and streak tables.
@@ -211,7 +299,7 @@ func TestAttemptStore_StreakNilID(t *testing.T) {
 			t.Parallel()
 
 			s := newAttemptStore(t, conn.Pool, pgxstore.WithIDGenerator(tc.gen(t)))
-			_, _, err := s.AddStreakFailure(t.Context(), tc.username, at, at.Add(-time.Hour), 5)
+			_, _, err := s.AddStreakFailure(t.Context(), tc.username, at, at.Add(-time.Hour), 5, at.Add(time.Hour))
 
 			var rows int
 			require.NoError(t, conn.Pool.QueryRow(t.Context(),
@@ -365,9 +453,9 @@ func TestAttemptStore_Refusals(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name: "a zero cutoff is refused",
+			name: "a zero now is refused",
 			assert: func(t *testing.T, ctx context.Context) {
-				n, err := s.DeleteAttemptsBefore(ctx, time.Time{})
+				n, err := s.DeleteExpiredAttempts(ctx, time.Time{})
 				require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)
 				assert.Zero(t, n)
 			},
