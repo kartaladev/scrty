@@ -76,7 +76,12 @@ A challenge sent while the option is off is a malformed start. This keeps an une
 
 ### D4. The client key-set cache keeps one entry per client and sweeps idle ones (D1)
 
-**Default.** Entries are keyed by client ID, and the key-set URL is a field: a changed URL resets the entry. On write, at most once a minute, entries past their lifetime with no open backoff or cooldown are dropped. Removing an entry while its fetch is in flight is harmless, because the fetch writes to the detached entry.
+**Default.** Entries are keyed by client ID, and the key-set URL is a field: a changed URL resets the entry. On write, at most once a minute, entries past their lifetime with no open backoff or cooldown are dropped. A sweep may remove an entry while its fetch is in flight. When the fetch settles, it re-attaches its result if the client has no live entry, or only an empty one for the same URL. So the fetched set, or the failure backoff the fetch opened, is kept.
+
+**Accepted.**
+- A client whose key-set URL alternates (A, B, A) resets its backoff at each change, as for any genuine change. This is reachable only through the consumer's client store.
+- The sweep is linear in the number of entries and runs under the cache lock, once a minute at most.
+- A clock that steps backwards pauses sweeping until it passes the last sweep again.
 
 **No override.** Nothing is configurable here; the cache's TTL and cooldown options are unchanged.
 
@@ -203,7 +208,9 @@ The central check catches future callers. The no-binding path is unchanged.
 - `Encode` hashes `norm.NFC(pw)`;
 - `Match` derives both `NFC(pw)` and the raw `pw` and reports a match if either matches, so hashes stored before the opt-in keep working;
 - a match and a mismatch both cost two derivations, which keeps the constant-work requirement;
-- `NeedsUpgrade` reports a raw-form match, so the next rehash stores the NFC form.
+- `NeedsUpgrade` reports a raw-form match, so the next rehash stores the NFC form. `NeedsUpgrade` receives only the stored hash, which cannot tell a raw-form hash from an NFC one. So the wrapper keeps an in-process record of the hashes `Match` matched only in the raw form: per wrapper instance, SHA-256 digests only, bounded at 1024 entries with arbitrary eviction, and consumed on read. The login path calls `Match`, then `NeedsUpgrade`, on the same encoder. A lost entry only skips the upgrade until a later login, and never causes a false match. Causes are eviction, a restart, another instance, `NeedsUpgrade` without a preceding `Match`, and a discarded upgrade handle. Entries that are never consumed keep the map full, for example matches made without an upgrade handle.
+- The wrapper keeps the wrapped encoder's input limit (`InputLimiter`), applied to the NFC form.
+- Every encoder that writes or matches the same users' passwords must be wrapped the same way, or a user whose typed form is not NFC cannot sign in. The godoc says so.
 
 **Why opt-in.** Tags exist and stored hashes are byte-exact. Turning normalisation on by default would lock out users whose stored password is not in NFC, unless every path fell back to raw, at double cost for everyone.
 
@@ -213,7 +220,7 @@ The central check catches future callers. The no-binding path is unchanged.
 
 ### D18. A negative API-key lifetime is refused (F6, reopened)
 
-**Default.** `Issue` refuses `lifetime < 0` with `ErrConfig`. Zero stays "never expires". The only in-library caller, `Rotate`, passes through the stored lifetime and never a negative one.
+**Default.** `Issue` refuses `lifetime < 0` with `ErrConfig`. Zero stays "never expires". `Rotate` takes the caller's lifetime for the replacement, so it refuses a negative one the same way: nothing is stored, and the old key stays live.
 
 **Why.** A negative value is what `deadline.Sub(now)` gives for a past deadline, and today it silently mints a permanent key.
 
@@ -259,6 +266,7 @@ The following claims are false and are corrected: the login-source-throttling de
 `20261210000000_handoff_binding_attempt_retention.sql` adds:
 - `scrty_oidc_handoffs.binding_kind` and `binding_digest`, nullable for existing rows. An existing row is unbound and refused at redemption; such a code lives 60 s at most.
 - `scrty_login_attempts.retain_until` and `scrty_login_failure_streaks.retain_until`, back-filled from the longest default window, with `NOT NULL` after the back-fill, and an index on `retain_until`.
+- Both `retain_until` columns get `DEFAULT now() + interval '24 hours'`, for writers that predate the column. During a rolling deploy, replicas still on the previous release insert failures without it. With no default those inserts would fail, and each guess on an old replica would be checked but never counted toward lockout. The library's own writers always set `retain_until` explicitly, and the store tests pin the exact value, so a missing write is still caught. Accepted remainder: a previous-release replica that updates a streak does not extend its retention, so in a mixed fleet a non-held streak can be purged early. A held streak is never purged.
 
 It applies to populated databases, rolls back by dropping exactly these columns and the index, and runs with `lock_timeout` like the others. gorm models and pgx/sql statements change with it.
 
@@ -345,6 +353,8 @@ It applies to populated databases, rolls back by dropping exactly these columns 
 
 **Compatibility.** A consumer test that searches the raw DATA for a link sees `=3D`. This is noted in the CHANGELOG.
 
+**Accepted.** Header fields are unchanged. The subject is already encoded, but a non-ASCII address in `From` or `To` is still sent raw, which is out of this decision's scope.
+
 **Departure from the established design.** It sent raw UTF-8 with no transfer encoding.
 
 ### D30. A sink panic is logged with its type and frames (J3)
@@ -374,6 +384,7 @@ Each item below keeps its acceptance, and its rationale is now recorded.
   - **H1:** an atomic charge-first port (D20).
   - **Reopened:** I3, I5, F6, B2, and F5 as an opt-in.
   - **Order:** this change lands before `admin-delegation` and `enumeration-timing-equalization`.
+  - **Migration default (D21):** `retain_until` gets `DEFAULT now() + interval '24 hours'`, so previous-release writers keep recording failures during a rolling deploy.
 - 2026-12-10, by the main session, on the re-triage's recommendation: I1 option (a), H2 per-row retention, G2 charge and refund, G4 refusal, J1 adapter copy, A3 run values, J2 quoted-printable, K1 `IsZero` only, E1 at 300 a minute with a 30-minute bound, D1 keyed by client. Any of these can be overruled before apply.
 
 ## Failure modes
@@ -404,6 +415,9 @@ Each item below keeps its acceptance, and its rationale is now recorded.
 | Explicit empty one-time binding | Handled, tested (D15) | `ErrConfig`; nothing stored |
 | Short-key password record | Handled, tested (D16) | No match; not recognised |
 | NFC wrapper over a pre-opt-in hash | Handled, tested (D17) | Matches through the raw fallback; upgraded on rehash |
+| NFC raw-match record loses an entry (eviction, restart, other instance) | Accepted (D17) | That login's upgrade is skipped; a later login upgrades; never a false match |
+| NFC wrapper over an encoder with an input limit | Handled, tested (D17) | The limit still applies at the policy check |
+| Negative lifetime on `Rotate` | Handled, tested (D18) | `ErrConfig`; nothing stored; old key live |
 | Negative API-key lifetime | Handled, tested (D18) | `ErrConfig`; nothing stored |
 | Consumer writes `id.Nil` | Handled, tested (D19) | `IsZero` unaffected |
 | Burst of guesses at a lapse | Handled, tested (D20) | One password checked; the rest refused as locked |
@@ -415,6 +429,8 @@ Each item below keeps its acceptance, and its rationale is now recorded.
 | Two lockout policies share a durable table | Handled, tested (D22) | Each keeps its own retention |
 | Migration on a populated database | Handled, tested (D21) | Applies; rows readable |
 | Migration rollback | Handled, tested | Only the added columns and the index are dropped |
+| Previous-release replica records a failure after the migration (rolling deploy) | Handled, tested (D21 default) | Failure recorded with a 24 h retention; lockout keeps counting |
+| Previous-release replica extends a streak after the migration | Accepted (D21) | A non-held streak may be purged up to its old retention early |
 | Non-transaction handle attached or resolved | Handled, tested (D23) | `ErrNotATransaction`; nothing written |
 | Opaque wrapper over a pool | Handled, tested (D23 probe) | `ErrNotATransaction` on bounded inserts |
 | Redis refund across windows | Handled, tested (D25) | Key keeps its TTL |

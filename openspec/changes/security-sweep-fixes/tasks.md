@@ -22,7 +22,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 1. Schema: one security-state migration after the baseline
 
-- [ ] 1.1 Add `store/migrate/securitystate/20261210000000_handoff_binding_attempt_retention.sql` (D21). It adds:
+- [x] 1.1 Add `store/migrate/securitystate/20261210000000_handoff_binding_attempt_retention.sql` (D21). It adds:
   - `scrty_oidc_handoffs.binding_kind` and `binding_digest`, nullable;
   - `retain_until` on `scrty_login_attempts` and `scrty_login_failure_streaks`, back-filled from the longest default lockout window, then `NOT NULL`, with an index;
   - `lock_timeout`, and a Down that drops exactly these.
@@ -85,10 +85,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 5. Policy engine
 
-- [ ] 5.1 I1 (D26): `EvaluatePhase` denies an Allow carrying a Reason or a Challenge (sanitised reason, or `ErrDenied`). Add `AllowDecision`, `DenyDecision` and `ChallengeDecision`. Update the Outcome and Decision godoc. Flip the row at `policy_porterr_test.go:270`.
+- [x] 5.1 I1 (D26): `EvaluatePhase` denies an Allow carrying a Reason or a Challenge (sanitised reason, or `ErrDenied`). Add `AllowDecision`, `DenyDecision` and `ChallengeDecision`. Update the Outcome and Decision godoc. Flip the row at `policy_porterr_test.go:270`.
   - Red: `TestEngine_RefusesContradictoryAllow` (table: reason with no outcome; challenge with no outcome; plain zero still allows).
   - Verified by `go test -race -count=1 ./policy/`.
-- [ ] 5.2 I2 (D26): `ConcurrentSessions` denies a negative count as a failed count.
+- [x] 5.2 I2 (D26): `ConcurrentSessions` denies a negative count as a failed count.
   - Red: a "negative count" row in `concurrent_test.go`.
   - Verified by `go test -race -count=1 ./policy/`.
 
@@ -176,10 +176,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 12. Notifications and events
 
-- [ ] 12.1 J2 (D29): the SMTP body is quoted-printable. Add a CHANGELOG note on `=3D` in raw DATA.
+- [x] 12.1 J2 (D29): the SMTP body is quoted-printable. Add a CHANGELOG note on `=3D` in raw DATA.
   - Red: `TestSMTPSender_SendsSevenBitShortLines` (table: non-ASCII to a server without 8BITMIME; a 1200-octet line).
   - Verified by `go test -race -count=1 ./notify/ ./authenticate/magiclink/` and `(cd test && go test -race -count=1 -run 'TestSMTPSenderIntegration' .)`.
-- [ ] 12.2 J3 (D30): `eventsink.Deliver` logs `diag.PanicAttrs(r)` with a sink panic. Relax `httpsec/events_test.go:153` and `httpsec/admin_sessions_test.go:1164` to allow only `panic_type` and `frames`.
+- [x] 12.2 J3 (D30): `eventsink.Deliver` logs `diag.PanicAttrs(r)` with a sink panic. Relax `httpsec/events_test.go:153` and `httpsec/admin_sessions_test.go:1164` to allow only `panic_type` and `frames`.
   - Red: `TestDeliver_LogsSinkPanicWithPanicAttrs`.
   - Verified by `go test -race -count=1 ./internal/eventsink/ ./httpsec/ -run 'TestDeliver|TestSecurityEvents|TestAdminSessions'`.
 
