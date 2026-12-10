@@ -131,10 +131,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 8. Store and limiter robustness
 
-- [ ] 8.1 H3 (D23): gormstore `usable` refuses a handle whose `ConnPool` is not a `gorm.TxCommitter`. sqlstore `resolveConn` refuses `*sql.DB`/`*sql.Conn`. The ambient `InsertWithin` paths probe an opaque wrapper with `SAVEPOINT`. Add a broken-wiring case to the ambient suite. The error is `ErrNotATransaction`.
+- [ ] 8.1 H3 (D23): gormstore `usable` refuses a handle whose `ConnPool` is not a `gorm.TxCommitter`. sqlstore `resolveConn` refuses `*sql.DB`/`*sql.Conn`. The ambient `InsertWithin` paths probe an opaque wrapper with `SAVEPOINT`, and the savepoint-based operations map 25P01 the same way. Add broken-wiring rows to each backend's `TestAmbientTx_Scenarios` (the shared `storetest` ambient suite has no pool-resolving harness, and pgx is immune by type). The error is `ErrNotATransaction`.
   - Red: `TestInsertWithin_RefusesAHandleThatIsNoTransaction` (table: attached pool; resolver returns pool; real transaction keeps the bound) in `test/gormstore` and `test/sqlstore`.
   - Verified by `(cd test && go test -race -count=1 -run 'TestInsertWithin|TestAmbient' ./gormstore/ ./sqlstore/)` and `(cd store/gormstore && go test -race -count=1 ./...)`.
-- [ ] 8.2 H8 (D25): the `pglimiter.Runner` gains a READ COMMITTED `Exec` with a result, and `Prune` uses it per batch on sqlstore and pgx. Add the prune to the isolation suite.
+- [ ] 8.2 H8 (D25): the `pglimiter.Runner` gains a READ COMMITTED `Exec` with a result, and `Prune` uses it per batch on sqlstore and pgx. Pin the prune under a REPEATABLE READ default in `test/pg_ratelimit_isolation_test.go`, beside the shared isolation suite.
   - Red: `TestPGLimiter_PruneSucceedsUnderARepeatableReadDefault` (sqlstore and pgx rows).
   - Verified by `(cd test && go test -race -count=1 -run 'TestPGLimiter' .)`.
 - [ ] 8.3 H5 (D25): `luaCarryOnNewest` runs `ZADD` before `ZREM`.
@@ -156,7 +156,8 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
   - Red: `TestHandoffs_RedeemRequiresTheBinding` (table: right cookie binder; wrong binder, unspent; verifier match; verifier mismatch; no binding at issue, refused).
   - Verified by `go test -race -count=1 ./authenticate/oidc/`.
 - [ ] 9.4 E2, durable stores: sqlstore, pgx and gorm store and return the binding columns from task 1.1, and refuse an unbound insert. Extend `test/oidc` handoff suite and `test/crossbackend` with a verifier-bound round trip.
-  - Red: `TestHandoffStoreSuite` binding cases.
+  - The durable flow stores persist `Flow.HandoffChallenge`, through a nullable `scrty_oidc_flows.handoff_challenge` column added to the unreleased migration of task 1.1, so a verifier-bound login works on every backend.
+  - Red: `TestHandoffStoreSuite` binding cases; a flow-store suite case that a stored challenge reads back unchanged on each backend.
   - Verified by `(cd test && go test -race -count=1 ./oidc/... ./crossbackend/...)` and the pgx/gorm module runs.
 
 ## 10. OIDC provider

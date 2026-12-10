@@ -107,6 +107,7 @@ Repeat it in `store/pgxstore`, `store/gormstore`, `httpsec/fibersec`, `httpsec/g
 **Interfaces:**
 - Produces:
   - columns `scrty_oidc_handoffs.binding_kind text NULL`, `binding_digest bytea NULL`;
+  - column `scrty_oidc_flows.handoff_challenge text NULL` (added by Task 9 step 4, in this same unreleased file);
   - `scrty_login_attempts.retain_until timestamptz NOT NULL`, `scrty_login_failure_streaks.retain_until timestamptz NOT NULL`;
   - index `scrty_login_attempts_retain_until_idx`.
 
@@ -326,8 +327,8 @@ Lane S, phase 1.
   - type refusal: gorm `Statement.ConnPool.(gorm.TxCommitter)`; sqlstore `*sql.DB`/`*sql.Conn`;
   - a `SAVEPOINT scrty_tx_probe` / `RELEASE` probe on an opaque `DBTX` in the ambient `InsertWithin` paths.
 
-  PASS. Add a broken-wiring case to the ambient suite.
-- [ ] **Step 2:** Red `TestPGLimiter_PruneSucceedsUnderARepeatableReadDefault` (sqlstore and pgx rows). FAIL (40001). Implement `ExecReadCommitted` and use it per prune batch. PASS.
+  PASS. Add broken-wiring rows (attached pool; resolver returning the pool; opaque wrapper over a pool, for one-time tokens and passkeys) to each backend's `TestAmbientTx_Scenarios` in `test/sqlstore` and `test/gormstore`; pgx is immune by type. Map SQLSTATE 25P01 to `ErrNotATransaction` in sqlstore's savepoint-based operations too, with a row.
+- [ ] **Step 2:** Red `TestPGLimiter_PruneSucceedsUnderARepeatableReadDefault` (sqlstore and pgx rows) in `test/pg_ratelimit_isolation_test.go`, against a database whose default is REPEATABLE READ; assert the prune removed keys. FAIL (40001). Implement `ExecReadCommitted` and use it per prune batch. PASS.
 - [ ] **Step 3:** Red `TestRedisLimiter_RefundAcrossWindowsKeepsKeyLifetime` (`PTTL > 0` after a cross-window refund). FAIL (−1). Reorder to ZADD then ZREM. PASS.
 - [ ] **Step 4:** Red `TestRunner_ReportPanicDoesNotStopLaterTasks` (observer row; logger-handler row): `NotPanics`, task `b` ran, one ERROR record. Red `TestSweeper_ObserverPanicDoesNotEndTheProcess` (child process exits 0 after two scheduled runs). Both FAIL. Wrap the calls in `recovered.Call`. PASS.
 
@@ -373,7 +374,9 @@ const MaxFlowTTL = 30 * time.Minute
   - the stored record's `Digest` ≠ the binder bytes.
 
   FAIL (compile stub, then assertions). Implement. Run `go test -race -count=1 ./authenticate/oidc/`. PASS. The `httpsec` callers are left to O-b and do not need to compile in O-a's worktree; O-a reports the broken `httpsec` build as expected.
-- [ ] **Step 4 (O-b):** Handoff stores write and read `binding_kind` and `binding_digest`, and refuse an insert with a zero binding. Suite: binding round trip across backends, and the unbound insert refused. Run `(cd test && go test -race -count=1 ./oidc/... ./crossbackend/...)` plus the pgx and gorm modules. PASS.
+- [ ] **Step 4 (O-b):** Handoff stores write and read `binding_kind` and `binding_digest`, and refuse an insert with a zero binding. Suite: binding round trip across backends, and the unbound insert refused.
+  - Flow stores: add `ALTER TABLE scrty_oidc_flows ADD COLUMN handoff_challenge text NULL` to `20261210000000_handoff_binding_attempt_retention.sql` (Up, and its Down drop), update the migration's statement-order and column pins, and have the sqlstore, pgx and gorm flow stores (and the gorm model) write and read `Flow.HandoffChallenge`. Red: a flow-store suite case that a stored challenge reads back unchanged on each backend, and an empty challenge reads back empty.
+  - Run `(cd test && go test -race -count=1 ./oidc/... ./crossbackend/...)`, the migration tests (`-run 'TestSecurityState|TestMigrations'`), and the pgx and gorm modules. PASS.
 
 ### Task 10 (task 10.1): Provider client key-set cache
 

@@ -32,7 +32,7 @@ See `proposal.md` (Why) for the motivation. This change fixes the findings of a 
 
 **Override.** `WithOIDCHandoffVerifier()` enables verifier binding, for SPAs on another site and native apps, which hold no first-party cookie:
 - the login start accepts `handoff_challenge = BASE64URL(SHA-256(verifier))`, with a verifier of 43–128 unreserved characters as in RFC 7636;
-- the challenge travels through the flow into the record, as kind `verifier`;
+- the challenge travels through the flow into the record, as kind `verifier`. Durable flow stores persist it in `scrty_oidc_flows.handoff_challenge` (D21);
 - redemption requires `handoff_verifier`.
 
 A challenge sent while the option is off is a malformed start. This keeps an unexpected parameter from silently changing the binding.
@@ -190,6 +190,8 @@ There is no override: each case is a wiring mistake (`library-design.md` rule 6)
 
 The central check catches future callers. The no-binding path is unchanged.
 
+**What those callers see.** `passkey.BeginRegistration` with an ID-less session returns the refusal wrapped as its registration-throttled error, which still matches the configuration error. httpsec's challenge issuance returns it as a challenge-not-issued failure. Neither is reachable through a request, because httpsec loads sessions by the presented ID. A session store that breaks its contract, or a direct caller, gets the refusal instead of an unbound challenge.
+
 ### D16. Floors and ceilings for stored password hashes (F1)
 
 **Default.** Argon2id and scrypt records with a derived key under 16 bytes, or a salt under 8 bytes, are not recognised and report no match. scrypt gains the 64-byte salt and key ceilings that Argon2id has.
@@ -266,6 +268,7 @@ The following claims are false and are corrected: the login-source-throttling de
 
 `20261210000000_handoff_binding_attempt_retention.sql` adds:
 - `scrty_oidc_handoffs.binding_kind` and `binding_digest`, nullable for existing rows. An existing row is unbound and refused at redemption; such a code lives 60 s at most.
+- `scrty_oidc_flows.handoff_challenge`, nullable: the verifier challenge a login started with (D1). An existing flow has none and completes cookie-bound.
 - `scrty_login_attempts.retain_until` and `scrty_login_failure_streaks.retain_until`, back-filled from the longest default window, with `NOT NULL` after the back-fill, and an index on `retain_until`.
 - Both `retain_until` columns get `DEFAULT now() + interval '24 hours'`, for writers that predate the column. During a rolling deploy, replicas still on the previous release insert failures without it. With no default those inserts would fail, and each guess on an old replica would be checked but never counted toward lockout. The library's own writers always set `retain_until` explicitly, and the store tests pin the exact value, so a missing write is still caught. Accepted remainder: a previous-release replica that updates a streak does not extend its retention, so in a mixed fleet a non-held streak can be purged early. A held streak is never purged.
 
@@ -296,6 +299,10 @@ It applies to populated databases, rolls back by dropping exactly these columns 
 
 **pgx.** It is immune by type.
 
+**Probe outcomes.** SQLSTATE 25P01 (no transaction) is `ErrNotATransaction`. Any other failure of the probe, including one with no SQLSTATE such as a lost connection, or a failed `RELEASE`, is returned as that error, and nothing is written. The savepoint-based operations (identity, recovery codes, audited writes, OIDC grants and devices) map a 25P01 to `ErrNotATransaction` the same way.
+
+**Accepted.** A consumer's custom gorm connection pool over a real transaction that does not implement `Commit` and `Rollback` is refused. This is gorm's own test for an open transaction, and there is no override.
+
 **No override.** A non-transaction handle breaks `security-state-stores`' "one atomic operation serialised per subject".
 
 **Cross-reference.** `admin-delegation`'s failure-modes table gains a "non-transaction handle refused" row.
@@ -310,7 +317,7 @@ It applies to populated databases, rolls back by dropping exactly these columns 
 ### D25. Stores, limiters and conformance (H5, H6, H8, H9)
 
 - **H5.** `luaCarryOnNewest` runs `ZADD` before `ZREM`, so the set never empties and Redis never drops the key's TTL.
-- **H6.** `expiry.Runner.report` wraps the observer and logger in `internal/recovered.Call`.
+- **H6.** `expiry.Runner.report` wraps the observer and logger in `internal/recovered.Call`. Accepted: a logger that panics on every record also loses the record of its own recovery. The run continues.
 - **H8.** The pglimiter `Runner` gains a READ COMMITTED `Exec` that returns a result, and `Prune` uses it per batch on sqlstore and pgx. The isolation suite gains the prune.
 - **H9.** The attempt suite gains a 32-way concurrent `RecordFailure` case, a lossy broken variant, and the `ChargeFailures` cases (D20). The memory store runs with `RequireReaper()`.
 
@@ -434,6 +441,7 @@ Each item below keeps its acceptance, and its rationale is now recorded.
 | Previous-release replica extends a streak after the migration | Accepted (D21) | A non-held streak may be purged up to its old retention early |
 | Non-transaction handle attached or resolved | Handled, tested (D23) | `ErrNotATransaction`; nothing written |
 | Opaque wrapper over a pool | Handled, tested (D23 probe) | `ErrNotATransaction` on bounded inserts |
+| Probe fails for another reason (lost connection, failed RELEASE) | Handled, tested (D23) | That error; nothing written |
 | Redis refund across windows | Handled, tested (D25) | Key keeps its TTL |
 | Expiry observer or logger panics | Handled, tested (D25) | Logged; later tasks run; process survives |
 | Prune under a REPEATABLE READ default | Handled, tested (D25) | Prune completes |
