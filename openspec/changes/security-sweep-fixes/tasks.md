@@ -73,13 +73,13 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 4. Recovery
 
-- [ ] 4.1 G2 (D13): `checkUserLimit` charges the user limit. `Refund` runs on success, a password-check outage, a caller-ended load, a code-store outage, a credential-issue failure and busy. `refuse` stops calling `RecordFailure`. Update the mock expectations and the op names in `detached_deadline_test.go`, `events_test.go`, `limiter_porterr_test.go`, `codes_burst_test.go` and `recover_test.go`.
+- [x] 4.1 G2 (D13): `checkUserLimit` charges the user limit. `Refund` runs on success, a password-check outage, a caller-ended load, a code-store outage, a credential-issue failure and busy. `refuse` stops calling `RecordFailure`. Update the mock expectations and the op names in `detached_deadline_test.go`, `events_test.go`, `limiter_porterr_test.go`, `codes_burst_test.go` and `recover_test.go`.
   - Red: `TestRecover_ConcurrentPasswordGuessesStayWithinUserLimit` (20 concurrent, limit 5, under `-race`); `TestRecover_UserChargeRefunded` (table: success; each outage).
   - Verified by `go test -race -count=1 ./recovery/`.
-- [ ] 4.2 G3 (D14): `Regenerate` loads the user and sends the notice detached after the write, bounded by `detach.WriteTimeout`.
+- [x] 4.2 G3 (D14): `Regenerate` loads the user and sends the notice detached after the write, bounded by `detach.WriteTimeout`.
   - Red: `TestRegenerate_NotifiesEvenWhenCallerLeavesAfterTheSetIsWritten`.
   - Verified by `go test -race -count=1 ./recovery/`.
-- [ ] 4.3 G4 (D14): an unrepresentable hook hold is refused before any spend, as a hook failure. `WithHoldDelay` refuses `delay + window` overflow at construction.
+- [x] 4.3 G4 (D14): an unrepresentable hook hold is refused before any spend, as a hook failure. `WithHoldDelay` refuses `delay + window` overflow at construction.
   - Red: `TestRecover_RiskHoldOutOfRangeStrandsNoProof`; `TestNewRecoverer_RefusesHoldWhoseTokenLifetimeOverflows`.
   - Verified by `go test -race -count=1 ./recovery/`.
 
@@ -177,10 +177,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 11. Administration import
 
-- [ ] 11.1 I5 (D28): the `ImportStore.ImportUser` result reports the changed security-relevant fields (hash, active, username, email), implemented in sqlstore, pgx, gorm and the `test/admin` toy store, and pinned by the import conformance cases.
+- [x] 11.1 I5 (D28): the `ImportStore.ImportUser` result reports the changed security-relevant fields (hash, active, username, email), implemented in sqlstore, pgx, gorm and the `test/admin` toy store, and pinned by the import conformance cases.
   - Red: `TestImport_ReportsChangedFields` in the `test/admin` suite.
   - Verified by `(cd test && go test -race -count=1 ./admin/...)` and the pgx/gorm module runs.
-- [ ] 11.2 I5: `Importer.Import` returns `ImportResult`, and `NewImporter` gains `WithImportSessionRevocation` and `WithImportGrantRevocation` (nil is `ErrConfig`, default off). They revoke after commit on a changed hash or on active→inactive. `UserImported` names the changed fields and no values.
+- [x] 11.2 I5: `Importer.Import` returns `ImportResult`, and `NewImporter` gains `WithImportSessionRevocation` and `WithImportGrantRevocation` (nil is `ErrConfig`, default off). They revoke after commit on a changed hash or on active→inactive. `UserImported` names the changed fields and no values.
   - Red: `TestImporter_RevokesOnPasswordOrDeactivation` (table: new hash; equal hash; deactivated; not opted in; revoker fails, import kept).
   - Verified by `go test -race -count=1 ./admin/`.
 
