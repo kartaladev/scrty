@@ -155,16 +155,16 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 9. OIDC relying party core and handoff stores
 
-- [ ] 9.1 E3 (D3): ID-token verification requires `iat`.
+- [x] 9.1 E3 (D3): ID-token verification requires `iat`.
   - Red: a "missing issued-at" row in `verify_test.go`, with a present-`iat` control.
   - Verified by `go test -race -count=1 ./authenticate/oidc/`.
-- [ ] 9.2 E1, the TTL part (D2): `WithFlowTTL` refuses more than 30 minutes, and zero or less. Update `relying_party_test.go:134-136`.
+- [x] 9.2 E1, the TTL part (D2): `WithFlowTTL` refuses more than 30 minutes, and zero or less. Update `relying_party_test.go:134-136`.
   - Red: rows of the construction table.
   - Verified by `go test -race -count=1 ./authenticate/oidc/`.
-- [ ] 9.3 E2, core (D1): `HandoffRecord` gains a binding kind and digest. `Issue` takes a binding and refuses none. `Redeem` takes the presented proof and compares it in constant time at step 1, leaving the code unspent on a mismatch. The memory handoff store keeps it. `Flow` carries an optional handoff challenge.
+- [x] 9.3 E2, core (D1): `HandoffRecord` gains a binding kind and digest. `Issue` takes a binding and refuses none. `Redeem` takes the presented proof and compares it in constant time at step 1, leaving the code unspent on a mismatch. The memory handoff store keeps it. `Flow` carries an optional handoff challenge.
   - Red: `TestHandoffs_RedeemRequiresTheBinding` (table: right cookie binder; wrong binder, unspent; verifier match; verifier mismatch; no binding at issue, refused).
   - Verified by `go test -race -count=1 ./authenticate/oidc/`.
-- [ ] 9.4 E2, durable stores: sqlstore, pgx and gorm store and return the binding columns from task 1.1, and refuse an unbound insert. Extend `test/oidc` handoff suite and `test/crossbackend` with a verifier-bound round trip.
+- [x] 9.4 E2, durable stores: sqlstore, pgx and gorm store and return the binding columns from task 1.1, and refuse an unbound insert. Extend `test/oidc` handoff suite and `test/crossbackend` with a verifier-bound round trip.
   - The durable flow stores persist `Flow.HandoffChallenge`, through a nullable `scrty_oidc_flows.handoff_challenge` column added to the unreleased migration of task 1.1, so a verifier-bound login works on every backend.
   - Red: `TestHandoffStoreSuite` binding cases; a flow-store suite case that a stored challenge reads back unchanged on each backend.
   - Verified by `(cd test && go test -race -count=1 ./oidc/... ./crossbackend/...)` and the pgx/gorm module runs.
@@ -209,10 +209,10 @@ These tasks are sequential dispatches of one lane, because they share the packag
 - [ ] 13.4 B1 (D5): password-change recency by default, `WithPasswordChangeRecency`, and the opt-in `WithPasswordChangeCurrentPassword`, with recovery-pending sessions exempt. Set a recent `AuthenticatedAt` in the about 12 fixtures that need it.
   - Red: `TestPasswordChangeEndpoint_NeedsARecentProof` (table: stale refused, nothing revoked; recent proceeds; recovery-pending exempt; consumer window); `TestPasswordChangeEndpoint_CurrentPassword` (table: wrong, refused and recorded; right; off by default; enabled without password login, construction error).
   - Verified by `go test -race -count=1 -run 'TestPasswordChange|TestChangePassword|TestRecovery|TestSessionCookie_PasswordChange|TestPortErrors_LoginAndPasswordChange|TestChain_DetachedCallsCarryDeadline' ./httpsec/`.
-- [ ] 13.5 E1 (D2): the login-start source guard (`oidc.login-start`, 300 a minute, `WithOIDCLoginStartLimiter`), flushed with the other refusal logs. Update the tests that count rate-limiter factory calls.
+- [x] 13.5 E1 (D2): the login-start source guard (`oidc.login-start`, 300 a minute, `WithOIDCLoginStartLimiter`), flushed with the other refusal logs. Update the tests that count rate-limiter factory calls.
   - Red: `TestOIDCLogin_OneSourceCannotFillTheDefaultFlowStore` (default store, default cap); `TestOIDCLogin_ConsumerLoginStartLimit`.
   - Verified by `go test -race -count=1 -run 'TestOIDC|TestOptions|TestRateLimiterFactory' ./httpsec/`.
-- [ ] 13.6 E2 (D1): the callback sets the `__Host-` binding cookie and binds the record; the completion fallback is bound the same way. `WithOIDCHandoffVerifier` accepts `handoff_challenge` at start and `handoff_verifier` at redemption. A challenge while the option is off is a 400. The `handoffRequest` helper carries the cookie, and the about 33 dependent tests are updated. The README landing-page recipe documents both bindings.
+- [x] 13.6 E2 (D1): the callback sets the `__Host-` binding cookie and binds the record; the completion fallback is bound the same way. `WithOIDCHandoffVerifier` accepts `handoff_challenge` at start and `handoff_verifier` at redemption. A challenge while the option is off is a 400. The `handoffRequest` helper carries the cookie, and the about 33 dependent tests are updated. The README landing-page recipe documents both bindings.
   - Red: `TestOIDCHandoff_BoundToTheBrowserThatStartedTheLogin` (attacker's code from the victim's browser; own browser; digest at rest); `TestOIDCHandoff_VerifierBinding` (match; mismatch; challenge while off); `TestOIDCRetriage_CookieConveyanceRefusesACallbackReplayedInAnotherBrowser` kept as a regression.
   - Verified by `go test -race -count=1 -run 'TestOIDC|TestRedemption|TestCSRF_TokenAtRedemption|TestDPoP|TestCertificateBinding|TestChain_EveryIssuedTokenAuthenticates' ./httpsec/`.
 - [ ] 13.7 A2 (D6): `RequestWithHost` folds ASCII only, using `internal/ascii` (moved from fibersec). Godoc.
