@@ -157,7 +157,9 @@ type PasswordCheck func(ctx context.Context, username string, password []byte) e
 // Check is a consumer's refusal check. It runs after every proof has been
 // checked and before anything is spent, given the user and the proofs
 // presented; an error refuses the recovery and is returned unchanged, leaving
-// every code redeemable.
+// every code redeemable. A check's refusal is refunded on the user's recovery
+// limit: a check sees no proof value and runs after every proof matched, so it
+// cannot stand in for a secret-judging proof.
 type Check func(ctx context.Context, user identity.UserID, proofs []ProofKind) error
 
 // RiskInput is what the risk hook decides from.

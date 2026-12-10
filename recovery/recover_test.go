@@ -25,6 +25,7 @@ import (
 	"github.com/kartaladev/scrty/policy/lockout"
 	"github.com/kartaladev/scrty/ratelimit"
 	"github.com/kartaladev/scrty/recovery"
+	"github.com/kartaladev/scrty/token/onetime"
 )
 
 // withCancelLink is the cancel link every hold needs.
@@ -1673,6 +1674,65 @@ func TestRecover_UserChargeRefunded(t *testing.T) {
 			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
 				require.ErrorIs(t, err, recovery.ErrRefused)
 				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name:    "an MFA code throttled refunds the charge",
+			setup:   totpAnswers(mfa.ErrVerifyThrottled),
+			req:     savedAndTOTP,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name:    "an MFA code refused by its authenticator refunds the charge",
+			setup:   totpAnswers(mfa.ErrAuthenticatorRefused),
+			req:     savedAndTOTP,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name:    "an MFA code on the channel that cannot serve it refunds the charge",
+			setup:   totpAnswers(mfa.ErrSameChannel),
+			req:     savedAndTOTP,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name:    "an issued code consumed by a racing recovery refunds the charge",
+			opts:    issuedStore(nil, failing(onetime.ErrTokenNotFound)),
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name: "a saved code spent by a racing recovery refunds the charge",
+			setup: func(t *testing.T, e *completeEnv) {
+				codes, err := recovery.NewCodes(recovery.WithCodesClock(e.clock), recovery.WithCodesStore(crStore{
+					MemoryCodeStore: recovery.NewMemoryCodeStore(), site: crSpend,
+				}))
+				require.NoError(t, err)
+				// The code is held, so its check passes and only the spend,
+				// which another recovery won, finds it gone.
+				e.saved, err = codes.Generate(t.Context(), anaID)
+				require.NoError(t, err)
+				e.codes = codes
+			},
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
 			},
 		},
 		{

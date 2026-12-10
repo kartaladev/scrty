@@ -371,7 +371,9 @@ func WithMFAMethods(methods ...mfa.Method) Option {
 // WithChecks adds the consumer's refusal checks. The default is none. They run
 // after every proof has been checked and before anything is spent, and an
 // error from one is returned unchanged, leaving every code redeemable. A nil
-// check is skipped.
+// check is skipped. A check's refusal is refunded on the user's recovery
+// limit: a check sees no proof value and runs after every proof matched, so it
+// cannot stand in for a secret-judging proof.
 func WithChecks(checks ...Check) Option {
 	return func(c *config) { c.checks = append(c.checks, checks...) }
 }
