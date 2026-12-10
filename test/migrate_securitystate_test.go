@@ -405,6 +405,7 @@ var securityStateColumns = map[string][]column{
 		required("id", colUUID),
 		required("username", colText),
 		required("attempted_at", colTimestamptz),
+		required("retain_until", colTimestamptz),
 	},
 	"scrty_login_failure_streaks": {
 		required("id", colUUID),
@@ -412,6 +413,7 @@ var securityStateColumns = map[string][]column{
 		required("failures", colInteger),
 		required("newest_failure_at", colTimestamptz),
 		optional("held_at", colTimestamptz),
+		required("retain_until", colTimestamptz),
 	},
 	"scrty_mfa_enrolments": {
 		required("id", colUUID),
@@ -485,6 +487,8 @@ var securityStateColumns = map[string][]column{
 		required("expires_at", colTimestamptz),
 		required("created_at", colTimestamptz),
 		optional("consumed_at", colTimestamptz),
+		optional("binding_kind", colText),
+		optional("binding_digest", colBytea),
 	},
 	"scrty_recovery_codes": {
 		required("id", colUUID),
@@ -634,6 +638,7 @@ var securityStateIndexes = map[string][]string{
 		"CREATE UNIQUE INDEX scrty_login_attempts_pkey ON scrty_login_attempts USING btree (id)",
 		"CREATE INDEX scrty_login_attempts_username ON scrty_login_attempts USING btree (username, attempted_at)",
 		"CREATE INDEX scrty_login_attempts_time ON scrty_login_attempts USING btree (attempted_at)",
+		"CREATE INDEX scrty_login_attempts_retain_until_idx ON scrty_login_attempts USING btree (retain_until)",
 	},
 	"scrty_login_failure_streaks": {
 		"CREATE UNIQUE INDEX scrty_login_failure_streaks_pkey ON scrty_login_failure_streaks USING btree (id)",
@@ -953,8 +958,8 @@ func TestSecurityStateMigrations_Schema(t *testing.T) {
 }
 
 // securityStateMigrationCount is how many migration files the security-state
-// set holds: the one baseline.
-const securityStateMigrationCount = 1
+// set holds: the baseline and the handoff-binding and attempt-retention migration.
+const securityStateMigrationCount = 2
 
 // rollBackAtCleanup registers a cleanup that rolls p back to version zero,
 // failing the test if that errors, and then fails naming every table left in
@@ -1948,11 +1953,11 @@ func TestSecurityStateBaseline(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name:         "one migration recorded",
+			name:         "migrations recorded in order",
 			versionTable: securityStateBaselineVersionTable,
 			assert: func(t *testing.T, db *sql.DB, err error) {
 				require.NoError(t, err)
-				assert.Equal(t, []string{"20261201000000"}, queryStrings(t, db,
+				assert.Equal(t, []string{"20261201000000", "20261210000000"}, queryStrings(t, db,
 					`SELECT version_id::text FROM scrty_state_migrate WHERE version_id > 0 ORDER BY version_id`))
 			},
 		},
@@ -2085,7 +2090,7 @@ func TestSecurityStateBaseline(t *testing.T) {
 			versionTable: "auth_schema_versions",
 			assert: func(t *testing.T, db *sql.DB, err error) {
 				require.NoError(t, err)
-				assert.Equal(t, []string{"20261201000000"}, queryStrings(t, db,
+				assert.Equal(t, []string{"20261201000000", "20261210000000"}, queryStrings(t, db,
 					`SELECT version_id::text FROM auth_schema_versions WHERE version_id > 0 ORDER BY version_id`))
 				assert.False(t, regclassExists(t, db, securityStateBaselineVersionTable),
 					"the default version table is not created")

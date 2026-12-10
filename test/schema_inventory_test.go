@@ -74,6 +74,7 @@ var securityStateInventory = relationInventory{
 		"api_keys_pkey",
 		"api_keys_user",
 		"login_attempts_pkey",
+		"login_attempts_retain_until_idx",
 		"login_attempts_time",
 		"login_attempts_username",
 		"login_failure_streaks_inactive",
@@ -265,7 +266,7 @@ func TestRelationInventory(t *testing.T) {
 	for _, image := range []string{postgres15Image, postgres18Image} {
 		cases = append(cases,
 			testCase{
-				name: "security-state on " + image, set: security, upTo: versionSecurityStateBaseline, image: image,
+				name: "security-state on " + image, set: security, upTo: versionHandoffBindingAttemptRetention, image: image,
 				versionTable: migrate.SecurityStateVersionTable,
 				assert: func(t *testing.T, got relationInventory) {
 					assert.Equal(t, prefixed(securityStateInventory), got, "the catalog is exactly the prefixed inventory")
@@ -302,13 +303,13 @@ func TestRelationInventory(t *testing.T) {
 		})
 	}
 
-	t.Run("inventories together hold 115 indexes", func(t *testing.T) {
+	t.Run("inventories together hold 116 indexes", func(t *testing.T) {
 		t.Parallel()
 
 		// The counts below are a deliberate tripwire: they are hard-coded so that a
 		// migration adding a table, index or sequence fails here until the inventory
 		// and these numbers are updated together.
-		assert.Len(t, securityStateInventory.Indexes, 92)
+		assert.Len(t, securityStateInventory.Indexes, 93)
 		assert.Len(t, identityInventory.Indexes, 23)
 		assert.Len(t, securityStateInventory.Tables, 25)
 		assert.Len(t, identityInventory.Tables, 9)

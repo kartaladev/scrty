@@ -131,8 +131,10 @@ func TestSecurityStateSet(t *testing.T) {
 	for i, e := range entries {
 		names[i] = e.Name()
 	}
-	assert.Equal(t, []string{"20261201000000_security_state.sql"}, names,
-		"the security-state set is one baseline migration")
+	assert.Equal(t, []string{
+		"20261201000000_security_state.sql",
+		"20261210000000_handoff_binding_attempt_retention.sql",
+	}, names, "the security-state set is the baseline and the handoff-binding and attempt-retention migration")
 
 	for _, name := range names {
 		data, err := fs.ReadFile(sub, name)
