@@ -23,6 +23,7 @@ import (
 	"github.com/lestrrat-go/jwx/v4/jwk"
 	"github.com/lestrrat-go/jwx/v4/jws"
 
+	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/session"
 	"github.com/kartaladev/scrty/token"
@@ -765,11 +766,15 @@ func (v *dpopVerifier) requestURL(r Request) string {
 	return normalisedURL(scheme, strings.TrimSuffix(name, ".")+host[len(name):], path)
 }
 
-// normalisedURL renders scheme, host and path with scheme and host in lower
-// case, the scheme's default port dropped, and an empty path as "/".
+// normalisedURL renders scheme, host and path with the scheme in lower case,
+// the host in the form the chain hands its rules (ascii.NormaliseHost: ASCII
+// letters lower-cased and every trailing dot removed before the port), the
+// scheme's default port dropped, and an empty path as "/". A host holding a
+// non-ASCII byte is kept as it is, so it never equals an ASCII host: a Unicode
+// case fold would turn U+212A (the Kelvin sign) into "k".
 func normalisedURL(scheme, host, path string) string {
 	scheme = strings.ToLower(scheme)
-	host = strings.ToLower(host)
+	host = ascii.NormaliseHost(host)
 
 	switch {
 	case scheme == "https" && strings.HasSuffix(host, ":443"):

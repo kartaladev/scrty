@@ -41,7 +41,7 @@ type routedTransport struct {
 // TestHostRule_AgreesWithACaseSensitiveRouter pins that the chain's host rules
 // and a router that compares hosts exactly (net/http's ServeMux) judge the same
 // host. The chain hands its rules and the handler a request whose host is ASCII
-// lower-cased with one trailing dot removed, so a permit rule for docs.example
+// lower-cased with every trailing dot removed, so a permit rule for docs.example
 // cannot let "DOCS.example" or "docs.example." reach the private catch-all
 // anonymously, a rule protecting admin.example still protects
 // "ADMIN.example:8443", and the request value the caller passed in is left as
@@ -127,16 +127,25 @@ func TestHostRule_AgreesWithACaseSensitiveRouter(t *testing.T) {
 			},
 		},
 		{
-			name:       "a host with two trailing dots never reaches the private route anonymously",
+			name:       "a host with two trailing dots reaches the public route",
 			rules:      publicDocs,
 			host:       "docs.example..",
 			transports: both,
 			assert: func(t *testing.T, run routedRun) {
-				// One dot is removed, so the router sees "docs.example." and
-				// routes it to the private catch-all; the rules must judge
-				// that same host and not strip a second dot.
-				assert.Equal(t, http.StatusUnauthorized, run.status, "the private route must not run for an anonymous request")
-				assert.Empty(t, run.route)
+				// Every trailing dot is removed, so the rules and the router
+				// both see "docs.example".
+				reachesPublic(t, run)
+				assert.Equal(t, "docs.example..", run.callerHost, "the caller's request value is not mutated")
+			},
+		},
+		{
+			name:       "a protected host with three trailing dots and a port is refused anonymously",
+			rules:      protectedAdmin,
+			host:       "ADMIN.example...:8443",
+			transports: both,
+			assert: func(t *testing.T, run routedRun) {
+				assert.Equal(t, http.StatusUnauthorized, run.status)
+				assert.Empty(t, run.route, "no handler may run for an anonymous request to a protected host")
 			},
 		},
 		{
@@ -239,7 +248,8 @@ func TestMiddleware_LeavesTheCallersRequestUnchanged(t *testing.T) {
 
 // TestMiddleware_NestedChainsSeeTheSameHost pins that a chain mounted inside
 // another normalises an already normal host to itself, so the inner rules and
-// the handler see the host the outer rules judged.
+// the handler see the host the outer rules judged, however many trailing dots
+// the request carried.
 func TestMiddleware_NestedChainsSeeTheSameHost(t *testing.T) {
 	t.Parallel()
 
@@ -262,6 +272,9 @@ func TestMiddleware_NestedChainsSeeTheSameHost(t *testing.T) {
 		{name: "upper case and a trailing dot", host: "DOCS.Example.:8443", assert: same("docs.example:8443")},
 		{name: "already normal", host: "docs.example", assert: same("docs.example")},
 		{name: "a lone dot", host: ".", assert: same(".")},
+		{name: "two trailing dots", host: "admin.example..", assert: same("admin.example")},
+		{name: "upper case, three trailing dots and a port", host: "ADMIN.example...:8443", assert: same("admin.example:8443")},
+		{name: "a name of two dots", host: "..", assert: same("..")},
 	}
 
 	for _, tc := range cases {
@@ -292,6 +305,109 @@ func TestMiddleware_NestedChainsSeeTheSameHost(t *testing.T) {
 			}))).ServeHTTP(httptest.NewRecorder(), req)
 
 			tc.assert(t, outer, inner, handler)
+		})
+	}
+}
+
+// TestMiddleware_NestedChainsProtectTheHostTheInnerRouterSees pins the spec
+// scenario "Several trailing dots through nested chains": an outer chain
+// protects admin.example, an inner chain with no host rule is mounted under it,
+// and the inner ServeMux routes "admin.example/" to the admin handler. A request
+// whose host carries several trailing dots must be judged by the outer rule as
+// the host the inner router routes, so it is refused anonymously and reaches
+// the admin handler, reading the normalised host, only once signed in.
+func TestMiddleware_NestedChainsProtectTheHostTheInnerRouterSees(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name     string
+		host     string
+		signedIn bool
+		assert   func(t *testing.T, status int, route, handlerHost string)
+	}
+
+	refusedAnonymously := func(t *testing.T, status int, route, _ string) {
+		t.Helper()
+		assert.Equal(t, http.StatusUnauthorized, status)
+		assert.Empty(t, route, "no handler may run for an anonymous request to a protected host")
+	}
+
+	cases := []testCase{
+		{name: "two trailing dots", host: "admin.example..", assert: refusedAnonymously},
+		{name: "upper case, three trailing dots and a port", host: "ADMIN.example...:8443", assert: refusedAnonymously},
+		{name: "one trailing dot", host: "admin.example.", assert: refusedAnonymously},
+		{
+			name:     "signed in, the admin handler reads the normalised host",
+			host:     "ADMIN.example..:8443",
+			signedIn: true,
+			assert: func(t *testing.T, status int, route, handlerHost string) {
+				assert.Equal(t, http.StatusOK, status)
+				assert.Equal(t, "admin", route)
+				assert.Equal(t, "admin.example:8443", handlerHost)
+			},
+		},
+		{
+			name: "another host passes the outer chain and is routed elsewhere",
+			host: "docs.example..",
+			assert: func(t *testing.T, status int, route, handlerHost string) {
+				assert.Equal(t, http.StatusOK, status)
+				assert.Equal(t, "other", route)
+				assert.Equal(t, "docs.example", handlerHost)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			firstFactor := httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
+				if ex.Request.Header(signedInHeader) != "" {
+					ex.SetContext(httpsec.WithCaller(ex.Context(), &authenticate.Authentication{
+						Principal: testPrincipal(),
+						Time:      time.Now(),
+					}))
+				}
+
+				return next(ex)
+			})
+
+			outer, err := httpsec.New(
+				httpsec.RegisterInterceptor(firstFactor, httpsec.OrderBearerToken),
+				httpsec.EnableAuthorization(NewMockAuthorizer(gomock.NewController(t)),
+					authorize.Rule[httpsec.Request]{Match: httpsec.RequestWithHost("admin.example"), Require: authorize.Authenticated()},
+					authorize.Rule[httpsec.Request]{Match: httpsec.AnyRequest(), Require: authorize.PermitAll()},
+				),
+			)
+			require.NoError(t, err)
+
+			inner, err := httpsec.New()
+			require.NoError(t, err)
+
+			var route, handlerHost string
+
+			record := func(name string) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					route, handlerHost = name, r.Host
+					w.WriteHeader(http.StatusOK)
+				}
+			}
+
+			mux := http.NewServeMux()
+			mux.HandleFunc("admin.example/", record("admin"))
+			mux.HandleFunc("/", record("other"))
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+			req.Host = tc.host
+			if tc.signedIn {
+				req.Header.Set(signedInHeader, "yes")
+			}
+
+			rec := httptest.NewRecorder()
+			outer.Middleware()(inner.Middleware()(mux)).ServeHTTP(rec, req)
+
+			tc.assert(t, rec.Code, route, handlerHost)
+			assert.Equal(t, tc.host, req.Host, "the caller's request value is not mutated")
 		})
 	}
 }

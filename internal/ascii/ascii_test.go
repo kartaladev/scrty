@@ -136,6 +136,10 @@ func TestHasPrefixFold(t *testing.T) {
 	}
 }
 
+// TestNormaliseHost pins the host form the chain hands its rules and the
+// router, and that the form is a fixed point: every row's result is normalised
+// again and must come back unchanged, so a chain nested in another sees the
+// host the outer one judged.
 func TestNormaliseHost(t *testing.T) {
 	t.Parallel()
 
@@ -155,18 +159,26 @@ func TestNormaliseHost(t *testing.T) {
 		{name: "one trailing dot removed", in: "docs.example.", assert: is("docs.example")},
 		{name: "trailing dot removed before the port, port kept", in: "Docs.Example.:8443", assert: is("docs.example:8443")},
 		{name: "port kept", in: "ADMIN.example:8443", assert: is("admin.example:8443")},
+		{name: "two trailing dots removed", in: "docs.example..", assert: is("docs.example")},
+		{name: "three trailing dots removed", in: "admin.example...", assert: is("admin.example")},
+		{name: "two trailing dots removed before the port", in: "ADMIN.example..:8443", assert: is("admin.example:8443")},
+		{name: "three trailing dots removed before the port", in: "ADMIN.example...:8443", assert: is("admin.example:8443")},
+		{name: "an inner empty label is left alone", in: "docs..example", assert: is("docs..example")},
+		{name: "an empty port is kept", in: "Docs.Example.:", assert: is("docs.example:")},
 		{name: "IPv6 literal with port", in: "[2001:DB8::1]:443", assert: is("[2001:db8::1]:443")},
 		{name: "IPv6 literal without port", in: "[2001:DB8::1]", assert: is("[2001:db8::1]")},
 		{name: "IPv6 literal with a zone is folded whole", in: "[FE80::1%25EN0]:443", assert: is("[fe80::1%25en0]:443")},
 		{name: "unbracketed IPv6 has no port to split", in: "2001:DB8::1", assert: is("2001:db8::1")},
+		{name: "unclosed bracket is folded, nothing removed", in: "[2001:DB8::1.", assert: is("[2001:db8::1.")},
 		{name: "empty stays empty", in: "", assert: is("")},
-		{name: "only one of two trailing dots removed", in: "docs.example..", assert: is("docs.example.")},
 		{name: "only a port", in: ":8443", assert: is(":8443")},
 		{name: "a lone dot is kept", in: ".", assert: is(".")},
 		{name: "a lone dot before a port is kept", in: ".:8443", assert: is(".:8443")},
-		{name: "two dots lose one", in: "..", assert: is(".")},
+		{name: "a name of two dots is kept", in: "..", assert: is("..")},
+		{name: "a name of three dots before a port is kept", in: "...:8443", assert: is("...:8443")},
 		{name: "long s host unchanged", in: "docſ.example", assert: is("docſ.example")},
-		{name: "non-ASCII host keeps its ASCII case and dot", in: "DOCſ.example.", assert: is("DOCſ.example.")},
+		{name: "non-ASCII host keeps its ASCII case and dots", in: "DOCſ.example..", assert: is("DOCſ.example..")},
+		{name: "Kelvin sign host unchanged", in: "\u212AEY.example.", assert: is("\u212AEY.example.")},
 		{name: "IP address unchanged", in: "192.0.2.1:80", assert: is("192.0.2.1:80")},
 	}
 
@@ -174,20 +186,20 @@ func TestNormaliseHost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			tc.assert(t, ascii.NormaliseHost(tc.in))
+			once := ascii.NormaliseHost(tc.in)
+			tc.assert(t, once)
+
+			// Shared invariant: normalising twice equals normalising once.
+			assert.Equal(t, once, ascii.NormaliseHost(once), "a second pass over %q changed it", tc.in)
 		})
 	}
 }
 
-// TestNormaliseHost_Idempotent pins that a host normalised once is left as it
-// is by a second pass, so a chain nested in another sees the host the outer one
-// judged. The one exception is a host ending in two or more dots, which loses
-// one per pass by design.
-func TestNormaliseHost_Idempotent(t *testing.T) {
-	t.Parallel()
-
-	for _, in := range []string{"DOCS.Example", "docs.example.", "Docs.Example.:8443", "[2001:DB8::1]:443", "", ":8443", ".", "docſ.example"} {
-		once := ascii.NormaliseHost(in)
-		assert.Equal(t, once, ascii.NormaliseHost(once), "a second pass over %q changed it", in)
+// TestNormaliseHost_AllocatesNothingWhenNormal pins that a host already in
+// normal form is returned as it is, so the common request costs no allocation.
+func TestNormaliseHost_AllocatesNothingWhenNormal(t *testing.T) {
+	for _, in := range []string{"docs.example", "admin.example:8443", "[2001:db8::1]:443", "", ".", "docſ.example."} {
+		allocs := testing.AllocsPerRun(100, func() { _ = ascii.NormaliseHost(in) })
+		assert.Zero(t, allocs, "normalising %q allocated", in)
 	}
 }

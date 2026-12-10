@@ -515,9 +515,12 @@ func matchSegments(segs []patternSegment, path string, caseFold bool) bool {
 
 // RequestWithHost returns a matcher that accepts a request whose Request.Host
 // names host. The comparison ignores the case of the ASCII letters A to Z only,
-// as DNS does (RFC 4343). One trailing dot on host is ignored ("example.com."
-// names "example.com"); the request's host is compared as the chain hands it
-// on, and the matcher strips no dot of its own. A request whose host holds any
+// as DNS does (RFC 4343). One trailing dot on host, the rule's own argument, is
+// ignored ("example.com." names "example.com"). The request's host is compared
+// as the chain hands it on, and the matcher strips no dot of its own, so it
+// judges the host the router sees: a trailing dot left on the request by an
+// adapter that does not normalise (fiber, or NewHTTPRequest without
+// Middleware) makes the request match no host rule. A request whose host holds any
 // non-ASCII byte matches nothing, so neither U+017F (long s) nor U+212A (the
 // Kelvin sign) stands in for "s" or "k", as a Unicode case fold would let
 // them, and the rule never selects a host a router routes elsewhere. It checks the port
@@ -528,7 +531,7 @@ func matchSegments(segs []patternSegment, path string, caseFold bool) bool {
 // nothing.
 //
 // The chain normalises the request's host before any rule runs: Middleware
-// (net/http) and the gin adapter lower-case its ASCII letters and remove one
+// (net/http) and the gin adapter lower-case its ASCII letters and remove every
 // trailing dot, and fasthttp lower-cases it on fiber. The consumer's handler
 // reads the same normalised host, so a router behind the chain that compares
 // hosts exactly, as ServeMux does, routes the host the rules judged. That

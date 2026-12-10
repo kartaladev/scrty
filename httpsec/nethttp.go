@@ -28,6 +28,12 @@ import (
 // It is the implementation of Request a consumer gets without configuring
 // anything, and an integration for a framework that still carries net/http's
 // own request and response types reuses it rather than writing its own.
+//
+// It does not normalise the host: Request.Host reads r.Host as it is, case and
+// trailing dots included. Middleware normalises the host before it adapts the
+// request; an integration that calls NewHTTPRequest and Assemble itself, in
+// front of a router that compares hosts exactly, normalises the host the same
+// way first, or a host rule and the router may judge different hosts.
 func NewHTTPRequest(r *http.Request) Request { return &httpRequest{r: r} }
 
 type httpRequest struct {
@@ -976,13 +982,15 @@ func (h *httpResponseWriter) committed() bool { return h.wrote }
 // the path as sent, is recovered from the request-target.
 //
 // The chain's rules and the handler see the request's host normalised: its
-// letters A-Z lower-cased and one trailing dot removed, the port kept, so
-// "DOCS.Example.:8443" reads "docs.example:8443" on r.Host and, when the
+// letters A-Z lower-cased and every trailing dot removed, the port kept, so
+// "DOCS.Example..:8443" reads "docs.example:8443" on r.Host and, when the
 // request's URL carries a host, on r.URL.Host. A router behind the chain that
 // compares hosts exactly, as ServeMux does, then routes the host the rules
-// judged. A host holding a non-ASCII byte is handed on as sent. The chain
-// works on its own copy of the request: the *http.Request the caller passed
-// in, and its URL, are not modified.
+// judged. Normalising is idempotent, so a chain mounted inside another sees
+// the host the outer one judged. A host holding a non-ASCII byte, and a name
+// made only of dots, are handed on as sent. The chain works on its own copy of
+// the request: the *http.Request the caller passed in, and its URL, are not
+// modified. NewHTTPRequest alone does not normalise.
 func (c *Chain) Middleware() func(http.Handler) http.Handler {
 	return func(downstream http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

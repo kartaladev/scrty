@@ -203,6 +203,59 @@ func TestDPoP_Proof(t *testing.T) {
 				valid.with(map[string]any{"htu": "http://example.com/api/a%2fb"})),
 			assert: accepted,
 		},
+		// The htu's host is compared in the form the chain hands the rules
+		// (ASCII case, every trailing dot removed), on both sides.
+		{
+			name:   "htu with a trailing dot on the host",
+			req:    get(orders, valid.with(map[string]any{"htu": "http://example.com./api/orders"})),
+			assert: accepted,
+		},
+		{
+			name:   "htu with several trailing dots, upper case and the default port",
+			req:    get(orders, valid.with(map[string]any{"htu": "http://EXAMPLE.com..:80/api/orders"})),
+			assert: accepted,
+		},
+		{
+			name:  "a trailing-dot request host and htu against the allowlist",
+			hosts: []string{"docs.example"},
+			req: get("https://docs.example./r",
+				valid.with(map[string]any{"htu": "https://docs.example./r"})),
+			assert: accepted,
+		},
+		{
+			name:   "htu for another host with a trailing dot",
+			req:    get(orders, valid.with(map[string]any{"htu": "http://evil.example./api/orders"})),
+			assert: refused,
+		},
+		{
+			name:   "htu with a trailing dot on another port",
+			req:    get(orders, valid.with(map[string]any{"htu": "http://example.com.:8080/api/orders"})),
+			assert: refused,
+		},
+		{
+			name:   "htu with a trailing dot on another scheme",
+			req:    get(orders, valid.with(map[string]any{"htu": "https://example.com./api/orders"})),
+			assert: refused,
+		},
+		{
+			name:   "htu with a trailing dot on another path",
+			req:    get(orders, valid.with(map[string]any{"htu": "http://example.com./api/payments"})),
+			assert: refused,
+		},
+		{
+			name: "the Kelvin sign in the htu is not k",
+			d:    httpsec.DPoP{PublicURL: "http://key.example"},
+			req: get("http://key.example/r",
+				valid.with(map[string]any{"htu": "http://\u212aey.example/r"})),
+			assert: refused,
+		},
+		{
+			name:  "the Kelvin sign in the htu is not k, against the allowlist",
+			hosts: []string{"key.example"},
+			req: get("http://key.example/r",
+				valid.with(map[string]any{"htu": "http://\u212aey.example/r"})),
+			assert: refused,
+		},
 		{
 			name:   "iat at the lifetime's edge in the past",
 			req:    get(orders, valid.with(map[string]any{"iat": dpopNow.Add(-60 * time.Second).Unix()})),

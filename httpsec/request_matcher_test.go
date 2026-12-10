@@ -594,9 +594,9 @@ func TestRequestWithHost(t *testing.T) {
 
 	runMatcherCases(t, []matcherCase{
 		{name: "case-insensitive and port ignored", build: host("Example.COM"), req: requestWithHost("example.com:8443"), assert: matches(true)},
-		// The chain's entry (Middleware) removes one trailing dot before any
-		// rule runs; the matcher strips none of its own, or "example.com.."
-		// would match while the router routes "example.com." elsewhere.
+		// The chain's entry (Middleware) removes every trailing dot before
+		// any rule runs; the matcher strips none of its own, so a dot an
+		// adapter left on the request (fiber) is judged as the router sees it.
 		{name: "a trailing dot left on the request does not match", build: host("Example.COM"), req: requestWithHost("Example.com.:443"), assert: matches(false)},
 		{name: "two trailing dots on the request do not match", build: host("example.com"), req: requestWithHost("example.com.."), assert: matches(false)},
 		{name: "trailing dot on the argument ignored", build: host("example.com."), req: requestWithHost("example.com"), assert: matches(true)},
