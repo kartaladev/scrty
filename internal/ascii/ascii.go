@@ -91,3 +91,52 @@ func lower(c byte) byte {
 func HasPrefixFold(s, prefix string) bool {
 	return len(s) >= len(prefix) && EqualFold(s[:len(prefix)], prefix)
 }
+
+// NormaliseHost returns a request host (a Host header or :authority value) in
+// the form a router compares: the letters A-Z folded to a-z and one trailing
+// dot removed from the name, before any port. The port is kept as it is, and
+// a bracketed IPv6 literal, its zone included, is folded like a name. This is
+// the normalisation RFC 3986 section 6.2.2.1 recommends for the host.
+//
+// host is returned unchanged when it is empty, when it holds any non-ASCII
+// byte (such a host matches no ASCII rule and must reach the router as sent),
+// and when its name is a lone dot, which names no host. Only one dot is
+// removed, so a second pass over "docs.example.." removes another; every host
+// without two trailing dots is left as it is by a second pass. It returns
+// host itself, without allocating, when there is nothing to change.
+func NormaliseHost(host string) string {
+	for i := range len(host) {
+		if host[i] >= 0x80 {
+			return host
+		}
+	}
+
+	name, port := splitHostPort(host)
+	if len(name) > 1 && name[len(name)-1] == '.' {
+		return ToLower(name[:len(name)-1]) + port
+	}
+
+	return ToLower(host)
+}
+
+// splitHostPort splits host into its name and its port, the port with its
+// leading colon. A bracketed IPv6 literal is the name up to its closing
+// bracket; an unbracketed value with two or more colons is a bare IPv6
+// address and has no port.
+func splitHostPort(host string) (name, port string) {
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return host, ""
+		}
+
+		return host[:end+1], host[end+1:]
+	}
+
+	i := strings.LastIndexByte(host, ':')
+	if i < 0 || strings.IndexByte(host[:i], ':') >= 0 {
+		return host, ""
+	}
+
+	return host[:i], host[i:]
+}

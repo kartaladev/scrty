@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/ctxlog"
 	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/porterr"
@@ -973,9 +974,20 @@ func (h *httpResponseWriter) committed() bool { return h.wrote }
 // favour of URL.EscapedPath, which re-encodes a path that holds a raw quote or
 // a raw non-ASCII byte. A prefix strip that drops RawPath, leaving the rest of
 // the path as sent, is recovered from the request-target.
+//
+// The chain's rules and the handler see the request's host normalised: its
+// letters A-Z lower-cased and one trailing dot removed, the port kept, so
+// "DOCS.Example.:8443" reads "docs.example:8443" on r.Host and, when the
+// request's URL carries a host, on r.URL.Host. A router behind the chain that
+// compares hosts exactly, as ServeMux does, then routes the host the rules
+// judged. A host holding a non-ASCII byte is handed on as sent. The chain
+// works on its own copy of the request: the *http.Request the caller passed
+// in, and its URL, are not modified.
 func (c *Chain) Middleware() func(http.Handler) http.Handler {
 	return func(downstream http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r = withNormalisedHost(r)
+
 			// Seeded from the incoming context, never replaced, so values and
 			// cancellation set before the chain survive it.
 			ex := NewExchange(r.Context(), NewHTTPRequest(r), NewHTTPResponseWriter(w))
@@ -997,6 +1009,34 @@ func (c *Chain) Middleware() func(http.Handler) http.Handler {
 			}
 		})
 	}
+}
+
+// withNormalisedHost returns r when its host is already normal, else a
+// shallow copy whose Host, and URL.Host when non-empty, are normalised by
+// ascii.NormaliseHost. The copy gets its own URL, so the caller's request and
+// URL are never written to.
+func withNormalisedHost(r *http.Request) *http.Request {
+	host := ascii.NormaliseHost(r.Host)
+
+	urlHost := ""
+	if r.URL != nil {
+		urlHost = ascii.NormaliseHost(r.URL.Host)
+	}
+
+	if host == r.Host && (r.URL == nil || urlHost == r.URL.Host) {
+		return r
+	}
+
+	cp := r.WithContext(r.Context())
+	cp.Host = host
+
+	if r.URL != nil {
+		u := *r.URL
+		u.Host = urlHost
+		cp.URL = &u
+	}
+
+	return cp
 }
 
 // answerContext is the context a refusal the exchange's outermost run returned

@@ -73,11 +73,8 @@ func TestHostRule_SelectsWhatTheRouterRoutes(t *testing.T) {
 			t.Parallel()
 
 			rules := []authorize.Rule[httpsec.Request]{
-				{Match: httpsec.RequestWithHost("docs.example"), Require: authorize.PermitAll()},
+				{Match: httpsec.RequestWithHost(tc.permit), Require: authorize.PermitAll()},
 				{Match: httpsec.AnyRequest(), Require: authorize.Authenticated()},
-			}
-			if tc.authority == "docK.example" {
-				rules[0].Match = httpsec.RequestWithHost("dock.example")
 			}
 
 			chain, err := httpsec.New(httpsec.EnableAuthorization(NewMockAuthorizer(gomock.NewController(t)), rules...))

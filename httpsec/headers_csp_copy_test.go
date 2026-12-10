@@ -105,3 +105,54 @@ func TestCSPDirective_ConsumerSliceChangedAfterNewDoesNotChangeThePolicy(t *test
 		})
 	}
 }
+
+// TestCSPPolicy_DerivedPolicyChangedLeavesTheBaseHeader pins the "Derived
+// policy changed" scenario with both policies served: a policy derived from a
+// base with With, then changed again with With, and the consumer's slices
+// changed after New, leave each chain's header as it was built. A With that
+// shared the base's directives would let the replacement of a same-named
+// directive in the derived policy rewrite the base's header. It stands apart
+// from the table above because it builds and serves three chains, not one.
+func TestCSPPolicy_DerivedPolicyChangedLeavesTheBaseHeader(t *testing.T) {
+	t.Parallel()
+
+	baseSources := []string{"'self'"}
+	derivedSources := []string{"https://cdn.example"}
+
+	base := httpsec.StrictCSP(httpsec.CSPDirective("img-src", baseSources...))
+	derived := base.With(httpsec.CSPDirective("img-src", derivedSources...))
+
+	serve := func(policy httpsec.CSPPolicy) func() string {
+		chain, err := httpsec.New(httpsec.EnableSecurityHeaders(httpsec.WithCSP(policy)))
+		require.NoError(t, err)
+
+		return func() string {
+			rec := httptest.NewRecorder()
+			chain.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})).ServeHTTP(rec, getRequest(t, "/"))
+
+			return rec.Header().Get("Content-Security-Policy")
+		}
+	}
+
+	baseHeader, derivedHeader := serve(base), serve(derived)
+
+	// The derived policy's directive is changed, and so are the consumer's
+	// slices, after both chains were built.
+	changed := derived.With(httpsec.CSPDirective("img-src", "https://evil.example"))
+	baseSources[0] = "https://evil.example"
+	derivedSources[0] = "https://evil.example"
+	changedHeader := serve(changed)
+
+	got := baseHeader()
+	assert.Contains(t, got, "img-src 'self'", "the base policy's header")
+	assert.NotContains(t, got, "evil.example", "the base policy's header")
+	assert.NotContains(t, got, "cdn.example", "the base policy's header")
+
+	got = derivedHeader()
+	assert.Contains(t, got, "img-src https://cdn.example", "the derived policy's header")
+	assert.NotContains(t, got, "evil.example", "the derived policy's header")
+
+	assert.Contains(t, changedHeader(), "img-src https://evil.example", "the changed policy carries its own directive")
+}

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,9 @@ func TestWithErrorHandler_SeesTheResolvedClient(t *testing.T) {
 		csp       string
 		ctxErr    error
 		innerMark any
+
+		// deadlineOK is what the handler's r.Context().Deadline() reported.
+		deadlineOK bool
 	}
 
 	type testCase struct {
@@ -46,6 +50,7 @@ func TestWithErrorHandler_SeesTheResolvedClient(t *testing.T) {
 		refuse  func(cancel context.CancelFunc) httpsec.Interceptor
 		remote  string
 		header  http.Header
+		ctx     func(ctx context.Context) context.Context // nil means identity
 		assert  func(t *testing.T, s seen)
 	}
 
@@ -104,6 +109,25 @@ func TestWithErrorHandler_SeesTheResolvedClient(t *testing.T) {
 			},
 		},
 		{
+			name:    "the request's deadline does not reach the handler",
+			options: []httpsec.Option{httpsec.EnableTrustedProxies(proxy)},
+			refuse:  refuseOnly,
+			remote:  "10.20.0.2:41000",
+			header:  http.Header{"X-Forwarded-For": {"203.0.113.7"}},
+			ctx: func(ctx context.Context) context.Context {
+				// Far enough ahead that the run itself never meets it.
+				ctx, cancel := context.WithTimeout(ctx, time.Hour)
+				t.Cleanup(cancel)
+
+				return ctx
+			},
+			assert: func(t *testing.T, s seen) {
+				require.True(t, s.ran)
+				assert.False(t, s.deadlineOK, "the handler's context carries no deadline of the run's")
+				assert.True(t, s.clientOK, "and still carries the run's values")
+			},
+		},
+		{
 			name:    "a chain run nested on the exchange leaves the outermost run's values",
 			options: []httpsec.Option{httpsec.EnableTrustedProxies(proxy)},
 			refuse: func(context.CancelFunc) httpsec.Interceptor {
@@ -139,7 +163,12 @@ func TestWithErrorHandler_SeesTheResolvedClient(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			ctx, cancel := context.WithCancel(t.Context())
+			ctx := t.Context()
+			if tc.ctx != nil {
+				ctx = tc.ctx(ctx)
+			}
+
+			ctx, cancel := context.WithCancel(ctx)
 			defer cancel()
 
 			var s seen
@@ -153,6 +182,7 @@ func TestWithErrorHandler_SeesTheResolvedClient(t *testing.T) {
 					s.csp = w.Header().Get("Content-Security-Policy")
 					s.ctxErr = r.Context().Err()
 					s.innerMark = r.Context().Value(innerMark{})
+					_, s.deadlineOK = r.Context().Deadline()
 					w.WriteHeader(http.StatusUnauthorized)
 				}),
 			}, tc.options...)...)
