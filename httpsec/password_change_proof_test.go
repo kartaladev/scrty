@@ -10,6 +10,8 @@ package httpsec_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -56,11 +58,18 @@ func sessionCookieSet(out served) bool {
 func (w *pwEndWorld) changeAs(ctx context.Context, t *testing.T, req *http.Request) proofRun {
 	t.Helper()
 
+	// A row's own change function, set before the call, runs in place of the
+	// one that writes the new password.
+	inner := w.change
+	if inner == nil {
+		inner = w.writeNewPassword
+	}
+
 	var ran atomic.Bool
 	w.change = func(ex *httpsec.Exchange) error {
 		ran.Store(true)
 
-		return w.writeNewPassword(ex)
+		return inner(ex)
 	}
 
 	w.present(req, w.ada.ID)
@@ -225,7 +234,14 @@ type proofSetup struct {
 	// store, when set, is the store a registered lockout policy reads, so
 	// the check runs through the lockout's charge.
 	store *hookedLockoutStore
+	// oneSlot gives the password authenticator one verification slot that
+	// never waits.
+	oneSlot bool
 }
+
+// errConsumerRejectsChange is what a consumer's change function answers when
+// it refuses the new password.
+var errConsumerRejectsChange = errors.New("the new password is not allowed")
 
 // TestPasswordChangeEndpoint_CurrentPassword pins the opt-in current-password
 // check: it goes through form login's password machinery, under the account
@@ -441,8 +457,101 @@ func TestPasswordChangeEndpoint_CurrentPassword(t *testing.T) {
 
 				require.ErrorIs(t, got.out.err, lockout.ErrAccountLocked)
 				require.ErrorIs(t, got.out.err, authenticate.ErrAuthenticationFailed)
+				assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(got.out.err),
+					"a locked account is answered as a failed login")
 				assert.Equal(t, 7, failures(t, w), "a refused attempt counts nothing more")
 				refusedUnchanged(t, w.pwEndWorld, got)
+			},
+		},
+		{
+			name:    "a wrong current password emits the password-change failure event",
+			setup:   proofSetup{gateOpts: checked},
+			request: withCurrent("not the password"),
+			assert: func(t *testing.T, w *rowWorld, got proofRun) {
+				t.Helper()
+
+				require.ErrorIs(t, got.out.err, authenticate.ErrAuthenticationFailed)
+				require.Len(t, w.events.named(event.AuthnPasswordChangeFail), 1, "one failure event")
+				assert.Equal(t, event.OutcomeFailure, w.events.named(event.AuthnPasswordChangeFail)[0].Outcome)
+			},
+		},
+		{
+			name:  "no free verification slot is answered busy with Retry-After and counts nothing",
+			setup: proofSetup{gateOpts: checked, oneSlot: true},
+			prepare: func(t *testing.T, w *rowWorld) {
+				t.Helper()
+
+				_, release, err := w.authn.AcquireVerification(t.Context())
+				require.NoError(t, err)
+				t.Cleanup(release)
+			},
+			request: withCurrent(e2ePassword),
+			assert: func(t *testing.T, w *rowWorld, got proofRun) {
+				t.Helper()
+
+				require.ErrorIs(t, got.out.err, authenticate.ErrVerificationBusy)
+				assert.Equal(t, http.StatusServiceUnavailable, httpsec.StatusForError(got.out.err))
+				assert.Equal(t, "1", got.out.rec.Header().Get("Retry-After"))
+				nothingCounted(t, w, got)
+			},
+		},
+		{
+			name:  "the proved password clears the failures even when the consumer's function refuses the new one",
+			setup: proofSetup{gateOpts: checked, store: &hookedLockoutStore{}},
+			prepare: func(t *testing.T, w *rowWorld) {
+				t.Helper()
+
+				for i := range 3 {
+					at := time.Now().Add(-time.Duration(i) * time.Second)
+
+					require.NoError(t, w.store.RecordFailure(t.Context(), acctKey(e2eUser), at))
+
+					_, _, err := w.store.AddStreakFailure(t.Context(), acctKey(e2eUser), at,
+						at.Add(-24*time.Hour), 10, at.Add(24*time.Hour))
+					require.NoError(t, err)
+				}
+
+				require.Equal(t, 3, failures(t, w), "the failures are seeded")
+				require.Equal(t, 3, streak(t, w), "the streak is seeded")
+
+				w.change = func(*httpsec.Exchange) error { return errConsumerRejectsChange }
+			},
+			request: withCurrent(e2ePassword),
+			assert: func(t *testing.T, w *rowWorld, got proofRun) {
+				t.Helper()
+
+				require.ErrorIs(t, got.out.err, errConsumerRejectsChange)
+				assert.True(t, got.ran, "the consumer's function ran")
+				assert.Zero(t, failures(t, w), "the proof cleared the failures")
+				assert.Zero(t, streak(t, w), "the proof cleared the streak")
+			},
+		},
+		{
+			name:  "the consumer's function still reads the new password from the body after the check",
+			setup: proofSetup{gateOpts: checked},
+			prepare: func(_ *testing.T, w *rowWorld) {
+				w.change = func(ex *httpsec.Exchange) error {
+					if got := ex.Request.FormValue("password"); got != endNewPassword {
+						return fmt.Errorf("form value password = %q", got)
+					}
+
+					body, err := ex.Request.Body(httpsec.DefaultLoginBodyLimit)
+					if err != nil {
+						return err
+					}
+
+					if !strings.Contains(string(body), "password="+url.QueryEscape(endNewPassword)) {
+						return fmt.Errorf("body lost the new password: %q", body)
+					}
+
+					return w.writeNewPassword(ex)
+				}
+			},
+			request: withCurrent(e2ePassword),
+			assert: func(t *testing.T, w *rowWorld, got proofRun) {
+				t.Helper()
+
+				changed(t, w.pwEndWorld, got)
 			},
 		},
 		{
@@ -495,7 +604,7 @@ func TestPasswordChangeEndpoint_CurrentPassword(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			setup := pwEndSetup{gateOpts: tc.setup.gateOpts}
+			setup := pwEndSetup{gateOpts: tc.setup.gateOpts, oneSlot: tc.setup.oneSlot}
 			if tc.setup.store != nil {
 				tc.setup.store.Store = must.Must(lockout.NewMemoryAttemptStore())
 				setup.lock = must.Must(lockout.New(lockout.WithAttemptStore(tc.setup.store),
@@ -513,6 +622,45 @@ func TestPasswordChangeEndpoint_CurrentPassword(t *testing.T) {
 			tc.assert(t, w, w.changeAs(ctx, t, tc.request(ctx)))
 		})
 	}
+}
+
+// TestPasswordChangeEndpoint_LockIsNotAnOracle pins that a locked account's
+// refusal is the same response as a wrong password's, so the endpoint does not
+// tell the caller whether the account is locked.
+func TestPasswordChangeEndpoint_LockIsNotAnOracle(t *testing.T) {
+	t.Parallel()
+
+	run := func(t *testing.T, locked bool, current string) proofRun {
+		t.Helper()
+
+		store := &hookedLockoutStore{Store: must.Must(lockout.NewMemoryAttemptStore())}
+		lock := must.Must(lockout.New(lockout.WithAttemptStore(store), lockout.WithFailureStreakLimit(10)))
+		w := newPwEndWorld(t, pwEndSetup{
+			gateOpts: []httpsec.PasswordChangeOption{httpsec.WithPasswordChangeCurrentPassword()},
+			lock:     lock,
+		})
+
+		if locked {
+			for i := range 7 {
+				require.NoError(t, store.RecordFailure(t.Context(), acctKey(e2eUser),
+					time.Now().Add(-time.Duration(i)*time.Second)))
+			}
+		}
+
+		return w.changeAs(t.Context(), t, changeValues(t.Context(), url.Values{proofField: {current}}))
+	}
+
+	wrong := run(t, false, "not the password")
+	locked := run(t, true, e2ePassword)
+
+	require.ErrorIs(t, locked.out.err, lockout.ErrAccountLocked)
+	assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(wrong.out.err))
+	assert.Equal(t, httpsec.StatusForError(wrong.out.err), httpsec.StatusForError(locked.out.err),
+		"the locked answer has the wrong password's status")
+	assert.Equal(t, wrong.out.rec.Code, locked.out.rec.Code)
+	assert.Equal(t, wrong.out.rec.Body.String(), locked.out.rec.Body.String(),
+		"the locked answer has the wrong password's body")
+	assert.Equal(t, wrong.out.rec.Header().Get("Retry-After"), locked.out.rec.Header().Get("Retry-After"))
 }
 
 // TestPasswordChangeEndpoint_CurrentPasswordIsTheSessionUsers pins that the
@@ -680,6 +828,18 @@ func TestPasswordChangeEndpoint_ProofConstruction(t *testing.T) {
 			assert: refused("WithPasswordChangeCurrentPassword")},
 		{name: "the current password with password login", opts: gate(httpsec.WithPasswordChangeCurrentPassword()),
 			assert: builds},
+		{
+			name: "the current password with password login given after the gate",
+			opts: func(h *authHarness) []httpsec.Option {
+				return []httpsec.Option{
+					httpsec.EnablePasswordChangeGate(h.sessions,
+						httpsec.WithPasswordChangeEndpoint(testChangePasswordPath, change),
+						httpsec.WithPasswordChangeCurrentPassword()),
+					httpsec.EnableFormLogin(h.formLoginDeps()),
+				}
+			},
+			assert: builds,
+		},
 	}
 
 	for _, tc := range cases {

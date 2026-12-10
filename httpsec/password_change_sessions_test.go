@@ -113,6 +113,10 @@ type pwEndSetup struct {
 	// idle replaces the sessions' idle timeout of an hour, so a row can age a
 	// sign-in past it without the session expiring.
 	idle time.Duration
+	// oneSlot bounds the password authenticator to a single verification slot
+	// that never waits, so a row can hold the slot and see a check refused
+	// busy.
+	oneSlot bool
 }
 
 // pwEndWorld is a chain with form login, role switching and the password-change
@@ -128,6 +132,10 @@ type pwEndWorld struct {
 	ends     *pwEndReports
 	logs     *syncBuffer
 	bearer   bool
+
+	// authn is the password authenticator the world's form login checks
+	// through, for a row that holds one of its verification slots.
+	authn *authenticate.UsernamePasswordAuthenticator
 
 	// attempts is the attempt store form login records into.
 	attempts policy.AttemptStore
@@ -200,8 +208,13 @@ func newPwEndWorld(t *testing.T, setup pwEndSetup) *pwEndWorld {
 	users.EXPECT().LoadByUsername(gomock.Any(), e2eAddress).AnyTimes().
 		DoAndReturn(func(context.Context, string) (*identity.Details, error) { return details(e2eUser), nil })
 
-	authn := must.Must(authenticate.NewUsernamePasswordAuthenticator(users,
-		authenticate.WithPasswordEncoder(enc)))
+	authnOpts := []authenticate.PasswordOption{authenticate.WithPasswordEncoder(enc)}
+	if setup.oneSlot {
+		authnOpts = append(authnOpts, authenticate.WithPasswordVerificationLimit(1, 0))
+	}
+
+	authn := must.Must(authenticate.NewUsernamePasswordAuthenticator(users, authnOpts...))
+	w.authn = authn
 
 	deps := httpsec.SessionBearerDeps{Sessions: w.sessions, Users: users}
 	delivery := httpsec.EnableSessionCookie(deps, setup.cookieOpts...)
