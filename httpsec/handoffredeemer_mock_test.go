@@ -42,9 +42,9 @@ func (m *MockHandoffRedeemer) EXPECT() *MockHandoffRedeemerMockRecorder {
 }
 
 // Redeem mocks base method.
-func (m *MockHandoffRedeemer) Redeem(ctx context.Context, code string, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
+func (m *MockHandoffRedeemer) Redeem(ctx context.Context, code string, proof oidc.BindingProof, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
 	m.ctrl.T.Helper()
-	varargs := []any{ctx, code}
+	varargs := []any{ctx, code, proof}
 	for _, a := range checks {
 		varargs = append(varargs, a)
 	}
@@ -55,9 +55,9 @@ func (m *MockHandoffRedeemer) Redeem(ctx context.Context, code string, checks ..
 }
 
 // Redeem indicates an expected call of Redeem.
-func (mr *MockHandoffRedeemerMockRecorder) Redeem(ctx, code any, checks ...any) *MockHandoffRedeemerRedeemCall {
+func (mr *MockHandoffRedeemerMockRecorder) Redeem(ctx, code, proof any, checks ...any) *MockHandoffRedeemerRedeemCall {
 	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx, code}, checks...)
+	varargs := append([]any{ctx, code, proof}, checks...)
 	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Redeem", reflect.TypeOf((*MockHandoffRedeemer)(nil).Redeem), varargs...)
 	return &MockHandoffRedeemerRedeemCall{Call: call}
 }
@@ -74,13 +74,13 @@ func (c *MockHandoffRedeemerRedeemCall) Return(arg0 oidc.HandoffResult, arg1 err
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockHandoffRedeemerRedeemCall) Do(f func(context.Context, string, ...oidc.RedeemCheck) (oidc.HandoffResult, error)) *MockHandoffRedeemerRedeemCall {
+func (c *MockHandoffRedeemerRedeemCall) Do(f func(context.Context, string, oidc.BindingProof, ...oidc.RedeemCheck) (oidc.HandoffResult, error)) *MockHandoffRedeemerRedeemCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockHandoffRedeemerRedeemCall) DoAndReturn(f func(context.Context, string, ...oidc.RedeemCheck) (oidc.HandoffResult, error)) *MockHandoffRedeemerRedeemCall {
+func (c *MockHandoffRedeemerRedeemCall) DoAndReturn(f func(context.Context, string, oidc.BindingProof, ...oidc.RedeemCheck) (oidc.HandoffResult, error)) *MockHandoffRedeemerRedeemCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

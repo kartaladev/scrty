@@ -350,6 +350,60 @@ func TestOIDCLogin_CookieChainCallback(t *testing.T) {
 	}
 }
 
+// TestOIDCCookieConveyance_RefusesACallbackReplayedInAnotherBrowser pins why the
+// cookie chain's own conveyance needs no handoff binding: it completes the
+// sign-in inside the callback, which the flow cookie binds to the browser that
+// started the login. An attacker who stops at their own provider redirect and
+// has a victim's browser follow it gets an invalid state, no session and no
+// cookie, whether that browser holds no flow cookie or one of its own; the flow
+// stays live for the browser that started it.
+func TestOIDCCookieConveyance_RefusesACallbackReplayedInAnotherBrowser(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name string
+
+		// victimHandle is the flow cookie the victim's browser holds, "" for none.
+		victimHandle func(t *testing.T, chain *httpsec.Chain) string
+	}
+
+	cases := []testCase{
+		{
+			name:         "a browser holding no flow cookie",
+			victimHandle: func(*testing.T, *httpsec.Chain) string { return "" },
+		},
+		{
+			name: "a browser holding a flow cookie of its own",
+			victimHandle: func(t *testing.T, chain *httpsec.Chain) string {
+				return startLogin(t, chain, "").handle
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newOIDCHarness(t)
+			chain, err := oidcCookieChain(h, referenceUsers(t), nil)
+			require.NoError(t, err)
+
+			attacker := startLogin(t, chain, "")
+
+			replayed := serve(t, chain, callbackRequest(t.Context(), attacker.genuineCallback(), tc.victimHandle(t, chain)))
+			require.ErrorIs(t, replayed.err, oidc.ErrInvalidState)
+			assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(replayed.err))
+			noSessionCookie(t, replayed)
+			assert.Empty(t, replayed.rec.Header().Get("Location"))
+			assert.Zero(t, h.activeSessions(t), "the replay signs no one in")
+
+			own := serve(t, chain, callbackRequest(t.Context(), attacker.genuineCallback(), attacker.handle))
+			require.NoError(t, own.err, "the flow is still the starting browser's")
+			assert.Equal(t, http.StatusSeeOther, own.rec.Code)
+		})
+	}
+}
+
 // TestOIDCLogin_CookieChainRefusesHandoff pins that a cookie chain conveys a
 // federated login in its callback alone: a handoff manager, and every option
 // that governs only a handoff's redemption, are configuration errors from
@@ -413,6 +467,16 @@ func TestOIDCLogin_CookieChainRefusesHandoff(t *testing.T) {
 				return err
 			},
 			assert: refused("WithOIDCHandoffRateLimit"),
+		},
+		{
+			name: "handoff verifier",
+			build: func(t *testing.T, h *oidcHarness) error {
+				cookie(t, h)
+				_, err := h.assemble(nil, httpsec.WithOIDCSessions(h.sessions), httpsec.WithOIDCHandoffVerifier())
+
+				return err
+			},
+			assert: refused("WithOIDCHandoffVerifier", "EnableSessionCookie"),
 		},
 		{
 			name: "token generator",

@@ -173,8 +173,10 @@ func TestCheckCSRFToken_OutsideAnyChain(t *testing.T) {
 // from nothing the request carried, as a consumer's redeemer may.
 type detachedRedeemer struct{ handoffs *oidc.Handoff }
 
-func (r detachedRedeemer) Redeem(_ context.Context, code string, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
-	return r.handoffs.Redeem(context.Background(), code, checks...) //nolint:contextcheck // detached on purpose
+func (r detachedRedeemer) Redeem(
+	_ context.Context, code string, proof oidc.BindingProof, checks ...oidc.RedeemCheck,
+) (oidc.HandoffResult, error) {
+	return r.handoffs.Redeem(context.Background(), code, proof, checks...) //nolint:contextcheck // detached on purpose
 }
 
 func TestCSRF_TokenAtRedemption(t *testing.T) {

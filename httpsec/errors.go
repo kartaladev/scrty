@@ -58,6 +58,9 @@ var (
 	// ErrOIDCThrottled refuses a request to the authorization, resume, end-session,
 	// logout confirmation or code-entry endpoint that the endpoint will not hear: its source
 	// is over the limit, the limiter could not answer, or the source cannot be attributed.
+	// It also refuses a federated login start (EnableOIDCLogin) whose source is over the
+	// login-start limit or cannot be attributed; a login-start limiter that cannot answer
+	// is ErrOIDCLoginStartUnavailable there.
 	// It fails closed, as ratelimit.ErrThrottled does, and wraps it, so a consumer matching
 	// either identity reaches it. At code entry the limit is the provider's
 	// (oidcprovider.ErrUserCodeThrottled), which the refusal also matches.
@@ -67,6 +70,15 @@ var (
 	// the user in", which a page may answer by sending the browser back at once. The
 	// token endpoints keep the 401 their clients are told to expect.
 	ErrOIDCThrottled = fmt.Errorf("httpsec: too many requests: %w", ratelimit.ErrThrottled)
+
+	// ErrOIDCLoginStartUnavailable refuses a federated login start
+	// (EnableOIDCLogin) whose source the login-start limiter could not judge:
+	// the limiter failed, or the request ended before it answered. The start
+	// fails closed, before any flow is stored, as every source guard does. It
+	// maps to 503: the limit was not reached, and the client may retry. A source
+	// over the limit, or one that cannot be attributed, is ErrOIDCThrottled
+	// instead.
+	ErrOIDCLoginStartUnavailable = errors.New("httpsec: the login start cannot be admitted now")
 
 	// ErrOIDCInvalidEndSession refuses an end-session request that must end nothing and
 	// must not be redirected: an id_token_hint failing its checks under a key still
@@ -445,9 +457,13 @@ var statusTable = []statusRow{
 	// The list limiter could not decide; the listing fails closed.
 	{ErrAdminListUnavailable, http.StatusServiceUnavailable},
 
-	// A browser endpoint of the OpenID Provider that will not hear its source. It wraps
-	// ratelimit.ErrThrottled, so its row must stand ahead of the one below.
+	// A browser endpoint of the OpenID Provider, or a federated login start, that will
+	// not hear its source. It wraps ratelimit.ErrThrottled, so its row must stand ahead
+	// of the one below.
 	{ErrOIDCThrottled, http.StatusTooManyRequests},
+	// A federated login start whose limiter could not answer: it fails closed, and the
+	// client may retry.
+	{ErrOIDCLoginStartUnavailable, http.StatusServiceUnavailable},
 	// The provider's own user-code entry throttle, which matches ratelimit.ErrThrottled too,
 	// reached unwrapped from a consumer's own code-entry handler: a browser endpoint's 429.
 	{oidcprovider.ErrUserCodeThrottled, http.StatusTooManyRequests},
@@ -530,6 +546,10 @@ var statusTable = []statusRow{
 	{passkey.ErrMalformedResponse, http.StatusBadRequest},
 	{recovery.ErrMalformed, http.StatusBadRequest},
 	{oidc.ErrInvalidLogoutToken, http.StatusBadRequest},
+	// A login start whose handoff challenge is not the unpadded base64url
+	// SHA-256 of a verifier (WithOIDCHandoffVerifier): a malformed start, with no
+	// flow stored. It is no authentication failure and no configuration error.
+	{oidc.ErrInvalidHandoffChallenge, http.StatusBadRequest},
 	{ErrRequestTooLarge, http.StatusRequestEntityTooLarge},
 
 	// A new password refused as reused: the request is well formed and the

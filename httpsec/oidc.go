@@ -54,7 +54,21 @@ const (
 	// DefaultOIDCNextParam is the query parameter the authorize endpoint
 	// reads the requested post-login destination from.
 	DefaultOIDCNextParam = "next"
+
+	// DefaultOIDCHandoffChallengeParam is the query parameter of a login
+	// start that carries the handoff challenge (WithOIDCHandoffVerifier).
+	DefaultOIDCHandoffChallengeParam = "handoff_challenge"
+
+	// DefaultOIDCHandoffVerifierParam is the form field a redemption carries
+	// the handoff verifier in (WithOIDCHandoffVerifier).
+	DefaultOIDCHandoffVerifierParam = "handoff_verifier"
 )
+
+// OIDCHandoffCookie is the cookie the callback binds a handoff code to the
+// browser with. Its name is fixed: the __Host- prefix is what stops another
+// host of the domain planting a value in it, so there is no option to replace
+// it.
+const OIDCHandoffCookie = "__Host-scrty-handoff"
 
 // The allowance a source gets before handoff redemptions are refused.
 const (
@@ -62,11 +76,21 @@ const (
 	defaultHandoffFailureWindow = 5 * time.Minute
 )
 
+// How many logins one source may start before its starts are refused (D2):
+// the provider's own authorization figure, which leaves room for everyone
+// behind one corporate address signing in at once, while one source can no
+// longer fill the default flow store.
+const (
+	oidcLoginStartLimit  = 300
+	oidcLoginStartWindow = time.Minute
+)
+
 // The flows the federated-login endpoints name their rate-limit buckets and
 // refusal-log keys after, so a source that exhausts its redemption allowance
 // still has its own allowance at every other endpoint, and the chain's sampled
 // refusal log groups each endpoint's refusals under its own prefix.
 const (
+	oidcLoginStartFlow  = "oidc.login-start"
 	oidcCallbackFlow    = "oidc.callback"
 	oidcHandoffFlow     = "oidc.handoff"
 	oidcBackchannelFlow = "oidc.backchannel"
@@ -88,6 +112,14 @@ type CallbackSuccess func(ex *Exchange, res oidc.CallbackResult, next string) er
 // contract: it must run the checks it is handed, against the user it will
 // return and that user's password-change time, return the first check's error
 // unchanged, and consume the code only after every check passed.
+//
+// proof is what the request presented to prove the code's binding (D1): the
+// OIDCHandoffCookie cookie, and with WithOIDCHandoffVerifier the handoff
+// verifier. A replacement must refuse a code its proof does not prove, before
+// anything else and without spending it, as the default does: the endpoint
+// cannot tell a replacement that ignored the proof from one that judged it, and
+// one that ignores it redeems a code in any browser, which is the login CSRF the
+// binding closes.
 //
 // The login completion step reuses the post-authentication decision the
 // endpoint's own check made before the code was spent; it does not evaluate
@@ -116,7 +148,7 @@ type CallbackSuccess func(ex *Exchange, res oidc.CallbackResult, next string) er
 // What the endpoint cannot do is un-spend a code a replacement consumed before
 // it was refused.
 type HandoffRedeemer interface {
-	Redeem(ctx context.Context, code string, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error)
+	Redeem(ctx context.Context, code string, proof oidc.BindingProof, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error)
 }
 
 // BackchannelLogoutScope is which of a user's sessions a back-channel logout
@@ -203,12 +235,22 @@ type oidcInterceptor struct {
 	// token, decided when the chain is built (config.wireCSRF).
 	csrfToken bool
 
+	// startLimiter is WithOIDCLoginStartLimiter's, nil when the chain's factory
+	// builds the login-start limiter; startGuard is the login-start source
+	// guard built from it, whatever conveys the login.
+	startLimiter ratelimit.Limiter
+	startGuard   sourceGuard
+
 	// limiter, limit and window are what the redemption source guard is built
 	// from. A nil limiter means a dedicated in-memory one of limit per window.
 	limiter       ratelimit.Limiter
 	limit         int
 	window        time.Duration
 	countRefusals bool
+
+	// handoffVerifier is WithOIDCHandoffVerifier: a login start may carry a
+	// handoff challenge, and a redemption is read for the handoff verifier.
+	handoffVerifier bool
 
 	// The *Set fields record whether the option beside them ran, so check can
 	// refuse it precisely when it was given beside WithOIDCCallbackSuccess,
@@ -257,15 +299,19 @@ func (i *oidcInterceptor) wire(c *Chain) {
 	i.challengeMethods = c.challengeMethods
 }
 
-// flushRefusalLogs reports what the redemption source guard, the OIDC manager
-// (and through it a broker that can flush) and the handoff manager are holding
-// back. A login conveyed by WithOIDCCallbackSuccess has neither a guard nor a
+// flushRefusalLogs reports what the login-start and redemption source guards,
+// the OIDC manager (and through it a broker that can flush) and the handoff
+// manager are holding back. A login conveyed by WithOIDCCallbackSuccess has no
 // handoff manager, so each is flushed only when it exists.
 //
 // The relying party returns what a consumer's broker returns from its own flush,
 // so its error is joined with the handoff manager's and returned, and the
 // handoff manager is flushed even when the relying party's flush failed.
 func (i *oidcInterceptor) flushRefusalLogs() error {
+	if i.startGuard != nil {
+		i.startGuard.Flush()
+	}
+
 	if i.guard != nil {
 		i.guard.Flush()
 	}

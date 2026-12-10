@@ -30,7 +30,8 @@ func (i *oidcInterceptor) redeem(ex *Exchange) error {
 		return oidc.ErrInvalidHandoff
 	}
 
-	code := i.readHandoff(ex.Request)
+	form := i.readHandoff(ex.Request)
+	code := form.Get(DefaultOIDCHandoffParam)
 	if code == "" {
 		// Nothing to redeem, which is a failed attempt like any wrong code:
 		// it is counted, and never reaches the redeemer.
@@ -83,7 +84,7 @@ func (i *oidcInterceptor) redeem(ex *Exchange) error {
 		return login.issue(ctx, in)
 	}
 
-	res, err := i.redeemer.Redeem(ctx, code, checkThenIssue)
+	res, err := i.redeemer.Redeem(ctx, code, i.bindingProof(ex.Request, form), checkThenIssue)
 	// The redeemer is a consumer port and its error is walked below: a chain
 	// that cannot be walked is answered as a plain outage, recorded once.
 	err = porterr.SanitizeTo(ctx, i.log, err, porterr.ErrUnwalkable)
@@ -229,23 +230,45 @@ type oidcHandoffDocument struct {
 	Next string `json:"next"`
 }
 
-// readHandoff reads the handoff code out of a form body, and only out of it.
+// readHandoff reads a redemption's form body, and only it: the handoff code
+// (DefaultOIDCHandoffParam) and, with WithOIDCHandoffVerifier, the handoff
+// verifier (DefaultOIDCHandoffVerifierParam).
 //
 // A handoff code is a credential, and one accepted from a query string is one
 // already written into every access log, proxy log and browser history that saw
-// the URL. A body over the bound, or one that is not a form, reads as no code.
-func (i *oidcInterceptor) readHandoff(r Request) string {
+// the URL; so is a verifier. A body over the bound, or one that is not a form,
+// reads as no values at all, and so as no code.
+func (i *oidcInterceptor) readHandoff(r Request) url.Values {
 	body, err := r.Body(i.bodyLimit)
 	if err != nil || !declaresForm(r.Header("Content-Type")) {
-		return ""
+		return nil
 	}
 
 	values, err := url.ParseQuery(string(body))
 	if err != nil {
-		return ""
+		return nil
 	}
 
-	return values.Get(DefaultOIDCHandoffParam)
+	return values
+}
+
+// bindingProof is what the redemption presents to prove the code's binding
+// (D1): the handoff binding cookie the callback set, and, with
+// WithOIDCHandoffVerifier, the verifier form carries. The handoff manager reads
+// only the one the code's record is bound by, so a cookie never stands in for a
+// verifier, nor a verifier for a cookie. A browser that dropped the cookie
+// presents nothing, which the manager refuses as an invalid handoff, leaving the
+// code unspent.
+func (i *oidcInterceptor) bindingProof(r Request, form url.Values) oidc.BindingProof {
+	var proof oidc.BindingProof
+
+	proof.Cookie, _ = r.Cookie(OIDCHandoffCookie)
+
+	if i.handoffVerifier {
+		proof.Verifier = form.Get(DefaultOIDCHandoffVerifierParam)
+	}
+
+	return proof
 }
 
 //go:generate mockgen -destination=federatedassurancesource_mock_test.go -package=httpsec_test -typed github.com/kartaladev/scrty/policy FederatedAssuranceSource

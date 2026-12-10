@@ -346,6 +346,55 @@ the destination to send the user on to. A consumer who conveys the login another
 backend-for-frontend, say) replaces this whole step with `httpsec.WithOIDCCallbackSuccess`, and no
 handoff code is issued.
 
+A handoff code is never a bearer credential: it is bound to the client that started the login, so a
+code an attacker obtained for their own account cannot sign a victim's browser into it.
+
+- **Cookie binding, the default.** With the code, the callback sets the `__Host-scrty-handoff`
+  cookie (`httpsec.OIDCHandoffCookie`): a fresh 256-bit binder, `HttpOnly`, `Secure`,
+  `SameSite=Lax`, `Path=/`, living as long as the code. Only its SHA-256 digest is stored. The
+  landing page must be on the same site as the chain and POST with the browser's cookies, which a
+  same-origin `fetch` does by default:
+
+  ```js
+  const res = await fetch("/sso/handoff", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ handoff }),
+  });
+  ```
+
+  A browser that dropped the cookie (a cookie blocker, a private window that discards it) is
+  refused like a wrong code, `401`, and the code stays redeemable until it expires. A second login
+  completed in the same browser before the first code is redeemed replaces the cookie, so only the
+  newer code redeems there.
+- **Verifier binding, for a single-page application on another site or a native app.** Such a
+  client holds no first-party cookie. Enable `httpsec.WithOIDCHandoffVerifier()`, then, as PKCE
+  does: draw a verifier of 43 to 128 unreserved characters, start the login with
+  `handoff_challenge=BASE64URL(SHA-256(verifier))` (unpadded), and POST the code with the verifier
+  in the `handoff_verifier` field:
+
+  ```js
+  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = base64url(new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+  sessionStorage.setItem("handoff_verifier", verifier);
+  location.assign("https://app.example.com/sso/login/corp?handoff_challenge=" + challenge);
+
+  // later, on the landing page:
+  await fetch("https://app.example.com/sso/handoff", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ handoff, handoff_verifier: sessionStorage.getItem("handoff_verifier") }),
+  });
+  ```
+
+  where `base64url` encodes bytes as unpadded base64url. A login started without a challenge is still
+  bound by cookie. A malformed or repeated challenge, or any `handoff_challenge` while the option is
+  off, refuses the start with `400` and stores no flow. A durable flow store must keep the challenge.
+
+No option issues an unbound code; a consumer who wants no handoff at all uses
+`httpsec.WithOIDCCallbackSuccess`.
+
 ### The order a credential is issued in
 
 Everywhere the chain hands out a credential (form login and the other first factors, magic-link and
@@ -743,9 +792,13 @@ The two are separate ways to take a user in, and one provider uses one of them:
 
 - Provider configuration is trusted operator input: whoever writes it directs the client secret,
   and every outbound request, to whatever host they name.
-- The discovery/key-set cache, the default flow store and the default handoff rate limiter are
-  per process; a multi-replica deployment needs a shared `oidc.FlowStore` and a shared
-  `httpsec.WithOIDCHandoffLimiter`.
+- The discovery/key-set cache, the default flow store and the default login-start and handoff rate
+  limiters are per process; a multi-replica deployment needs a shared `oidc.FlowStore` and a shared
+  `httpsec.WithRateLimiterFactory` (or `httpsec.WithOIDCLoginStartLimiter` and
+  `httpsec.WithOIDCHandoffLimiter`).
+- One source may start 300 logins a minute (`httpsec.WithOIDCLoginStartLimiter`); beyond it a
+  start is refused with `429` and stores no flow. Many sources together can still fill the default
+  memory flow store; the remedy is a durable flow store or a larger cap.
 - A handoff code is fixed at 60 seconds and travels in a URL; a refused code stays redeemable for
   the rest of that window.
 - Back-channel logout-token replay is bounded by the token's issued-at time, not a used-once store,

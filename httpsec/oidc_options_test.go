@@ -327,6 +327,21 @@ func TestEnableOIDCLoginConstruction(t *testing.T) {
 			assert: refused("WithOIDCHandoffLimiter"),
 		},
 		{
+			name:   "a nil login-start limiter",
+			enable: with(httpsec.WithOIDCLoginStartLimiter(nil)),
+			assert: refused("WithOIDCLoginStartLimiter"),
+		},
+		{
+			name:   "a login-start limiter interface holding a nil pointer",
+			enable: with(httpsec.WithOIDCLoginStartLimiter((*ratelimit.MemoryLimiter)(nil))),
+			assert: refused("WithOIDCLoginStartLimiter"),
+		},
+		{
+			name:   "a login-start limiter with the consumer conveyance, which still starts logins",
+			enable: convey(httpsec.WithOIDCLoginStartLimiter(mustLimiter(t))),
+			assert: built,
+		},
+		{
 			name:   "a zero handoff rate limit",
 			enable: with(httpsec.WithOIDCHandoffRateLimit(0, time.Minute)),
 			assert: refused("WithOIDCHandoffRateLimit"),
@@ -373,6 +388,11 @@ func TestEnableOIDCLoginConstruction(t *testing.T) {
 			name:   "handoff refusal counting given with the consumer conveyance",
 			enable: convey(httpsec.WithOIDCHandoffCountRefusals(false)),
 			assert: refused("WithOIDCHandoffCountRefusals", "WithOIDCCallbackSuccess"),
+		},
+		{
+			name:   "a handoff verifier given with the consumer conveyance",
+			enable: convey(httpsec.WithOIDCHandoffVerifier()),
+			assert: refused("WithOIDCHandoffVerifier", "WithOIDCCallbackSuccess"),
 		},
 		{
 			name:   "a handoff path given with the consumer conveyance",
