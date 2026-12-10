@@ -60,7 +60,7 @@ Lanes in one phase run in parallel, in one message. Dispatches within a lane run
 | 1 | V: provider cache | 10.1 | Sonnet | Cache keying and sweep with given rules |
 | 1 | N: notify, events | 12.1, 12.2 | Sonnet | Encoding swap, attribute addition |
 | 1 | S: store robustness | 8.1–8.4 | Sonnet (8.1 reviewed by Opus) | Known patterns; 8.1 is a refusal a mistake could pass, hence the Opus reviewer |
-| 2 (worktrees) | P-a: lockout core | 6.1–6.5, 7.1 | Opus | Port change, atomic charge, concurrency |
+| 2 (worktrees) | P-a: lockout core | 6.1–6.6, 7.1 | Opus | Port change, atomic charge, concurrency |
 | 2 | P-b: lockout pgx, gorm | 7.2, 7.3 | Opus | Same contract on two more drivers |
 | 2 (worktrees) | O-a: OIDC core | 9.1–9.3 | Opus | Security binding, port change |
 | 2 | O-b: handoff stores and httpsec OIDC | 9.4, 13.5, 13.6 | Opus | Callers of the changed port; login-CSRF fix |
@@ -224,9 +224,9 @@ Repeat it in `store/pgxstore`, `store/gormstore`, `httpsec/fibersec`, `httpsec/g
 - [ ] **Step 2:** Implement: in `case Allow:`, a non-nil `Reason` or `Challenge != ChallengeNone` becomes a deny with the reason sanitised as other reasons are, or `ErrDenied`. Flip the `porterr` row at :270 to expect a Deny with one abort. Add the constructors. Run `go test -race -count=1 ./policy/`. PASS.
 - [ ] **Step 3:** Red row `negative count` in `concurrent_test.go`: the counter returns `(-1, nil)`. Expect Deny with `ErrorIs(reason, policy.ErrTooManySessions)`. FAIL. Implement `count < 0` as a failed count. PASS.
 
-### Task 6 (tasks 6.1–6.5): Lockout charge and retention, core
+### Task 6 (tasks 6.1–6.6): Lockout charge and retention, core
 
-Lane P-a, worktree. Steps 6 and 7 (the 6.2 amendment and 6.5, decided 2026-12-10) land as a P-a fix round in the same worktree, before P-b.
+Lane P-a, worktree. Steps 6–8 (the 6.2 amendment, 6.5, 6.6 and the 6.4 failure-path cases, decided 2026-12-10 after the P-a review) land as two sequential P-a fix dispatches in the same worktree, before P-b: fix A = step 8 and the 6.4 additions; fix B = steps 6 and 7.
 
 **Files:**
 - Modify: `policy/lockout/lockout.go` (the `Store` interface lives where `go doc` shows it; `Policy.Charge`, `Policy.Refund`, `ExpiryTask`, `PurgeExpired`, godoc :150-157 and :748-750), `policy/lockout/lockout_options.go:188-200`, `policy/lockout/attempts.go` (memory store)
@@ -270,9 +270,10 @@ DeleteExpiredAttempts(ctx context.Context, now time.Time) (int, error)
 
 func (p *Policy) Charge(ctx context.Context, key, typed policy.AttemptKey) (Charge, error) // not admitted -> *Error (locked, carrying the wait); zero key -> ErrInvalidAttemptKey
 func (p *Policy) Refund(ctx context.Context, c Charge) error
+func (p *Policy) Fail(ctx context.Context, c Charge) error // 6.6: advances the streak, reports and emits; zero, not-admitted or already-failed charge -> error, nothing advanced
 ```
 
-`Charge` from the policy reports and emits as `RecordFailure` does today.
+`Charge` from the policy takes the window slot only; `Fail` reports and emits as `RecordFailure` does today and advances the streak (6.6). `Charge`'s unexported fields keep what `Fail`/`Refund` need, and it formats (`String`/`GoString`/`Format`) without the identifiers.
 
 - [ ] **Step 1:** Red `TestMemoryAttemptStore_ChargeAtLapseRecordsOne`:
   - 5 failures, the newest older than the 30 s wait; 32 goroutines call `p.Charge`;
@@ -287,11 +288,14 @@ func (p *Policy) Refund(ctx context.Context, c Charge) error
 - [ ] **Step 5:** Suite (`test/storetest`):
   - `RunAttemptStoreSuite` gains: 32-way concurrent `RecordFailure` (all counted); `ChargeFailures` race (exactly one); refund; skew; expired-purge by retention with two retentions; held streak kept;
   - add `brokenLossyAttemptStore` and `TestAttemptStoreSuite_RejectsAStoreThatLosesConcurrentFailures` (child-process run of the suite against it, asserting it fails);
-  - run the memory store with `RequireReaper()`, and fix the stale comments.
+  - run the memory store with `RequireReaper()`, and fix the stale comments;
+  - (6.4 amendment) charge failure-path cases: a key the store cannot hold (NUL, invalid UTF-8) is refused and nothing is written; an unstorable typed identifier charges the key alone with `ErrTypedRecordNotStored`, the charge's ref holds one row and `Refund` removes it; `Refund` of `lockout.NewCharge("x")`, a three-id ref, or another store's ref errors and deletes nothing. Each has a broken-store variant or is shown red by temporary inversion.
 
   Run `(cd test && go test -race -count=1 ./storetest/)`. PASS.
 - [ ] **Step 6 (6.2 amendment):** Red `TestPolicy_PurgeRemovesFailuresPastTheirWindow` (policy/lockout, memory store or a store double recording the `retainUntil` it is handed): with a 15-minute window, failures recorded through the policy 5 and 20 minutes ago; `PurgeExpired` removes exactly the 20-minute-old one and the window count is unchanged (archived `expiry-sweeping` scenario "Recent login failures survive"). Add a row for a 48 h window (a failure 30 h old survives). FAIL on the 24 h fixed retention. Implement: the port signatures above; the policy passes `at + window` to every `RecordFailure`/`RecordFailures` write; remove `writeFailures`' route through `ChargeFailures` for long windows; sqlstore writes the given value instead of `defaultRetention(at)`; update every implementer, double and mock (gopls `implementations`/`references`), regenerate mocks. `test/expirytasks_test.go` `TestExpiryTasks` keeps expecting 3 removed. Run `go test -race -count=1 ./policy/lockout/ ./store/sqlstore/...` and `(cd test && go test -race -count=1 ./storetest/)`. PASS.
-- [ ] **Step 7 (6.5):** Red: the populated-database migration test gains a streak with `newest_failure_at` 3 days before the run; after the migration its `retain_until` is `newest_failure_at + 30 days` and `DeleteExpiredStreaks(now)` keeps it; a streak inserted without `retain_until` after the migration reads back `now() + 30 days` (within a second); attempts keep `+ 24 hours`. FAIL. Amend the migration's streak `UPDATE` to `newest_failure_at + interval '30 days'` and the streak column default to `now() + interval '30 days'`, and its header comment; update the migration pins. Run `(cd store/migrate && go test -count=1 ./...)` and `(cd test && go test -race -count=1 -run 'Migration' .)`. PASS.
+- [ ] **Step 7 (6.5):** Red: the populated-database migration test gains a streak with `newest_failure_at` 3 days before the run; after the migration its `retain_until` is `newest_failure_at + 30 days` and `DeleteExpiredStreaks(now)` keeps it; a streak inserted without `retain_until` after the migration reads back `now() + 30 days` (within a second); attempts keep `+ 24 hours`. FAIL. Amend the migration's streak `UPDATE` to `newest_failure_at + interval '30 days'` and the streak column default to `now() + interval '30 days'`, add `CREATE INDEX scrty_login_failure_streaks_retain_until_idx ON scrty_login_failure_streaks (retain_until) WHERE held_at IS NULL` (dropped in Down; the rollback test still sees exactly the baseline), and its header comment; update the migration pins. Run `(cd store/migrate && go test -count=1 ./...)` and `(cd test && go test -race -count=1 -run 'Migration' .)`. PASS.
+
+- [ ] **Step 8 (6.6):** Red `TestPolicy_RefundedChargesDoNotHold` (`WithFailureStreakLimit(6)`, default store; six `Charge`+`Refund` pairs at one instant; the seventh `Charge` is admitted, `FailureStreak` unchanged, no lock reported, no event). Red `TestPolicy_FailAdvancesTheStreak` (table, `assert` closures: six charge+`Fail` pairs hold at the cap and emit one held report; a second `Fail` of one charge errors and advances nothing; `Fail` of a not-admitted or zero charge errors). Red `TestPolicy_ChargeRefusedWhenHeldMeanwhile` (streak at cap−1; charge A and B admitted; `Fail(A)` holds; `Fail(B)` returns the held `*lockout.Error`). FAIL. Implement: move the streak advance and reporting from the charge branch of `record()` (`lockout_observer.go`) into `Fail`; `Refund` godoc no longer documents the streak remainder. Godoc: `ChargeRule` caller obligations (non-zero `Since`, `RetainUntil` after `at`); `ChargeFailures` takes a second pool connection inside a caller's transaction; `PurgeExpired` and sqlstore's attempt store state the shared-identifier limit (D22). Run `go test -race -count=1 ./policy/lockout/` and `(cd test && go test -race -count=1 ./storetest/)`. PASS.
 
 ### Task 7 (tasks 7.1–7.3): Lockout on durable stores
 
@@ -454,7 +458,7 @@ Before writing, confirm the existing revoker port names with `go doc ./admin`; r
 Lanes O-b (13.5, 13.6) and H-a … H-d.
 
 **Interfaces:**
-- Consumes: `lockout.Policy.Charge`/`Refund` (Task 6), `oidc.HandoffBinding`/`BindingProof`/`Handoff.Redeem` (Task 9), `jose.CanonicalSegment` (Task 2).
+- Consumes: `lockout.Policy.Charge`/`Refund`/`Fail` (Task 6), `oidc.HandoffBinding`/`BindingProof`/`Handoff.Redeem` (Task 9), `jose.CanonicalSegment` (Task 2).
 - Produces:
   - `func WithPasswordChangeRecency(d time.Duration) Option` (≤ 0 gives `ErrConfig`)
   - `func WithPasswordChangeCurrentPassword(field ...string) Option` (default field `current_password`)
@@ -466,7 +470,7 @@ Lanes O-b (13.5, 13.6) and H-a … H-d.
 Before naming them, check the option type with `go doc ./httpsec Option`, and match the existing `With…` style.
 
 - [ ] **13.1 (H-a):** Red `TestFormLogin_BurstAtALapseRecordsOneGuess` (40 concurrent at a lapse with 4 slots and with default slots: failures 6, password checked once) and `TestBasicAuth_BurstAtALapseRecordsOneGuess`. Turn `TestFormLogin_PacedBurstsReachTheCeilingWithinTheWindow` into the regression: the ceiling is never reached in 24 h of bursts of 8. FAIL.
-  - Implement: `judgePassword` (`login.go:600-640`) and `basic.go:186-290` call `Charge` after pre-authentication passes and before taking a verification slot. A not-admitted charge refuses as locked. A success calls `Reset`. An outage or a caller-ended request calls `Refund`. Record no further failure.
+  - Implement: `judgePassword` (`login.go:600-640`) and `basic.go:186-290` call `Charge` after pre-authentication passes and before taking a verification slot. A not-admitted charge refuses as locked. A success calls `Reset`. A password judged wrong calls `Fail` with the charge (no other outcome does). An outage or a caller-ended request calls `Refund`. Record no further failure. Add a row: a login abandoned after its charge leaves the streak unchanged.
   - Update the strict store-call expectations named in tasks 13.1. Run the 13.1 command. PASS.
 - [ ] **13.2 (H-a):** Red `TestBasicAuth_AcceptsCredentialsInRFC9110Shapes` (`BASIC x`, `Basic  x`). FAIL. Route through `presentedCredential`, and invert the `basic_test.go:86` row. PASS.
 - [ ] **13.3 (H-a):** Red `TestChain_RefusesRepeatedAuthorizationHeader` (table):

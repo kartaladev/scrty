@@ -111,6 +111,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 - [ ] 6.4 Extend `test/storetest` attempt suite (H9, D25):
   - a 32-way concurrent `RecordFailure` case;
   - the `ChargeFailures`/`Refund` race and refund cases;
+  - the charge failure paths: a key the store cannot hold is refused with nothing written; an unstorable typed identifier charges the key alone with `ErrTypedRecordNotStored` and a refund removes it; a `Refund` of an unreadable or foreign charge errors and deletes nothing;
   - a shared-retention purge case;
   - a lossy broken variant, with a test proving the suite fails it;
   - the memory store run with `RequireReaper()`, and the stale comments in `broken_attempts_test.go` and `memory_test.go` fixed.
@@ -119,9 +120,13 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
   Verified by `(cd test && go test -race -count=1 ./storetest/)`.
 
-- [ ] 6.5 Amend the unreleased migration `20261210000000_handoff_binding_attempt_retention.sql` (D21): back-fill `scrty_login_failure_streaks.retain_until` with `newest_failure_at + interval '30 days'` and give that column `DEFAULT now() + interval '30 days'`; attempts keep `+ 24 hours`. Update the migration pins.
+- [ ] 6.5 Amend the unreleased migration `20261210000000_handoff_binding_attempt_retention.sql` (D21): back-fill `scrty_login_failure_streaks.retain_until` with `newest_failure_at + interval '30 days'` and give that column `DEFAULT now() + interval '30 days'`; attempts keep `+ 24 hours`. Add the partial index `ON scrty_login_failure_streaks (retain_until) WHERE held_at IS NULL` (and drop it in Down). Update the migration pins.
   - Red: the populated-database migration test gains a streak whose newest failure is 3 days old; after the migration, `DeleteExpiredStreaks(now)` keeps it.
   - Verified by `(cd store/migrate && go test -count=1 ./...)` and `(cd test && go test -race -count=1 -run 'Migration' .)`.
+
+- [ ] 6.6 Only a judged-wrong password advances the consecutive count (D20): `Charge` takes the window slot only; `Policy.Fail(ctx, Charge) error` advances the streak and emits the lock/held reports and events, and refuses a zero, not-admitted or already-failed charge; a charge that finds its identifier held after `Fail` is refused as held; `Charge` formats without its identifiers. Godoc: `ChargeRule` caller obligations (non-zero `Since`, `RetainUntil` after `at`), `ChargeFailures` second connection inside a caller's transaction, `PurgeExpired` and the durable stores' shared-identifier limit (D22).
+  - Red: `TestPolicy_RefundedChargesDoNotHold` (cap 6; six charge+refund pairs; the seventh charge is admitted, no hold, no lock reported); `TestPolicy_FailAdvancesTheStreak` (table: wrong password holds at the cap; double `Fail` refused; not-admitted refused); `TestPolicy_ChargeRefusedWhenHeldMeanwhile`.
+  - Verified by `go test -race -count=1 ./policy/lockout/` and `(cd test && go test -race -count=1 ./storetest/)`.
 
 ## 7. Lockout charge and retention on durable stores
 
@@ -192,7 +197,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 These tasks are sequential dispatches of one lane, because they share the package. They need groups 2, 5, 6 and 9.
 
-- [ ] 13.1 H1 wiring (D20): `judgePassword` and `basic.go` charge after pre-authentication and before the password check. A refused charge is refused as locked without taking a verification slot. A refund runs on an outage or on a caller that ended its request. Update the strict store-call expectations in `login_account_key_test.go`, `lockout_porterr_test.go` and `password_outage_test.go`.
+- [ ] 13.1 H1 wiring (D20): `judgePassword` and `basic.go` charge after pre-authentication and before the password check. A refused charge is refused as locked without taking a verification slot. A refund runs on an outage or on a caller that ended its request. A password judged wrong calls `Policy.Fail` with the charge (D20), which advances the streak and reports; no other outcome does. Update the strict store-call expectations in `login_account_key_test.go`, `lockout_porterr_test.go` and `password_outage_test.go`.
   - Red: `TestFormLogin_BurstAtALapseRecordsOneGuess` (40 concurrent at a lapse, 4 slots and default slots); `TestFormLogin_PacedBurstsReachTheCeilingWithinTheWindow` (now: never reached); `TestBasicAuth_BurstAtALapseRecordsOneGuess`.
   - Verified by `go test -race -count=1 -run 'TestFormLogin|TestBasicAuth|TestLogin|TestLockout|TestPassword' ./httpsec/`.
 - [ ] 13.2 B2 (D9): Basic matches the scheme case-insensitively, with `1*SP`, through `presentedCredential`. Invert the `basic_test.go:86` row.

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A lockout purge keeps what another policy on the same store still counts
-Durable attempt stores SHALL record with each failure, and each consecutive-failure count, how long its lockout policy keeps it. A purge SHALL delete only rows past their own retention, whichever policy's task runs. Two lockout policies with different windows over one database SHALL therefore never shorten each other's lock.
+Durable attempt stores SHALL record with each failure, and each consecutive-failure count, how long its lockout policy keeps it. A purge SHALL delete only rows past their own retention, whichever policy's task runs. Two lockout policies with different windows over one database SHALL therefore never shorten each other's lock on the failures each records itself.
 
 #### Scenario: Hourly and daily policies share a table
 - **WHEN** a daily policy and an hourly policy record into the same durable attempt store, `ada` has five failures recorded by the daily policy two hours ago, and the hourly policy's expiry task runs
