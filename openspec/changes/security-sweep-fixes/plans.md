@@ -60,7 +60,7 @@ Lanes in one phase run in parallel, in one message. Dispatches within a lane run
 | 1 | V: provider cache | 10.1 | Sonnet | Cache keying and sweep with given rules |
 | 1 | N: notify, events | 12.1, 12.2 | Sonnet | Encoding swap, attribute addition |
 | 1 | S: store robustness | 8.1–8.4 | Sonnet (8.1 reviewed by Opus) | Known patterns; 8.1 is a refusal a mistake could pass, hence the Opus reviewer |
-| 2 (worktrees) | P-a: lockout core | 6.1–6.4, 7.1 | Opus | Port change, atomic charge, concurrency |
+| 2 (worktrees) | P-a: lockout core | 6.1–6.5, 7.1 | Opus | Port change, atomic charge, concurrency |
 | 2 | P-b: lockout pgx, gorm | 7.2, 7.3 | Opus | Same contract on two more drivers |
 | 2 (worktrees) | O-a: OIDC core | 9.1–9.3 | Opus | Security binding, port change |
 | 2 | O-b: handoff stores and httpsec OIDC | 9.4, 13.5, 13.6 | Opus | Callers of the changed port; login-CSRF fix |
@@ -224,14 +224,15 @@ Repeat it in `store/pgxstore`, `store/gormstore`, `httpsec/fibersec`, `httpsec/g
 - [ ] **Step 2:** Implement: in `case Allow:`, a non-nil `Reason` or `Challenge != ChallengeNone` becomes a deny with the reason sanitised as other reasons are, or `ErrDenied`. Flip the `porterr` row at :270 to expect a Deny with one abort. Add the constructors. Run `go test -race -count=1 ./policy/`. PASS.
 - [ ] **Step 3:** Red row `negative count` in `concurrent_test.go`: the counter returns `(-1, nil)`. Expect Deny with `ErrorIs(reason, policy.ErrTooManySessions)`. FAIL. Implement `count < 0` as a failed count. PASS.
 
-### Task 6 (tasks 6.1–6.4): Lockout charge and retention, core
+### Task 6 (tasks 6.1–6.5): Lockout charge and retention, core
 
-Lane P-a, worktree.
+Lane P-a, worktree. Steps 6 and 7 (the 6.2 amendment and 6.5, decided 2026-12-10) land as a P-a fix round in the same worktree, before P-b.
 
 **Files:**
 - Modify: `policy/lockout/lockout.go` (the `Store` interface lives where `go doc` shows it; `Policy.Charge`, `Policy.Refund`, `ExpiryTask`, `PurgeExpired`, godoc :150-157 and :748-750), `policy/lockout/lockout_options.go:188-200`, `policy/lockout/attempts.go` (memory store)
 - Modify: `test/storetest/attempts_suite.go`, `streak_suite.go`, `broken_attempts_test.go`, `memory_test.go`
 - Modify: every implementer and test double of `lockout.Store` that gopls `implementations` lists, including `test/internal/storefix` wrappers
+- Modify (step 7): `store/migrate/securitystate/20261210000000_handoff_binding_attempt_retention.sql` and its pins; the populated-database migration test (gopls/`rg` for `retain_until` under `test/` and `store/migrate/`)
 
 **Interfaces (produced; every later task uses these names):**
 
@@ -253,6 +254,10 @@ type Charge struct {
 // Store gains:
 ChargeFailures(ctx context.Context, key, typed string, at time.Time, rule ChargeRule) (Charge, error)
 Refund(ctx context.Context, c Charge) error
+
+// Store's RecordFailure and RecordFailures gain retainUntil (6.2 amendment):
+RecordFailure(ctx context.Context, key string, at, retainUntil time.Time) error
+RecordFailures(ctx context.Context, key, typed string, at, retainUntil time.Time) error
 
 // Store's AddStreakFailure gains retainUntil:
 AddStreakFailure(ctx context.Context, key string, at, since time.Time, limit int, retainUntil time.Time) (FailureStreak, bool, error)
@@ -285,6 +290,8 @@ func (p *Policy) Refund(ctx context.Context, c Charge) error
   - run the memory store with `RequireReaper()`, and fix the stale comments.
 
   Run `(cd test && go test -race -count=1 ./storetest/)`. PASS.
+- [ ] **Step 6 (6.2 amendment):** Red `TestPolicy_PurgeRemovesFailuresPastTheirWindow` (policy/lockout, memory store or a store double recording the `retainUntil` it is handed): with a 15-minute window, failures recorded through the policy 5 and 20 minutes ago; `PurgeExpired` removes exactly the 20-minute-old one and the window count is unchanged (archived `expiry-sweeping` scenario "Recent login failures survive"). Add a row for a 48 h window (a failure 30 h old survives). FAIL on the 24 h fixed retention. Implement: the port signatures above; the policy passes `at + window` to every `RecordFailure`/`RecordFailures` write; remove `writeFailures`' route through `ChargeFailures` for long windows; sqlstore writes the given value instead of `defaultRetention(at)`; update every implementer, double and mock (gopls `implementations`/`references`), regenerate mocks. `test/expirytasks_test.go` `TestExpiryTasks` keeps expecting 3 removed. Run `go test -race -count=1 ./policy/lockout/ ./store/sqlstore/...` and `(cd test && go test -race -count=1 ./storetest/)`. PASS.
+- [ ] **Step 7 (6.5):** Red: the populated-database migration test gains a streak with `newest_failure_at` 3 days before the run; after the migration its `retain_until` is `newest_failure_at + 30 days` and `DeleteExpiredStreaks(now)` keeps it; a streak inserted without `retain_until` after the migration reads back `now() + 30 days` (within a second); attempts keep `+ 24 hours`. FAIL. Amend the migration's streak `UPDATE` to `newest_failure_at + interval '30 days'` and the streak column default to `now() + interval '30 days'`, and its header comment; update the migration pins. Run `(cd store/migrate && go test -count=1 ./...)` and `(cd test && go test -race -count=1 -run 'Migration' .)`. PASS.
 
 ### Task 7 (tasks 7.1–7.3): Lockout on durable stores
 

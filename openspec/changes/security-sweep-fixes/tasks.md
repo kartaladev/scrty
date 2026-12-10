@@ -97,7 +97,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 - [ ] 6.1 Add `ChargeRule`, `Charge`, `ChargeFailures` and `Refund` to the attempt-store port, plus `Policy.Charge` and `Policy.Refund`, implemented by the memory store under its per-key lock (D20), with godoc stating the contract.
   - Red: `TestMemoryAttemptStore_ChargeAtLapseRecordsOne` (32 racing charges after a lapse record exactly one; a refund restores the count; a charge at the ceiling is refused).
   - Verified by `go test -race -count=1 ./policy/lockout/`.
-- [ ] 6.2 Each failure and each streak records its retention (D22): `AddStreakFailure` gains `retainUntil`, and `DeleteExpiredAttempts`/`DeleteExpiredStreaks` replace the cutoff purges. The memory store keeps its clamp, and `ExpiryTask` and `PurgeExpired` call the new methods.
+- [ ] 6.2 Each failure and each streak records its retention (D22): `RecordFailure`, `RecordFailures` and `AddStreakFailure` gain `retainUntil`, the policy passes `at + window` on every failure write (no write through `ChargeFailures` with an admit-all rule), and `DeleteExpiredAttempts`/`DeleteExpiredStreaks` replace the cutoff purges. The memory store keeps its clamp, and `ExpiryTask` and `PurgeExpired` call the new methods.
   - Red: `TestMemoryAttemptStore_RecordsRetention`.
   - Verified by `go test -race -count=1 ./policy/lockout/`.
 - [ ] 6.3 Correct the false claims (D20, D24, H4, H7):
@@ -118,6 +118,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
   Red: `TestAttemptStoreSuite_RejectsAStoreThatLosesConcurrentFailures`.
 
   Verified by `(cd test && go test -race -count=1 ./storetest/)`.
+
+- [ ] 6.5 Amend the unreleased migration `20261210000000_handoff_binding_attempt_retention.sql` (D21): back-fill `scrty_login_failure_streaks.retain_until` with `newest_failure_at + interval '30 days'` and give that column `DEFAULT now() + interval '30 days'`; attempts keep `+ 24 hours`. Update the migration pins.
+  - Red: the populated-database migration test gains a streak whose newest failure is 3 days old; after the migration, `DeleteExpiredStreaks(now)` keeps it.
+  - Verified by `(cd store/migrate && go test -count=1 ./...)` and `(cd test && go test -race -count=1 -run 'Migration' .)`.
 
 ## 7. Lockout charge and retention on durable stores
 

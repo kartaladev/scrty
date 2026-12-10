@@ -248,7 +248,7 @@ The following claims are false and are corrected: the login-source-throttling de
 - The pair keeps known and unknown identifiers making the same store calls.
 - `rule.Admit` is the policy's pure wait-and-ceiling judgement, so the store never re-implements the escalation.
 - Each row is written with `rule.RetainUntil` (D22).
-- It is serialised per key: a mutex in memory, and `pg_advisory_xact_lock(hashtext(key))` inside its own READ COMMITTED transaction in SQL, with `Admit` called inside the lock.
+- It is serialised per key: a mutex in memory, and `pg_advisory_xact_lock(hashtextextended('scrty.attempt:' || key, 0))` inside its own READ COMMITTED transaction in SQL (a 64-bit key, namespaced so it cannot collide with another feature's advisory locks on the same key text), with `Admit` called inside the lock.
 - `Charge` carries an opaque reference for `Refund(ctx, Charge)`, which deletes exactly the rows it wrote.
 - The policy exposes `Charge(ctx, key, typed policy.AttemptKey) (Charge, error)`, which returns a locked `*lockout.Error` when not admitted, and `Refund`.
 - httpsec's `judgePassword` and `basic.go` charge after pre-authentication passes and before the password check. A refused charge is refused as locked without a verification slot. A success calls `Reset` as today. An outage, or a caller that ended its request, refunds the charge.
@@ -256,7 +256,7 @@ The following claims are false and are corrected: the login-source-throttling de
 
 **No override.** This is a guarantee, not a policy. The pre-existing per-source guard and lockout options are unchanged.
 
-**Ports.** The attempt store gains `ChargeFailures` and `Refund`, and `AddStreakFailure` gains a `retainUntil` argument (D22), which is BREAKING for consumer stores. The memory, sqlstore, pgx and gorm stores implement it, and conformance proves it (D25).
+**Ports.** The attempt store gains `ChargeFailures` and `Refund`, and `RecordFailure`, `RecordFailures` and `AddStreakFailure` gain a `retainUntil` argument (D22), which is BREAKING for consumer stores. The memory, sqlstore, pgx and gorm stores implement it, and conformance proves it (D25).
 
 **Alternatives rejected.**
 - *A per-key in-flight lock in httpsec:* per process, misses direct policy callers, and is the user's rejected option.
@@ -273,8 +273,8 @@ The following claims are false and are corrected: the login-source-throttling de
 `20261210000000_handoff_binding_attempt_retention.sql` adds:
 - `scrty_oidc_handoffs.binding_kind` and `binding_digest`, nullable for existing rows. An existing row is unbound and refused at redemption; such a code lives 60 s at most.
 - `scrty_oidc_flows.handoff_challenge`, nullable: the verifier challenge a login started with (D1). An existing flow has none and completes cookie-bound.
-- `scrty_login_attempts.retain_until` and `scrty_login_failure_streaks.retain_until`, back-filled from the longest default window, with `NOT NULL` after the back-fill, and an index on `retain_until`.
-- Both `retain_until` columns get `DEFAULT now() + interval '24 hours'`, for writers that predate the column. During a rolling deploy, replicas still on the previous release insert failures without it. With no default those inserts would fail, and each guess on an old replica would be checked but never counted toward lockout. The library's own writers always set `retain_until` explicitly, and the store tests pin the exact value, so a missing write is still caught. Accepted remainder: a previous-release replica that updates a streak does not extend its retention, so in a mixed fleet a non-held streak can be purged early. A held streak is never purged.
+- `scrty_login_attempts.retain_until`, back-filled with `attempted_at` plus the longest default window (24 h), and `scrty_login_failure_streaks.retain_until`, back-filled with `newest_failure_at` plus the default failure-streak retention (30 days), each with `NOT NULL` after the back-fill, and an index on `retain_until`. A streak back-filled with the attempt window would be purged by the first sweep after the migration while its policy still counts it, which weakens the streak cap; keeping it longer is the safe side (user decision, 2026-12-10).
+- `scrty_login_attempts.retain_until` gets `DEFAULT now() + interval '24 hours'` and `scrty_login_failure_streaks.retain_until` gets `DEFAULT now() + interval '30 days'`, for writers that predate the column. During a rolling deploy, replicas still on the previous release insert failures without it. With no default those inserts would fail, and each guess on an old replica would be checked but never counted toward lockout. The library's own writers always set `retain_until` explicitly, and the store tests pin the exact value, so a missing write is still caught. Accepted remainders: a previous-release replica that updates a streak does not extend its retention, so in a mixed fleet a non-held streak can be purged up to 30 days after it was created rather than after its newest failure. A held streak is never purged. A consumer who configured a failure-streak retention longer than 30 days, or a lockout window longer than 24 h, has existing rows back-filled with the defaults, so the first sweeps after the migration may purge such rows early; rows written after it carry their policy's own retention.
 
 It applies to populated databases, rolls back by dropping exactly these columns and the index, and runs with `lock_timeout` like the others. gorm models and pgx/sql statements change with it.
 
@@ -282,7 +282,7 @@ It applies to populated databases, rolls back by dropping exactly these columns 
 
 **Default.**
 - Each failure records `retain_until = at + policy window`, and each streak `retain_until = newest + cap retention`.
-- A failure recorded through the plain `RecordFailure`/`RecordFailures`, which carry no rule, gets `at + DefaultAttemptRetention` (24 h, the longest default window).
+- `RecordFailure` and `RecordFailures` gain a `retainUntil` argument, like `AddStreakFailure`, and the policy passes `at + window` on every write, so a sweep removes a failure as soon as its own window has passed (`expiry-sweeping`, "Recent login failures survive"). The writes still join a caller's transaction. Writing every failure through `ChargeFailures` with an admit-all rule was rejected: it would move each write into the store's own transaction and lock (user decision, 2026-12-10). `DefaultAttemptRetention` (24 h) remains the migration's back-fill and the column default for previous-release writers.
 - `AttemptReaper.DeleteAttemptsBefore(ctx, retainSince)` is replaced by `DeleteExpiredAttempts(ctx, now)`, and `Store.DeleteStreaksBefore` by `DeleteExpiredStreaks(ctx, now)`.
 - Both delete `WHERE retain_until <= now`, never a held streak, and refuse a zero `now`.
 - So a sweep by any policy never removes a row another policy still counts. The in-memory store keeps its clamp. The PostgreSQL limiter already stores `longest_window_us` in the same way.
@@ -350,6 +350,10 @@ It applies to populated databases, rolls back by dropping exactly these columns 
 - The result and `UserImported` name the changed fields, never their values.
 - `ImportResult` also reports `Deactivated` (active went true to false). A creation names no changed field. Grants revoked by an import carry the cause `admin_import`.
 - A store report that contradicts itself or the payload (for example a changed hash on an unchanged outcome) is refused with an error: nothing is reported or revoked.
+
+**Accepted.**
+- A store that under-reports a change (says nothing changed when the hash or the active bit did) leaves the user's sessions alive. The importer cannot detect it; the port godoc states the store's obligation and the conformance suite pins it for every shipped store.
+- A revocation that fails, or is lost to a crash after the import committed, is not retried by importing again: the row now reads as unchanged. Unlike `Deactivate`, a repeat call does not retry. The importer returns `ErrSessionsNotRevoked` and logs at error level, and the consumer retries through the revoker (`WithImportSessionRevocation` godoc).
 
 **Ports.** `ImportStore.ImportUser` returns `ImportResult{Outcome ImportOutcome; Changed ImportChanges}` and `Importer.Import` returns the same, which is BREAKING for consumer import stores and for callers of `Import`. sqlstore, pgx, gorm and `test/admin`'s store implement it.
 
