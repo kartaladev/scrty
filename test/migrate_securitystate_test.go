@@ -188,6 +188,10 @@ var sessionTableColumns = []column{
 	optional("persistent_cookie", colBoolean),
 }
 
+// defRetainWindow is the default the retention migration gives retain_until,
+// as PostgreSQL renders it.
+const defRetainWindow = "(now() + '24:00:00'::interval)"
+
 // securityStateColumns pins each table's exact columns, with their types,
 // nullability and defaults, against design.md's table model (decision 2) and
 // the column encodings of decision 9 (bytea for the signing key envelope and
@@ -201,10 +205,6 @@ var sessionTableColumns = []column{
 // tables recovery_codes and account_recoveries. It also pins the TOTP
 // verification charge: mfa_enrolments.verify_attempts and
 // verify_window_until.
-// defRetainWindow is the default the retention migration gives retain_until,
-// as PostgreSQL renders it.
-const defRetainWindow = "(now() + '24:00:00'::interval)"
-
 var securityStateColumns = map[string][]column{
 	"scrty_op_clients": {
 		required("id", colUUID),
