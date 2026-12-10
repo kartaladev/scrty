@@ -298,6 +298,10 @@ func scanIDs(q *gorm.DB) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The deferred close only guarantees release on the error paths. The
+	// success path closes explicitly and returns that error: a statement that
+	// commits on its own (outside a transaction) may report the commit's
+	// failure only when the rows are closed, as scanRow does.
 	defer func() { _ = rows.Close() }()
 
 	var ids []string

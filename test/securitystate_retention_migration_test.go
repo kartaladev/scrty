@@ -52,7 +52,10 @@ func TestSecurityStateMigration_HandoffBindingAttemptRetention(t *testing.T) {
 		seed func(t *testing.T, db *sql.DB) retentionSeed
 		// up applies the migration; down then rolls it back.
 		up, down bool
-		assert   func(t *testing.T, db *sql.DB, seed retentionSeed, before []string)
+		// afterUp writes rows the migrated schema alone can hold; nil writes
+		// nothing.
+		afterUp func(t *testing.T, db *sql.DB)
+		assert  func(t *testing.T, db *sql.DB, seed retentionSeed, before []string)
 	}
 
 	columns := func(t *testing.T, db *sql.DB) []string {
@@ -189,11 +192,22 @@ func TestSecurityStateMigration_HandoffBindingAttemptRetention(t *testing.T) {
 				return retentionSeed{}
 			},
 			up: true, down: true,
+			afterUp: func(t *testing.T, db *sql.DB) {
+				exec(t, db, `INSERT INTO scrty_oidc_handoffs
+					(id, token_id, secret_hash, user_id, expires_at, created_at, binding_kind, binding_digest)
+					VALUES (gen_random_uuid(), 'tok-bound', '\x01', 'u-1', now() + interval '1 minute', now(), 'jkt', '\x02')`)
+				exec(t, db, `INSERT INTO scrty_oidc_flows (id, handle, provider, state, nonce, verifier, expires_at, handoff_challenge)
+					VALUES (gen_random_uuid(), 'h-challenge', 'corp', 's2', 'n2', 'v2', now() + interval '10 minutes', 'challenge')`)
+			},
 			assert: func(t *testing.T, db *sql.DB, _ retentionSeed, before []string) {
+				assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM scrty_oidc_handoffs WHERE token_id = 'tok-bound'`),
+					"a bound handoff keeps its row through the rollback")
+				assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM scrty_oidc_flows WHERE handle = 'h-challenge'`),
+					"a flow with a handoff challenge keeps its row through the rollback")
 				assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM scrty_login_attempts`), "the attempt is kept")
 				assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM scrty_login_failure_streaks`), "the streak is kept")
 				assert.Equal(t, before, columns(t, db), "the columns equal the baseline's set")
-				assert.Equal(t, 1, queryCount(t, db, `SELECT count(*) FROM scrty_oidc_flows`),
+				assert.Equal(t, 2, queryCount(t, db, `SELECT count(*) FROM scrty_oidc_flows`),
 					"a populated flow table keeps its rows through the rollback")
 				assert.False(t, regclassExists(t, db, "scrty_login_attempts_retain_until_idx"), "the attempt index is gone")
 				assert.False(t, regclassExists(t, db, "scrty_login_failure_streaks_retain_until_idx"), "the streak index is gone")
@@ -221,6 +235,9 @@ func TestSecurityStateMigration_HandoffBindingAttemptRetention(t *testing.T) {
 				_, err := p.UpTo(t.Context(), versionHandoffBindingAttemptRetention)
 				require.NoError(t, err, "apply the migration")
 				assert.NotEqual(t, before, columns(t, db), "the migration changed the columns")
+				if tc.afterUp != nil {
+					tc.afterUp(t, db)
+				}
 			}
 			if tc.down {
 				_, err := p.DownTo(t.Context(), versionSecurityStateBaseline)

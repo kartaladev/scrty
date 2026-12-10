@@ -3,7 +3,6 @@ package gormstore_test
 import (
 	"context"
 	"errors"
-	"strconv"
 	"testing"
 	"time"
 
@@ -46,7 +45,7 @@ func TestAttemptStore(t *testing.T) {
 	t.Run("gorm", func(t *testing.T) {
 		storetest.RunAttemptStoreSuite(t, func(t *testing.T) policy.AttemptStore {
 			return newAttemptStore(t, emptied(t, d, "scrty_login_attempts"))
-		}, storetest.RequireReaper())
+		}, storetest.RequireReaper(), storetest.Durable())
 	})
 }
 
@@ -69,75 +68,61 @@ func TestAttemptStoreChargeRace(t *testing.T) {
 	})
 }
 
-// TestAttemptStore_ChargeCancelled pins that a charge whose context ends
-// rolls back: nothing it would have written is counted, and the error is the
-// context's. The admitted row cancels inside Admit, after the per-key lock is
-// held and the window was read, so the insert or the commit meets the ended
-// context.
-func TestAttemptStore_ChargeCancelled(t *testing.T) {
+// TestAttemptStore_ChargeAndRefundPrepared runs the charge and its refund
+// over a handle that prepares its statements and over one that does not: the
+// refund removes the charge's row, the count follows, and a charge at the
+// ceiling is refused.
+func TestAttemptStore_ChargeAndRefundPrepared(t *testing.T) {
 	t.Parallel()
 
-	s := newAttemptStore(t, migratedDB(t).db)
+	const ceiling = 3
 	at := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
-
-	type testCase struct {
-		name string
-		ctx  func(ctx context.Context) context.Context
-		// admit builds the rule's Admit from the cancel of the charge's context.
-		admit  func(cancel context.CancelFunc) func(int, time.Time) bool
-		assert func(t *testing.T, c lockout.Charge, err error)
+	rule := lockout.ChargeRule{
+		Since: at.Add(-time.Hour), RetainUntil: at.Add(time.Hour),
+		Admit: func(count int, _ time.Time) bool { return count < ceiling },
 	}
 
-	cases := []testCase{
-		{
-			name: "a context ended before the charge writes nothing",
-			ctx: func(ctx context.Context) context.Context {
-				cctx, cancel := context.WithCancel(ctx)
-				cancel()
-				return cctx
-			},
-			admit: func(context.CancelFunc) func(int, time.Time) bool {
-				return func(int, time.Time) bool { return true }
-			},
-			assert: func(t *testing.T, c lockout.Charge, err error) {
-				require.ErrorIs(t, err, context.Canceled)
-				assert.False(t, c.Admitted)
-			},
-		},
-		{
-			name: "a context ended after the charge was admitted rolls it back",
-			admit: func(cancel context.CancelFunc) func(int, time.Time) bool {
-				return func(int, time.Time) bool { cancel(); return true }
-			},
-			assert: func(t *testing.T, c lockout.Charge, err error) {
-				require.ErrorIs(t, err, context.Canceled)
-				assert.False(t, c.Admitted)
-			},
-		},
-	}
-
-	for i, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, prepared := range []bool{false, true} {
+		name := "plain"
+		if prepared {
+			name = "prepared"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			ctx := t.Context()
-			if tc.ctx != nil {
-				ctx = tc.ctx(ctx)
+			d := migratedDB(t)
+			g := openGormWith(t, d.conn.DSN, &gormdb.Config{PrepareStmt: prepared})
+			s := newAttemptStore(t, g)
+			const key = "name:prepared-charge"
+
+			charge := func() lockout.Charge {
+				c, err := s.ChargeFailures(ctx, key, key, at, rule)
+				require.NoError(t, err)
+				return c
 			}
-			ctx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			key := "name:charge-cancelled-" + strconv.Itoa(i)
 
-			c, err := s.ChargeFailures(ctx, key, key, at, lockout.ChargeRule{
-				Since: at.Add(-time.Hour), RetainUntil: at.Add(time.Hour), Admit: tc.admit(cancel),
-			})
-			tc.assert(t, c, err)
+			first := charge()
+			require.True(t, first.Admitted)
+			require.NoError(t, s.Refund(ctx, first))
+			require.True(t, charge().Admitted)
+			require.True(t, charge().Admitted)
+			assertAttemptCount(ctx, t, s, key, at, 2)
 
-			n, err := s.FailureCount(t.Context(), key, at.Add(-time.Hour))
-			require.NoError(t, err)
-			assert.Zero(t, n, "a cancelled charge left a failure counted")
+			require.True(t, charge().Admitted)
+			refused := charge()
+			assert.False(t, refused.Admitted, "a charge at the ceiling was admitted")
+			assertAttemptCount(ctx, t, s, key, at, ceiling)
 		})
 	}
+}
+
+func assertAttemptCount(ctx context.Context, t *testing.T, s *gormstore.AttemptStore, key string, at time.Time, want int) {
+	t.Helper()
+
+	n, err := s.FailureCount(ctx, key, at.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, want, n)
 }
 
 // TestAttemptStoreStreaks runs the streak conformance suite and its race

@@ -610,5 +610,51 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 		),
 	}
 
+	if cfg.durable {
+		cases = append(cases,
+			cancelledChargeCase("a charge whose context ended before it ran writes nothing",
+				func(ctx context.Context) context.Context {
+					cctx, cancel := context.WithCancel(ctx)
+					cancel()
+					return cctx
+				},
+				func(context.CancelFunc) func(int, time.Time) bool { return func(int, time.Time) bool { return true } }),
+			// The context ends inside Admit, with the key locked and the window
+			// read. A database driver meets the ended context at the insert, so
+			// this row does not reach the commit-time path.
+			cancelledChargeCase("a charge whose context ended once it was admitted rolls back",
+				nil,
+				func(cancel context.CancelFunc) func(int, time.Time) bool {
+					return func(int, time.Time) bool { cancel(); return true }
+				}),
+		)
+	}
+
 	runSuite(t, cases, withoutClock(newStore))
+}
+
+// cancelledChargeCase is a durable-store case: a charge whose context ends
+// reports the context's error, admits nothing, and leaves no failure counted.
+// ctxFor ends the charge's context before it runs (nil leaves it alone); admit
+// builds the rule's Admit from the cancel of the charge's context.
+func cancelledChargeCase(
+	name string, ctxFor func(context.Context) context.Context,
+	admit func(cancel context.CancelFunc) func(int, time.Time) bool,
+) suiteCase[policy.AttemptStore] {
+	return optionalCase(true, name,
+		func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
+			chargeCtx := ctx
+			if ctxFor != nil {
+				chargeCtx = ctxFor(chargeCtx)
+			}
+			chargeCtx, cancel := context.WithCancel(chargeCtx)
+			defer cancel()
+
+			c, err := ls.ChargeFailures(chargeCtx, "alice", "alice", attemptChargeAt, lockout.ChargeRule{
+				Since: attemptChargeAt.Add(-time.Hour), RetainUntil: attemptChargeAt.Add(time.Hour), Admit: admit(cancel),
+			})
+			require.ErrorIs(t, err, context.Canceled)
+			assert.False(t, c.Admitted)
+			assertFailureCount(ctx, t, s, "alice", suiteStart, 0)
+		})
 }

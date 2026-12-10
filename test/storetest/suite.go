@@ -120,6 +120,7 @@ type SuiteOption func(*suiteConfig)
 // suiteConfig is what the options set. Its zero value is the default.
 type suiteConfig struct {
 	requireReaper bool
+	durable       bool
 }
 
 func newSuiteConfig(opts []SuiteOption) suiteConfig {
@@ -142,4 +143,16 @@ func newSuiteConfig(opts []SuiteOption) suiteConfig {
 // reaper, and may leave it out when it does not.
 func RequireReaper() SuiteOption {
 	return func(c *suiteConfig) { c.requireReaper = true }
+}
+
+// Durable declares the store durable: it takes each charge in a transaction
+// that a cancelled context rolls back. A suite then also runs the cases that
+// only such a store can answer, such as a charge whose context ends being
+// counted nowhere.
+//
+// By default the store is not assumed durable, and those cases do not run: an
+// in-memory store holds no transaction to roll back. scrty's own database
+// adapters pass it.
+func Durable() SuiteOption {
+	return func(c *suiteConfig) { c.durable = true }
 }

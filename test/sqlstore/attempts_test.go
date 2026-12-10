@@ -50,7 +50,7 @@ func TestAttemptStore(t *testing.T) {
 	t.Run("sqlstore", func(t *testing.T) {
 		storetest.RunAttemptStoreSuite(t, func(t *testing.T) policy.AttemptStore {
 			return newAttemptStore(t, emptied(t, db, "scrty_login_attempts"))
-		}, storetest.RequireReaper())
+		}, storetest.RequireReaper(), storetest.Durable())
 	})
 }
 
