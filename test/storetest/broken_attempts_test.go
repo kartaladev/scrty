@@ -52,6 +52,9 @@ const (
 	attemptChargeIgnoresLaterNewest attemptDefect = "charge-ignores-later-newest"
 	// Refund deletes nothing.
 	attemptRefundKeepsRows attemptDefect = "refund-keeps-rows"
+	// RecordFailureUntil and RecordFailuresUntil keep every failure for the
+	// default retention, whatever retainUntil they are given.
+	attemptUntilIgnoresRetention attemptDefect = "until-ignores-retention"
 )
 
 // attemptStore is the in-memory attempt store, which keeps failures, charges
@@ -112,6 +115,26 @@ func (s *attemptStore) RecordFailure(ctx context.Context, username string, at ti
 	}
 
 	return s.MemoryAttemptStore.RecordFailure(ctx, username, at)
+}
+
+func (s *attemptStore) RecordFailureUntil(ctx context.Context, username string, at, retainUntil time.Time) error {
+	username, err := s.username(username)
+	if err != nil {
+		return err
+	}
+	if s.defect == attemptUntilIgnoresRetention {
+		retainUntil = at.Add(lockout.DefaultAttemptRetention)
+	}
+
+	return s.MemoryAttemptStore.RecordFailureUntil(ctx, username, at, retainUntil)
+}
+
+func (s *attemptStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
+	if s.defect == attemptUntilIgnoresRetention {
+		retainUntil = at.Add(lockout.DefaultAttemptRetention)
+	}
+
+	return s.MemoryAttemptStore.RecordFailuresUntil(ctx, key, typed, at, retainUntil)
 }
 
 func (s *attemptStore) FailureCount(ctx context.Context, username string, since time.Time) (int, error) {

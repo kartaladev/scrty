@@ -29,9 +29,11 @@ import (
 // folded or trimmed. Every instant comes from the caller.
 //
 // Every row carries its retention in retain_until: a charged failure its
-// rule's (lockout.ChargeRule.RetainUntil), a failure recorded without a rule
-// lockout.DefaultAttemptRetention after it, and a streak the latest retention
-// any add gave it. The purges delete by retain_until alone, so lockout
+// rule's (lockout.ChargeRule.RetainUntil), a failure written through
+// RecordFailureUntil or RecordFailuresUntil the retainUntil it was given (the
+// lockout policy's window after it), a failure written through the plain
+// RecordFailure or RecordFailures lockout.DefaultAttemptRetention after it,
+// and a streak the latest retention any add gave it. The purges delete by retain_until alone, so lockout
 // policies with different windows can share the tables. The lockout's charge
 // (ChargeFailures) is serialised per identifier across every store instance
 // on the database by a transaction-scoped advisory lock.
@@ -68,8 +70,17 @@ func NewAttemptStore(db *sql.DB, opts ...Option) (*AttemptStore, error) {
 }
 
 // RecordFailure records one failure for username at at, kept for
-// lockout.DefaultAttemptRetention.
+// lockout.DefaultAttemptRetention: RecordFailureUntil with that retention.
 func (s *AttemptStore) RecordFailure(ctx context.Context, username string, at time.Time) error {
+	return s.RecordFailureUntil(ctx, username, at, at.Add(lockout.DefaultAttemptRetention))
+}
+
+// RecordFailureUntil records one failure for username at at, kept until
+// retainUntil, in one statement that joins a transaction attached to ctx. A
+// zero or past retainUntil is not refused: the row is written and the next
+// purge removes it (lockout.Store.RecordFailureUntil states the caller's
+// obligation).
+func (s *AttemptStore) RecordFailureUntil(ctx context.Context, username string, at, retainUntil time.Time) error {
 	const op = "record login failure"
 
 	if err := storekit.CheckStorable(storekit.Text("username", username)); err != nil {
@@ -80,15 +91,9 @@ func (s *AttemptStore) RecordFailure(ctx context.Context, username string, at ti
 		return failed(op, err)
 	}
 
-	_, err = s.c.exec(ctx, op, pgschema.AttemptInsert, rowID, username, storekit.Time(at), defaultRetention(at))
+	_, err = s.c.exec(ctx, op, pgschema.AttemptInsert, rowID, username, storekit.Time(at), storekit.Time(retainUntil))
 
 	return err
-}
-
-// defaultRetention is the retain_until of a failure recorded at at without a
-// rule: lockout.DefaultAttemptRetention after it.
-func defaultRetention(at time.Time) time.Time {
-	return storekit.Time(at.Add(lockout.DefaultAttemptRetention))
 }
 
 // Reset clears username's failures and its streak, hold included, in one
@@ -289,9 +294,13 @@ func (s *AttemptStore) Refund(ctx context.Context, charge lockout.Charge) error 
 	return nil
 }
 
+// The store is a lockout Store and, through its plain writes, still a
+// policy.AttemptStore and a policy.AttemptPairRecorder, so it can be handed to
+// the HTTP chain directly.
 var (
 	_ lockout.Store              = (*AttemptStore)(nil)
 	_ lockout.AttemptReaper      = (*AttemptStore)(nil)
+	_ policy.AttemptStore        = (*AttemptStore)(nil)
 	_ policy.AttemptPairRecorder = (*AttemptStore)(nil)
 )
 
@@ -412,9 +421,9 @@ func (s *AttemptStore) DeleteExpiredStreaks(ctx context.Context, now time.Time) 
 
 // RecordFailures records one failure under key and one under typed at at, in
 // one statement (pgschema.AttemptRecordPair), so both rows are written or
-// neither is, each kept for lockout.DefaultAttemptRetention. When key and
-// typed are the same string, byte for byte, one row is written. Neither
-// streak is touched.
+// neither is, each kept for lockout.DefaultAttemptRetention: RecordFailuresUntil
+// with that retention. When key and typed are the same string, byte for byte,
+// one row is written. Neither streak is touched.
 //
 // The key the lockout judges is written whenever PostgreSQL can hold it. When
 // typed holds text it cannot (a NUL byte or invalid UTF-8), key's row is
@@ -422,6 +431,14 @@ func (s *AttemptStore) DeleteExpiredStreaks(ctx context.Context, now time.Time) 
 // lockout.ErrTypedRecordNotStored wrapping the refusal of typed. When key
 // holds such text nothing is written. No error names either argument.
 func (s *AttemptStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	return s.RecordFailuresUntil(ctx, key, typed, at, at.Add(lockout.DefaultAttemptRetention))
+}
+
+// RecordFailuresUntil records one failure under key and one under typed at at,
+// as RecordFailures records them, each kept until retainUntil, in one
+// statement that joins a transaction attached to ctx. retainUntil is taken as
+// RecordFailureUntil takes it.
+func (s *AttemptStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
 	const op = "record login failures"
 
 	if err := storekit.CheckStorable(storekit.Text("key", key)); err != nil {
@@ -435,7 +452,7 @@ func (s *AttemptStore) RecordFailures(ctx context.Context, key, typed string, at
 	// dropped before any statement runs, so the key's row is written alone
 	// and no caller's transaction is aborted by a refused value.
 	if typedErr := storekit.CheckStorable(storekit.Text("typed identifier", typed)); typedErr != nil {
-		if err := s.recordKeyAlone(ctx, op, keyRowID, key, at); err != nil {
+		if err := s.recordKeyAlone(ctx, op, keyRowID, key, at, retainUntil); err != nil {
 			return err
 		}
 
@@ -447,15 +464,17 @@ func (s *AttemptStore) RecordFailures(ctx context.Context, key, typed string, at
 	}
 
 	_, err = s.c.exec(ctx, op, pgschema.AttemptRecordPair,
-		keyRowID, typedRowID, key, typed, storekit.Time(at), defaultRetention(at))
+		keyRowID, typedRowID, key, typed, storekit.Time(at), storekit.Time(retainUntil))
 
 	return err
 }
 
-// recordKeyAlone writes one failure row, rowID, under key at at: the pair
-// write's key when its typed identifier cannot be stored.
-func (s *AttemptStore) recordKeyAlone(ctx context.Context, op string, rowID id.ID, key string, at time.Time) error {
-	_, err := s.c.exec(ctx, op, pgschema.AttemptInsert, rowID, key, storekit.Time(at), defaultRetention(at))
+// recordKeyAlone writes one failure row, rowID, under key at at, kept until
+// retainUntil: the pair write's key when its typed identifier cannot be stored.
+func (s *AttemptStore) recordKeyAlone(
+	ctx context.Context, op string, rowID id.ID, key string, at, retainUntil time.Time,
+) error {
+	_, err := s.c.exec(ctx, op, pgschema.AttemptInsert, rowID, key, storekit.Time(at), storekit.Time(retainUntil))
 
 	return err
 }

@@ -254,6 +254,7 @@ var portableVariants = []brokenVariant{
 	attemptVariant(attemptChargeIgnoresLaterNewest,
 		"a charge is judged on the newest failure stored, not on its own earlier instant"),
 	attemptVariant(attemptRefundKeepsRows, "a refund removes exactly the failures its charge recorded"),
+	attemptVariant(attemptUntilIgnoresRetention, "failures written with their own retention each keep it through a purge"),
 	attemptVariant(attemptChargeRefusedKeyWritesTyped,
 		"a charge for a key the store cannot hold is refused and writes nothing, or is charged as given"),
 	attemptVariant(attemptChargeDropUnadmitted,

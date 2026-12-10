@@ -26,7 +26,7 @@ func TestLockoutObserverDefaults(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	store := NewMockStore(ctrl)
-	store.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil).Times(1)
+	store.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil).Times(1)
 
 	p := lockoutWith(t, lockout.WithAttemptStore(store))
 
@@ -247,7 +247,7 @@ func TestLockoutObserver(t *testing.T) {
 			name: "a failure the store could not record is not reported",
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errAttemptStoreDown)
+				s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(errAttemptStoreDown)
 
 				return s
 			},
@@ -368,7 +368,7 @@ func TestLockoutObserver(t *testing.T) {
 			name: "a failure recorded but not countable loses only its report",
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
+				s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil)
 				s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, errAttemptStoreDown)
 
 				return s
@@ -444,7 +444,7 @@ func TestLockoutObserver(t *testing.T) {
 				s.EXPECT().
 					AddStreakFailure(gomock.Any(), adaStored, lockoutNow, gomock.Any(), 20, gomock.Any()).
 					Return(lockout.FailureStreak{Failures: 20, Newest: lockoutNow, HeldAt: lockoutNow}, true, nil)
-				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errAttemptStoreDown)
+				s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(errAttemptStoreDown)
 
 				return s
 			},
@@ -622,7 +622,7 @@ func TestLockoutObserverDefaultLoggerIsSlogDefault(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	s := NewMockStore(gomock.NewController(t))
-	s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
+	s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil)
 	s.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(0, errAttemptStoreDown)
 
 	p := lockoutWith(t,

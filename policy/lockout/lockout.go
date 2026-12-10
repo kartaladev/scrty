@@ -706,6 +706,20 @@ func (p *Policy) Charge(ctx context.Context, key, typed policy.AttemptKey) (Char
 // Only Fail advances the consecutive count: a charge that is refunded, or
 // never judged, leaves the count, its hold and its reports as they were.
 //
+// What it reports is judged from the window as it stands when Fail runs, not
+// from the count the charge found: a racing charge that was refunded in
+// between no longer counts, so it cannot make this failure report a lock. In
+// this process the window is re-read under the identifier's lock; across
+// replicas sharing a store, the read is as fresh as the store, and a
+// concurrent charge refunded after it may still be counted, as for every
+// reader of a shared store. A window that cannot be read loses the report,
+// which is logged through WithLogger, and never the failure.
+//
+// Call Fail only for the attempt the charge was taken for, once its password
+// was judged wrong. A Fail after a Reset of the same identifier still counts:
+// it judged a real wrong password, so it advances the consecutive count,
+// though the window it reports from no longer holds the charge.
+//
 // It settles the charge, in every copy of it, once. These are refused with
 // an error, and nothing is advanced or reported:
 //
@@ -835,10 +849,13 @@ func (p *Policy) Reset(ctx context.Context, key policy.AttemptKey) error {
 // PurgeExpired deletes the failures whose retention has ended at the policy's
 // own now, and reports how many went.
 //
-// Each failure is written with its own retention: the charging policy's window
-// for a charge (Charge), DefaultAttemptRetention (24 hours) for a failure
-// recorded without a rule, and the window for one this policy's view records
-// when that window is longer. The purge hands the store its now and no cutoff,
+// Each failure is written with its own retention: the recording policy's
+// window after it, for a charge (Charge) and for every failure the policy or
+// its view records (Store.RecordFailureUntil, Store.RecordFailuresUntil), and
+// DefaultAttemptRetention (24 hours) for a failure a caller outside the
+// policy wrote through the store's plain RecordFailure or RecordFailures. A
+// failure so leaves the store as soon as its window has passed it, whether
+// the window is shorter or longer than 24 hours. The purge hands the store its now and no cutoff,
 // so it never deletes a failure while the policy that recorded it still counts
 // it, whichever policy runs it: two policies with different windows sharing a
 // store never shorten each other's locks. The default in-memory store judges

@@ -221,8 +221,10 @@ func RunAttemptChargeRace(t *testing.T, harness DurableHarness[lockout.Store]) {
 // zero now is refused and deletes nothing, and that a purge removes exactly
 // the failures whose retention has ended, whoever they belong to: a failure
 // recorded without a rule is kept for lockout.DefaultAttemptRetention, and,
-// for a lockout.Store, a charged one until its rule's RetainUntil, so failures
-// of two retentions each keep their own. For a store without a reaper, those
+// for a lockout.Store, a charged one until its rule's RetainUntil and one
+// written through RecordFailureUntil or RecordFailuresUntil until the
+// retainUntil it was given, so failures of different retentions each keep
+// their own. For a store without a reaper, those
 // cases log that they did not run and pass, since the reaper is optional in
 // the contract; under RequireReaper they fail instead.
 //
@@ -542,6 +544,46 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				require.NoError(t, err)
 				assert.Equal(t, 1, n, "the failure recorded without a rule is kept for the default retention")
 				assertFailureCount(ctx, t, s, "name:daily", suiteStart, 1)
+			},
+		),
+		optionalCase(
+			cfg.requireReaper,
+			"failures written with their own retention each keep it through a purge",
+			func(t *testing.T, ctx context.Context, s policy.AttemptStore, reaper lockout.AttemptReaper, _ *clockwork.FakeClock) {
+				ls, ok := s.(lockout.Store)
+				if !ok {
+					t.Logf("store does not implement lockout.Store: case not run")
+					return
+				}
+
+				// A 15-minute window's failure, and a pair kept for a 48-hour
+				// window: each is kept for exactly its own retention, shorter
+				// and longer than the default.
+				short, long := attemptChargeAt.Add(15*time.Minute), attemptChargeAt.Add(48*time.Hour)
+				require.NoError(t, ls.RecordFailureUntil(ctx, "name:short", attemptChargeAt, short))
+				require.NoError(t, ls.RecordFailuresUntil(ctx, "user:long", "name:long", attemptChargeAt, long))
+				require.NoError(t, ls.RecordFailuresUntil(ctx, "name:same", "name:same", attemptChargeAt, long))
+				assertFailureCount(ctx, t, s, "name:same", suiteStart, 1)
+
+				n, err := reaper.DeleteExpiredAttempts(ctx, short.Add(-time.Microsecond))
+				require.NoError(t, err)
+				assert.Zero(t, n, "a purge before any retention ended removed a failure")
+
+				n, err = reaper.DeleteExpiredAttempts(ctx, short)
+				require.NoError(t, err)
+				assert.Equal(t, 1, n, "the 15-minute failure goes exactly at its retention")
+				assertFailureCount(ctx, t, s, "name:short", suiteStart, 0)
+
+				// Past the default retention, the 48-hour pair is still kept.
+				n, err = reaper.DeleteExpiredAttempts(ctx, attemptChargeAt.Add(30*time.Hour))
+				require.NoError(t, err)
+				assert.Zero(t, n, "a failure kept for 48 hours was removed after 30")
+				assertFailureCount(ctx, t, s, "user:long", suiteStart, 1)
+				assertFailureCount(ctx, t, s, "name:long", suiteStart, 1)
+
+				n, err = reaper.DeleteExpiredAttempts(ctx, long)
+				require.NoError(t, err)
+				assert.Equal(t, 3, n, "the pair and the single 48-hour failure go at their retention")
 			},
 		),
 	}

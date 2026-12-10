@@ -1043,7 +1043,7 @@ func TestAccountLockoutPolicyRecordsAndResetsThroughTheStore(t *testing.T) {
 		t.Parallel()
 
 		store := NewMockStore(gomock.NewController(t))
-		store.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
+		store.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
 		require.NoError(t, p.RecordFailure(t.Context(), adaKey))
@@ -1053,7 +1053,7 @@ func TestAccountLockoutPolicyRecordsAndResetsThroughTheStore(t *testing.T) {
 		t.Parallel()
 
 		store := NewMockStore(gomock.NewController(t))
-		store.EXPECT().RecordFailure(gomock.Any(), adaStored, gomock.Any()).Return(errAttemptStoreDown)
+		store.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, gomock.Any(), gomock.Any()).Return(errAttemptStoreDown)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
 		require.ErrorIs(t, p.RecordFailure(t.Context(), adaKey), errAttemptStoreDown,
@@ -1271,35 +1271,50 @@ func (s *reapableAttemptStore) DeleteExpiredAttempts(ctx context.Context, now ti
 }
 
 // sweepingAttemptStore implements the AttemptReaper contract as a consumer's
-// own store would, with each failure kept for DefaultAttemptRetention. It
+// own durable store would, keeping each failure until the retention it was
+// written with: the given retainUntil for RecordFailureUntil and
+// RecordFailuresUntil, and DefaultAttemptRetention for the plain writes. It
 // exists to exercise the contract end to end — what a sweep removes and what
 // it leaves — over a store that, unlike MemoryAttemptStore, learns no
 // retention from the policies built over it, and not to stand in for a mock.
 type sweepingAttemptStore struct {
 	mu       sync.Mutex
-	failures map[string][]time.Time
+	failures map[string][]sweptFailure
 }
+
+// sweptFailure is one failure sweepingAttemptStore holds: its instant and the
+// instant a purge may remove it.
+type sweptFailure struct{ at, retainUntil time.Time }
 
 func newSweepingAttemptStore() *sweepingAttemptStore {
-	return &sweepingAttemptStore{failures: make(map[string][]time.Time)}
+	return &sweepingAttemptStore{failures: make(map[string][]sweptFailure)}
 }
 
-func (s *sweepingAttemptStore) RecordFailure(_ context.Context, username string, at time.Time) error {
+func (s *sweepingAttemptStore) RecordFailure(ctx context.Context, username string, at time.Time) error {
+	return s.RecordFailureUntil(ctx, username, at, at.Add(lockout.DefaultAttemptRetention))
+}
+
+func (s *sweepingAttemptStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	return s.RecordFailuresUntil(ctx, key, typed, at, at.Add(lockout.DefaultAttemptRetention))
+}
+
+func (s *sweepingAttemptStore) RecordFailureUntil(_ context.Context, username string, at, retainUntil time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.failures[username] = append(s.failures[username], at)
+	s.failures[username] = append(s.failures[username], sweptFailure{at: at, retainUntil: retainUntil})
 
 	return nil
 }
 
-func (s *sweepingAttemptStore) RecordFailures(_ context.Context, key, typed string, at time.Time) error {
+func (s *sweepingAttemptStore) RecordFailuresUntil(_ context.Context, key, typed string, at, retainUntil time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.failures[key] = append(s.failures[key], at)
+	row := sweptFailure{at: at, retainUntil: retainUntil}
+	s.failures[key] = append(s.failures[key], row)
 	if typed != key {
-		s.failures[typed] = append(s.failures[typed], at)
+		s.failures[typed] = append(s.failures[typed], row)
 	}
 
 	return nil
@@ -1319,8 +1334,8 @@ func (s *sweepingAttemptStore) FailureCount(_ context.Context, username string, 
 	defer s.mu.Unlock()
 
 	var count int
-	for _, at := range s.failures[username] {
-		if at.After(since) {
+	for _, f := range s.failures[username] {
+		if f.at.After(since) {
 			count++
 		}
 	}
@@ -1328,8 +1343,8 @@ func (s *sweepingAttemptStore) FailureCount(_ context.Context, username string, 
 	return count, nil
 }
 
-// DeleteExpiredAttempts removes the failures kept until now or earlier: every
-// failure here is kept for DefaultAttemptRetention after it happened.
+// DeleteExpiredAttempts removes the failures kept until now or earlier, each
+// by the retention it was written with.
 func (s *sweepingAttemptStore) DeleteExpiredAttempts(_ context.Context, now time.Time) (int, error) {
 	if now.IsZero() {
 		return 0, lockout.ErrRetainSinceRequired
@@ -1339,15 +1354,15 @@ func (s *sweepingAttemptStore) DeleteExpiredAttempts(_ context.Context, now time
 	defer s.mu.Unlock()
 
 	var removed int
-	for username, instants := range s.failures {
-		kept := instants[:0]
-		for _, at := range instants {
-			if !at.Add(lockout.DefaultAttemptRetention).After(now) {
+	for username, rows := range s.failures {
+		kept := rows[:0]
+		for _, f := range rows {
+			if !f.retainUntil.After(now) {
 				removed++
 
 				continue
 			}
-			kept = append(kept, at)
+			kept = append(kept, f)
 		}
 		s.failures[username] = kept
 	}
@@ -1512,7 +1527,7 @@ func TestLockoutReturnedErrors(t *testing.T) {
 		t.Helper()
 
 		store := NewMockStore(gomock.NewController(t))
-		store.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).Return(errLeakyStore).AnyTimes()
+		store.EXPECT().RecordFailureUntil(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(errLeakyStore).AnyTimes()
 		store.EXPECT().Reset(gomock.Any(), gomock.Any()).Return(errLeakyStore).AnyTimes()
 
 		return store
@@ -1644,7 +1659,7 @@ func TestLockoutCapView(t *testing.T) {
 		{
 			name: "without a cap the view only records, and never touches the streak",
 			expect: func(s *MockStore) {
-				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
+				s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil)
 			},
 			act: recordAda,
 			assert: func(t *testing.T, p *lockout.Policy, _ *MockStore, err error) {
@@ -1660,7 +1675,7 @@ func TestLockoutCapView(t *testing.T) {
 					s.EXPECT().
 						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100, gomock.Any()).
 						Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
-					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil),
+					s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil),
 				)
 			},
 			act: recordAda,
@@ -1683,7 +1698,7 @@ func TestLockoutCapView(t *testing.T) {
 					s.EXPECT().
 						AddStreakFailure(gomock.Any(), adaStored, at, at.Add(-7*24*time.Hour), 20, gomock.Any()).
 						Return(lockout.FailureStreak{Failures: 1, Newest: at}, false, nil),
-					s.EXPECT().RecordFailure(gomock.Any(), adaStored, at).Return(nil),
+					s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, at, gomock.Any()).Return(nil),
 				)
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
@@ -1706,7 +1721,7 @@ func TestLockoutCapView(t *testing.T) {
 					s.EXPECT().
 						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100, gomock.Any()).
 						Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil),
+					s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil),
 				)
 			},
 			act: recordAda,
@@ -1724,7 +1739,7 @@ func TestLockoutCapView(t *testing.T) {
 					s.EXPECT().
 						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100, gomock.Any()).
 						Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errLogDown),
+					s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(errLogDown),
 				)
 			},
 			act: recordAda,
@@ -1741,7 +1756,7 @@ func TestLockoutCapView(t *testing.T) {
 					s.EXPECT().
 						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100, gomock.Any()).
 						Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
-					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errAttemptStoreDown),
+					s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(errAttemptStoreDown),
 				)
 			},
 			act: recordAda,
@@ -2540,7 +2555,7 @@ func TestLockout_NoCapCallsNoStreakMethod(t *testing.T) {
 	t.Parallel()
 
 	store := NewMockStore(gomock.NewController(t))
-	store.EXPECT().RecordFailure(gomock.Any(), adaStored, gomock.Any()).Return(nil).Times(3)
+	store.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, gomock.Any(), gomock.Any()).Return(nil).Times(3)
 	store.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(3, nil).AnyTimes()
 	store.EXPECT().Reset(gomock.Any(), adaStored).Return(nil)
 

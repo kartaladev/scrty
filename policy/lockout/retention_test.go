@@ -128,6 +128,67 @@ func TestMemoryAttemptStore_RecordsRetention(t *testing.T) {
 			},
 		},
 		{
+			name: "a failure written with its own retention survives a purge an instant before it",
+			seed: func(t *testing.T, s *lockout.MemoryAttemptStore) {
+				require.NoError(t, s.RecordFailureUntil(t.Context(), adaStored, lockoutNow, retainUntil))
+				require.NoError(t, s.RecordFailuresUntil(t.Context(), "user:u-ada", "name:typed", lockoutNow, retainUntil))
+			},
+			purge: purgeAttempts,
+			now:   retainUntil.Add(-time.Nanosecond),
+			assert: func(t *testing.T, s *lockout.MemoryAttemptStore, removed int, err error) {
+				require.NoError(t, err)
+				assert.Zero(t, removed)
+				assert.Equal(t, 1, count(t, s, adaStored))
+				assert.Equal(t, 1, count(t, s, "user:u-ada"))
+				assert.Equal(t, 1, count(t, s, "name:typed"))
+			},
+		},
+		{
+			name: "a failure written with its own retention is gone after a purge at it",
+			seed: func(t *testing.T, s *lockout.MemoryAttemptStore) {
+				require.NoError(t, s.RecordFailureUntil(t.Context(), adaStored, lockoutNow, retainUntil))
+				require.NoError(t, s.RecordFailuresUntil(t.Context(), "user:u-ada", "name:typed", lockoutNow, retainUntil))
+			},
+			purge: purgeAttempts,
+			now:   retainUntil,
+			assert: func(t *testing.T, s *lockout.MemoryAttemptStore, removed int, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, 3, removed)
+				assert.Zero(t, count(t, s, adaStored))
+			},
+		},
+		{
+			name: "a retention longer than the default keeps the failure past the default",
+			seed: func(t *testing.T, s *lockout.MemoryAttemptStore) {
+				require.NoError(t, s.RecordFailureUntil(t.Context(), adaStored, lockoutNow, lockoutNow.Add(48*time.Hour)))
+			},
+			purge: purgeAttempts,
+			now:   lockoutNow.Add(30 * time.Hour),
+			assert: func(t *testing.T, s *lockout.MemoryAttemptStore, removed int, err error) {
+				require.NoError(t, err)
+				assert.Zero(t, removed)
+				assert.Equal(t, 1, count(t, s, adaStored))
+			},
+		},
+		{
+			// Breaking the caller's obligation is not refused, as for
+			// AddStreakFailure: the failure is recorded and counted, and the
+			// next purge removes it.
+			name: "a zero or past retention is recorded and counted, and goes at the next purge",
+			seed: func(t *testing.T, s *lockout.MemoryAttemptStore) {
+				require.NoError(t, s.RecordFailureUntil(t.Context(), adaStored, lockoutNow, time.Time{}))
+				require.NoError(t, s.RecordFailuresUntil(t.Context(), adaStored, "name:typed", lockoutNow, lockoutNow.Add(-time.Hour)))
+				require.Equal(t, 2, count(t, s, adaStored), "a zero or past retention was refused or not counted")
+			},
+			purge: purgeAttempts,
+			now:   lockoutNow,
+			assert: func(t *testing.T, s *lockout.MemoryAttemptStore, removed int, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, 3, removed)
+				assert.Zero(t, count(t, s, adaStored))
+			},
+		},
+		{
 			// A policy built over the store keeps its clamp: the store keeps what
 			// that policy's window counts, whatever retention a charge carried.
 			name: "a failure a policy built over the store still counts survives its own retention",
@@ -236,38 +297,98 @@ func TestMemoryAttemptStore_RecordsRetention(t *testing.T) {
 	}
 }
 
-// TestPolicy_RecordsWithItsOwnRetention pins that a failure recorded through
-// the policy's view is kept for as long as the policy counts it. A window no
-// longer than DefaultAttemptRetention is covered by the plain writes'
-// retention, so they are used as before; a longer one records through the
-// store's charge with an always-admitting rule, so the row carries the
-// window as its retention and no purge, by this policy or another, removes a
-// failure the window still counts.
-func TestPolicy_RecordsWithItsOwnRetention(t *testing.T) {
+// TestPolicy_PurgeRemovesFailuresPastTheirWindow pins the archived
+// expiry-sweeping scenario "Recent login failures survive" over a store that
+// keeps each failure for the retention it was written with: a failure the
+// policy recorded is kept exactly as long as the policy's window counts it, so
+// a purge removes a failure past the window, whether the window is shorter or
+// longer than the default retention, and never one inside it. The window's
+// count is the same before and after the purge.
+func TestPolicy_PurgeRemovesFailuresPastTheirWindow(t *testing.T) {
 	t.Parallel()
-
-	const longWindow = 7 * 24 * time.Hour
-	userKey := policy.AccountKey("u-ada")
-
-	// retainedFor expects one charge of key and typed at lockoutNow whose rule
-	// retains for longWindow and admits whatever the store holds.
-	retainedFor := func(s *MockStore, key, typed string) {
-		s.EXPECT().ChargeFailures(gomock.Any(), key, typed, lockoutNow, gomock.Any()).
-			DoAndReturn(func(
-				_ context.Context, _, _ string, _ time.Time, rule lockout.ChargeRule,
-			) (lockout.Charge, error) {
-				if !rule.RetainUntil.Equal(lockoutNow.Add(longWindow)) || !rule.Admit(1000, lockoutNow) {
-					return lockout.Charge{}, errAttemptStoreDown
-				}
-
-				return lockout.NewCharge("recorded"), nil
-			})
-	}
 
 	type testCase struct {
 		name   string
 		window time.Duration
-		expect func(s *MockStore)
+		// ago are the ages of the failures the policy records, oldest first.
+		ago    []time.Duration
+		assert func(t *testing.T, removed int, err error, held, countBefore, countAfter int)
+	}
+
+	cases := []testCase{
+		{
+			name:   "a 15-minute window removes the 20-minute-old failure and keeps the 5-minute-old one",
+			window: 15 * time.Minute,
+			ago:    []time.Duration{20 * time.Minute, 5 * time.Minute},
+			assert: func(t *testing.T, removed int, err error, held, countBefore, countAfter int) {
+				require.NoError(t, err)
+				assert.Equal(t, 1, removed, "the purge did not remove exactly the failure past the 15-minute window")
+				assert.Equal(t, 1, held, "the store holds a failure the window no longer counts, or lost one it does")
+				assert.Equal(t, 1, countBefore)
+				assert.Equal(t, countBefore, countAfter, "the purge changed the window's count")
+			},
+		},
+		{
+			name:   "a 48-hour window keeps a 30-hour-old failure past the default retention",
+			window: 48 * time.Hour,
+			ago:    []time.Duration{50 * time.Hour, 30 * time.Hour},
+			assert: func(t *testing.T, removed int, err error, held, countBefore, countAfter int) {
+				require.NoError(t, err)
+				assert.Equal(t, 1, removed, "the purge did not remove exactly the failure past the 48-hour window")
+				assert.Equal(t, 1, held, "the purge took a failure the 48-hour window still counts")
+				assert.Equal(t, 1, countBefore)
+				assert.Equal(t, countBefore, countAfter, "the purge changed the window's count")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := newSweepingAttemptStore()
+			clk := clockwork.NewFakeClockAt(lockoutNow.Add(-tc.ago[0]))
+			p, err := lockout.New(
+				lockout.WithAttemptStore(store),
+				lockout.WithClock(clk),
+				lockout.WithFailureWindow(tc.window),
+			)
+			require.NoError(t, err)
+
+			for i, d := range tc.ago {
+				clk.Advance(lockoutNow.Add(-d).Sub(clk.Now()))
+				require.NoError(t, p.RecordFailure(t.Context(), adaKey), "failure %d", i)
+			}
+			clk.Advance(lockoutNow.Sub(clk.Now()))
+
+			windowCount := func() int {
+				n, err := p.Attempts().FailureCount(t.Context(), adaStored, lockoutNow.Add(-tc.window))
+				require.NoError(t, err)
+
+				return n
+			}
+			before := windowCount()
+			removed, err := p.PurgeExpired(t.Context())
+			tc.assert(t, removed, err, store.held(adaStored), before, windowCount())
+		})
+	}
+}
+
+// TestPolicy_RecordsWithItsOwnRetention pins that every failure the policy
+// writes carries the policy's window as its retention, whatever the window's
+// length: a single failure through RecordFailureUntil, a login's pair and an
+// unreported failure through the Until writes too, and never through the
+// plain writes, which keep the default retention, nor through the store's
+// charge, which would leave a caller's transaction.
+func TestPolicy_RecordsWithItsOwnRetention(t *testing.T) {
+	t.Parallel()
+
+	userKey := policy.AccountKey("u-ada")
+
+	type testCase struct {
+		name   string
+		window time.Duration
+		expect func(s *MockStore, retainUntil time.Time)
 		record func(ctx context.Context, p *lockout.Policy) error
 	}
 
@@ -288,30 +409,41 @@ func TestPolicy_RecordsWithItsOwnRetention(t *testing.T) {
 
 		return unreported.RecordFailureUnreported(ctx, adaStored, lockoutNow)
 	}
+	one := func(s *MockStore, retainUntil time.Time) {
+		s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, retainUntil).Return(nil)
+	}
 
 	cases := []testCase{
 		{
-			name:   "a default window records a failure through the plain write",
+			name:   "a 15-minute window records a failure kept for 15 minutes",
+			window: 15 * time.Minute,
+			expect: one,
+			record: recordOne,
+		},
+		{
+			name:   "a default window records a failure kept for 24 hours",
 			window: 24 * time.Hour,
-			expect: func(s *MockStore) { s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil) },
+			expect: one,
 			record: recordOne,
 		},
 		{
-			name:   "a window longer than the default retention records a failure with the window's retention",
-			window: longWindow,
-			expect: func(s *MockStore) { retainedFor(s, adaStored, adaStored) },
+			name:   "a window longer than the default retention records a failure kept for the window",
+			window: 7 * 24 * time.Hour,
+			expect: one,
 			record: recordOne,
 		},
 		{
-			name:   "a window longer than the default retention records a pair with the window's retention",
-			window: longWindow,
-			expect: func(s *MockStore) { retainedFor(s, userKey.String(), adaStored) },
+			name:   "a pair is recorded with the window's retention",
+			window: 15 * time.Minute,
+			expect: func(s *MockStore, retainUntil time.Time) {
+				s.EXPECT().RecordFailuresUntil(gomock.Any(), userKey.String(), adaStored, lockoutNow, retainUntil).Return(nil)
+			},
 			record: recordPair,
 		},
 		{
-			name:   "a window longer than the default retention records an unreported failure with its retention",
-			window: longWindow,
-			expect: func(s *MockStore) { retainedFor(s, adaStored, adaStored) },
+			name:   "an unreported failure is recorded with the window's retention",
+			window: 7 * 24 * time.Hour,
+			expect: one,
 			record: recordUnreported,
 		},
 	}
@@ -320,8 +452,10 @@ func TestPolicy_RecordsWithItsOwnRetention(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			// The mock expects nothing else: a plain write or a charge fails
+			// the case.
 			s := NewMockStore(gomock.NewController(t))
-			tc.expect(s)
+			tc.expect(s, lockoutNow.Add(tc.window))
 			p := lockoutWith(t, lockout.WithAttemptStore(s), lockout.WithFailureWindow(tc.window))
 
 			require.NoError(t, tc.record(t.Context(), p))

@@ -412,6 +412,32 @@ func (a countingAttempts) RecordFailures(ctx context.Context, key, typed string,
 	return nil
 }
 
+// RecordFailureUntil and RecordFailuresUntil count as RecordFailure and
+// RecordFailures do: they are the writes the lockout policy makes.
+func (a countingAttempts) RecordFailureUntil(ctx context.Context, key string, at, retainUntil time.Time) error {
+	if err := a.Store.RecordFailureUntil(ctx, key, at, retainUntil); err != nil {
+		return err
+	}
+
+	a.keys.Add(1)
+
+	return nil
+}
+
+func (a countingAttempts) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
+	if err := a.Store.RecordFailuresUntil(ctx, key, typed, at, retainUntil); err != nil {
+		return err
+	}
+
+	if key == typed {
+		a.keys.Add(1)
+	} else {
+		a.keys.Add(2)
+	}
+
+	return nil
+}
+
 // maxErrorMessages bounds the messages an errorLog keeps between takes; the
 // count goes on past it.
 const maxErrorMessages = 8

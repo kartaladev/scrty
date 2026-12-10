@@ -472,3 +472,102 @@ func TestCharge_FormatsWithoutIdentifiers(t *testing.T) {
 		})
 	}
 }
+
+// TestPolicy_FailReportsNoLockARefundedRacingChargeUndid pins that Fail judges
+// its lock report from the window as it stands when it runs, not from the
+// count its charge found: a racing charge that was refunded in between no
+// longer counts, so a Fail whose failure leaves the identifier below the
+// threshold reports no lock, while two racing charges that are both failed
+// still report the lock they decide once. A window that cannot be read at Fail
+// loses only the report: the failure still counts.
+func TestPolicy_FailReportsNoLockARefundedRacingChargeUndid(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		wrap   func(*lockout.MemoryAttemptStore) lockout.Store
+		act    func(t *testing.T, ctx context.Context, f failFixture)
+		assert func(t *testing.T, ctx context.Context, f failFixture)
+	}
+
+	locked := func(f failFixture) int {
+		var n int
+		for _, r := range f.reports.all() {
+			if r.Kind == lockout.ReportLocked || r.Kind == lockout.ReportAtWindowFailureLimit {
+				n++
+			}
+		}
+
+		return n
+	}
+
+	cases := []testCase{
+		{
+			name: "a charge refunded after a racing charge was admitted leaves that charge's Fail unlocked",
+			act: func(t *testing.T, ctx context.Context, f failFixture) {
+				a := f.charge(ctx, t) // finds 0
+				b := f.charge(ctx, t) // finds 1: its own failure would reach the threshold
+				require.NoError(t, f.p.Refund(ctx, a))
+				require.NoError(t, f.p.Fail(ctx, b))
+			},
+			assert: func(t *testing.T, ctx context.Context, f failFixture) {
+				assert.Zero(t, locked(f), "a lock was reported for an identifier that is not locked")
+				assert.Empty(t, f.events.all(), "a lock was reported for an identifier that is not locked")
+
+				c, err := f.p.Charge(ctx, adaKey, adaKey)
+				require.NoError(t, err, "the identifier is locked after all")
+				assert.True(t, c.Admitted)
+			},
+		},
+		{
+			name: "two racing charges both failed report the lock they decide once",
+			act: func(t *testing.T, ctx context.Context, f failFixture) {
+				a := f.charge(ctx, t)
+				b := f.charge(ctx, t)
+				require.NoError(t, f.p.Fail(ctx, a))
+				require.NoError(t, f.p.Fail(ctx, b))
+			},
+			assert: func(t *testing.T, _ context.Context, f failFixture) {
+				assert.Equal(t, 1, locked(f), "the lock was reported other than once")
+				assert.Len(t, f.events.all(), 2, "the lock emitted other than one lock")
+			},
+		},
+		{
+			name: "a window that cannot be read at Fail loses the report and keeps the failure",
+			wrap: func(s *lockout.MemoryAttemptStore) lockout.Store {
+				return countFaultStore{MemoryAttemptStore: s}
+			},
+			act: func(t *testing.T, ctx context.Context, f failFixture) {
+				a := f.charge(ctx, t)
+				b := f.charge(ctx, t)
+				require.NoError(t, f.p.Fail(ctx, a))
+				require.NoError(t, f.p.Fail(ctx, b), "a lost report failed the attempt")
+			},
+			assert: func(t *testing.T, ctx context.Context, f failFixture) {
+				assert.Zero(t, locked(f), "a report was made from a window that could not be read")
+				assert.Empty(t, f.events.all())
+
+				n, err := f.store.FailureCount(ctx, adaStored, lockoutNow.Add(-time.Hour))
+				require.NoError(t, err)
+				assert.Equal(t, 2, n, "the failed charges were not kept")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFailFixture(t, tc.wrap, lockout.WithWaitThreshold(2))
+			tc.act(t, t.Context(), f)
+			tc.assert(t, t.Context(), f)
+		})
+	}
+}
+
+// countFaultStore is an in-memory store whose window count cannot be read.
+type countFaultStore struct{ *lockout.MemoryAttemptStore }
+
+func (countFaultStore) FailureCount(context.Context, string, time.Time) (int, error) {
+	return 0, errAttemptStoreDown
+}

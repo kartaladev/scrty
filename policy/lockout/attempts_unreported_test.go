@@ -114,7 +114,7 @@ func TestLockoutViewUnreported(t *testing.T) {
 			name: "a store that cannot record is returned",
 			store: func(t *testing.T) lockout.Store {
 				s := NewMockStore(gomock.NewController(t))
-				s.EXPECT().RecordFailure(gomock.Any(), id, lockoutNow).Return(errAttemptStoreDown).Times(1)
+				s.EXPECT().RecordFailureUntil(gomock.Any(), id, lockoutNow, gomock.Any()).Return(errAttemptStoreDown).Times(1)
 
 				return s
 			},

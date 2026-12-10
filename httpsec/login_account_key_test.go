@@ -280,6 +280,18 @@ func (s *recordingLockoutStore) RecordFailures(ctx context.Context, key, typed s
 	return s.Store.RecordFailures(ctx, key, typed, at)
 }
 
+func (s *recordingLockoutStore) RecordFailureUntil(ctx context.Context, key string, at, retainUntil time.Time) error {
+	s.record("RecordFailureUntil")
+
+	return s.Store.RecordFailureUntil(ctx, key, at, retainUntil)
+}
+
+func (s *recordingLockoutStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
+	s.record("RecordFailuresUntil")
+
+	return s.Store.RecordFailuresUntil(ctx, key, typed, at, retainUntil)
+}
+
 func (s *recordingLockoutStore) Reset(ctx context.Context, key string) error {
 	s.record("Reset")
 
@@ -431,12 +443,15 @@ func TestLogin_KnownAndUnknownCostTheSame(t *testing.T) {
 
 			pairs := 0
 			for _, c := range knownCalls {
-				if c == "RecordFailures" {
+				// The lockout writes the pair with its window's retention.
+				if c == "RecordFailuresUntil" {
 					pairs++
 				}
 			}
 			assert.Equal(t, 1, pairs, "exactly one pair write records the refusal: %v", knownCalls)
+			assert.NotContains(t, knownCalls, "RecordFailures", "no pair write without the window's retention")
 			assert.NotContains(t, knownCalls, "RecordFailure", "no single-key write beside the pair")
+			assert.NotContains(t, knownCalls, "RecordFailureUntil", "no single-key write beside the pair")
 
 			assert.Equal(t, knownLoads, unknownLoads, "the same user lookups")
 			assert.Equal(t, int32(1), knownVerified, "one verification for the known identifier")
@@ -523,8 +538,8 @@ type bareDropStore struct {
 	*lockout.MemoryAttemptStore
 }
 
-func (s bareDropStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
-	if err := s.MemoryAttemptStore.RecordFailures(ctx, key, typed, at); err != nil {
+func (s bareDropStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
+	if err := s.MemoryAttemptStore.RecordFailuresUntil(ctx, key, typed, at, retainUntil); err != nil {
 		return err
 	}
 
@@ -551,8 +566,8 @@ type isOnlyDropStore struct {
 	*lockout.MemoryAttemptStore
 }
 
-func (s isOnlyDropStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
-	if err := s.MemoryAttemptStore.RecordFailures(ctx, key, typed, at); err != nil {
+func (s isOnlyDropStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
+	if err := s.MemoryAttemptStore.RecordFailuresUntil(ctx, key, typed, at, retainUntil); err != nil {
 		return err
 	}
 
@@ -572,7 +587,7 @@ type refusingPairStore struct {
 	*lockout.MemoryAttemptStore
 }
 
-func (refusingPairStore) RecordFailures(context.Context, string, string, time.Time) error {
+func (refusingPairStore) RecordFailuresUntil(context.Context, string, string, time.Time, time.Time) error {
 	return lockout.ErrAttemptStoreFull
 }
 
@@ -581,8 +596,8 @@ var (
 	errJoinedAlsoFailed = errors.New("test: the typed write failed")
 )
 
-func (s joinedPairStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
-	if err := s.MemoryAttemptStore.RecordFailures(ctx, key, typed, at); err != nil {
+func (s joinedPairStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
+	if err := s.MemoryAttemptStore.RecordFailuresUntil(ctx, key, typed, at, retainUntil); err != nil {
 		return err
 	}
 
@@ -893,6 +908,7 @@ func TestLogin_LockedKnownAndUnknownCostTheSame(t *testing.T) {
 
 			assert.Equal(t, known.calls, unknown.calls, "the same lockout-store calls in the same order")
 			assert.NotContains(t, known.calls, "RecordFailures", "a lock records nothing: it is refused before the password")
+			assert.NotContains(t, known.calls, "RecordFailuresUntil", "a lock records nothing: it is refused before the password")
 			assert.Equal(t, 1, occurrences(known.calls, "FailureCount"), "one load of the window: %v", known.calls)
 			assert.LessOrEqual(t, occurrences(known.calls, "FailureStreak"), 1, "at most one load of the streak: %v", known.calls)
 

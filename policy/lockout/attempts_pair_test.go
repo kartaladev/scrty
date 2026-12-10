@@ -91,7 +91,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 		{
 			name: "the pair is one store call",
 			mock: func(s *MockStore) {
-				s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(nil).Times(1)
+				s.EXPECT().RecordFailuresUntil(gomock.Any(), accountStored, adaStored, lockoutNow, gomock.Any()).Return(nil).Times(1)
 			},
 			act: pairs(accountStored, adaStored, 1, lockoutNow),
 			assert: func(t *testing.T, _ *fixture, err error) {
@@ -105,7 +105,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 				gomock.InOrder(
 					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
 						lockoutNow.Add(-defaultCapRetention), 20, gomock.Any()).Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
-					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(nil),
+					s.EXPECT().RecordFailuresUntil(gomock.Any(), accountStored, adaStored, lockoutNow, gomock.Any()).Return(nil),
 					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(1, nil),
 				)
 			},
@@ -160,7 +160,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 		{
 			name: "a zero instant is recorded at the policy's clock",
 			mock: func(s *MockStore) {
-				s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(nil).Times(1)
+				s.EXPECT().RecordFailuresUntil(gomock.Any(), accountStored, adaStored, lockoutNow, gomock.Any()).Return(nil).Times(1)
 			},
 			act: pairs(accountStored, adaStored, 1, time.Time{}),
 			assert: func(t *testing.T, _ *fixture, err error) {
@@ -177,7 +177,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 			},
 			mock: func(s *MockStore) {
 				gomock.InOrder(
-					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(errTypedDropped),
+					s.EXPECT().RecordFailuresUntil(gomock.Any(), accountStored, adaStored, lockoutNow, gomock.Any()).Return(errTypedDropped),
 					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(5, nil),
 				)
 			},
@@ -199,7 +199,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 				gomock.InOrder(
 					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
 						lockoutNow.Add(-defaultCapRetention), 20, gomock.Any()).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(errTypedDropped),
+					s.EXPECT().RecordFailuresUntil(gomock.Any(), accountStored, adaStored, lockoutNow, gomock.Any()).Return(errTypedDropped),
 					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(5, nil),
 				)
 			},
@@ -223,7 +223,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 				gomock.InOrder(
 					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
 						lockoutNow.Add(-defaultCapRetention), 20, gomock.Any()).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(lockout.ErrTypedRecordNotStored),
+					s.EXPECT().RecordFailuresUntil(gomock.Any(), accountStored, adaStored, lockoutNow, gomock.Any()).Return(lockout.ErrTypedRecordNotStored),
 					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(5, nil),
 				)
 			},
@@ -253,7 +253,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 				gomock.InOrder(
 					s.EXPECT().AddStreakFailure(gomock.Any(), accountStored, lockoutNow,
 						lockoutNow.Add(-defaultCapRetention), 20, gomock.Any()).Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(isOnlyDrop{}),
+					s.EXPECT().RecordFailuresUntil(gomock.Any(), accountStored, adaStored, lockoutNow, gomock.Any()).Return(isOnlyDrop{}),
 					s.EXPECT().FailureCount(gomock.Any(), accountStored, gomock.Any()).Return(5, nil),
 				)
 			},
@@ -307,7 +307,7 @@ func TestPolicy_ViewRecordsPair(t *testing.T) {
 				return []lockout.Option{lockout.WithObserver(f.got.observe)}
 			},
 			mock: func(s *MockStore) {
-				s.EXPECT().RecordFailures(gomock.Any(), accountStored, adaStored, lockoutNow).Return(errAttemptStoreDown)
+				s.EXPECT().RecordFailuresUntil(gomock.Any(), accountStored, adaStored, lockoutNow, gomock.Any()).Return(errAttemptStoreDown)
 			},
 			act: pairs(accountStored, adaStored, 1, lockoutNow),
 			assert: func(t *testing.T, f *fixture, err error) {

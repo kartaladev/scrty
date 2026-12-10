@@ -87,9 +87,11 @@ type AttemptReaper interface {
 	// those kept until an instant at or before now, whatever identifier they
 	// belong to, and reports how many went.
 	//
-	// Each failure carries its own retention, written with it: the charging
-	// policy's window (ChargeRule.RetainUntil), or DefaultAttemptRetention for
-	// a failure recorded without a rule. That is what makes a sweep safe to
+	// Each failure carries its own retention, written with it: the recording
+	// policy's window after it (ChargeRule.RetainUntil for a charge, the
+	// retainUntil of Store.RecordFailureUntil and Store.RecordFailuresUntil
+	// otherwise), or DefaultAttemptRetention for a failure written through the
+	// plain RecordFailure or RecordFailures, outside the policy. That is what makes a sweep safe to
 	// run at any moment and by any policy: a failure is never removed while
 	// the policy that recorded it still counts it, so no sweep can shorten a
 	// lockout, not even one run by a policy with a shorter window sharing the
@@ -120,11 +122,17 @@ type FailureStreak struct {
 // Held reports whether the streak has reached a failure-streak limit and is held.
 func (s FailureStreak) Held() bool { return !s.HeldAt.IsZero() }
 
-// DefaultAttemptRetention is how long a store keeps a failure recorded through
-// Store.RecordFailure or Store.RecordFailures, which carry no ChargeRule and so
-// no retention of their own: 24 hours after the failure, the longest default
-// window. A failure charged through Store.ChargeFailures is kept until its
-// rule's RetainUntil instead.
+// DefaultAttemptRetention is how long a store keeps a failure written through
+// the plain policy.AttemptStore.RecordFailure or
+// policy.AttemptPairRecorder.RecordFailures, which carry no retention of their
+// own: 24 hours after the failure, the longest default window. Those are the
+// writes of a caller outside the lockout policy; the policy itself writes
+// every failure with its own window as the retention, through
+// Store.RecordFailureUntil, Store.RecordFailuresUntil or Store.ChargeFailures.
+//
+// It is also the retention the security-state migration back-fills existing
+// attempts with, and the column default for writers of a release that
+// predates the column.
 const DefaultAttemptRetention = 24 * time.Hour
 
 // ChargeRule is what Store.ChargeFailures judges a charge by and records it
@@ -371,9 +379,41 @@ type Store interface {
 	// identifier on every guess.
 	//
 	// A wrapper that embeds a Store and overrides RecordFailure, to count,
-	// filter or inject faults, must override RecordFailures too: otherwise the
-	// pair write is promoted from the inner store and skips the wrapper.
+	// filter or inject faults, must override RecordFailures,
+	// RecordFailureUntil and RecordFailuresUntil too: otherwise those writes
+	// are promoted from the inner store and skip the wrapper. The lockout
+	// policy writes only through the Until forms and ChargeFailures.
+	//
+	// RecordFailures keeps each failure for DefaultAttemptRetention.
 	RecordFailures(ctx context.Context, key, typed string, at time.Time) error
+
+	// RecordFailureUntil records one failed attempt under key at the instant
+	// at, as RecordFailure does, and keeps it until retainUntil: a purge
+	// (AttemptReaper.DeleteExpiredAttempts) removes it once retainUntil is at
+	// or before the purge's now, and never earlier. RecordFailure is this
+	// method with a retainUntil of at plus DefaultAttemptRetention.
+	//
+	// It is how the lockout policy writes a failure, with retainUntil at
+	// plus its window, so that a purge removes the failure as soon as the
+	// policy that recorded it no longer counts it, and never while it still
+	// does. It joins a transaction the caller attached to ctx, as
+	// RecordFailure does.
+	//
+	// The caller passes a retainUntil after at. A store need not validate it,
+	// and does not refuse a zero or past retainUntil: the failure is
+	// recorded and counted, and the next purge removes it. The policy always
+	// passes at plus a positive window.
+	RecordFailureUntil(ctx context.Context, key string, at, retainUntil time.Time) error
+
+	// RecordFailuresUntil records one failure under key and one under typed
+	// at at, exactly as RecordFailures records them, one when the two are the
+	// same string, and keeps each until retainUntil, as RecordFailureUntil
+	// keeps its one. typed is best effort, with ErrTypedRecordNotStored, as
+	// for RecordFailures. It joins a transaction the caller attached to ctx.
+	//
+	// The caller passes a retainUntil after at, under the same terms as
+	// RecordFailureUntil.
+	RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error
 
 	// ChargeFailures records one failure under key and one under typed at at,
 	// as RecordFailures records them, but only when rule.Admit admits the
@@ -730,7 +770,19 @@ func dropWhere(rows []failureRow, drop func(failureRow) bool) []failureRow {
 //
 // A full store refuses an identifier it does not hold with
 // ErrAttemptStoreFull; see MemoryAttemptStore.
-func (s *MemoryAttemptStore) RecordFailure(_ context.Context, key string, at time.Time) error {
+//
+// The failure is kept for DefaultAttemptRetention, as RecordFailureUntil with
+// that retention would keep it.
+func (s *MemoryAttemptStore) RecordFailure(ctx context.Context, key string, at time.Time) error {
+	return s.RecordFailureUntil(ctx, key, at, at.Add(DefaultAttemptRetention))
+}
+
+// RecordFailureUntil records one failed attempt for key at the instant at,
+// kept until retainUntil, as RecordFailure records it. A zero or past
+// retainUntil is not refused: the failure counts until the next purge. Once a
+// policy has been built over the store, the store's clamp decides what a
+// purge removes instead; see DeleteExpiredAttempts.
+func (s *MemoryAttemptStore) RecordFailureUntil(_ context.Context, key string, at, retainUntil time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -740,7 +792,7 @@ func (s *MemoryAttemptStore) RecordFailure(_ context.Context, key string, at tim
 	if _, ok := s.entries[k]; !ok && !s.roomForLocked(at, 1) {
 		return ErrAttemptStoreFull
 	}
-	s.appendFailureLocked(k, failureRow{at: at, retainUntil: at.Add(DefaultAttemptRetention)})
+	s.appendFailureLocked(k, failureRow{at: at, retainUntil: retainUntil})
 
 	return nil
 }
@@ -984,7 +1036,17 @@ func (s *MemoryAttemptStore) DeleteExpiredStreaks(_ context.Context, now time.Ti
 // ErrTypedRecordNotStored wrapping ErrAttemptStoreFull. Only when there is no
 // room for key itself is nothing recorded, with ErrAttemptStoreFull, even if
 // the store holds typed. See MemoryAttemptStore.
-func (s *MemoryAttemptStore) RecordFailures(_ context.Context, key, typed string, at time.Time) error {
+//
+// Each failure is kept for DefaultAttemptRetention, as RecordFailuresUntil
+// with that retention would keep it.
+func (s *MemoryAttemptStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	return s.RecordFailuresUntil(ctx, key, typed, at, at.Add(DefaultAttemptRetention))
+}
+
+// RecordFailuresUntil records one failure under key and one under typed at
+// at, each kept until retainUntil, as RecordFailures records them, under the
+// terms RecordFailureUntil states for retainUntil.
+func (s *MemoryAttemptStore) RecordFailuresUntil(_ context.Context, key, typed string, at, retainUntil time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -994,7 +1056,7 @@ func (s *MemoryAttemptStore) RecordFailures(_ context.Context, key, typed string
 	if _, ok := s.entries[k]; !ok && !s.roomForLocked(at, 1) {
 		return ErrAttemptStoreFull
 	}
-	row := failureRow{at: at, retainUntil: at.Add(DefaultAttemptRetention)}
+	row := failureRow{at: at, retainUntil: retainUntil}
 	s.appendFailureLocked(k, row)
 
 	// The room for typed is judged after key is written, so the full sweep a
@@ -1012,6 +1074,9 @@ func (s *MemoryAttemptStore) RecordFailures(_ context.Context, key, typed string
 	return nil
 }
 
+// The in-memory store is a lockout Store and, through its plain writes, still
+// a policy.AttemptPairRecorder (and a policy.AttemptStore, asserted above), so
+// it can be handed to the HTTP chain directly.
 var (
 	_ Store                      = (*MemoryAttemptStore)(nil)
 	_ policy.AttemptPairRecorder = (*MemoryAttemptStore)(nil)

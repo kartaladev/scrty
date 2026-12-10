@@ -83,6 +83,21 @@ func (b *barrierAttempts) RecordFailures(ctx context.Context, key, typed string,
 	return b.Store.RecordFailures(ctx, key, typed, at)
 }
 
+// RecordFailureUntil and RecordFailuresUntil wait at the same barrier: they
+// are the writes the lockout policy makes.
+func (b *barrierAttempts) RecordFailureUntil(ctx context.Context, key string, at, retainUntil time.Time) error {
+	b.wait()
+
+	return b.Store.RecordFailureUntil(ctx, key, at, retainUntil)
+}
+
+func (b *barrierAttempts) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
+	b.pairs.Add(1)
+	b.wait()
+
+	return b.Store.RecordFailuresUntil(ctx, key, typed, at, retainUntil)
+}
+
 // wait arrives at the barrier and waits for its release, or a short while.
 func (b *barrierAttempts) wait() {
 	b.arrived <- struct{}{}

@@ -319,29 +319,22 @@ func (o *observedAttempts) RecordFailure(ctx context.Context, text string, at ti
 }
 
 // writeFailures writes one failure under key and one under typed at at, one
-// when they are the same string, kept for as long as the policy counts them.
+// when they are the same string, each kept until at plus the policy's window:
+// exactly as long as the policy counts it, so a purge removes it as soon as
+// the window has passed it and never while the window still counts it,
+// whether the window is shorter or longer than DefaultAttemptRetention.
 //
-// A window no longer than DefaultAttemptRetention is covered by the retention
-// the plain writes give, so they are used: RecordFailure for one key,
-// RecordFailures for a pair. A longer window would have its failures purged
-// while it still counts them, so they go through the store's charge with a
-// rule that admits every failure and retains it for the window.
+// It writes through the store's plain Until writes, RecordFailureUntil for
+// one key and RecordFailuresUntil for a pair, which join a transaction the
+// caller attached to ctx, never through the store's charge, which runs in a
+// transaction of its own.
 func (p *Policy) writeFailures(ctx context.Context, key, typed string, at time.Time) error {
-	if p.window <= DefaultAttemptRetention {
-		if key == typed {
-			return p.store.RecordFailure(ctx, key, at)
-		}
-
-		return p.store.RecordFailures(ctx, key, typed, at)
+	retainUntil := at.Add(p.window)
+	if key == typed {
+		return p.store.RecordFailureUntil(ctx, key, at, retainUntil)
 	}
 
-	_, err := p.store.ChargeFailures(ctx, key, typed, at, ChargeRule{
-		Since:       at.Add(-p.window),
-		RetainUntil: at.Add(p.window),
-		Admit:       func(int, time.Time) bool { return true },
-	})
-
-	return err
+	return p.store.RecordFailuresUntil(ctx, key, typed, at, retainUntil)
 }
 
 // The view records a login's pair of keys in one store call for the HTTP
@@ -373,11 +366,9 @@ func (o *observedAttempts) RecordFailures(ctx context.Context, keyText, typed st
 	}
 
 	return o.recordFailure(ctx, keyText, key, at, func(ctx context.Context, at time.Time) error {
-		if o.p.window <= DefaultAttemptRetention {
-			return o.p.store.RecordFailures(ctx, keyText, typed, at)
-		}
-
-		return o.p.writeFailures(ctx, keyText, typed, at)
+		// The store's pair write records one failure when the two are the
+		// same string.
+		return o.p.store.RecordFailuresUntil(ctx, keyText, typed, at, at.Add(o.p.window))
 	}).err
 }
 
@@ -495,10 +486,17 @@ func (o *observedAttempts) charge(
 
 // fail counts the judged-wrong password of the charge l describes: it
 // advances the consecutive count under a failure-streak limit and reports
-// what the failure decided, as a recorded failure reports it. The window's
-// count after the failure is the count the charge found plus its own, read
-// atomically by the store when it admitted the charge, so no read is made
-// here and racing charges each report their own step.
+// what the failure decided, as a recorded failure reports it.
+//
+// What it reports is judged from the window as it stands when fail runs,
+// re-read under the identifier's lock while a sink watches (as record reads
+// it), not from the count the charge found: a racing charge refunded since
+// no longer counts, so it cannot make this failure look like the one that
+// locked. The failure's place in the window is the lower of the two, the
+// count its charge found plus its own and the window now, so of racing
+// charges that are all failed each still reports its own step and a lock
+// once. A window that cannot be read loses the report, which is logged, and
+// never the failure.
 //
 // A streak the store could not advance is returned, and nothing is reported.
 // A streak another attempt held after this charge was admitted is refused with
@@ -529,22 +527,60 @@ func (o *observedAttempts) fail(ctx context.Context, l *chargeLife) (*Error, err
 		}
 	}
 
-	after := l.count + 1
-	if p.observer != nil {
-		switch {
-		case !p.sliding && after >= p.ceiling:
-			p.report(ctx, Report{Key: l.key, Kind: ReportAtWindowFailureLimit, Failures: after, At: l.at})
-		case after >= p.threshold:
-			p.report(ctx, Report{Key: l.key, Kind: ReportLocked, Failures: after, At: l.at})
-		}
+	if p.observer == nil && !watched {
+		return nil, nil
 	}
-	// The charge was admitted, so its identifier was not locked when it was:
-	// a lock is reported when its own failure took the count to one.
-	if watched && p.locks(lockState{count: l.count}, after) {
+
+	report, lock := o.judgeFail(ctx, l, watched)
+	if report != nil {
+		p.report(ctx, *report)
+	}
+	if lock {
 		p.reportLock(ctx, l.at)
 	}
 
 	return nil, nil
+}
+
+// judgeFail decides what a failed charge reports: the observer's report, if
+// any, and whether its failure locked the identifier, for the security
+// events. It re-reads the window under the identifier's lock while a sink
+// watches, so failures of this process are judged one at a time, and is told
+// after the lock is released, as recordFailure tells.
+func (o *observedAttempts) judgeFail(ctx context.Context, l *chargeLife, watched bool) (*Report, bool) {
+	p := o.p
+	if watched {
+		defer o.locks.lock(l.text)()
+	}
+
+	now, err := p.store.FailureCount(ctx, l.text, l.at.Add(-p.window))
+	err = porterr.SanitizeTo(ctx, p.logger, err, porterr.ErrUnwalkable)
+	if err != nil {
+		p.logger.LogAttrs(ctx, slog.LevelError, msgReportLost, diag.Failure("attempt-store", err)...)
+
+		return nil, false
+	}
+
+	// The failure's place in the window: at most where its charge found it,
+	// and never past what the window holds now. Zero when a Reset or a purge
+	// has cleared it: nothing is reported then.
+	after := min(l.count+1, now)
+
+	var report *Report
+	if p.observer != nil {
+		switch {
+		case !p.sliding && after >= p.ceiling:
+			report = &Report{Key: l.key, Kind: ReportAtWindowFailureLimit, Failures: after, At: l.at}
+		case after >= p.threshold:
+			report = &Report{Key: l.key, Kind: ReportLocked, Failures: after, At: l.at}
+		}
+	}
+	// The charge was admitted, so its identifier was not locked when it was:
+	// a lock is reported when its own failure, at its place in the window,
+	// took the count to one.
+	lock := watched && after > 0 && p.locks(lockState{count: after - 1}, after)
+
+	return report, lock
 }
 
 // admits is the rule a charge at at is judged by, given the count of the

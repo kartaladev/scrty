@@ -276,6 +276,44 @@ func (c *MockStoreRecordFailureCall) DoAndReturn(f func(context.Context, string,
 	return c
 }
 
+// RecordFailureUntil mocks base method.
+func (m *MockStore) RecordFailureUntil(ctx context.Context, key string, at, retainUntil time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordFailureUntil", ctx, key, at, retainUntil)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordFailureUntil indicates an expected call of RecordFailureUntil.
+func (mr *MockStoreMockRecorder) RecordFailureUntil(ctx, key, at, retainUntil any) *MockStoreRecordFailureUntilCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordFailureUntil", reflect.TypeOf((*MockStore)(nil).RecordFailureUntil), ctx, key, at, retainUntil)
+	return &MockStoreRecordFailureUntilCall{Call: call}
+}
+
+// MockStoreRecordFailureUntilCall wrap *gomock.Call
+type MockStoreRecordFailureUntilCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockStoreRecordFailureUntilCall) Return(arg0 error) *MockStoreRecordFailureUntilCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockStoreRecordFailureUntilCall) Do(f func(context.Context, string, time.Time, time.Time) error) *MockStoreRecordFailureUntilCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockStoreRecordFailureUntilCall) DoAndReturn(f func(context.Context, string, time.Time, time.Time) error) *MockStoreRecordFailureUntilCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // RecordFailures mocks base method.
 func (m *MockStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
 	m.ctrl.T.Helper()
@@ -310,6 +348,44 @@ func (c *MockStoreRecordFailuresCall) Do(f func(context.Context, string, string,
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockStoreRecordFailuresCall) DoAndReturn(f func(context.Context, string, string, time.Time) error) *MockStoreRecordFailuresCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// RecordFailuresUntil mocks base method.
+func (m *MockStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordFailuresUntil", ctx, key, typed, at, retainUntil)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordFailuresUntil indicates an expected call of RecordFailuresUntil.
+func (mr *MockStoreMockRecorder) RecordFailuresUntil(ctx, key, typed, at, retainUntil any) *MockStoreRecordFailuresUntilCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordFailuresUntil", reflect.TypeOf((*MockStore)(nil).RecordFailuresUntil), ctx, key, typed, at, retainUntil)
+	return &MockStoreRecordFailuresUntilCall{Call: call}
+}
+
+// MockStoreRecordFailuresUntilCall wrap *gomock.Call
+type MockStoreRecordFailuresUntilCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockStoreRecordFailuresUntilCall) Return(arg0 error) *MockStoreRecordFailuresUntilCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockStoreRecordFailuresUntilCall) Do(f func(context.Context, string, string, time.Time, time.Time) error) *MockStoreRecordFailuresUntilCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockStoreRecordFailuresUntilCall) DoAndReturn(f func(context.Context, string, string, time.Time, time.Time) error) *MockStoreRecordFailuresUntilCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
