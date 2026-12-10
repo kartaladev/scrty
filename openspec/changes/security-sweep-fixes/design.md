@@ -82,6 +82,7 @@ A challenge sent while the option is off is a malformed start. This keeps an une
 - A client whose key-set URL alternates (A, B, A) resets its backoff at each change, as for any genuine change. This is reachable only through the consumer's client store.
 - The sweep is linear in the number of entries and runs under the cache lock, once a minute at most.
 - A clock that steps backwards pauses sweeping until it passes the last sweep again.
+- A caller that takes a fresh entry just before a swept fetch settles and re-attaches its own entry can start one fetch inside that fetch's failure window. This needs a sweep during the fetch and a gap of microseconds, and costs at most one fetch each time.
 
 **No override.** Nothing is configurable here; the cache's TTL and cooldown options are unchanged.
 
@@ -162,7 +163,7 @@ There is no override: each case is a wiring mistake (`library-design.md` rule 6)
 
 ### D13. Charge the recovery user limit first (G2)
 
-**Default.** `checkUserLimit` calls `Charge`. `Refund` runs on success and on each uncounted outcome: a password-check outage, a load the caller ended, a code-store outage, a credential-issue failure, and busy. `refuse` no longer calls `RecordFailure`.
+**Default.** `checkUserLimit` calls `Charge`. `Refund` runs on success and on every outcome the limit does not count: a password-check outage, a load the caller ended, a code-store outage, a credential-issue failure, busy, and the other dependency failures (MFA lookup, listing, grant revocation, failures after the spend). A failed refund is logged at ERROR and leaves the charge counted until its window passes. A port panic propagates with the charge kept, so a panic cannot buy uncounted guesses. `refuse` no longer calls `RecordFailure`.
 
 **Port.** `ratelimit.Limiter` already embeds `Charger`, so there is no port change.
 

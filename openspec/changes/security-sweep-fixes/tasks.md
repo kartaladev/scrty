@@ -49,10 +49,10 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 3. Credentials
 
-- [ ] 3.1 F1 (D16): Argon2id and scrypt parsers refuse a derived key under 16 bytes or a salt under 8 bytes: not recognised, no match. scrypt gains the 64-byte salt and key ceilings.
+- [x] 3.1 F1 (D16): Argon2id and scrypt parsers refuse a derived key under 16 bytes or a salt under 8 bytes: not recognised, no match. scrypt gains the 64-byte salt and key ceilings.
   - Red: `TestMatch_ShortDerivedKeyRecordIsNotAVerifier` (table: 1-byte key refused; 16-byte key with 8-byte salt matches; scrypt 1 MiB key refused without deriving).
   - Verified by `go test -race -count=1 ./authenticate/password/`.
-- [ ] 3.2 F5 (D17): add `password.WithNFC(enc)`.
+- [x] 3.2 F5 (D17): add `password.WithNFC(enc)`.
   - `Encode` hashes the NFC form.
   - `Match` derives both forms and matches if either does, so every call costs two derivations.
   - `NeedsUpgrade` reports a raw-form match.
@@ -61,13 +61,13 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
   Red: `TestWithNFC` (table: composed versus decomposed matches through the wrapper; a pre-opt-in raw hash matches and needs an upgrade; a mismatch derives twice; the unwrapped encoder still refuses a different form).
 
   Verified by `go test -race -count=1 ./authenticate/password/`.
-- [ ] 3.3 F4 and F3 (D24): correct the `NewArgon2idEncoder` and `WithPasswordVerificationLimit` godoc on peak memory. Correct the `mfa.Method.Verify` and `ChallengeMethod` godoc on single use.
+- [x] 3.3 F4 and F3 (D24): correct the `NewArgon2idEncoder` and `WithPasswordVerificationLimit` godoc on peak memory. Correct the `mfa.Method.Verify` and `ChallengeMethod` godoc on single use.
   - No test (documentation only).
   - Verified by `go doc ./authenticate/password NewArgon2idEncoder` and `go doc ./authenticate/mfa Method` reading as stated.
-- [ ] 3.4 F2 (D11): `validateConfirmPath` refuses `?` and `#` with `ErrConfig`.
+- [x] 3.4 F2 (D11): `validateConfirmPath` refuses `?` and `#` with `ErrConfig`.
   - Red: new rows in `links_options_test.go` (fragment, query), plus `TestRequest_EmailedLinkCarriesTokenInQuery`.
   - Verified by `go test -race -count=1 ./authenticate/magiclink/`.
-- [ ] 3.5 F6 (D18): `apikey` `Issue` refuses a negative lifetime with `ErrConfig`, and stores nothing. Zero still never expires. Update the godoc.
+- [x] 3.5 F6 (D18): `apikey` `Issue` refuses a negative lifetime with `ErrConfig`, and stores nothing. Zero still never expires. Update the godoc.
   - Red: a "negative lifetime" row in the issue table.
   - Verified by `go test -race -count=1 ./authenticate/apikey/`.
 
@@ -161,7 +161,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 
 ## 10. OIDC provider
 
-- [ ] 10.1 D1 (D4): the client key-set cache is keyed by client ID with the URL as a field, and swept on write at most once a minute.
+- [x] 10.1 D1 (D4): the client key-set cache is keyed by client ID with the URL as a field, and swept on write at most once a minute.
   - Red: `TestClientKeySets_RetainsOnlyLiveEntries` (table: one client moves its URL 500 times; 500 idle clients; a dropped client authenticates again).
   - Verified by `go test -race -count=1 ./oidcprovider/`.
 
