@@ -225,13 +225,14 @@ type UserStore interface {
 // adapter.
 //
 // Default: none; Users revokes no session unless WithSessionRevocation gives
-// a revoker.
+// a revoker, and an Importer none unless WithImportSessionRevocation does.
 type SessionRevoker interface {
 	// DeleteByUser removes every session of the user. It runs on a context
 	// detached from the caller's cancellation (its values are kept) and
 	// bounded to the library's revocation limit, after each change that
 	// revokes: a rename, a deactivation, a deletion and an administrator's
-	// password set.
+	// password set, and an import that changes the password hash or
+	// deactivates.
 	DeleteByUser(ctx context.Context, user identity.UserID) error
 }
 
@@ -244,10 +245,11 @@ type SessionRevoker interface {
 // needs no import of oidcprovider and no adapter.
 //
 // Default: none; Users revokes no grant unless WithGrantRevocation gives a
-// revoker.
+// revoker, and an Importer none unless WithImportGrantRevocation does.
 type GrantRevoker interface {
 	// RevokeUserGrants revokes every grant of user, recording cause: one of
-	// "admin_deactivation", "admin_deletion" and "admin_password_set". It runs
+	// "admin_deactivation", "admin_deletion" and "admin_password_set" from
+	// Users, and "admin_import" from an Importer. It runs
 	// on a context detached from the caller's cancellation and bounded to the
 	// library's revocation limit.
 	RevokeUserGrants(ctx context.Context, user identity.UserID, cause string) error
@@ -306,7 +308,17 @@ type ImportStore interface {
 	// With last-holder protection on, an import that would leave a protected
 	// privilege with no holder (by deactivating the user or rebuilding their
 	// grants) is an error matching ErrLastHolder and writes nothing.
-	ImportUser(ctx context.Context, user ImportedUser, release UsernameRelease) (ImportOutcome, error)
+	//
+	// The result names, in Changed, which of the password hash, the active
+	// flag, the username and the email an update changed, each compared with
+	// the stored value byte for byte inside the same transaction and under the
+	// same locks as the write, so the report describes this write and not a
+	// read made before or after it. Deactivated reports that the update turned
+	// the active flag from true to false. A creation and an unchanged import
+	// name no field and report no deactivation. The Importer ends sign-ins on
+	// that report (WithImportSessionRevocation), so a store that leaves a
+	// change out of it leaves the user's sessions alive.
+	ImportUser(ctx context.Context, user ImportedUser, release UsernameRelease) (ImportResult, error)
 }
 
 // RoleStore is the storage the role administration service writes through.

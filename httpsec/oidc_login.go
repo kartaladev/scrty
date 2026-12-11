@@ -2,6 +2,9 @@ package httpsec
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -38,9 +41,18 @@ import (
 // destination is a parked request's login page returns there instead
 // (returnParked), with temporarily_unavailable.
 func (i *oidcInterceptor) authorize(ex *Exchange, provider string) error {
+	if err := i.admitLoginStart(ex); err != nil {
+		return err
+	}
+
 	next := ex.Request.Query(DefaultOIDCNextParam)
 
-	auth, err := i.manager.Authorize(ex.Context(), provider, next)
+	opts, err := i.startOptions(ex, provider)
+	if err != nil {
+		return err
+	}
+
+	auth, err := i.manager.Authorize(ex.Context(), provider, next, opts...)
 	if err != nil {
 		// A parked request's login page is told its provider cannot be reached
 		// (D3). No flow was stored, so no cookie is set.
@@ -70,6 +82,111 @@ func (i *oidcInterceptor) authorize(ex *Exchange, provider string) error {
 	ex.Writer.WriteHeader(http.StatusFound)
 
 	return nil
+}
+
+// admitLoginStart asks the login-start source guard whether the request's source
+// may start a login, before anything else of the request is read, and records
+// the start against it when it may (D2). Every admitted start is recorded,
+// whatever follows, because what the guard bounds is how many flows one source
+// can ask to be stored.
+//
+// A source over its limit, and one that cannot be attributed, are refused with
+// ErrOIDCThrottled (429); a limiter that could not answer, or a request that
+// ended before it did, with ErrOIDCLoginStartUnavailable (503). Neither reaches
+// the manager, so no flow is stored. The guard writes the throttled-source
+// record, and sourceThrottled the others, sampled under the flow
+// oidc.login-start.
+func (i *oidcInterceptor) admitLoginStart(ex *Exchange) error {
+	ctx := ex.Context()
+	addr := ex.Request.ClientIP()
+
+	src, err := sourceThrottled(ctx, i.startGuard, addr, oidcLoginStartFlow, i.sampler, i.log, i.now())
+	if err != nil {
+		if _, attributable := classifyAddress(addr); overLimit(err) || !attributable {
+			return ErrOIDCThrottled
+		}
+
+		return ErrOIDCLoginStartUnavailable
+	}
+
+	recordSourceFailure(ctx, i.startGuard, src)
+
+	return nil
+}
+
+// The reasons a login start is refused for its handoff challenge.
+const (
+	loginStartReasonUnexpectedChallenge = "unexpected-handoff-challenge"
+	loginStartReasonMalformedChallenge  = "malformed-handoff-challenge"
+)
+
+// startOptions reads the handoff challenge a login start carries
+// (DefaultOIDCHandoffChallengeParam) into the options the manager starts the
+// flow with (D1).
+//
+// The parameter is looked for in the raw query, splitting on "&" and ";" alike
+// and comparing names decoded, so every adapter sees the same parameters: one a
+// framework's own query reading would drop cannot slip past. With no challenge
+// the login is bound by cookie at the callback. A challenge, even an empty one,
+// sent while WithOIDCHandoffVerifier is off, and a repeated one, refuse the start
+// as ErrMalformedRequest (400) before any flow is stored, so an unexpected
+// parameter never changes the binding silently. A single challenge is handed to
+// the manager, which refuses one that is not the unpadded base64url SHA-256 of a
+// verifier with oidc.ErrInvalidHandoffChallenge (400), also before any flow is
+// stored. Each refusal is recorded by reason, never with the value.
+func (i *oidcInterceptor) startOptions(ex *Exchange, provider string) ([]oidc.AuthorizeOption, error) {
+	challenges := rawQueryValues(ex.Request.RawQuery(), DefaultOIDCHandoffChallengeParam)
+	if len(challenges) == 0 {
+		return nil, nil
+	}
+
+	if !i.handoffVerifier {
+		i.logLoginRecord(ex, oidcLoginStartFlow, msgLoginStartRefused, slog.LevelInfo,
+			loginStartReasonUnexpectedChallenge, provider, slog.String("reason", loginStartReasonUnexpectedChallenge))
+
+		return nil, ErrMalformedRequest
+	}
+
+	if len(challenges) > 1 {
+		i.logLoginRecord(ex, oidcLoginStartFlow, msgLoginStartRefused, slog.LevelInfo,
+			loginStartReasonMalformedChallenge, provider, slog.String("reason", loginStartReasonMalformedChallenge))
+
+		return nil, ErrMalformedRequest
+	}
+
+	return []oidc.AuthorizeOption{oidc.WithAuthorizeHandoffChallenge(challenges[0])}, nil
+}
+
+// msgLoginStartRefused is the message of a login start's own refusal records.
+const msgLoginStartRefused = "httpsec: oidc login start refused"
+
+// rawQueryValues returns every value raw carries for name, however the pairs
+// parse: it splits on "&" and ";" both, as queryNamesAny does, and compares each
+// piece's name decoded when it decodes and as sent when it does not. A piece
+// naming name with no "=" carries the empty value. A value is decoded when it
+// decodes and kept as sent when it does not.
+func rawQueryValues(raw, name string) []string {
+	var values []string
+
+	for piece := range strings.FieldsFuncSeq(raw, func(r rune) bool { return r == '&' || r == ';' }) {
+		key, value, _ := strings.Cut(piece, "=")
+
+		if decoded, err := url.QueryUnescape(key); err == nil {
+			key = decoded
+		}
+
+		if key != name {
+			continue
+		}
+
+		if decoded, err := url.QueryUnescape(value); err == nil {
+			value = decoded
+		}
+
+		values = append(values, value)
+	}
+
+	return values
 }
 
 // flowCookieMaxAge is the flow cookie's lifetime in seconds: the time left
@@ -107,6 +224,7 @@ const (
 	callbackReasonUnboundError  = "unbound-provider-error"
 	callbackReasonNotLinked     = "not-linked"
 	callbackReasonIssueFailed   = "handoff-issue"
+	callbackReasonBindFailed    = "handoff-binding"
 	callbackReasonServerError   = "server-error"
 	callbackReasonIssuerWrong   = "issuer-mismatch"
 	callbackReasonIssuerMissing = "issuer-missing"
@@ -443,6 +561,16 @@ func (i *oidcInterceptor) providerError(ex *Exchange, provider, handle string, q
 // is not cached and sends no referrer, because the URL carries a live
 // credential.
 //
+// The code is never unbound (D1). A login started with a handoff challenge
+// (WithOIDCHandoffVerifier) is bound to it, and sets no cookie; every other one
+// is bound to a fresh 256-bit binder from crypto/rand, set in the
+// OIDCHandoffCookie cookie, of which only the SHA-256 digest is stored. A
+// challenge the flow store returned that is not a challenge fails the login
+// with oidc.ErrInvalidHandoffChallenge and issues no code: it never falls back
+// to a cookie, which would bind the code to a browser its client may not be.
+// The completion fallback (conveyOwed) conveys through here, so its code is
+// bound the same way.
+//
 // A handoff store that refuses to issue the code is recorded by a fixed
 // reason and its error's Go type, never its text: a consumer's store may word
 // a failure with the row it tried to write. A consumer who wants that detail
@@ -450,7 +578,26 @@ func (i *oidcInterceptor) providerError(ex *Exchange, provider, handle string, q
 // returned is the handoff manager's, whose text is fixed too, with the store's
 // error still reachable through errors.Is and errors.As.
 func (i *oidcInterceptor) conveyHandoff(ex *Exchange, provider string, res oidc.CallbackResult, next string) error {
-	code, err := i.handoffs.Issue(ex.Context(), res)
+	binding, binder, err := bindHandoff(res)
+	if err != nil {
+		i.logCallbackRecord(ex, slog.LevelError, callbackReasonBindFailed, provider,
+			diag.Failure(callbackReasonBindFailed, err)...)
+
+		if errors.Is(err, oidc.ErrInvalidHandoffChallenge) {
+			// The challenge was validated when the login started, so a flow
+			// store that returns one VerifierBinding refuses has broken its
+			// contract. That is a dependency failure, not the client's
+			// malformed challenge: the chain carries neither
+			// ErrInvalidHandoffChallenge, which answers 400, nor a session
+			// sentinel, since the flow store is not a session store. A fault
+			// with no kind answers 500.
+			return diag.Wrap(errStoredChallengeInvalid, msgHandoffChallengeCorrupt)
+		}
+
+		return err
+	}
+
+	code, err := i.handoffs.Issue(ex.Context(), res, binding)
 	if err != nil {
 		// diag.Failure supplies the reason itself, so the record is written
 		// without logCallbackRefusal's own, which would name it twice.
@@ -472,12 +619,90 @@ func (i *oidcInterceptor) conveyHandoff(ex *Exchange, provider string, res oidc.
 	values.Set(DefaultOIDCHandoffParam, code)
 	target.RawQuery = values.Encode()
 
+	if binder != "" {
+		setHandoffCookie(ex.Writer, binder)
+	}
+
 	ex.Writer.SetHeader("Referrer-Policy", "no-referrer")
 	ex.Writer.SetHeader("Cache-Control", "no-store")
 	ex.Writer.SetHeader("Location", target.String())
 	ex.Writer.WriteHeader(http.StatusFound)
 
 	return nil
+}
+
+// handoffBinderSize is the binder's size in bytes: 256 bits, drawn from
+// crypto/rand for every code bound by cookie.
+const handoffBinderSize = 32
+
+// msgHandoffBinderUnavailable is the fixed text a binder that could not be drawn
+// is returned behind.
+const msgHandoffBinderUnavailable = "httpsec: the handoff binder could not be drawn"
+
+// msgHandoffChallengeCorrupt is the fixed text a handoff challenge the flow store
+// returned corrupted is answered behind.
+const msgHandoffChallengeCorrupt = "httpsec: the flow store returned a corrupted handoff challenge"
+
+// errStoredChallengeInvalid is the cause a corrupted stored challenge is
+// reported with, in place of the validation error that would answer 400.
+var errStoredChallengeInvalid = errors.New("httpsec: stored handoff challenge invalid")
+
+// bindHandoff is the binding res's handoff code is issued with, and the binder
+// the browser is handed for it: VerifierBinding of res's challenge when the
+// login was started with one, and no binder; CookieBinding of a fresh binder
+// otherwise. A challenge VerifierBinding refuses is returned as its error, never
+// replaced by a cookie binding.
+func bindHandoff(res oidc.CallbackResult) (oidc.HandoffBinding, string, error) {
+	if res.HandoffChallenge != "" {
+		b, err := oidc.VerifierBinding(res.HandoffChallenge)
+
+		return b, "", err
+	}
+
+	raw := make([]byte, handoffBinderSize)
+	if _, err := rand.Read(raw); err != nil {
+		return oidc.HandoffBinding{}, "", diag.Wrap(err, msgHandoffBinderUnavailable)
+	}
+
+	binder := base64.RawURLEncoding.EncodeToString(raw)
+
+	return oidc.CookieBinding(binder), binder, nil
+}
+
+// expireHandoffCookie tells the browser to drop the binder, with the attributes
+// setHandoffCookie gave it: a cookie is replaced only by one of the same name,
+// path and domain.
+func expireHandoffCookie(w ResponseWriter) {
+	w.SetCookie(&Cookie{
+		Name:     OIDCHandoffCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// setHandoffCookie hands the browser binder in the OIDCHandoffCookie cookie.
+//
+// __Host- requires Path=/ and no Domain, so the cookie is sent to every path of
+// this host and no other. HttpOnly keeps it from the page's script, and
+// SameSite=Lax sends it on the landing page's same-site POST and on no
+// cross-site one, so a page on another site posting a code sends no binder. It
+// lives as long as the code it binds (oidc.HandoffTTL). A second login completed
+// in the same browser before the first code is redeemed replaces it, and the
+// first code is then refused as an invalid handoff.
+func setHandoffCookie(w ResponseWriter, binder string) {
+	w.SetCookie(&Cookie{
+		Name:     OIDCHandoffCookie,
+		Value:    binder,
+		Path:     "/",
+		MaxAge:   int(oidc.HandoffTTL / time.Second),
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // repeatedQuery reports whether any of the named parameters of query was sent

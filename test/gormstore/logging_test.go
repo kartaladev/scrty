@@ -112,7 +112,7 @@ func TestStores_LogNothing(t *testing.T) {
 		_ = attempts.RecordFailure(ctx, logCanary, at)
 		_, _ = attempts.FailureCount(ctx, logCanary, at.Add(-time.Hour))
 		_ = attempts.Reset(ctx, logCanary)
-		_, _ = attempts.DeleteAttemptsBefore(ctx, at)
+		_, _ = attempts.DeleteExpiredAttempts(ctx, at)
 
 		keys := newSigningKeyStore(t, db, c, opts...)
 		kid := logCanary + "-" + storefix.NewID(t).String()

@@ -94,8 +94,9 @@
 //
 // # Client addresses
 //
-// The adapter hands the chain the raw transport peer, the Host header, the
-// connection's TLS state and the headers as received. A request is therefore
+// The adapter hands the chain the raw transport peer, the Host header in its
+// normalised form (see Hosts below), the connection's TLS state and the
+// headers as received. A request is therefore
 // attributed to its transport peer, the one address a client cannot choose for
 // itself, unless the chain's own httpsec.EnableTrustedProxies trusts a proxy
 // in front of it, which resolves the client, scheme and host the same way on
@@ -113,6 +114,21 @@
 // The chain's refusal of an empty, malformed or unspecified address applies to
 // it, and a proxy on a Unix socket cannot be trusted by EnableTrustedProxies,
 // which matches prefixes of addresses.
+//
+// # Hosts
+//
+// The chain hands its rules, and the gin handlers behind it, a request whose
+// host is normalised as the net/http adapter normalises it: the ASCII letters
+// lower-cased and every trailing dot removed, the port kept, so Host
+// "DOCS.Example.:8443" reads "docs.example:8443". URL.Host is normalised the
+// same way when it is set. A host holding a non-ASCII byte, and an empty one,
+// are handed on as sent. A host rule (httpsec.RequestWithHost) therefore
+// judges the host a gin handler that routes by c.Request.Host compares, even
+// one that compares exactly. The chain works on a copy of the request, with a
+// URL of its own: the *http.Request the caller handed gin is not modified, and
+// c.Request is the copy from the chain onwards, including in a gin middleware
+// registered before the chain once c.Next() returns. That guarantee assumes
+// the chain runs before whatever routes by host.
 //
 // # Per-endpoint authorization
 //

@@ -32,10 +32,11 @@ type FlowStore struct{ c *config }
 // primary keys), and refuses any other option.
 //
 // Limits, stated: PostgreSQL text cannot hold a NUL byte or invalid UTF-8. A
-// flow whose provider, state, nonce, verifier or next location holds either
-// is refused with an error that names the field, never the value, and
-// nothing is written; a completion with such a value is refused as
-// oidc.ErrInvalidState. The flow's values are stored as given: they are
+// flow whose provider, state, nonce, verifier, next location or handoff
+// challenge holds either is refused with an error that names the field, never
+// the value, and nothing is written; a completion with such a value is
+// refused as oidc.ErrInvalidState. A flow begun with no handoff challenge
+// stores NULL and completes with none. The flow's values are stored as given: they are
 // single-use and short-lived, and are not sealed. Stored times are UTC,
 // truncated to the microsecond.
 func NewFlowStore(db *sql.DB, opts ...Option) (*FlowStore, error) {
@@ -54,6 +55,7 @@ func (s *FlowStore) Begin(ctx context.Context, flow oidc.Flow) (string, error) {
 	if err := storekit.CheckStorable(
 		storekit.Text("provider", flow.Provider), storekit.Text("state", flow.State), storekit.Text("nonce", flow.Nonce),
 		storekit.Text("verifier", flow.Verifier), storekit.Text("next location", flow.Next),
+		storekit.Text("handoff challenge", flow.HandoffChallenge),
 	); err != nil {
 		return "", failed(op, err)
 	}
@@ -67,7 +69,7 @@ func (s *FlowStore) Begin(ctx context.Context, flow oidc.Flow) (string, error) {
 	}
 
 	if _, err := s.c.exec(ctx, op, pgschema.FlowInsert, rowID, handle, flow.Provider, flow.State, flow.Nonce, flow.Verifier,
-		flow.Next, storekit.Time(flow.ExpiresAt)); err != nil {
+		flow.Next, storekit.Time(flow.ExpiresAt), storekit.NullableText(flow.HandoffChallenge)); err != nil {
 		return "", err
 	}
 
@@ -82,17 +84,20 @@ func (s *FlowStore) Complete(ctx context.Context, handle, provider, state string
 	}
 
 	var f oidc.Flow
-	var expires time.Time
+	var (
+		expires   time.Time
+		challenge sql.NullString
+	)
 	err := s.c.queryRow(ctx, "complete login flow", pgschema.FlowComplete,
 		[]any{handle, provider, state, storekit.Time(s.c.clock.Now())},
-		&f.Provider, &f.State, &f.Nonce, &f.Verifier, &f.Next, &expires)
+		&f.Provider, &f.State, &f.Nonce, &f.Verifier, &f.Next, &expires, &challenge)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oidc.Flow{}, oidc.ErrInvalidState
 	}
 	if err != nil {
 		return oidc.Flow{}, err
 	}
-	f.ExpiresAt = expires.UTC()
+	f.ExpiresAt, f.HandoffChallenge = expires.UTC(), challenge.String
 
 	return f, nil
 }

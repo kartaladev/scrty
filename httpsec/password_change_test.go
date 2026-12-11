@@ -37,10 +37,12 @@ const testChangePasswordPath = "/account/password"
 // unchanged is what "reused" and "no guard configured" both check against.
 const reuseCurrentPassword = "current-Secr3t!"
 
-// owingPasswordChange is a live session that owes a password change.
+// owingPasswordChange is a live session that owes a password change, signed
+// in a minute ago, so the resolve endpoint's recency check admits it.
 func owingPasswordChange() *session.Session {
 	s := touchableSession()
 	s.PasswordChangePending = true
+	s.AuthenticatedAt = time.Now().Add(-time.Minute)
 
 	return s
 }
@@ -369,6 +371,26 @@ func TestChangePasswordEndpoint(t *testing.T) {
 				next := serve(t, chain, bearerRequest(t.Context(), "Bearer a-token"))
 				require.NoError(t, next.err)
 				assert.True(t, next.handlerRan, "the session no longer owes a password change")
+			},
+		},
+		{
+			name:   "a session with no recorded authentication time is refused as not recent",
+			change: mustNotRun,
+			wire: func(_ *testing.T, h *authHarness, _ *savedSessions) {
+				s := owingPasswordChange()
+				s.AuthenticatedAt = time.Time{}
+
+				h.expectVerified()
+				h.store.EXPECT().Load(gomock.Any(), testJTI).Return(s, nil).AnyTimes()
+				h.users.EXPECT().LoadByUserID(gomock.Any(), testUserID).Return(storedUser(), nil).AnyTimes()
+				h.acceptsActivityWriteBack()
+			},
+			request: func(ctx context.Context) *http.Request {
+				return changePasswordRequest(ctx, http.MethodPost, true)
+			},
+			assert: func(t *testing.T, _ *authHarness, _ *httpsec.Chain, s served, saved *savedSessions) {
+				require.ErrorIs(t, s.err, httpsec.ErrReauthenticationRequired)
+				assert.Empty(t, saved.all(), "nothing is saved")
 			},
 		},
 		{
@@ -1055,7 +1077,7 @@ func TestChangePasswordEndpointLetsTheNewPasswordIn(t *testing.T) {
 	h.expectSessionOpened("a-new-token")
 
 	login := h.formLoginDeps()
-	login.Attempts = store
+	login.Attempts = lockoutPolicy.Attempts()
 
 	chain, err := httpsec.New(
 		httpsec.WithLogger(h.logger()),
@@ -1366,7 +1388,7 @@ func TestChangePasswordEndpointLetsTheNewPasswordInAfterARename(t *testing.T) {
 
 	login := h.formLoginDeps()
 	login.Authenticator = consumerResolvingAuthenticator{MockAuthenticator: authn, MockIdentifierResolver: resolver}
-	login.Attempts = store
+	login.Attempts = lockoutPolicy.Attempts()
 
 	chain, err := httpsec.New(
 		httpsec.WithLogger(h.logger()),

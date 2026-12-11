@@ -409,7 +409,21 @@ func (e *Engine) EvaluatePhase(ctx context.Context, phase Phase, in *Input) Deci
 			}
 		case Allow:
 			// An allow raises no objection and cannot clear another policy's
-			// held challenge.
+			// held challenge. One that carries a reason or a challenge is a
+			// policy contradicting itself: it named a refusal and also said
+			// allow, and acting on the allow would drop the refusal. It
+			// denies, with the reason sanitised as a deny's is, or ErrDenied.
+			if d.Reason != nil || d.Challenge != ChallengeNone {
+				reason := d.Reason
+				if reason == nil {
+					reason = ErrDenied
+				}
+
+				return Decision{
+					Outcome: Deny,
+					Reason:  porterr.SanitizeTo(ctx, ctxlog.From(ctx), reason, porterr.ErrUnwalkable),
+				}
+			}
 		default:
 			// An outcome this engine does not recognise is not a decision it
 			// can act on. Passing it over lets a policy that meant to refuse
@@ -433,4 +447,42 @@ func noTimeDenied(name string) Decision {
 		Outcome: Deny,
 		Reason:  fmt.Errorf("%w: the %s policy was given no evaluation time", ErrDenied, name),
 	}
+}
+
+// RequiredAttemptChargers reports every registered policy that needs each
+// failed credential charged before the credential is checked, in registration
+// order, one entry per registration: its Name, and the view it hands out for
+// the charge when it offers one (AttemptViewRequirer, whose view is named here
+// whether or not the policy also requires it for recording), else a nil View.
+// The view lets a chain tell the registered policy's view from the view of a
+// policy it does not register.
+//
+// It is how a component that checks credentials, such as an HTTP security
+// chain with form login or Basic authentication, checks its wiring before it
+// serves: an account-lockout policy counts concurrent guesses correctly only
+// when each is charged atomically before its check, and a login that can only
+// record after the check would let every guess racing at a lapse through. The
+// answer is drawn from the optional AttemptChargeRequirer interface, and a
+// policy that does not implement it needs nothing. A policy registered for no
+// phase is never asked anything, so it is never reported.
+//
+// It returns a fresh slice, nil when nothing is required, and is meant for
+// wiring time rather than for the request path.
+func (e *Engine) RequiredAttemptChargers() []RequiredAttemptView {
+	var required []RequiredAttemptView
+
+	for _, p := range e.asked {
+		if r, ok := p.(AttemptChargeRequirer); ok && r.RequiresAttemptCharge() {
+			need := RequiredAttemptView{Policy: p.Name()}
+			if v, ok := p.(AttemptViewRequirer); ok {
+				// The view is named whether or not the policy also requires
+				// it: a charge goes through the view whatever its cap.
+				need.View, _ = v.RequiredAttemptView()
+			}
+
+			required = append(required, need)
+		}
+	}
+
+	return required
 }

@@ -9,7 +9,6 @@ import (
 
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/porterr"
-	"github.com/kartaladev/scrty/pkg/id"
 )
 
 // isSilent reports a prompt=none request, which no page may ever answer.
@@ -138,7 +137,7 @@ func (p *Provider) issueFromSession(
 ) (AuthorizeResult, bool, error) {
 	target, family, err := p.issueCode(ctx, req, rc, s, req.Scopes)
 	if err != nil {
-		if family != id.Nil {
+		if !family.IsZero() {
 			p.withdrawCode(ctx, family)
 		}
 

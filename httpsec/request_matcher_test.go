@@ -594,7 +594,11 @@ func TestRequestWithHost(t *testing.T) {
 
 	runMatcherCases(t, []matcherCase{
 		{name: "case-insensitive and port ignored", build: host("Example.COM"), req: requestWithHost("example.com:8443"), assert: matches(true)},
-		{name: "trailing dot on the request ignored", build: host("Example.COM"), req: requestWithHost("Example.com.:443"), assert: matches(true)},
+		// The chain's entry (Middleware) removes every trailing dot before
+		// any rule runs; the matcher strips none of its own, so a dot an
+		// adapter left on the request (fiber) is judged as the router sees it.
+		{name: "a trailing dot left on the request does not match", build: host("Example.COM"), req: requestWithHost("Example.com.:443"), assert: matches(false)},
+		{name: "two trailing dots on the request do not match", build: host("example.com"), req: requestWithHost("example.com.."), assert: matches(false)},
 		{name: "trailing dot on the argument ignored", build: host("example.com."), req: requestWithHost("example.com"), assert: matches(true)},
 		{name: "a subdomain does not match", build: host("Example.COM"), req: requestWithHost("api.example.com"), assert: matches(false)},
 		{name: "a longer host does not match", build: host("example.com"), req: requestWithHost("example.com.evil.test"), assert: matches(false)},
@@ -609,6 +613,31 @@ func TestRequestWithHost(t *testing.T) {
 		{name: "IPv6 refuses another address", build: host("[::1]"), req: requestWithHost("[::2]:8080"), assert: matches(false)},
 		{name: "an empty request host matches nothing", build: host("example.com"), req: requestWithHost(""), assert: matches(false)},
 		{name: "a malformed request host matches nothing", build: host("example.com"), req: requestWithHost("[example.com"), assert: matches(false)},
+	})
+}
+
+// TestRequestWithHost_FoldsOnlyASCIILetters pins that a host rule folds the
+// case of ASCII letters only. Unicode simple folding equates U+212A (the Kelvin
+// sign) with "k" and U+017F (long s) with "s", so a request for a host no DNS
+// name or router equates with the rule's would otherwise be selected by it.
+func TestRequestWithHost_FoldsOnlyASCIILetters(t *testing.T) {
+	t.Parallel()
+
+	host := func(h string) func() httpsec.RequestMatcher {
+		return func() httpsec.RequestMatcher { return httpsec.RequestWithHost(h) }
+	}
+
+	runMatcherCases(t, []matcherCase{
+		{name: "mixed-case ASCII matches", build: host("docs.example"), req: requestWithHost("DOCS.Example"), assert: matches(true)},
+		{name: "mixed-case ASCII with a port matches", build: host("docs.example:8443"), req: requestWithHost("Docs.EXAMPLE:8443"), assert: matches(true)},
+		{name: "long s is not s", build: host("docs.example"), req: requestWithHost("doc\u017f.example"), assert: matches(false)},
+		{name: "long s with a port is not s", build: host("docs.example"), req: requestWithHost("doc\u017f.example:443"), assert: matches(false)},
+		{name: "Kelvin sign is not k", build: host("key.example"), req: requestWithHost("\u212aey.example"), assert: matches(false)},
+		{name: "Kelvin sign is not K", build: host("KEY.example"), req: requestWithHost("\u212aEY.example"), assert: matches(false)},
+		{name: "another non-ASCII letter matches nothing", build: host("docs.example"), req: requestWithHost("d\u00f6cs.example"), assert: matches(false)},
+		{name: "a stray non-ASCII byte matches nothing", build: host("docs.example"), req: requestWithHost("docs.example\xff"), assert: matches(false)},
+		{name: "an empty host matches nothing", build: host("docs.example"), req: requestWithHost(""), assert: matches(false)},
+		{name: "trailing dot left on a request that was not normalised", build: host("example.com"), req: requestWithHost("example.com."), assert: matches(false)},
 	})
 }
 
@@ -632,6 +661,11 @@ func TestRequestWithHost_RefusesInvalidHosts(t *testing.T) {
 		{name: "unclosed bracket", build: build("[::1"), assert: refused("RequestWithHost")},
 		{name: "port with a leading zero", build: build("example.com:0443"), assert: refused("RequestWithHost")},
 		{name: "non-ASCII host", build: build("bücher.de"), assert: refused("punycode")},
+		{name: "several trailing dots", build: build("docs.example.."), assert: refused("trailing dot")},
+		{name: "several trailing dots before a port", build: build("docs.example..:8443"), assert: refused("trailing dot")},
+		// Dots after a closing bracket are not a trailing dot of a name: the host is
+		// refused earlier, as not a host, so the trailing-dot check is never reached.
+		{name: "dots after a bracketed host are not a host", build: build("[::1].."), assert: refused("not a host with an optional numeric port")},
 	})
 }
 

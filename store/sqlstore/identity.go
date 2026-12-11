@@ -999,6 +999,10 @@ func (s *IdentityStore) underSavepoint(ctx context.Context, q DBTX, op string, f
 	name := "scrty_identity_" + strconv.FormatUint(s.savepoints.Add(1), 10)
 
 	if _, err := q.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
+		if noTransaction(err) {
+			return failed(op, ErrNotATransaction)
+		}
+
 		return dbFailed(op, err)
 	}
 

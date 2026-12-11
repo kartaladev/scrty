@@ -608,8 +608,8 @@ func TestOIDCHandoff_NoIdentifierRefusedInsideTheChecks(t *testing.T) {
 			var spent atomic.Bool
 
 			redeemer := NewMockHandoffRedeemer(gomock.NewController(t))
-			redeemer.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any()).
-				DoAndReturn(func(ctx context.Context, _ string, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
+			redeemer.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(ctx context.Context, _ string, _ oidc.BindingProof, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
 					candidate := oidc.RedeemCandidate{Principal: identity.Principal{Username: "ada@example.com"}}
 					for _, check := range checks {
 						if err := check(ctx, candidate); err != nil {

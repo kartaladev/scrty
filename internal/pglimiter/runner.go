@@ -24,15 +24,33 @@ type Row interface {
 }
 
 // Result is what a statement run by Runner.Exec reports. A sql.Result
-// satisfies it; the pgx adapter wraps its command tag.
-//
-// Not every database/sql driver reports a row count, so the core calls
-// RowsAffected only for a statement whose outcome depends on the count: the
-// prune's batch, whose count is what the prune reports and what ends its
-// loop, so an unreadable count fails the batch. The record and the probe's
-// statements never call it: their success is their call's error alone.
+// satisfies it; the pgx adapter wraps its command tag. The core runs only the
+// probe's delete through Exec, and never reads its count: that statement's
+// success is its call's error alone. The prune, whose outcome depends on a
+// count, reads it through Runner.ExecReadCommitted.
 type Result interface {
 	RowsAffected() (int64, error)
+}
+
+// UnknownRows is the count ExecReadCommitted reports when the driver does not
+// report one, together with an error wrapping ErrRowCountUnknown.
+const UnknownRows int64 = -1
+
+// ErrRowCountUnknown is wrapped by the error ExecReadCommitted returns when
+// the statement committed but the driver cannot say how many rows it
+// affected, next to the driver's own error. A caller whose outcome does not
+// depend on the count (record, refund, the probe) ignores it; the prune fails
+// its batch on it.
+var ErrRowCountUnknown = errors.New("the driver reports no row count")
+
+// execIgnoringCount runs ExecReadCommitted for a statement whose outcome does
+// not depend on its row count: a driver that cannot report one is no failure.
+func execIgnoringCount(ctx context.Context, r Runner, sql string, args ...any) error {
+	if _, err := r.ExecReadCommitted(ctx, sql, args...); err != nil && !errors.Is(err, ErrRowCountUnknown) {
+		return err
+	}
+
+	return nil
 }
 
 // Runner runs the limiter's statements over one adapter's handle. Each
@@ -44,8 +62,12 @@ type Runner interface {
 	// ExecReadCommitted runs a statement that returns no rows as the only
 	// statement of a transaction of its own, begun at READ COMMITTED (the
 	// isolation carried in the BEGIN, not a statement of its own), whatever
-	// the database's default isolation is, and commits it.
-	ExecReadCommitted(ctx context.Context, sql string, args ...any) error
+	// the database's default isolation is, commits it, and reports how many
+	// rows the statement affected. When the driver cannot say, the statement
+	// has committed all the same, and the call reports UnknownRows with an
+	// error wrapping ErrRowCountUnknown and the driver's own; only a caller
+	// that needs the count treats that as a failure.
+	ExecReadCommitted(ctx context.Context, sql string, args ...any) (rowsAffected int64, err error)
 	// QueryRow runs a statement that returns at most one row. Its error, if
 	// any, is reported by the row's Scan.
 	QueryRow(ctx context.Context, sql string, args ...any) Row
@@ -128,7 +150,7 @@ var _ unavailable.Backend = (*backend)(nil)
 // would fail with a serialization failure. An error is wrapped as
 // "<prefix>: rate-limit record".
 func (b *backend) RecordFailure(ctx context.Context, key string) error {
-	err := b.r.ExecReadCommitted(ctx, pgschema.LimiterRecord,
+	err := execIgnoringCount(ctx, b.r, pgschema.LimiterRecord,
 		b.namespace, pgschema.LimiterKey(key), b.limit, b.windowUS, Now(b.clock), b.lockTimeout)
 	if err != nil {
 		return fmt.Errorf("%s: rate-limit record: %w", b.prefix, err)
@@ -171,7 +193,7 @@ func (b *backend) Refund(ctx context.Context, r ratelimit.Receipt) error {
 	if r.Stamp().IsZero() {
 		return nil
 	}
-	err := b.r.ExecReadCommitted(ctx, pgschema.LimiterRefund,
+	err := execIgnoringCount(ctx, b.r, pgschema.LimiterRefund,
 		b.namespace, pgschema.LimiterKey(r.Key()), r.Stamp(), b.windowUS, Now(b.clock), b.lockTimeout)
 	if err != nil {
 		return fmt.Errorf("%s: rate-limit refund: %w", b.prefix, err)
@@ -213,7 +235,7 @@ func probe(ctx context.Context, r Runner, prefix string, now any, lockTimeout st
 	_, _ = rand.Read(buf[:]) // crypto/rand.Read never returns an error
 	key := "verify-" + hex.EncodeToString(buf[:])
 
-	if err := r.ExecReadCommitted(ctx, pgschema.LimiterRecord, "", key, 1, int64(1), now, lockTimeout); err != nil {
+	if err := execIgnoringCount(ctx, r, pgschema.LimiterRecord, "", key, 1, int64(1), now, lockTimeout); err != nil {
 		return probeError(err, prefix, "record")
 	}
 	var n int
@@ -290,7 +312,9 @@ func (f Facts) Check() error {
 const DefaultPruneBatchSize = 1000
 
 // Prune deletes idle keys in batches of cfg.PruneBatchSize, each its own
-// statement and so its own transaction, and returns how many keys the batches
+// statement run in a READ COMMITTED transaction of its own (a stronger default
+// isolation would fail a batch with a serialization failure whenever a record
+// updated one of its victims), and returns how many keys the batches
 // that committed removed. The time is read once, before the first batch: the
 // configured clock, or the database's. It stops on a short batch, on an ended
 // ctx, or on the first failed batch; the count it returns with an error is a
@@ -308,13 +332,14 @@ func Prune(ctx context.Context, r Runner, prefix string, cfg Config) (int, error
 
 	total := 0
 	for {
-		res, err := r.Exec(ctx, pgschema.LimiterPrune, now, cfg.PruneBatchSize)
-		if err != nil {
-			return total, diag.Wrap(err, prefix+": rate-limit prune: a batch could not be deleted")
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
+		n, err := r.ExecReadCommitted(ctx, pgschema.LimiterPrune, now, cfg.PruneBatchSize)
+		switch {
+		case errors.Is(err, ErrRowCountUnknown):
 			return total, diag.Wrap(err, prefix+": rate-limit prune: a batch's row count could not be read")
+		case err != nil:
+			return total, diag.Wrap(err, prefix+": rate-limit prune: a batch could not be deleted")
+		case n < 0:
+			return total, diag.Wrap(ErrRowCountUnknown, prefix+": rate-limit prune: a batch's row count could not be read")
 		}
 		total += int(n)
 		if n < int64(cfg.PruneBatchSize) {

@@ -1162,7 +1162,7 @@ func TestAdminSessionViewEvent(t *testing.T) {
 					if r.Message == eventsink.MsgSinkPanicked {
 						recovered++
 
-						assert.Zero(t, r.NumAttrs(), "nothing of the event reaches the log")
+						assert.Equal(t, []string{"panic_type", "frames"}, attrKeys(r), "nothing of the event reaches the log")
 					}
 				}
 

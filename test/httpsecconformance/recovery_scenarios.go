@@ -539,7 +539,7 @@ func recoveryAtTheCeilingSignsInAfterTheResolve() Scenario {
 						Authenticator: &fixtureAuthenticator{calls: &effects.authCalls},
 						Sessions:      sessions,
 						Tokens:        fixtureTokens{},
-						Attempts:      attempts,
+						Attempts:      lockoutPolicy.Attempts(),
 					}),
 					httpsec.EnablePasswordChangeGate(sessions,
 						httpsec.WithPasswordChangeEndpoint(recoveryResolvePath, noopChangePassword)),

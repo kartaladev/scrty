@@ -153,8 +153,32 @@ type AttemptViewRequirer interface {
 	RequiredAttemptView() (AttemptStore, bool)
 }
 
+// AttemptChargeRequirer is implemented by a policy whose decisions are only
+// sound when every failed credential is charged to it before the credential is
+// checked, in one atomic step, rather than recorded afterwards: the
+// account-lockout policy, whose charge port is lockout.Charger.
+//
+// It is the optional interface a wiring check reads
+// (Engine.RequiredAttemptChargers). A component that checks credentials and
+// was given no way to charge refuses construction. A policy that does not
+// implement it is taken to accept failures recorded after the check.
+//
+// A consumer's decorator around such a policy, registered in the engine in its
+// place, must forward RequiresAttemptCharge (and AttemptViewRequirer's
+// RequiredAttemptView). The engine asks only what it was given: a decorator
+// that hides the requirement is taken to need nothing, so a chain built over
+// it is not refused, and its password logins record after the check, with
+// none of the charge's bound on concurrent guesses.
+type AttemptChargeRequirer interface {
+	// RequiresAttemptCharge reports whether failures must be charged before
+	// the credential is checked.
+	RequiresAttemptCharge() bool
+}
+
 // RequiredAttemptView names a registered policy, by its Name, and the view
-// failures must be recorded through for it to decide correctly.
+// failures must be recorded through (Engine.RequiredAttemptViews) or charged
+// through (Engine.RequiredAttemptChargers) for it to decide correctly. View is
+// nil when a policy that needs the charge names no view of its own.
 type RequiredAttemptView struct {
 	Policy string
 	View   AttemptStore

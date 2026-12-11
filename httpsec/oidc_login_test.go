@@ -74,15 +74,26 @@ func TestOIDCCallback(t *testing.T) {
 		return loc, loc.Query().Get(httpsec.DefaultOIDCHandoffParam)
 	}
 
-	// clearsCookie asserts the response deletes the flow cookie.
+	// clearsCookie asserts the response deletes the flow cookie, and sets no
+	// other cookie but the handoff binder a conveyed code is bound by.
 	clearsCookie := func(t *testing.T, out served) {
 		t.Helper()
 
-		cookies := out.rec.Header().Values("Set-Cookie")
-		require.Len(t, cookies, 1)
-		assert.True(t, strings.HasPrefix(cookies[0], httpsec.DefaultOIDCFlowCookieName+"=;"), cookies[0])
-		assert.Contains(t, cookies[0], "Max-Age=0")
-		assert.Contains(t, cookies[0], "Path="+httpsec.DefaultOIDCCallbackPath)
+		var flow []string
+		for _, c := range out.rec.Header().Values("Set-Cookie") {
+			if strings.HasPrefix(c, httpsec.DefaultOIDCFlowCookieName+"=") {
+				flow = append(flow, c)
+
+				continue
+			}
+
+			assert.True(t, strings.HasPrefix(c, httpsec.OIDCHandoffCookie+"="), "an unexpected cookie: %s", c)
+		}
+
+		require.Len(t, flow, 1)
+		assert.True(t, strings.HasPrefix(flow[0], httpsec.DefaultOIDCFlowCookieName+"=;"), flow[0])
+		assert.Contains(t, flow[0], "Max-Age=0")
+		assert.Contains(t, flow[0], "Path="+httpsec.DefaultOIDCCallbackPath)
 	}
 
 	// untouched is the outcome of every callback that cannot prove it belongs
@@ -119,11 +130,13 @@ func TestOIDCCallback(t *testing.T) {
 				assert.NotEmpty(t, code)
 
 				clearsCookie(t, out)
+				binder := cookieNamed(out.rec, httpsec.OIDCHandoffCookie)
+				require.NotNil(t, binder, "the code is bound to this browser")
 				assert.Zero(t, h.activeSessions(t), "the callback creates no session")
 				assert.Equal(t, 1, h.storedHandoffs(t))
 
 				logs := h.logs.String()
-				for _, secret := range []string{code, l.state, l.nonce, l.handle} {
+				for _, secret := range []string{code, l.state, l.nonce, l.handle, binder.Value} {
 					assert.NotContains(t, logs, secret)
 				}
 			},

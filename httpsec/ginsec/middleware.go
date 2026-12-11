@@ -8,6 +8,7 @@ import (
 
 	"github.com/kartaladev/scrty/httpsec"
 	"github.com/kartaladev/scrty/internal/guardauth"
+	"github.com/kartaladev/scrty/internal/hostreq"
 )
 
 // Middleware runs the chain in front of the gin handlers registered after it.
@@ -68,14 +69,33 @@ import (
 // header, the query) is not judged again, nor is a request HandleContext
 // re-dispatches on the same path. Put such middleware before the first mount.
 //
+// The rules and the gin handlers read the request's host normalised (ASCII
+// lower-cased, every trailing dot removed, port kept), on a copy of the
+// request: see the package documentation's Hosts section.
+//
 // A nil chain is a wiring mistake and panics here, at wiring time, rather than
 // on the first request a server takes.
 //
 // When the chain passes the request on, c.Request carries the chain's context
 // afterwards, so a gin middleware registered before the chain reads that context
-// after c.Next() returns. A request refused before the chain reached the gin
-// handlers keeps its c.Request; one refused after them (an interceptor that
-// returns an error after next) keeps the chain's context.
+// after c.Next() returns. A refused request does too, so the consumer's error
+// middleware reads what the run resolved, the client, the CSP nonce and the
+// chain's logger, as the net/http adapter's error handler does: whether the
+// refusal came before the gin handlers ran or after them (an interceptor that
+// returns an error after next), c.Request carries the context the chain's run
+// ended with, a value an interceptor set after next included. A value a gin
+// handler behind the chain added, by replacing c.Request with one carrying a
+// context of its own, is not: after a refusal that came once the handlers had
+// run, c.Request carries the chain's context instead, as the net/http
+// adapter's error handler never sees a context its handler derived. Every
+// other c.Request field such a handler replaced is kept.
+//
+// After a refusal, that context has no cancellation and no deadline: an error
+// middleware rendering the refusal is not cut short by a client that went
+// away, and its Done channel is nil. Middleware outside the chain must not
+// wait on c.Request.Context().Done() after a refusal, since it never closes;
+// one that needs the client's cancellation keeps the context it held before
+// calling c.Next().
 func Middleware(chain *httpsec.Chain, opts ...Option) gin.HandlerFunc {
 	if chain == nil {
 		panic("ginsec: Middleware needs a chain; a nil one would serve every request unguarded")
@@ -84,6 +104,11 @@ func Middleware(chain *httpsec.Chain, opts ...Option) gin.HandlerFunc {
 	cfg := newConfig(opts)
 
 	return func(gc *gin.Context) {
+		// The rules and the gin handlers behind the chain read one host, the
+		// one a host router compares: on a copy, so the request the caller
+		// handed gin is not written to.
+		gc.Request = hostreq.Normalise(gc.Request)
+
 		// The raw transport peer and headers, never gin's ClientIP: gin trusts
 		// every proxy until configured, and which proxies may name a client is
 		// the chain's decision (httpsec.EnableTrustedProxies), made the same
@@ -118,19 +143,16 @@ func Middleware(chain *httpsec.Chain, opts ...Option) gin.HandlerFunc {
 			gc.Request.Context(), request, httpsec.NewHTTPResponseWriter(streamWriter{gc.Writer}))
 
 		if err := run(ex); err != nil {
-			// A refusal an interceptor made before the route reaches here
-			// with gc.Request still on the context the chain began on, which
-			// answers neither the chain's lookup nor its logger: the run's
-			// context does, after its step returned. Once the route ran,
-			// gc.Request carries that context already.
-			ctx := gc.Request.Context()
-			if !reached {
-				if runCtx := guardauth.RunContext(ex); runCtx != nil {
-					ctx = runCtx
-				}
-			}
+			// The refusal is answered on the run's values without its
+			// cancellation, as the net/http adapter answers one: the
+			// context the run's step ended with, which carries the client,
+			// the CSP nonce, the chain's logger and its status lookup, and
+			// whatever an interceptor set after next. gc.Request is replaced
+			// whether or not the route ran, so the consumer's error
+			// middleware reads them on c.Request.
+			gc.Request = gc.Request.WithContext(answerContext(gc.Request.Context(), ex))
 
-			cfg.refuse(ctx, gc, err)
+			cfg.refuse(gc.Request.Context(), gc, err)
 
 			return
 		}
@@ -142,6 +164,22 @@ func Middleware(chain *httpsec.Chain, opts ...Option) gin.HandlerFunc {
 			gc.Abort()
 		}
 	}
+}
+
+// answerContext is the context a refusal of ex's run is answered on: the
+// run's final context, through guardauth.AnswerContext, which is what the
+// net/http adapter hands its error handler, whether or not the route ran. It
+// is without its cancellation or deadline: the answer is written after the
+// run, often because the client went away, and the consumer's error middleware
+// must not find its context already done. AnswerContext never answers nil for
+// an exchange NewExchange built; current, without its cancellation, is the
+// fallback should it.
+func answerContext(current context.Context, ex *httpsec.Exchange) context.Context {
+	if ctx := guardauth.AnswerContext(ex); ctx != nil {
+		return ctx
+	}
+
+	return context.WithoutCancel(current)
 }
 
 // refuse answers a refusal the one way this adapter answers one.

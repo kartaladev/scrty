@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -52,7 +53,10 @@ type Hold struct {
 
 // WithHoldDelay holds every recovery for delay before it can complete. There is no
 // default: a recovery completes at once. Zero or less is a configuration
-// error. With WithRisk as well, the hold is the longer of the two.
+// error, and so is a delay that, added to the completion window
+// (WithHoldCompletionWindow), cannot be represented as a time.Duration: the
+// hold tokens live that long. With WithRisk as well, the hold is the longer of
+// the two.
 //
 // A hold needs WithCancelLink.
 func WithHoldDelay(delay time.Duration) Option {
@@ -61,7 +65,8 @@ func WithHoldDelay(delay time.Duration) Option {
 
 // WithHoldCompletionWindow replaces how long after its hold a held recovery can
 // still be finished. The default is 24 hours. Zero or less is a configuration
-// error.
+// error, and so is a window that, added to WithHoldDelay's delay, cannot be
+// represented as a time.Duration.
 func WithHoldCompletionWindow(window time.Duration) Option {
 	return func(c *config) { c.window = window }
 }
@@ -100,6 +105,12 @@ func (r *Recoverer) validateHolds(c *config) error {
 	}
 	if c.window <= 0 {
 		return fmt.Errorf("%w: the completion window must be above zero, got %s", ErrConfig, c.window)
+	}
+	// The hold tokens live for the hold plus the window, so that sum must be
+	// representable; the window is above zero here, so the bound is too.
+	if c.delaySet && c.delay > time.Duration(math.MaxInt64)-c.window {
+		return fmt.Errorf("%w: the recovery delay plus the completion window must be representable as a duration, "+
+			"got %s and %s", ErrConfig, c.delay, c.window)
 	}
 	if c.holdStoreSet && nilcheck.IsNil(c.holdStore) {
 		return fmt.Errorf("%w: WithHoldTokenStore was given no store", ErrConfig)

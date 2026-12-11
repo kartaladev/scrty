@@ -50,12 +50,28 @@ func TestAttemptStore(t *testing.T) {
 	t.Run("sqlstore", func(t *testing.T) {
 		storetest.RunAttemptStoreSuite(t, func(t *testing.T) policy.AttemptStore {
 			return newAttemptStore(t, emptied(t, db, "scrty_login_attempts"))
-		}, storetest.RequireReaper())
+		}, storetest.RequireReaper(), storetest.Durable())
 	})
 }
 
 // The durable login-attempt store keeps consecutive-failure streaks too.
 var _ lockout.Store = (*sqlstore.AttemptStore)(nil)
+
+// TestAttemptStoreChargeRace races the lockout's charge for identifiers whose
+// wait has just lapsed through two store instances on one database, each with
+// its own pool: exactly one charge of each identifier is admitted.
+func TestAttemptStoreChargeRace(t *testing.T) {
+	t.Parallel()
+
+	conn := migratedDB(t)
+
+	t.Run("sqlstore", func(t *testing.T) {
+		storetest.RunAttemptChargeRace(t, durableHarness(conn,
+			func(t *testing.T, db *sql.DB, opts ...sqlstore.Option) lockout.Store {
+				return newAttemptStore(t, db, opts...)
+			}))
+	})
+}
 
 // TestAttemptStoreStreaks runs the streak conformance suite and its race
 // against the store, each case on emptied attempt and streak tables.
@@ -240,7 +256,7 @@ func TestAttemptStore_StreakIDs(t *testing.T) {
 			g.EXPECT().NewID().Return(tc.got, tc.genErr).AnyTimes()
 			s := newAttemptStore(t, db, sqlstore.WithIDGenerator(g))
 
-			streak, _, err := s.AddStreakFailure(t.Context(), tc.username, at, at.Add(-time.Hour), 5)
+			streak, _, err := s.AddStreakFailure(t.Context(), tc.username, at, at.Add(-time.Hour), 5, at.Add(time.Hour))
 			tc.assert(t, streak, err, tc.username)
 		})
 	}
@@ -262,9 +278,9 @@ func TestAttemptStore_Refusals(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name: "a zero cutoff is refused",
+			name: "a zero now is refused",
 			assert: func(t *testing.T, ctx context.Context) {
-				n, err := s.DeleteAttemptsBefore(ctx, time.Time{})
+				n, err := s.DeleteExpiredAttempts(ctx, time.Time{})
 				require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)
 				assert.Zero(t, n)
 			},

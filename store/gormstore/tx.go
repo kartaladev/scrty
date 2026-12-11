@@ -29,6 +29,10 @@ import (
 // A handle the resolver returns that already carries an error, such as a
 // transaction whose Begin failed, makes the store operation return that error,
 // wrapped with the operation name, and run no statement.
+//
+// A handle the resolver reports that is not a transaction (a *gorm.DB on a
+// pool) makes every store operation fail with an error wrapping
+// ErrNotATransaction, and run no statement.
 type TxResolver func(ctx context.Context) (*gorm.DB, bool)
 
 // txKey is the context key WithTx attaches under. It is unexported and belongs
@@ -98,6 +102,20 @@ func (c *config) conn(ctx context.Context) (q *gorm.DB, ambient bool, err error)
 	return c.boundTo(q), ambient, nil
 }
 
+// ownConn is a session on the store's own *gorm.DB for one operation on ctx,
+// bound to the store's table, whatever transaction ctx carries or a resolver
+// would report: the handle an operation that must run in a transaction of its
+// own begins it on. A *gorm.DB that already carries an error yields that
+// error and no handle.
+func (c *config) ownConn(ctx context.Context) (*gorm.DB, error) {
+	q, _, err := usable(ctx, c.base, false)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.boundTo(q), nil
+}
+
 // resolveConn is conn's resolution, before the handle is bound to the store's table.
 func (c *config) resolveConn(ctx context.Context) (q *gorm.DB, ambient bool, err error) {
 	if c.resolver != nil {
@@ -121,10 +139,20 @@ func (c *config) resolveConn(ctx context.Context) (q *gorm.DB, ambient bool, err
 
 // usable returns a session for one operation on h, tagged with ambient, or h's
 // error when h already carries one: gorm skips every statement on such a
-// handle, and a row read on it would return no row to scan.
+// handle, and a row read on it would return no row to scan. An ambient h (one
+// supplied as the caller's transaction) whose connection is not a transaction
+// is refused with ErrNotATransaction, whichever way it was supplied.
 func usable(ctx context.Context, h *gorm.DB, ambient bool) (*gorm.DB, bool, error) {
 	if h.Error != nil {
 		return nil, false, h.Error
+	}
+	if ambient {
+		if h.Statement == nil {
+			return nil, false, ErrNotATransaction
+		}
+		if _, ok := h.Statement.ConnPool.(gorm.TxCommitter); !ok {
+			return nil, false, ErrNotATransaction
+		}
 	}
 
 	return opSession(ctx, h), ambient, nil

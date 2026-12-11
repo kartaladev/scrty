@@ -529,7 +529,7 @@ func importCreated(ctx context.Context, t *testing.T, f Fixture, now time.Time, 
 
 	out, err := importAt(t, f, now).ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 	require.NoError(t, err, "the case could not import the user it needs (reason matched: %s)", reasonOf(err))
-	require.Equal(t, admin.ImportCreated, out)
+	require.Equal(t, admin.ImportCreated, out.Outcome)
 }
 
 // runImportReservationCases checks that an import honours a live reservation
@@ -601,7 +601,7 @@ func runImportReservationCases(t *testing.T, newFixture Factory) {
 				out, err := importAt(t, f, reservationEpoch).ImportUser(ctx, renamed,
 					release(reservationEpoch.Add(reservationPeriod)))
 				require.NoError(t, err, "an import that renames must succeed (reason matched: %s)", reasonOf(err))
-				require.Equal(t, admin.ImportUpdated, out)
+				require.Equal(t, admin.ImportUpdated, out.Outcome)
 
 				id, err := createAt(ctx, t, f, reservationEpoch.Add(10*time.Minute), in.Username)
 
@@ -632,7 +632,7 @@ func runImportReservationCases(t *testing.T, newFixture Factory) {
 					out, err := importAt(t, f, reservationEpoch.Add(time.Duration(i)*time.Minute)).ImportUser(ctx, next,
 						step.rel)
 					require.NoError(t, err, "import rename %d must succeed (reason matched: %s)", i, reasonOf(err))
-					require.Equal(t, admin.ImportUpdated, out)
+					require.Equal(t, admin.ImportUpdated, out.Outcome)
 				}
 
 				id, err := createAt(ctx, t, f, reservationEpoch.Add(10*time.Minute), in.Username)
@@ -668,7 +668,7 @@ func runImportReservationCases(t *testing.T, newFixture Factory) {
 					out, err := importAt(t, f, reservationEpoch.Add(time.Duration(i)*time.Minute)).ImportUser(ctx, next,
 						step.rel)
 					require.NoError(t, err, "import rename %d must succeed (reason matched: %s)", i, reasonOf(err))
-					require.Equal(t, admin.ImportUpdated, out)
+					require.Equal(t, admin.ImportUpdated, out.Outcome)
 				}
 
 				id, err := createAt(ctx, t, f, reservationEpoch.Add(10*time.Minute), in.Username)
@@ -694,7 +694,7 @@ func runImportReservationCases(t *testing.T, newFixture Factory) {
 				renamed.Username = username(t, 5)
 				out, err := importAt(t, f, reservationEpoch).ImportUser(ctx, renamed, admin.UsernameRelease{})
 				require.NoError(t, err, "an import that renames must succeed (reason matched: %s)", reasonOf(err))
-				require.Equal(t, admin.ImportUpdated, out)
+				require.Equal(t, admin.ImportUpdated, out.Outcome)
 
 				id, err := createAt(ctx, t, f, reservationEpoch.Add(10*time.Minute), in.Username)
 

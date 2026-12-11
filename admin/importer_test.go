@@ -71,6 +71,28 @@ func TestNewImporter(t *testing.T) {
 		{name: "nil event sink", build: func(t *testing.T) (*admin.Importer, error) {
 			return admin.NewImporter(store(t), rec(t), admin.WithEventSink(nil))
 		}, assert: refused},
+		{name: "nil session revoker", build: func(t *testing.T) (*admin.Importer, error) {
+			return admin.NewImporter(store(t), rec(t), admin.WithImportSessionRevocation(nil))
+		}, assert: refused},
+		{name: "typed nil session revoker", build: func(t *testing.T) (*admin.Importer, error) {
+			var r *MockSessionRevoker
+			return admin.NewImporter(store(t), rec(t), admin.WithImportSessionRevocation(r))
+		}, assert: refused},
+		{name: "nil grant revoker", build: func(t *testing.T) (*admin.Importer, error) {
+			return admin.NewImporter(store(t), rec(t), admin.WithImportGrantRevocation(nil))
+		}, assert: refused},
+		{name: "typed nil grant revoker", build: func(t *testing.T) (*admin.Importer, error) {
+			var r *MockGrantRevoker
+			return admin.NewImporter(store(t), rec(t), admin.WithImportGrantRevocation(r))
+		}, assert: refused},
+		{name: "both revokers", build: func(t *testing.T) (*admin.Importer, error) {
+			ctrl := gomock.NewController(t)
+			return admin.NewImporter(store(t), rec(t), admin.WithImportSessionRevocation(NewMockSessionRevoker(ctrl)),
+				admin.WithImportGrantRevocation(NewMockGrantRevoker(ctrl)))
+		}, assert: func(t *testing.T, im *admin.Importer, err error) {
+			require.NoError(t, err)
+			assert.NotNil(t, im)
+		}},
 	}
 
 	for _, tc := range cases {
@@ -91,17 +113,17 @@ func TestImporter(t *testing.T) {
 		input  func() admin.ImportedUser
 		ctx    func(t *testing.T) context.Context
 		setup  func(store *MockImportStore, rec *MockRecognizer)
-		assert func(t *testing.T, out admin.ImportOutcome, err error, events []event.Event)
+		assert func(t *testing.T, out admin.ImportResult, err error, events []event.Event)
 	}
 
 	recognised := func(rec *MockRecognizer) { rec.EXPECT().Recognizes(importHash).Return(true).AnyTimes() }
 	returns := func(out admin.ImportOutcome, err error) func(*MockImportStore, *MockRecognizer) {
 		return func(store *MockImportStore, rec *MockRecognizer) {
 			recognised(rec)
-			store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Return(out, err)
+			store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Return(admin.ImportResult{Outcome: out}, err)
 		}
 	}
-	refusedNoCall := func(t *testing.T, out admin.ImportOutcome, err error, events []event.Event) {
+	refusedNoCall := func(t *testing.T, out admin.ImportResult, err error, events []event.Event) {
 		require.ErrorIs(t, err, admin.ErrInvalidInput)
 		assert.Zero(t, out)
 		assert.Empty(t, events)
@@ -130,7 +152,7 @@ func TestImporter(t *testing.T) {
 			name:  "non-canonical identifier is the store's to judge",
 			input: with(func(u *admin.ImportedUser) { u.ID = "0192F1E2-3C4D-7E5F-8A9B-0C1D2E3F4A5B" }),
 			setup: returns(0, admin.ErrInvalidInput),
-			assert: func(t *testing.T, out admin.ImportOutcome, err error, events []event.Event) {
+			assert: func(t *testing.T, out admin.ImportResult, err error, events []event.Event) {
 				require.ErrorIs(t, err, admin.ErrInvalidInput)
 				assert.Zero(t, out)
 				assert.Empty(t, events)
@@ -140,9 +162,9 @@ func TestImporter(t *testing.T) {
 			name:  "identifier not a UUID reaches the store",
 			input: with(func(u *admin.ImportedUser) { u.ID = "ada" }),
 			setup: returns(admin.ImportCreated, nil),
-			assert: func(t *testing.T, out admin.ImportOutcome, err error, _ []event.Event) {
+			assert: func(t *testing.T, out admin.ImportResult, err error, _ []event.Event) {
 				require.NoError(t, err)
-				assert.Equal(t, admin.ImportCreated, out)
+				assert.Equal(t, admin.ImportCreated, out.Outcome)
 			},
 		},
 		{
@@ -203,7 +225,7 @@ func TestImporter(t *testing.T) {
 			input: importedAda,
 			ctx:   func(t *testing.T) context.Context { return t.Context() },
 			setup: func(*MockImportStore, *MockRecognizer) {},
-			assert: func(t *testing.T, _ admin.ImportOutcome, err error, events []event.Event) {
+			assert: func(t *testing.T, _ admin.ImportResult, err error, events []event.Event) {
 				require.ErrorIs(t, err, admin.ErrNoActor)
 				assert.Empty(t, events)
 			},
@@ -215,9 +237,9 @@ func TestImporter(t *testing.T) {
 				return admin.WithSystemActor(t.Context(), "sync")
 			},
 			setup: returns(admin.ImportCreated, nil),
-			assert: func(t *testing.T, out admin.ImportOutcome, err error, events []event.Event) {
+			assert: func(t *testing.T, out admin.ImportResult, err error, events []event.Event) {
 				require.NoError(t, err)
-				assert.Equal(t, admin.ImportCreated, out)
+				assert.Equal(t, admin.ImportCreated, out.Outcome)
 				require.Len(t, events, 1)
 				assert.Equal(t, event.UserImported, events[0].Name)
 				assert.Equal(t, event.OutcomeSuccess, events[0].Outcome)
@@ -229,18 +251,18 @@ func TestImporter(t *testing.T) {
 		},
 		{
 			name: "updated reports the import", input: importedAda, setup: returns(admin.ImportUpdated, nil),
-			assert: func(t *testing.T, out admin.ImportOutcome, err error, events []event.Event) {
+			assert: func(t *testing.T, out admin.ImportResult, err error, events []event.Event) {
 				require.NoError(t, err)
-				assert.Equal(t, admin.ImportUpdated, out)
+				assert.Equal(t, admin.ImportUpdated, out.Outcome)
 				require.Len(t, events, 1)
 				assert.Equal(t, event.UserImported, events[0].Name)
 			},
 		},
 		{
 			name: "unchanged reports nothing", input: importedAda, setup: returns(admin.ImportUnchanged, nil),
-			assert: func(t *testing.T, out admin.ImportOutcome, err error, events []event.Event) {
+			assert: func(t *testing.T, out admin.ImportResult, err error, events []event.Event) {
 				require.NoError(t, err)
-				assert.Equal(t, admin.ImportUnchanged, out)
+				assert.Equal(t, admin.ImportUnchanged, out.Outcome)
 				assert.Empty(t, events)
 			},
 		},
@@ -248,7 +270,7 @@ func TestImporter(t *testing.T) {
 			name:  "the store's already-exists error passes through",
 			input: importedAda,
 			setup: returns(0, admin.AlreadyExistsError{Field: admin.FieldUsername}),
-			assert: func(t *testing.T, _ admin.ImportOutcome, err error, events []event.Event) {
+			assert: func(t *testing.T, _ admin.ImportResult, err error, events []event.Event) {
 				require.ErrorIs(t, err, admin.ErrAlreadyExists)
 				var ae admin.AlreadyExistsError
 				require.ErrorAs(t, err, &ae)
@@ -259,7 +281,7 @@ func TestImporter(t *testing.T) {
 		},
 		{
 			name: "storage failure matches no reason", input: importedAda, setup: returns(0, errStorage),
-			assert: func(t *testing.T, _ admin.ImportOutcome, err error, events []event.Event) {
+			assert: func(t *testing.T, _ admin.ImportResult, err error, events []event.Event) {
 				require.ErrorIs(t, err, errStorage)
 				for _, r := range reasons {
 					assert.NotErrorIs(t, err, r)
@@ -269,7 +291,7 @@ func TestImporter(t *testing.T) {
 		},
 		{
 			name: "an outcome the store does not define is an error", input: importedAda, setup: returns(0, nil),
-			assert: func(t *testing.T, out admin.ImportOutcome, err error, events []event.Event) {
+			assert: func(t *testing.T, out admin.ImportResult, err error, events []event.Event) {
 				require.Error(t, err)
 				assert.Zero(t, out)
 				assert.Empty(t, events)
@@ -279,11 +301,11 @@ func TestImporter(t *testing.T) {
 			name:  "an empty hash is a user with no password",
 			input: with(func(u *admin.ImportedUser) { u.PasswordHash = nil }),
 			setup: func(store *MockImportStore, _ *MockRecognizer) {
-				store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Return(admin.ImportCreated, nil)
+				store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Return(admin.ImportResult{Outcome: admin.ImportCreated}, nil)
 			},
-			assert: func(t *testing.T, out admin.ImportOutcome, err error, _ []event.Event) {
+			assert: func(t *testing.T, out admin.ImportResult, err error, _ []event.Event) {
 				require.NoError(t, err)
-				assert.Equal(t, admin.ImportCreated, out)
+				assert.Equal(t, admin.ImportCreated, out.Outcome)
 			},
 		},
 	}
@@ -325,13 +347,13 @@ func TestImporter_WritesGivenValues(t *testing.T) {
 
 	var got admin.ImportedUser
 	store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).DoAndReturn(
-		func(_ context.Context, u admin.ImportedUser, _ admin.UsernameRelease) (admin.ImportOutcome, error) {
+		func(_ context.Context, u admin.ImportedUser, _ admin.UsernameRelease) (admin.ImportResult, error) {
 			got = u
 			in.Attributes["job_title"] = "changed"
 			in.PasswordHash[0] = 'X'
 			in.Roles[0] = "changed"
 
-			return admin.ImportCreated, nil
+			return admin.ImportResult{Outcome: admin.ImportCreated}, nil
 		})
 
 	im, err := admin.NewImporter(store, rec)
@@ -410,10 +432,10 @@ func TestImporter_Times(t *testing.T) {
 
 			var got []admin.ImportedUser
 			store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).DoAndReturn(
-				func(_ context.Context, u admin.ImportedUser, _ admin.UsernameRelease) (admin.ImportOutcome, error) {
+				func(_ context.Context, u admin.ImportedUser, _ admin.UsernameRelease) (admin.ImportResult, error) {
 					got = append(got, u)
 
-					return admin.ImportUnchanged, nil
+					return admin.ImportResult{Outcome: admin.ImportUnchanged}, nil
 				}).AnyTimes()
 
 			// The clock moves between the runs, so a service-side default

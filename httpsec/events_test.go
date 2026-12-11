@@ -151,7 +151,7 @@ func TestSecurityEvents_Sink(t *testing.T) {
 				for _, r := range logs {
 					if r.Message == eventsink.MsgSinkPanicked {
 						panicked++
-						assert.Zero(t, r.NumAttrs(), "the panic record carries nothing of the event")
+						assert.Equal(t, []string{"panic_type", "frames"}, attrKeys(r), "the panic record carries only the panic's type and frames")
 					}
 
 					text := recordText(r)
@@ -253,4 +253,18 @@ func TestSecurityEvents_Config(t *testing.T) {
 			tc.assert(t, c, err)
 		})
 	}
+}
+
+// attrKeys lists r's attribute keys in order, so a test can pin which
+// attributes a record carries without reading their values.
+func attrKeys(r slog.Record) []string {
+	var keys []string
+
+	r.Attrs(func(a slog.Attr) bool {
+		keys = append(keys, a.Key)
+
+		return true
+	})
+
+	return keys
 }

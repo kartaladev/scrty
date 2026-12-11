@@ -3,6 +3,7 @@ package fibersec
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -253,28 +254,66 @@ func (g *Guards) ResourcePrivileges(group, resource string) *PrivilegeGuard {
 }
 
 // RequireOne guards a route with a single privilege on the resource.
+//
+// It panics, at wiring, with an error wrapping httpsec.ErrConfig when privilege,
+// or the group or resource ResourcePrivileges was given, is empty or only
+// whitespace: such a guard would refuse every request, so the mistake surfaces
+// when the route is wired rather than once traffic arrives.
 func (p *PrivilegeGuard) RequireOne(privilege string) fiber.Handler {
-	return p.require(authorize.MatchAllOf, privilege)
+	return p.require("RequireOne", authorize.MatchAllOf, privilege)
 }
 
 // RequireAll guards a route with every one of the named privileges.
 //
 // It is the safe reading of a list, and it is what a guard naming no mode gets:
 // a forgotten mode narrows what a caller may do rather than widening it.
+//
+// It panics, at wiring, with an error wrapping httpsec.ErrConfig when no
+// privilege is named, when one is empty or only whitespace, or when the group or
+// resource ResourcePrivileges was given is: a guard requiring nothing would read
+// like a check and decide nothing, and the authorizer refuses one at every
+// request.
 func (p *PrivilegeGuard) RequireAll(privileges ...string) fiber.Handler {
-	return p.require(authorize.MatchAllOf, privileges...)
+	return p.require("RequireAll", authorize.MatchAllOf, privileges...)
 }
 
 // RequireAny guards a route with any one of the named privileges.
+//
+// It panics, at wiring, as RequireAll does: with an error wrapping
+// httpsec.ErrConfig when no privilege is named, when one is empty or only
+// whitespace, or when the group or resource is.
 func (p *PrivilegeGuard) RequireAny(privileges ...string) fiber.Handler {
-	return p.require(authorize.MatchAnyOf, privileges...)
+	return p.require("RequireAny", authorize.MatchAnyOf, privileges...)
 }
 
-// require builds the guard that asks for privileges in mode.
+// require builds the guard that asks for privileges in mode, after checking at
+// wiring what the authorizer would otherwise refuse on every request. fn names
+// the builder the consumer called, for the panic's message.
 //
 // The attributes are rebuilt per request rather than shared, so nothing a guard
 // hands the authorizer can be mutated by another request in flight.
-func (p *PrivilegeGuard) require(mode authorize.MatchMode, privileges ...string) fiber.Handler {
+func (p *PrivilegeGuard) require(fn string, mode authorize.MatchMode, privileges ...string) fiber.Handler {
+	// Blank is judged as the authorizer judges it (strings.TrimSpace), so what
+	// passes here is never refused there for the same reason.
+	switch {
+	case strings.TrimSpace(p.group) == "":
+		panic(fmt.Errorf("%w: fibersec: %s: the guard's group %q is blank; name the group in ResourcePrivileges",
+			httpsec.ErrConfig, fn, p.group))
+	case strings.TrimSpace(p.resource) == "":
+		panic(fmt.Errorf("%w: fibersec: %s: the guard's resource %q is blank; name the resource in ResourcePrivileges",
+			httpsec.ErrConfig, fn, p.resource))
+	case len(privileges) == 0:
+		panic(fmt.Errorf("%w: fibersec: %s was given no privilege; a guard requiring nothing checks nothing, so name at least one",
+			httpsec.ErrConfig, fn))
+	}
+
+	for i, name := range privileges {
+		if strings.TrimSpace(name) == "" {
+			panic(fmt.Errorf("%w: fibersec: %s was given a blank privilege at position %d; name every privilege",
+				httpsec.ErrConfig, fn, i))
+		}
+	}
+
 	required := append([]string(nil), privileges...)
 
 	return p.guards.guard(func(

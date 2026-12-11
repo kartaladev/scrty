@@ -62,6 +62,10 @@ const handoffLogInterval = time.Minute
 // padding. The store holds the token id and SHA-256 of the secret, never the
 // secret itself.
 //
+// Every code is bound to the client that started the login, by a cookie
+// binder or a verifier (see HandoffBinding), and only a redemption that
+// proves the binding spends it. The code alone is not a bearer credential.
+//
 // Build one with NewHandoff. A Handoff is safe for concurrent use
 // as far as the store and user loader it was given are.
 type Handoff struct {
@@ -131,22 +135,35 @@ func NewHandoff(store HandoffStore, users identity.UserLoader, opts ...HandoffOp
 	return h, nil
 }
 
-// Issue stores a handoff for a completed callback and returns its code, which
-// expires HandoffTTL after now.
+// Issue stores a handoff for a completed callback, bound to binding, and returns its
+// code, which expires HandoffTTL after now.
+//
+// Every code is bound to the client that started the login, so a code that
+// leaks, or that an attacker obtained for their own login and planted in a
+// victim's browser, cannot be redeemed elsewhere. binding is CookieBinding of the
+// binder the caller sets in the browser's binding cookie, or VerifierBinding of
+// the handoff challenge the client sent at the login start; Redeem requires the
+// matching proof. There is no unbound code: a binding whose kind is neither
+// BindingCookie nor BindingVerifier, the zero binding included, or whose
+// digest is not 32 bytes, is refused with ErrConfig and nothing is stored. The
+// digest is copied, so the caller may reuse its buffer.
 //
 // The record carries the principal's user reference, the provider, the
 // verified issuer, the provider session id, the raw ID token, the requested
-// destination and the asserted amr and acr, all as res holds them; the amr is
-// copied, so changing res afterwards changes nothing stored. A result with no
-// principal or no user reference, a cancelled context, and a failure of the
-// random source, the ID generator or the store each return an error and no
-// code; nothing is stored then, except that a store write whose failure was
-// reported may still have landed, which leaves an unknown code that simply
-// expires.
+// destination, the asserted amr and acr, and the binding, all as res and binding hold
+// them; the amr is copied, so changing res afterwards changes nothing stored. A
+// result with no principal or no user reference, a cancelled context, and a
+// failure of the random source, the ID generator or the store each return an
+// error and no code; nothing is stored then, except that a store write whose
+// failure was reported may still have landed, which leaves an unknown code
+// that simply expires.
 //
 // The code is the caller's to hand to the browser and nowhere else: the
 // library never logs it.
-func (h *Handoff) Issue(ctx context.Context, res CallbackResult) (string, error) {
+func (h *Handoff) Issue(ctx context.Context, res CallbackResult, binding HandoffBinding) (string, error) {
+	if !binding.Valid() {
+		return "", fmt.Errorf("%w: a handoff code must be bound to its client (CookieBinding or VerifierBinding)", ErrConfig)
+	}
 	if res.Principal == nil || res.Principal.ID == "" {
 		return "", errors.New("oidc: a handoff needs the principal's user reference")
 	}
@@ -182,6 +199,7 @@ func (h *Handoff) Issue(ctx context.Context, res CallbackResult) (string, error)
 		Next:       res.Next,
 		AMR:        slices.Clone(res.AMR),
 		ACR:        res.ACR,
+		Binding:    HandoffBinding{Kind: binding.Kind, Digest: slices.Clone(binding.Digest)},
 		CreatedAt:  now,
 		ExpiresAt:  now.Add(HandoffTTL),
 	}
@@ -269,31 +287,38 @@ type HandoffResult struct {
 	ACR                                  string
 }
 
-// Redeem spends a handoff code and reports whom it authenticates.
+// Redeem spends a handoff code and reports whom it authenticates. proof is
+// what the request presents for the code's binding: the binding cookie's value,
+// or the handoff verifier (see Issue).
 //
 // It checks everything before it spends anything, in this order: the code is
 // parsed; its record is found; the secret is compared in constant time; expiry
-// is checked (a code is refused at and after its expiry); a record already
-// consumed is refused without loading anyone, as a shortcut for replays; the
-// user is loaded by the recorded reference and refused when missing, disabled,
-// or loaded with a different reference; the checks run in order; and only then
-// is the record consumed, atomically, by the store. Single use rests on that
-// consume alone, so of several racing redemptions of one code exactly one
-// succeeds with a store that honours HandoffStore's contract.
+// is checked (a code is refused at and after its expiry); a record that carries
+// no binding, such as one stored before bindings existed, is refused, and
+// otherwise proof must prove the binding, compared as digests in constant
+// time; a record already consumed is refused without loading anyone, as a
+// shortcut for replays; the user is loaded by the recorded reference and
+// refused when missing, disabled, or loaded with a different reference; the
+// checks run in order; and only then is the record consumed, atomically, by
+// the store. Single use rests on that consume alone, so of several racing
+// redemptions of one code exactly one succeeds with a store that honours
+// HandoffStore's contract.
 //
 // Every failure except a check's own error is ErrInvalidHandoff, itself and
-// unwrapped: a malformed, unknown, wrong-secret, expired or spent code, a
-// missing, disabled or mismatched user, a cancelled request, and a failure of
-// the store or the loader, including of the consume. A caller cannot tell them
-// apart; the cause is logged, at DEBUG for traffic that is simply wrong and at
-// ERROR for an outage, as a fixed reason (handoff-store or user-loader) and
-// the error's Go type, never the store's or loader's own text. Any failure
-// before the consume leaves the code redeemable until it expires. Expiry is
-// judged twice, on the first read of the clock and again, at and after the
-// expiry instant, immediately before the consume, so a check that outlasts the
-// code cannot spend it. No error and no log record carries the code or the ID
-// token.
-func (h *Handoff) Redeem(ctx context.Context, code string, checks ...RedeemCheck) (HandoffResult, error) {
+// unwrapped: a malformed, unknown, wrong-secret, expired or spent code, an
+// unbound record, a missing or wrong binding proof, a missing, disabled or
+// mismatched user, a cancelled request, and a failure of the store or the
+// loader, including of the consume. A caller cannot tell them apart; the cause
+// is logged, at DEBUG for traffic that is simply wrong, a missing or wrong
+// proof included, and at ERROR for an outage or an unbound record, as a fixed
+// reason (handoff-store or user-loader) and the error's Go type, never the
+// store's or loader's own text. Any failure before the consume leaves the code
+// redeemable until it expires, so a client that did not start the login cannot
+// spend the code of the one that did. Expiry is judged twice, on the first
+// read of the clock and again, at and after the expiry instant, immediately
+// before the consume, so a check that outlasts the code cannot spend it. No
+// error and no log record carries the code, the proof or the ID token.
+func (h *Handoff) Redeem(ctx context.Context, code string, proof BindingProof, checks ...RedeemCheck) (HandoffResult, error) {
 	tokenID, secret, ok := parseHandoffCode(code)
 	if !ok {
 		return HandoffResult{}, h.refuse(ctx, slog.LevelDebug, "malformed")
@@ -316,6 +341,14 @@ func (h *Handoff) Redeem(ctx context.Context, code string, checks ...RedeemCheck
 	now := h.clock.Now()
 	if !now.Before(rec.ExpiresAt) {
 		return HandoffResult{}, h.refuse(ctx, slog.LevelDebug, "expired")
+	}
+	// A record with no binding was stored before bindings existed, or by a
+	// store that loses them; either way no proof can be judged against it.
+	if !rec.Binding.Valid() {
+		return HandoffResult{}, h.refuse(ctx, slog.LevelError, "unbound")
+	}
+	if !proof.proves(rec.Binding) {
+		return HandoffResult{}, h.refuse(ctx, slog.LevelDebug, "binding_mismatch")
 	}
 	// Not what guarantees single use, which is the consume below; it only
 	// spares a replayed code the user load and the checks.
@@ -592,6 +625,7 @@ func NewMemoryHandoffStore() *MemoryHandoffStore {
 func copyHandoffRecord(rec HandoffRecord) HandoffRecord {
 	rec.SecretHash = slices.Clone(rec.SecretHash)
 	rec.AMR = slices.Clone(rec.AMR)
+	rec.Binding.Digest = slices.Clone(rec.Binding.Digest)
 	if rec.ConsumedAt != nil {
 		at := *rec.ConsumedAt
 		rec.ConsumedAt = &at
@@ -602,8 +636,13 @@ func copyHandoffRecord(rec HandoffRecord) HandoffRecord {
 
 // Insert stores rec. A token id the store already holds is refused rather than
 // overwritten: replacing a record would invalidate a code already in a
-// holder's hands.
+// holder's hands. A record without a valid binding is refused with
+// ErrHandoffUnbound, matching HandoffStore's contract; nothing is stored.
 func (s *MemoryHandoffStore) Insert(_ context.Context, rec HandoffRecord) error {
+	if !rec.Binding.Valid() {
+		return ErrHandoffUnbound
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

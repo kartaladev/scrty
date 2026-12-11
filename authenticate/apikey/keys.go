@@ -334,7 +334,10 @@ func sha256Digest(b []byte) []byte {
 // there so that a scanner, a log redactor or a person reading a paste can
 // recognise the string as a key before anything parses it.
 //
-// A lifetime of zero or less means the key never expires. That is deliberate —
+// A lifetime of zero means the key never expires. A negative lifetime is
+// refused with ErrConfig and stores nothing: it is what a deadline already past
+// gives, and minting a permanent key from it would be the opposite of intent.
+// The never-expires choice is deliberate —
 // a machine credential with no rotation schedule is common — and the tradeoff
 // is that revocation, not expiry, is what ends such a key. LastUsedAt is what
 // finds the ones nobody is using any more.
@@ -358,6 +361,11 @@ func (m *Keys) Issue(
 ) (string, Key, error) {
 	if principal == "" {
 		return "", Key{}, fmt.Errorf("%w: a key requires a principal reference", ErrConfig)
+	}
+
+	if lifetime < 0 {
+		return "", Key{}, fmt.Errorf("%w: a key lifetime of %s is negative; use zero for a key that never expires",
+			ErrConfig, lifetime)
 	}
 
 	// Everything that can fail without touching the store happens first, so a
@@ -442,7 +450,7 @@ func (m *Keys) List(ctx context.Context, principal identity.UserID) ([]Key, erro
 // at error, since it means a record or a digest function is broken.
 //
 // A key is accepted while now is not after its expiry, so one verified on the
-// instant it expires still works. A key issued with a lifetime of zero or less
+// instant it expires still works. A key issued with a lifetime of zero
 // has no expiry at all and is ended only by revocation.
 //
 // On success the last-use time is recorded best effort: a key that works must
@@ -569,8 +577,9 @@ func keyStoreFailed(err error, text string) error {
 // old one.
 //
 // The replacement carries the same principal reference, name and scopes, with
-// whatever lifetime the caller gives — rotation replaces a secret, it does not
-// change what a key may do. An identifier that was never issued is
+// whatever lifetime the caller gives (zero never expires; a negative lifetime is
+// refused with ErrConfig, before anything is stored or revoked) — rotation
+// replaces a secret, it does not change what a key may do. An identifier that was never issued is
 // ErrKeyNotFound, and nothing is issued for it.
 //
 // Only a live key rotates. A key already revoked, or past its expiry, is

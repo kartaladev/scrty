@@ -394,7 +394,7 @@ func RunOneTimeStoreSuite(
 			},
 		},
 		optionalCase(
-			cfg.requireReaper,
+			cfg.reaperDemand(),
 			"a purge with a zero cutoff is refused and deletes nothing",
 			func(t *testing.T, ctx context.Context, s onetime.Store, reaper onetime.Reaper, clock *clockwork.FakeClock) {
 				toks := []onetime.Token{oneTimeToken(1, suiteStart), oneTimeToken(2, suiteStart)}
@@ -408,7 +408,7 @@ func RunOneTimeStoreSuite(
 			},
 		),
 		optionalCase(
-			cfg.requireReaper,
+			cfg.reaperDemand(),
 			"a purge removes exactly this purpose's records expired by the clock and issued before the cutoff",
 			func(t *testing.T, ctx context.Context, s onetime.Store, reaper onetime.Reaper, clock *clockwork.FakeClock) {
 				cutoff := suiteStart.Add(time.Hour)

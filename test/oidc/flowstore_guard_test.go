@@ -48,6 +48,8 @@ const (
 	// DeleteExpired removes a flow whose expiry equals the cutoff, not just
 	// the ones strictly before it.
 	flowDefectDeletesAtCutoff flowDefect = "deletes-at-cutoff"
+	// Begin keeps every field but the handoff challenge.
+	flowDefectDropsHandoffChallenge flowDefect = "drops-handoff-challenge"
 )
 
 // everyFlowDefect is every flaw the guard expects the suite to catch. A
@@ -62,6 +64,7 @@ var everyFlowDefect = []flowDefect{
 	flowDefectCompletesTwice,
 	flowDefectAcceptsZeroCutoff,
 	flowDefectDeletesAtCutoff,
+	flowDefectDropsHandoffChallenge,
 }
 
 // brokenFlowStore is a flow store over process memory carrying exactly one
@@ -104,6 +107,9 @@ func (s *brokenFlowStore) Begin(_ context.Context, f oidc.Flow) (string, error) 
 		return "", err
 	}
 	h := base64.RawURLEncoding.EncodeToString(raw)
+	if s.d == flowDefectDropsHandoffChallenge {
+		f.HandoffChallenge = ""
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

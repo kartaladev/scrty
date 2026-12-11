@@ -79,6 +79,22 @@ func TestAmbientTx_Scenarios(t *testing.T) {
 
 	cases := []testCase{
 		{
+			name: "a resolver that reports a pool as the transaction is refused and nothing is written",
+			assert: func(t *testing.T, ctx context.Context, db *sql.DB) {
+				tokens := newOneTimeStore(t, db, sqlstore.WithTxResolver(func(context.Context) (sqlstore.DBTX, bool) {
+					return db, true
+				}))
+				tok := storefix.AmbientToken(300)
+
+				stored, err := tokens.InsertWithin(ctx, tok, tok.IssuedAt.Add(-time.Hour), 1)
+
+				require.ErrorIs(t, err, sqlstore.ErrNotATransaction)
+				assert.False(t, stored)
+				assert.False(t, storefix.ExistsCtx(ctx, t, db,
+					`SELECT EXISTS (SELECT 1 FROM scrty_one_time_tokens WHERE id = $1)`, tok.ID))
+			},
+		},
+		{
 			name: "a session saved in a transaction the caller rolls back does not exist",
 			assert: func(t *testing.T, ctx context.Context, db *sql.DB) {
 				sessions := newSessionStore(t, db, c)

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-
-	"github.com/kartaladev/scrty/pkg/id"
 )
 
 // EndPendingInput is what a caller hands EndPending. It holds the handle and the browser's
@@ -57,7 +55,7 @@ func (p *Provider) EndPending(ctx context.Context, in EndPendingInput) (ResumeRe
 	// A device request has no redirect URI, so an answer would be a relative Location. The
 	// stage is checked here as well as by the spend, so a request at its consent stage costs
 	// no client read.
-	if r.Stage != StageLogin || r.DeviceAuthorizationID != id.Nil {
+	if r.Stage != StageLogin || !r.DeviceAuthorizationID.IsZero() {
 		return ResumeResult{}, ErrUnknownHandle
 	}
 

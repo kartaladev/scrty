@@ -84,6 +84,8 @@ never when it refuses; `httpsec.WithoutPasswordChangeSessionRevocation` keeps th
 session signed in with the old password outlive the change. To let the user choose, opt out and call
 `session.Sessions.EndOtherSignIns` from your own function once the new password is written. Grants of
 the ended sign-ins that lack `offline_access` end with them.
+A session signed in more than 15 minutes ago is refused at that endpoint before anything changes, and
+the current password can be required too: see "The password-change endpoint" under Account recovery.
 
 `Chain.Endpoints()` lists every operation the chain answers, each at its resolved path, with a
 stable `OperationID` (`scrty.sign-in.password`, `scrty.mfa.verify`, ...), the methods it answers
@@ -345,6 +347,76 @@ and only then POST the code as the `handoff` form field to `/sso/handoff` (or yo
 the destination to send the user on to. A consumer who conveys the login another way (a
 backend-for-frontend, say) replaces this whole step with `httpsec.WithOIDCCallbackSuccess`, and no
 handoff code is issued.
+
+A handoff code is never a bearer credential: it is bound to the client that started the login, so a
+code an attacker obtained for their own account cannot sign a victim's browser into it.
+
+- **Cookie binding, the default.** With the code, the callback sets the `__Host-scrty-handoff`
+  cookie (`httpsec.OIDCHandoffCookie`): a fresh 256-bit binder, `HttpOnly`, `Secure`,
+  `SameSite=Lax`, `Path=/`, living as long as the code. Only its SHA-256 digest is stored. The
+  landing page must be on the same site as the chain and POST with the browser's cookies, which a
+  same-origin `fetch` does by default:
+
+  ```js
+  const res = await fetch("/sso/handoff", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ handoff }),
+  });
+  ```
+
+  A browser that dropped the cookie (a cookie blocker, a private window that discards it) is
+  refused like a wrong code, `401`, and the code stays redeemable until it expires. A second login
+  completed in the same browser before the first code is redeemed replaces the cookie, so only the
+  newer code redeems there.
+- **Verifier binding, for a single-page application on another site or a native app.** Such a
+  client holds no first-party cookie. Enable `httpsec.WithOIDCHandoffVerifier()`, then, as PKCE
+  does: draw a verifier of 43 to 128 unreserved characters, start the login with
+  `handoff_challenge=BASE64URL(SHA-256(verifier))` (unpadded), and POST the code with the verifier
+  in the `handoff_verifier` field:
+
+  ```js
+  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = base64url(new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+  sessionStorage.setItem("handoff_verifier", verifier);
+  location.assign("https://app.example.com/sso/login/corp?handoff_challenge=" + challenge);
+
+  // later, on the landing page:
+  await fetch("https://app.example.com/sso/handoff", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ handoff, handoff_verifier: sessionStorage.getItem("handoff_verifier") }),
+  });
+  ```
+
+  where `base64url` encodes bytes as unpadded base64url. A login started without a challenge is still
+  bound by cookie. A malformed or repeated challenge, or any `handoff_challenge` while the option is
+  off, refuses the start with `400` and stores no flow. A durable flow store must keep the challenge.
+  The POST above is cross-origin, so the chain's CORS settings must allow the client's origin and the
+  `application/x-www-form-urlencoded` content type.
+
+  On the server the override is one option, and the redirect allowlists stay yours:
+
+  ```go
+  httpsec.EnableOIDCLogin(deps, // deps is the httpsec.OIDCDeps from the wiring above
+  	httpsec.WithOIDCTokens(tokens),
+  	httpsec.WithOIDCSessions(sessions),
+  	httpsec.WithOIDCAllowedRedirects("https://spa.example.org/landing"),
+  	httpsec.WithOIDCAllowedOrigins("https://spa.example.org"),
+  	httpsec.WithOIDCHandoffVerifier(),
+  )
+  ```
+
+  The option is refused at construction beside `httpsec.WithOIDCCallbackSuccess` and on a cookie
+  chain, which issue no code. A store of your own (`oidc.HandoffStore`, `oidc.FlowStore`) must keep
+  what binds the code: `HandoffRecord.Binding` (a record without a valid one is refused with
+  `oidc.ErrHandoffUnbound`) and `oidc.Flow.HandoffChallenge`. To replace the redemption step
+  (`httpsec.WithOIDCHandoffRedeemer`), refuse a code whose `oidc.BindingProof` does not prove its
+  binding before anything else, as `(*oidc.Handoff).Redeem` does.
+
+No option issues an unbound code; a consumer who wants no handoff at all uses
+`httpsec.WithOIDCCallbackSuccess`.
 
 ### The order a credential is issued in
 
@@ -743,9 +815,13 @@ The two are separate ways to take a user in, and one provider uses one of them:
 
 - Provider configuration is trusted operator input: whoever writes it directs the client secret,
   and every outbound request, to whatever host they name.
-- The discovery/key-set cache, the default flow store and the default handoff rate limiter are
-  per process; a multi-replica deployment needs a shared `oidc.FlowStore` and a shared
-  `httpsec.WithOIDCHandoffLimiter`.
+- The discovery/key-set cache, the default flow store and the default login-start and handoff rate
+  limiters are per process; a multi-replica deployment needs a shared `oidc.FlowStore` and a shared
+  `httpsec.WithRateLimiterFactory` (or `httpsec.WithOIDCLoginStartLimiter` and
+  `httpsec.WithOIDCHandoffLimiter`).
+- One source may start 300 logins a minute (`httpsec.WithOIDCLoginStartLimiter`); beyond it a
+  start is refused with `429` and stores no flow. Many sources together can still fill the default
+  memory flow store; the remedy is a durable flow store or a larger cap.
 - A handoff code is fixed at 60 seconds and travels in a URL; a refused code stays redeemable for
   the rest of that window.
 - Back-channel logout-token replay is bounded by the token's issued-at time, not a used-once store,
@@ -1860,6 +1936,43 @@ does. The core's own hook is `recovery.WithCredentialIssuer`, optional on a bare
 recoverer (the result then carries no credential, and issuing one afterwards costs the user the
 spent proofs if it fails); the chain supplies its own, which replaces one passed through
 `httpsec.WithRecoveryCore`.
+
+### The password-change endpoint
+
+`httpsec.EnablePasswordChangeGate` holds a session that owes a password change, and with
+`httpsec.WithPasswordChangeEndpoint` it serves the resolve endpoint that changes it, calling your
+`httpsec.ChangePasswordFunc`. Two options decide what the endpoint asks of the caller first:
+
+```go
+func passwordChange(sessions *session.Sessions, change httpsec.ChangePasswordFunc) httpsec.Option {
+	return httpsec.EnablePasswordChangeGate(sessions,
+		httpsec.WithPasswordChangeEndpoint("/account/password", change),
+		httpsec.WithPasswordChangeRecency(5*time.Minute),
+		httpsec.WithPasswordChangeCurrentPassword(), // reads "current_password"
+	)
+}
+```
+
+- **Recent authentication, always.** A full session that last proved its user's identity longer ago
+  than `httpsec.DefaultRecentAuthenticationWindow` (15 minutes) is refused with a
+  `*httpsec.ReauthenticationRequiredError` (403) before the cookie rotates, a grant is revoked, your
+  function runs or the other sessions end. The client re-authenticates
+  (`httpsec.EnableReauthentication`) and repeats the request.
+  `httpsec.WithPasswordChangeRecency(d)` replaces the window; zero or less is a configuration
+  error, and there is no way to switch the check off. A recovery-pending session is exempt, since
+  its authentication is the recovery that confines it. A session that owes a password change is not
+  exempt: its user can sign in again, and that sign-in is recent.
+- **The current password, opt-in.** `httpsec.WithPasswordChangeCurrentPassword()` checks it through
+  the chain's form login before anything else, with the same source guard, verification slot,
+  pre-authentication and account lockout as a login, for the session's own user. It reads the form
+  field or JSON member `httpsec.DefaultPasswordChangeCurrentPasswordField` (`current_password`), or
+  the name you pass. A wrong password is 401 and counts as a failed attempt; a missing one is 400
+  and counts nothing. OWASP ASVS 5.0 requirement 6.2.3 asks for it, so a consumer who must conform
+  turns this on or checks it in their own function.
+
+Either option without `WithPasswordChangeEndpoint`, and the second on a chain without form login,
+fails construction with `httpsec.ErrConfig`. The recency check runs first, then the current-password
+check, then everything else.
 
 ### The MFA reset kind
 

@@ -64,7 +64,7 @@ func forwardingRedeemer(t *testing.T, h *oidcHarness, times int) httpsec.Handoff
 	t.Helper()
 
 	r := NewMockHandoffRedeemer(gomock.NewController(t))
-	r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any()).Times(times).
+	r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(times).
 		DoAndReturn(h.handoffs.Redeem)
 
 	return r
@@ -179,8 +179,8 @@ func TestOIDCRedeem(t *testing.T) {
 	reportsSuccess := func(runChecks bool) func(t *testing.T, h *oidcHarness) httpsec.HandoffRedeemer {
 		return func(t *testing.T, _ *oidcHarness) httpsec.HandoffRedeemer {
 			r := NewMockHandoffRedeemer(gomock.NewController(t))
-			r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any()).
-				DoAndReturn(func(ctx context.Context, _ string, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
+			r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(ctx context.Context, _ string, _ oidc.BindingProof, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
 					p := identity.Principal{ID: oidcTestUserID, Username: "ada@example.com"}
 
 					if runChecks {
@@ -204,8 +204,8 @@ func TestOIDCRedeem(t *testing.T) {
 	) func(t *testing.T, h *oidcHarness) httpsec.HandoffRedeemer {
 		return func(t *testing.T, _ *oidcHarness) httpsec.HandoffRedeemer {
 			r := NewMockHandoffRedeemer(gomock.NewController(t))
-			r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any()).
-				DoAndReturn(func(ctx context.Context, _ string, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
+			r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(ctx context.Context, _ string, _ oidc.BindingProof, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
 					p, err := run(ctx, checks[0], identity.Principal{ID: oidcTestUserID, Username: "ada@example.com"})
 					if err != nil {
 						return oidc.HandoffResult{}, err
@@ -510,7 +510,7 @@ func TestOIDCRedeem(t *testing.T) {
 			name: "an outage counts against the source with the opt-out",
 			opts: func(t *testing.T, _ *oidcHarness) []httpsec.OIDCOption {
 				r := NewMockHandoffRedeemer(gomock.NewController(t))
-				r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any()).Times(10).
+				r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(10).
 					Return(oidc.HandoffResult{}, oidc.ErrInvalidHandoff)
 
 				return []httpsec.OIDCOption{
@@ -964,9 +964,9 @@ func TestOIDCRedeemAssurance(t *testing.T) {
 	changing := func(edit func(res *oidc.HandoffResult)) func(t *testing.T, d *assuranceDeployment) []httpsec.OIDCOption {
 		return func(t *testing.T, d *assuranceDeployment) []httpsec.OIDCOption {
 			r := NewMockHandoffRedeemer(gomock.NewController(t))
-			r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
-				DoAndReturn(func(ctx context.Context, code string, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
-					res, err := d.h.handoffs.Redeem(ctx, code, checks...)
+			r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
+				DoAndReturn(func(ctx context.Context, code string, proof oidc.BindingProof, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
+					res, err := d.h.handoffs.Redeem(ctx, code, proof, checks...)
 					if err == nil {
 						edit(&res)
 					}
@@ -1057,11 +1057,11 @@ func TestOIDCRedeemAssurance(t *testing.T) {
 				target := httpsec.DefaultOIDCHandoffPath + "?" +
 					url.Values{"amr": {"mfa"}, "acr": {assuranceACR}}.Encode()
 
-				return serve(t, d.chain, postValues(t.Context(), target, oidcTestSource, url.Values{
+				return serve(t, d.chain, withTestBinder(postValues(t.Context(), target, oidcTestSource, url.Values{
 					httpsec.DefaultOIDCHandoffParam: {code},
 					"amr":                           {"mfa"},
 					"acr":                           {assuranceACR},
-				}))
+				})))
 			},
 			assert: func(t *testing.T, d *assuranceDeployment, code string, out served) {
 				require.ErrorIs(t, out.err, policy.ErrMFAEnrolmentRequired,

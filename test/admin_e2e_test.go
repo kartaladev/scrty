@@ -424,7 +424,7 @@ func TestAdministration_ImportBcrypt(t *testing.T) {
 
 	out, err := importer.Import(ctx, payload)
 	require.NoError(t, err)
-	assert.Equal(t, admin.ImportCreated, out)
+	assert.Equal(t, admin.ImportCreated, out.Outcome)
 	assert.Equal(t, 1, stack.events.count(event.UserImported))
 
 	// a wrong password is refused as an authentication failure.
@@ -435,7 +435,7 @@ func TestAdministration_ImportBcrypt(t *testing.T) {
 
 	out, err = importer.Import(ctx, payload)
 	require.NoError(t, err)
-	assert.Equal(t, admin.ImportUnchanged, out)
+	assert.Equal(t, admin.ImportUnchanged, out.Outcome)
 	assert.Equal(t, 1, stack.events.count(event.UserImported), "an unchanged import reports nothing")
 
 	// the re-import did not clobber the hash.

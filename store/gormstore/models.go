@@ -124,11 +124,14 @@ type oneTimeTokenRow struct {
 func (oneTimeTokenRow) TableName() string { return "scrty_one_time_tokens" }
 
 // loginAttemptRow is a row of the scrty_login_attempts table: one failure, keyed by
-// an identifier the store mints.
+// an identifier the store mints, kept until RetainUntil. The model carries no
+// default for RetainUntil, so an insert always writes the retention the store
+// was given, never the column's default for writers that predate it.
 type loginAttemptRow struct {
 	ID          id.ID     `gorm:"column:id;type:uuid;primaryKey"`
 	Username    string    `gorm:"column:username;type:text"`
 	AttemptedAt time.Time `gorm:"column:attempted_at;type:timestamptz"`
+	RetainUntil time.Time `gorm:"column:retain_until;type:timestamptz"`
 }
 
 // TableName is the table the migration creates for login attempts.
@@ -219,6 +222,9 @@ type flowRow struct {
 	Next        string     `gorm:"column:next;type:text"`
 	ExpiresAt   time.Time  `gorm:"column:expires_at;type:timestamptz"`
 	CompletedAt *time.Time `gorm:"column:completed_at;type:timestamptz"`
+	// HandoffChallenge is the handoff challenge the login started with, nil
+	// (NULL) for none.
+	HandoffChallenge *string `gorm:"column:handoff_challenge;type:text"`
 }
 
 // TableName is the table the migration creates for OIDC flows.
@@ -244,6 +250,11 @@ type handoffRow struct {
 	// '[]' for none; ACR is the asserted acr, '' for none. Neither is sealed.
 	AMR string `gorm:"column:amr;type:jsonb"`
 	ACR string `gorm:"column:acr;type:text"`
+	// BindingKind and BindingDigest are the code's binding: "cookie" or
+	// "verifier" and the digest it is bound to. Both are nil (NULL) on a row
+	// stored before bindings existed, which reads back unbound.
+	BindingKind   *string `gorm:"column:binding_kind;type:text"`
+	BindingDigest []byte  `gorm:"column:binding_digest;type:bytea"`
 }
 
 // TableName is the table the migration creates for OIDC handoffs.

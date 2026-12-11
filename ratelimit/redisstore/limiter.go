@@ -436,16 +436,19 @@ end
 `
 
 // luaCarryOnNewest rewrites the newest member of KEYS[1], same score, stamp
-// and suffix, to carry the carried window if it carries less.
+// and suffix, to carry the carried window if it carries less. It adds the
+// rewritten member before it removes the old one: removing first would empty
+// a one-member set, Redis deletes an empty set together with its lifetime, and
+// the key the add re-created would never expire.
 const luaCarryOnNewest = `
 local newest = redis.call('ZRANGE', KEYS[1], -1, -1, 'WITHSCORES')
 if newest[1] then
   local stamp, w, suffix = string.match(newest[1], '^([^:]+):([^:]+):(.*)$')
   w = tonumber(w)
   if w and w < carried then
-    redis.call('ZREM', KEYS[1], newest[1])
     redis.call('ZADD', KEYS[1], newest[2],
       stamp .. ':' .. string.format('%.0f', carried) .. ':' .. suffix)
+    redis.call('ZREM', KEYS[1], newest[1])
   end
 end
 `

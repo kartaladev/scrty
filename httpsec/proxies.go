@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/kartaladev/scrty/internal/ascii"
 )
 
 // optionTrustedProxies names the option every trusted-proxy configuration
@@ -58,7 +60,10 @@ func (forwardedHost) forwardedField() {}
 // name, such as "app.example.com", or a bracketed IPv6 address; an empty one,
 // or one carrying a scheme, a port, a path, a query or userinfo, is a
 // configuration error. A port is refused because a forwarded host is compared
-// without its port, so an allowed host with one could never match.
+// without its port, so an allowed host with one could never match. So is a
+// host holding a non-ASCII character, as RequestWithHost refuses one: write an
+// internationalised name in its punycode form. Hosts are compared with their
+// ASCII letters folded, and nothing else.
 func ForwardedHost(allowed ...string) ForwardedField {
 	return forwardedHost{allowed: append([]string(nil), allowed...)}
 }
@@ -379,7 +384,9 @@ func (p *trustedProxies) allowHosts(allowed []string) error {
 	}
 
 	for i, h := range allowed {
-		name := strings.TrimSuffix(strings.ToLower(h), ".")
+		// ASCII folding only: a Unicode fold would turn U+212A into "k", so a
+		// non-ASCII entry stays non-ASCII and validRegName refuses it.
+		name := strings.TrimSuffix(ascii.ToLower(h), ".")
 		if name == "" || strings.ContainsAny(name, "/@?#\\ \t") {
 			return newConfigError("%s: ForwardedHost was given an allowed host at index %d that is empty "+
 				"or carries a scheme, a path, a query or userinfo; give a bare host name such as "+
@@ -493,14 +500,16 @@ func (p *trustedProxies) resolve(r Request) (resolution, error) {
 	return res, nil
 }
 
-// canonicalHost validates a forwarded host and returns it lower-cased, as name
-// or name:port, together with its name. A name is a registered name of
-// letters, digits, "-", "_" and ".", or a bracketed IPv6 address, which is
-// returned in its canonical form; a port is one to five digits, at most
-// 65535. Anything else, such as userinfo, a path, an empty or out-of-range
-// port, or any other character, is not ok.
+// canonicalHost validates a forwarded host and returns it with its ASCII
+// letters lower-cased, as name or name:port, together with its name. A name is
+// a registered name of ASCII letters, digits, "-", "_" and ".", or a bracketed
+// IPv6 address, which is returned in its canonical form; a port is one to five
+// digits, at most 65535. Anything else, such as userinfo, a path, an empty or
+// out-of-range port, or any other character, is not ok. Only ASCII letters are
+// folded: a Unicode fold would turn U+212A (the Kelvin sign) into "k" and
+// accept a host the router routes elsewhere.
 func canonicalHost(v string) (host, name string, ok bool) {
-	v = strings.ToLower(v)
+	v = ascii.ToLower(v)
 
 	var port string
 
@@ -782,12 +791,12 @@ func addrString(addr netip.Addr) string {
 }
 
 // parseScheme reads a forwarded scheme: secure for "https", not for "http",
-// compared case-insensitively, and not ok for anything else.
+// compared by ASCII case only, and not ok for anything else.
 func parseScheme(v string) (secure, ok bool) {
 	switch {
-	case strings.EqualFold(v, "https"):
+	case ascii.EqualFold(v, "https"):
 		return true, true
-	case strings.EqualFold(v, "http"):
+	case ascii.EqualFold(v, "http"):
 		return false, true
 	default:
 		return false, false
@@ -948,11 +957,11 @@ func parseForwardedElement(s string) forwardedElement {
 		var seen *bool
 
 		switch {
-		case strings.EqualFold(name, "for"):
+		case ascii.EqualFold(name, "for"):
 			seen, el.forNode = &seenFor, value
-		case strings.EqualFold(name, "proto"):
+		case ascii.EqualFold(name, "proto"):
 			seen, el.proto = &seenProto, value
-		case strings.EqualFold(name, "host"):
+		case ascii.EqualFold(name, "host"):
 			seen, el.host = &seenHost, value
 		default:
 			continue

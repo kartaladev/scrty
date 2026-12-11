@@ -56,6 +56,13 @@ const (
 	defectImportRestoresDeleted defect = "import-restores-deleted"
 	// An import stores the identifier lower-cased, not as given.
 	defectImportFoldsIdentifier defect = "import-folds-identifier"
+	// An import that updates a user reports no changed field, whatever it
+	// changed.
+	defectImportReportsNoChange defect = "import-reports-no-change"
+	// An import of an existing user compares and reports against values read
+	// before the lock was released, so concurrent imports each report the
+	// change.
+	defectImportComparesOutsideLock defect = "import-compares-outside-lock"
 	// An update applies whatever version the caller names.
 	defectIgnoresVersionOnUpdate defect = "ignores-version-on-update"
 	// An update naming the email keeps the stored verification whatever the
@@ -1363,9 +1370,9 @@ func (s *toyStore) importDiffers(u *toyUser, in admin.ImportedUser) bool {
 
 func (s *toyStore) ImportUser(
 	ctx context.Context, in admin.ImportedUser, release admin.UsernameRelease,
-) (admin.ImportOutcome, error) {
+) (admin.ImportResult, error) {
 	if s.guards != nil {
-		var out admin.ImportOutcome
+		var out admin.ImportResult
 		spec := guardSpec{op: "ImportUser", target: in.ID, roles: sharedRoles(in.Roles...), removes: true}
 		err := s.guard(ctx, spec, func(view *toyStore) (err error) {
 			out, err = view.ImportUser(ctx, in, release)
@@ -1376,7 +1383,7 @@ func (s *toyStore) ImportUser(
 	}
 
 	if s.judges(true) {
-		var out admin.ImportOutcome
+		var out admin.ImportResult
 		err := s.judge(func(view *toyStore) (err error) {
 			out, err = view.ImportUser(ctx, in, release)
 			return err
@@ -1394,32 +1401,40 @@ func (s *toyStore) ImportUser(
 
 	for _, r := range in.Roles {
 		if _, ok := s.roles[r]; !ok {
-			return 0, admin.ErrNotFound
+			return admin.ImportResult{}, admin.ErrNotFound
 		}
 	}
 
 	if s.usernameTaken(in.Username, in.ID) {
-		return 0, admin.AlreadyExistsError{Field: admin.FieldUsername}
+		return admin.ImportResult{}, admin.AlreadyExistsError{Field: admin.FieldUsername}
 	}
 
 	if s.emailTaken(in.Email, in.ID) {
-		return 0, admin.AlreadyExistsError{Field: admin.FieldEmail}
+		return admin.ImportResult{}, admin.AlreadyExistsError{Field: admin.FieldEmail}
 	}
 
 	u, exists := s.users[in.ID]
 	if exists && u.deleted && s.d != defectImportRestoresDeleted {
-		return 0, admin.AlreadyExistsError{Field: "id"}
+		return admin.ImportResult{}, admin.AlreadyExistsError{Field: "id"}
 	}
 
 	// A username the user already holds is not checked against
 	// reservations, as a re-sent username on an update is not.
 	if s.d != defectHonoursNoReservationOnImport && (!exists || u.username != in.Username) &&
 		s.reservedFor(in.Username, in.ID) {
-		return 0, admin.AlreadyExistsError{Field: admin.FieldUsername}
+		return admin.ImportResult{}, admin.AlreadyExistsError{Field: admin.FieldUsername}
 	}
 
 	if !exists {
 		s.unlockedWindow(defectUnlockedImport)
+	}
+
+	// The defect compares a copy taken before the lock is released.
+	seen := u
+	if exists && s.d == defectImportComparesOutsideLock {
+		snap := *u
+		seen = &snap
+		s.unlockedWindow(defectImportComparesOutsideLock)
 	}
 
 	outcome := admin.ImportCreated
@@ -1428,9 +1443,9 @@ func (s *toyStore) ImportUser(
 	case !exists:
 		u = &toyUser{id: in.ID}
 	case s.d == defectImportRaceReportsUpdated && u.version == 1:
-		return admin.ImportUpdated, nil
-	case !s.importDiffers(u, in) && !u.deleted:
-		return admin.ImportUnchanged, nil
+		return admin.ImportResult{Outcome: admin.ImportUpdated}, nil
+	case !s.importDiffers(seen, in) && !u.deleted:
+		return admin.ImportResult{Outcome: admin.ImportUnchanged}, nil
 	default:
 		outcome = admin.ImportUpdated
 	}
@@ -1439,7 +1454,7 @@ func (s *toyStore) ImportUser(
 	for i, r := range in.Roles {
 		g, err := s.newGrant(r, i == 0, time.Time{}, time.Time{})
 		if err != nil {
-			return 0, err
+			return admin.ImportResult{}, err
 		}
 
 		grants = append(grants, g)
@@ -1453,13 +1468,47 @@ func (s *toyStore) ImportUser(
 		s.stampEmail(u, in.Email)
 	}
 
+	// The change report compares the stored values with the payload under
+	// the store's lock, before the write replaces them.
+	var res admin.ImportResult
+	if exists && s.d != defectImportReportsNoChange {
+		res = importChanges(seen, in)
+	}
+
+	res.Outcome = outcome
+
 	u.username, u.name, u.email, u.verifiedAt = in.Username, in.Name, in.Email, in.EmailVerifiedAt
 	u.hash, u.active, u.created, u.updated = bytes.Clone(in.PasswordHash), in.Active, in.CreatedAt, in.UpdatedAt
 	u.attrs, u.grants, u.deleted = maps.Clone(in.Attributes), grants, false
 	u.version++
 	s.users[in.ID] = u
 
-	return outcome, nil
+	return res, nil
+}
+
+// importChanges names the security-relevant fields the payload changes on the
+// stored user, and whether it deactivates the user.
+func importChanges(u *toyUser, in admin.ImportedUser) admin.ImportResult {
+	var res admin.ImportResult
+
+	if !bytes.Equal(u.hash, in.PasswordHash) {
+		res.Changed |= admin.ImportChangedPasswordHash
+	}
+
+	if u.active != in.Active {
+		res.Changed |= admin.ImportChangedActive
+		res.Deactivated = u.active
+	}
+
+	if u.username != in.Username {
+		res.Changed |= admin.ImportChangedUsername
+	}
+
+	if u.email != in.Email {
+		res.Changed |= admin.ImportChangedEmail
+	}
+
+	return res
 }
 
 func (s *toyStore) assigned(role string, deletedToo bool) int {

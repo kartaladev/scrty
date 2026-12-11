@@ -61,11 +61,14 @@ type OIDCDeps struct {
 // the provider's name (WithOIDCAuthorizePath), and the provider calls back on
 // DefaultOIDCCallbackPath followed by the provider's name
 // (WithOIDCCallbackPath), matched to the browser by the
-// DefaultOIDCFlowCookieName cookie (WithOIDCFlowCookieName). The callback
-// creates no session: it redirects with a single-use handoff code
-// (WithOIDCCallbackSuccess replaces that), redeemed by POST on
-// DefaultOIDCHandoffPath (WithOIDCHandoffPath) through the handoff manager
-// (WithOIDCHandoffRedeemer). No post-login destination is allowed, so every
+// DefaultOIDCFlowCookieName cookie (WithOIDCFlowCookieName). One source may
+// start 300 logins a minute, each counted before its flow is stored
+// (WithOIDCLoginStartLimiter). The callback creates no session: it redirects
+// with a single-use handoff code (WithOIDCCallbackSuccess replaces that), bound
+// to the browser by the OIDCHandoffCookie cookie it sets
+// (WithOIDCHandoffVerifier adds a verifier binding for clients on another site),
+// and redeemed by POST on DefaultOIDCHandoffPath (WithOIDCHandoffPath) through
+// the handoff manager (WithOIDCHandoffRedeemer). No post-login destination is allowed, so every
 // requested one becomes "/" (WithOIDCAllowedRedirects,
 // WithOIDCAllowedOrigins). Every failed redemption counts against the
 // source (WithOIDCHandoffCountRefusals), at 10 per 5 minutes through a limiter
@@ -109,8 +112,8 @@ type OIDCDeps struct {
 // would be silently lost between the callback and the session), and, with
 // WithOIDCCallbackSuccess given, a non-nil handoff manager or any of
 // WithOIDCHandoffRedeemer, WithOIDCHandoffLimiter, WithOIDCHandoffRateLimit,
-// WithOIDCHandoffCountRefusals or WithOIDCHandoffPath, since none of them
-// govern anything once no handoff code is issued.
+// WithOIDCHandoffCountRefusals, WithOIDCHandoffPath or WithOIDCHandoffVerifier,
+// since none of them govern anything once no handoff code is issued.
 //
 // On a chain with EnableSessionCookie and no WithOIDCCallbackSuccess, the
 // callback conveys the login itself, and issues no handoff code: it loads the
@@ -370,6 +373,7 @@ func (i *oidcInterceptor) redemptionOnlySet() (string, bool) {
 		{"WithOIDCHandoffRateLimit", i.handoffRateLimitSet},
 		{"WithOIDCHandoffCountRefusals", i.handoffCountRefusalsSet},
 		{"WithOIDCHandoffPath", i.handoffPathSet},
+		{"WithOIDCHandoffVerifier", i.handoffVerifier},
 	}
 
 	for _, opt := range redemptionOnly {
@@ -432,6 +436,14 @@ func (i *oidcInterceptor) resolve(c *config) error {
 	}
 
 	i.redirects = allow
+
+	start, err := c.resolveSourceGuard("EnableOIDCLogin", oidcLoginStartFlow, i.startLimiter,
+		oidcLoginStartLimit, oidcLoginStartWindow, c.refusalInterval)
+	if err != nil {
+		return err
+	}
+
+	i.startGuard = start
 
 	guard, err := c.resolveSourceGuard("EnableOIDCLogin", oidcHandoffFlow, i.limiter,
 		i.limit, i.window, c.refusalInterval)
@@ -784,6 +796,68 @@ func WithOIDCHandoffCountRefusals(count bool) OIDCOption {
 	return func(i *oidcInterceptor) error {
 		i.countRefusals = count
 		i.handoffCountRefusalsSet = true
+
+		return nil
+	}
+}
+
+// WithOIDCHandoffVerifier lets a client with no first-party cookie bind its
+// handoff code with a verifier, as RFC 7636 binds an authorization code: a
+// single-page application on another site, or a native app.
+//
+// Default: off, and every handoff code is bound to the browser that started the
+// login by the OIDCHandoffCookie cookie the callback sets, so only a landing page
+// on this site, which the cookie is sent to, can redeem it.
+//
+// With it, a login started with DefaultOIDCHandoffChallengeParam, the unpadded
+// base64url SHA-256 of a verifier of 43 to 128 unreserved characters, issues a
+// code bound to that challenge and sets no cookie, and the code is redeemed
+// only with the verifier in the DefaultOIDCHandoffVerifierParam form field. A
+// login started without a challenge is still bound by cookie. A malformed or
+// repeated challenge refuses the start with 400 and stores no flow; so does any
+// challenge while this option is off, so an unexpected parameter cannot change
+// how a code is bound. No option issues an unbound code.
+//
+// A durable flow store must keep the challenge (oidc.Flow.HandoffChallenge):
+// one that drops it binds the code by cookie, which the client cannot present.
+// This option is redemption-only: given beside WithOIDCCallbackSuccess, or on a
+// chain with EnableSessionCookie, neither of which issues a code, it is refused.
+func WithOIDCHandoffVerifier() OIDCOption {
+	return func(i *oidcInterceptor) error {
+		i.handoffVerifier = true
+
+		return nil
+	}
+}
+
+// WithOIDCLoginStartLimiter counts the logins each source starts through
+// limiter (D2). Every start is recorded, before its flow is stored, and a source
+// at its limit is refused with ErrOIDCThrottled (429) and stores no flow, so one
+// source cannot fill the flow store. A source that cannot be attributed is
+// refused the same way, and a limiter that cannot answer refuses the start with
+// ErrOIDCLoginStartUnavailable (503): the limit fails closed.
+//
+// Default: the chain's rate-limiter factory (WithRateLimiterFactory) under
+// namespace "oidc.login-start", or else an in-memory limiter of 300 starts per
+// source a minute. IPv6 sources are also counted by the chain's aggregate
+// (WithIPv6Aggregate), sized from limiter's Policy when one is given. A
+// deployment of more than one replica supplies a factory or a limiter its
+// replicas share, or the limit is per process. The guard stands whatever
+// conveys the login, WithOIDCCallbackSuccess and a cookie chain included.
+//
+// The limit bounds one source only: many sources together can still fill the
+// default memory flow store, whose remedy is a durable flow store or a larger
+// cap (oidc.WithFlowStore, oidc.WithMemoryFlowStoreMaxFlows).
+//
+// A nil limiter, including an interface holding a nil pointer, is refused: it
+// would read as no limit while the consumer believed they had replaced one.
+func WithOIDCLoginStartLimiter(limiter ratelimit.Limiter) OIDCOption {
+	return func(i *oidcInterceptor) error {
+		if err := requireDep("WithOIDCLoginStartLimiter", "limiter", limiter); err != nil {
+			return err
+		}
+
+		i.startLimiter = limiter
 
 		return nil
 	}

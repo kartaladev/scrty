@@ -16,8 +16,19 @@ type CSPDirectiveValue struct {
 
 // CSPDirective names a directive and its sources, for StrictCSP. A directive
 // with no sources is sent as its name alone.
+//
+// It keeps a copy of sources, so a slice passed with "..." and changed
+// afterwards changes nothing the policy sends: construction checks the
+// directive once, and what it checked is what every response carries.
 func CSPDirective(name string, sources ...string) CSPDirectiveValue {
-	return CSPDirectiveValue{name: name, sources: sources}
+	return CSPDirectiveValue{name: name, sources: slices.Clone(sources)}
+}
+
+// clone returns d with a sources slice of its own.
+func (d CSPDirectiveValue) clone() CSPDirectiveValue {
+	d.sources = slices.Clone(d.sources)
+
+	return d
 }
 
 // CSPPolicy is a Content-Security-Policy the layer renders per response.
@@ -51,9 +62,13 @@ func StrictCSP(directives ...CSPDirectiveValue) CSPPolicy {
 // With returns p with directives added, under StrictCSP's rules: a directive
 // named like one p has replaces its sources rather than repeating it, names
 // compare case-insensitively, and one that fails its check makes WithCSP fail
-// construction. p itself is not changed.
+// construction. p itself is not changed, and the result shares no sources
+// with p or with directives.
 func (p CSPPolicy) With(directives ...CSPDirectiveValue) CSPPolicy {
-	out := CSPPolicy{directives: slices.Clone(p.directives), err: p.err}
+	out := CSPPolicy{directives: make([]CSPDirectiveValue, 0, len(p.directives)+len(directives)), err: p.err}
+	for _, d := range p.directives {
+		out.directives = append(out.directives, d.clone())
+	}
 
 	for _, d := range directives {
 		if out.err != nil {
@@ -66,6 +81,7 @@ func (p CSPPolicy) With(directives ...CSPDirectiveValue) CSPPolicy {
 			return out
 		}
 
+		d = d.clone()
 		d.name = strings.ToLower(d.name)
 
 		if i := slices.IndexFunc(out.directives, func(e CSPDirectiveValue) bool { return e.name == d.name }); i >= 0 {

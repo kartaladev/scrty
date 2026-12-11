@@ -33,6 +33,7 @@ import (
 	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
+	"github.com/kartaladev/scrty/ratelimit"
 	"github.com/kartaladev/scrty/recovery"
 	"github.com/kartaladev/scrty/session"
 	"github.com/kartaladev/scrty/token/onetime"
@@ -104,6 +105,37 @@ func countingLimiter(t *testing.T, records int) *MockLimiter {
 	l := newMockLimiter(gomock.NewController(t))
 	l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	l.EXPECT().RecordFailure(gomock.Any(), gomock.Any()).Return(nil).Times(records)
+
+	return l
+}
+
+// userChargingLimiter is a consumer's recovery user limiter. A recovery charges
+// it before it checks a proof and refunds the charge on every outcome the limit
+// does not count, so it accepts every charge and every refund, and expects
+// exactly kept charges to stand when the test ends: a charge counts one, and
+// its refund takes it back. It expects nothing else of the recovery: a
+// recoverer that checked and recorded instead would fail it.
+func userChargingLimiter(t *testing.T, kept int) *MockLimiter {
+	t.Helper()
+
+	var stamps, standing atomic.Int64
+
+	l := newMockLimiter(gomock.NewController(t))
+	l.EXPECT().Charge(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, key string) (ratelimit.Receipt, bool, error) {
+			standing.Add(1)
+
+			return ratelimit.NewReceipt(key, time.Unix(0, stamps.Add(1))), false, nil
+		}).AnyTimes()
+	l.EXPECT().Refund(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, ratelimit.Receipt) error {
+		standing.Add(-1)
+
+		return nil
+	}).AnyTimes()
+
+	t.Cleanup(func() {
+		assert.Equal(t, int64(kept), standing.Load(), "charges standing on the recovery user limit")
+	})
 
 	return l
 }
@@ -297,7 +329,7 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 				h.authn = unavailableAuthenticator(t)
 				h.recOpts = []httpsec.RecoveryOption{
 					httpsec.WithRecoveryLimiter(countingLimiter(t, 1)),
-					httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)),
+					httpsec.WithRecoveryUserLimiter(userChargingLimiter(t, 0)),
 				}
 			},
 			act: func(t *testing.T, h *recoveryHarness) served {
@@ -326,7 +358,7 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 				h.authn = unavailableAuthenticator(t)
 				h.recOpts = []httpsec.RecoveryOption{
 					httpsec.WithRecoveryLimiter(countingLimiter(t, 1)),
-					httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)),
+					httpsec.WithRecoveryUserLimiter(userChargingLimiter(t, 0)),
 					httpsec.WithRecoveryCountRefusals(false),
 				}
 			},
@@ -348,7 +380,7 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 				h.authn = hangUpAuthenticator(t, func() { proofHangUp() })
 				h.recOpts = []httpsec.RecoveryOption{
 					httpsec.WithRecoveryLimiter(countingLimiter(t, 1)),
-					httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)),
+					httpsec.WithRecoveryUserLimiter(userChargingLimiter(t, 0)),
 				}
 			},
 			act: func(t *testing.T, h *recoveryHarness) served {
@@ -566,7 +598,7 @@ func TestRecoveryComplete_HTTP(t *testing.T) {
 				h.recOpts = []httpsec.RecoveryOption{
 					httpsec.WithRecoveryTokens(recoveryIssuer(t, h)),
 					httpsec.WithRecoveryLimiter(countingLimiter(t, 0)),
-					httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)),
+					httpsec.WithRecoveryUserLimiter(userChargingLimiter(t, 0)),
 				}
 			},
 			act: func(t *testing.T, h *recoveryHarness) served {
@@ -1209,6 +1241,7 @@ func lockRecovery(t *testing.T, h *recoveryHarness) {
 	require.NoError(t, err)
 
 	h.chainOpts = append(h.chainOpts, httpsec.WithPolicyEngine(engineOf(t, lockoutPolicy)))
+	h.attemptsView = lockoutPolicy.Attempts()
 	// Locked under the account e2eAddress resolves to.
 	require.NoError(t, h.attempts.RecordFailure(t.Context(), acctKey(e2eUser), time.Now()))
 }
@@ -3273,7 +3306,7 @@ func TestRecovery_GrantRevocation(t *testing.T) {
 
 		w.recOpts = append(w.recOpts,
 			httpsec.WithRecoveryLimiter(countingLimiter(t, 0)),
-			httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)))
+			httpsec.WithRecoveryUserLimiter(userChargingLimiter(t, 0)))
 	}
 
 	type testCase struct {

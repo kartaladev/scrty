@@ -52,9 +52,11 @@ type Tokens struct {
 	random         io.Reader
 }
 
-// ErrConfig is wrapped by every error New returns for a wiring mistake,
-// so a consumer can tell a contradictory configuration from a failure at issue
-// or redemption time without matching on message text.
+// ErrConfig is wrapped by every error New returns for a wiring mistake, and
+// by the error Issue and IssueWithin return for an issue option that cannot
+// mean what it says (WithBinding given an empty value), so a consumer can tell
+// a caller's mistake from a dependency failure at issue or redemption time
+// without matching on message text.
 var ErrConfig = errors.New("onetime: invalid configuration")
 
 const (
@@ -160,7 +162,8 @@ func WithRandom(src io.Reader) Option { return func(m *Tokens) { m.random = src 
 type IssueOption func(*issuance)
 
 type issuance struct {
-	binding string
+	binding    string
+	bindingSet bool // WithBinding was given, whatever its value
 }
 
 // WithBinding ties the issued token to value, which must be presented again at
@@ -170,10 +173,17 @@ type issuance struct {
 // The value is what the consumer chooses to tie the token to — a nonce left in
 // the browser that asked for the link, a device identifier, a session handle —
 // and this package attaches no meaning to it beyond "the same string must come
-// back". Only its hash is stored. An empty value leaves the token unbound,
-// because binding to the empty string would be satisfied by presenting nothing.
+// back". Only its hash is stored.
+//
+// An empty value is refused: issuing fails with ErrConfig and nothing is
+// stored. A caller that passes WithBinding meant the token to be bound, and an
+// empty value there is a session without an identifier or a nonce that was
+// never set; binding to it would be satisfied by presenting nothing, and
+// issuing unbound instead would quietly drop the binding the caller asked
+// for. To issue an unbound token, leave the option out. When the option is
+// given more than once, the last value is the one used.
 func WithBinding(value string) IssueOption {
-	return func(i *issuance) { i.binding = value }
+	return func(i *issuance) { i.binding, i.bindingSet = value, true }
 }
 
 // New returns a manager that issues tokens for purpose.
@@ -284,6 +294,7 @@ const secretBytes = 32
 //
 // WithBinding ties the token to a value the holder must present again at
 // redemption, such as a nonce left in the browser that asked for a magic link.
+// An empty binding given that way is refused with ErrConfig, storing nothing.
 //
 // Nothing is stored unless everything succeeded: a random source that cannot
 // answer, a generator that cannot mint an identifier and a store that cannot
@@ -353,6 +364,10 @@ func (m *Tokens) mint(ctx context.Context, subject string, opts []IssueOption) (
 		if opt != nil {
 			opt(&issue)
 		}
+	}
+	if issue.bindingSet && issue.binding == "" {
+		return "", Token{}, fmt.Errorf(
+			"%w: WithBinding was given an empty binding; leave the option out to issue unbound", ErrConfig)
 	}
 
 	raw := make([]byte, secretBytes)

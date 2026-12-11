@@ -331,7 +331,7 @@ func runImportEmailChangedAtCases(t *testing.T, newFixture Factory) {
 		in := importedUser(t, 0)
 		out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 		require.NoError(t, err)
-		require.Equal(t, admin.ImportCreated, out)
+		require.Equal(t, admin.ImportCreated, out.Outcome)
 
 		return in
 	}
@@ -347,7 +347,7 @@ func runImportEmailChangedAtCases(t *testing.T, newFixture Factory) {
 
 		out, err := ports.Importer.ImportUser(ctx, cloneImport(changed), admin.UsernameRelease{})
 		require.NoError(t, err)
-		require.True(t, out == admin.ImportUpdated || out == admin.ImportUnchanged, "the re-import was refused: %v", out)
+		require.True(t, out.Outcome == admin.ImportUpdated || out.Outcome == admin.ImportUnchanged, "the re-import was refused: %v", out.Outcome)
 	}
 
 	cases := []emailChangeCase{
@@ -452,7 +452,7 @@ func runImportEmailChangedAtCases(t *testing.T, newFixture Factory) {
 				in.Email = emailAt(t, v.stored)
 				out, err := f.Importer().ImportUser(ctx, cloneImport(in), admin.UsernameRelease{})
 				require.NoError(t, err)
-				require.Equal(t, admin.ImportCreated, out)
+				require.Equal(t, admin.ImportCreated, out.Outcome)
 
 				in.Email = emailAt(t, v.changed)
 				reimportAt(ctx, t, f, emailChangeFirst, in)

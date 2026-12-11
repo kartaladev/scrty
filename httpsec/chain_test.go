@@ -1500,6 +1500,25 @@ func TestFlushRefusalLogsReachesComponents(t *testing.T) {
 			},
 		},
 		{
+			name: "the OIDC login-start source guard",
+			arrange: func(t *testing.T, log *slog.Logger) []*httpsec.Chain {
+				t.Helper()
+
+				c := oidcChain(t, log, newTestOIDCManager(t), newTestHandoffManager(t),
+					httpsec.WithOIDCLoginStartLimiter(exceededLimiter(t)))
+
+				for range 3 {
+					out := serve(t, c, loginStartFrom(t.Context(), flushSource))
+					require.ErrorIs(t, out.err, httpsec.ErrOIDCThrottled)
+				}
+
+				return []*httpsec.Chain{c}
+			},
+			assert: func(t *testing.T, flushed []slog.Record) {
+				assert.Equal(t, []int64{2}, guardSummaries(t, flushed, "oidc.login-start"))
+			},
+		},
+		{
 			name: "the API key source guard",
 			arrange: func(t *testing.T, log *slog.Logger) []*httpsec.Chain {
 				t.Helper()
@@ -1706,7 +1725,7 @@ func TestFlushRefusalLogsReachesComponents(t *testing.T) {
 				require.NoError(t, err)
 
 				for range 3 {
-					_, err := handoffs.Redeem(t.Context(), "not-a-code")
+					_, err := handoffs.Redeem(t.Context(), "not-a-code", oidc.BindingProof{})
 					require.ErrorIs(t, err, oidc.ErrInvalidHandoff)
 				}
 
@@ -1872,7 +1891,7 @@ func TestFlushRefusalLogsReachesEveryComponentOnOneChain(t *testing.T) {
 	}
 
 	for range 3 {
-		_, err := handoffs.Redeem(t.Context(), "not-a-code")
+		_, err := handoffs.Redeem(t.Context(), "not-a-code", oidc.BindingProof{})
 		require.ErrorIs(t, err, oidc.ErrInvalidHandoff)
 	}
 
@@ -2060,7 +2079,7 @@ func TestChain_FlushRefusalLogs_OIDCFlushesHandoffAfterBrokerError(t *testing.T)
 	require.NoError(t, err)
 
 	for range 3 {
-		_, err := handoffs.Redeem(t.Context(), "not-a-code")
+		_, err := handoffs.Redeem(t.Context(), "not-a-code", oidc.BindingProof{})
 		require.ErrorIs(t, err, oidc.ErrInvalidHandoff)
 	}
 

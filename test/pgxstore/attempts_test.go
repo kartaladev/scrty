@@ -47,12 +47,28 @@ func TestAttemptStore(t *testing.T) {
 	t.Run("pgx", func(t *testing.T) {
 		storetest.RunAttemptStoreSuite(t, func(t *testing.T) policy.AttemptStore {
 			return newAttemptStore(t, emptied(t, db, "scrty_login_attempts"))
-		}, storetest.RequireReaper())
+		}, storetest.RequireReaper(), storetest.Durable())
 	})
 }
 
 // The durable login-attempt store keeps consecutive-failure streaks too.
 var _ lockout.Store = (*pgxstore.AttemptStore)(nil)
+
+// TestAttemptStoreChargeRace races the lockout's charge for identifiers whose
+// wait has just lapsed through two store instances on one database, each with
+// its own pool: exactly one charge of each identifier is admitted.
+func TestAttemptStoreChargeRace(t *testing.T) {
+	t.Parallel()
+
+	db := migrated(t)
+
+	t.Run("pgx", func(t *testing.T) {
+		storetest.RunAttemptChargeRace(t, durableHarness(db,
+			func(t *testing.T, pool *pgxpool.Pool, opts ...pgxstore.Option) lockout.Store {
+				return newAttemptStore(t, pool, opts...)
+			}))
+	})
+}
 
 // TestAttemptStoreStreaks runs the streak conformance suite and its race
 // against the store, each case on emptied attempt and streak tables.
@@ -211,7 +227,7 @@ func TestAttemptStore_StreakNilID(t *testing.T) {
 			t.Parallel()
 
 			s := newAttemptStore(t, conn.Pool, pgxstore.WithIDGenerator(tc.gen(t)))
-			_, _, err := s.AddStreakFailure(t.Context(), tc.username, at, at.Add(-time.Hour), 5)
+			_, _, err := s.AddStreakFailure(t.Context(), tc.username, at, at.Add(-time.Hour), 5, at.Add(time.Hour))
 
 			var rows int
 			require.NoError(t, conn.Pool.QueryRow(t.Context(),
@@ -365,9 +381,9 @@ func TestAttemptStore_Refusals(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name: "a zero cutoff is refused",
+			name: "a zero now is refused",
 			assert: func(t *testing.T, ctx context.Context) {
-				n, err := s.DeleteAttemptsBefore(ctx, time.Time{})
+				n, err := s.DeleteExpiredAttempts(ctx, time.Time{})
 				require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)
 				assert.Zero(t, n)
 			},

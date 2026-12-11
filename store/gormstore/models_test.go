@@ -41,11 +41,16 @@ func migratedColumns(t *testing.T, set migrate.Set) map[string]map[string]string
 				// models run against.
 				break lines
 			case strings.HasPrefix(line, "ALTER TABLE ") && strings.Contains(line, " ADD COLUMN "):
-				// ALTER TABLE <table> ADD COLUMN <column> <type> ...;
-				f := strings.Fields(line)
-				require.GreaterOrEqual(t, len(f), 7, "cannot read column line %q", line)
-				require.Contains(t, tables, f[2], "column added to table %s, which no migration creates", f[2])
-				tables[f[2]][f[5]] = strings.TrimSuffix(f[6], ";")
+				// ALTER TABLE <table> ADD COLUMN <column> <type> ...[, ADD COLUMN <column> <type> ...];
+				parts := strings.Split(strings.TrimSuffix(line, ";"), " ADD COLUMN ")
+				head := strings.Fields(parts[0])
+				require.Len(t, head, 3, "cannot read column line %q", line)
+				require.Contains(t, tables, head[2], "column added to table %s, which no migration creates", head[2])
+				for _, added := range parts[1:] {
+					f := strings.Fields(strings.TrimSuffix(strings.TrimSpace(added), ","))
+					require.GreaterOrEqual(t, len(f), 2, "cannot read column line %q", line)
+					tables[head[2]][f[0]] = strings.TrimSuffix(f[1], ",")
+				}
 			case strings.HasPrefix(line, "ALTER TABLE ") && strings.Contains(line, " RENAME TO "):
 				// ALTER TABLE <old> RENAME TO <new>;
 				f := strings.Fields(line)

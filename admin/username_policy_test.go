@@ -228,7 +228,7 @@ func TestUsers_UsernamePolicyApplies(t *testing.T) {
 		{
 			name: "import with U+200B is not checked by the policy",
 			setup: func(_ *MockUserStore, im *MockImportStore) {
-				im.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Return(admin.ImportCreated, nil)
+				im.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Return(admin.ImportResult{Outcome: admin.ImportCreated}, nil)
 			},
 			run: func(t *testing.T, _ *admin.Users, im *admin.Importer) error {
 				u := importedAda()

@@ -127,7 +127,7 @@ func (s *MemoryEnrolmentStore) AcceptStep(
 	defer s.mu.Unlock()
 
 	e, ok := s.enrolments[user]
-	if !ok || gen == id.Nil || e.Generation != gen || e.ConfirmedAt.IsZero() || e.LastStep >= step {
+	if !ok || gen.IsZero() || e.Generation != gen || e.ConfirmedAt.IsZero() || e.LastStep >= step {
 		return false, nil
 	}
 
@@ -294,5 +294,5 @@ func (s *MemoryEnrolmentStore) ChargeEmailCode(
 // The nil generation matches nothing, so an enrolment stored without one can
 // never be proven or completed on the enrolment path.
 func onPendingGeneration(e Enrolment, gen id.ID) bool {
-	return gen != id.Nil && e.Generation == gen && e.ConfirmedAt.IsZero()
+	return !gen.IsZero() && e.Generation == gen && e.ConfirmedAt.IsZero()
 }

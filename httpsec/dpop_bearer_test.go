@@ -699,7 +699,7 @@ func TestDPoP_HTURefusesHostOffTheForwardedHostAllowlist(t *testing.T) {
 	proxies := httpsec.EnableTrustedProxies(httpsec.TrustedProxies{
 		Prefixes: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")},
 		Headers: httpsec.XForwarded(httpsec.ForwardedFor, httpsec.ForwardedProto,
-			httpsec.ForwardedHost("app.example.com")),
+			httpsec.ForwardedHost("app.example.com", "key.example")),
 	})
 
 	// request is a GET of /api/orders with Host host, from peer.
@@ -767,6 +767,25 @@ func TestDPoP_HTURefusesHostOffTheForwardedHostAllowlist(t *testing.T) {
 			name:    "an untrusted peer's own Host, on the allowlist with a port",
 			request: request("app.example.com:8080", "198.51.100.7:41000", nil),
 			htu:     "http://app.example.com:8080/api/orders", assert: accepted,
+		},
+		{
+			// HTTP/2's :authority can carry a non-ASCII host. A Unicode fold
+			// would read U+212A as "k" and find key.example on the allowlist.
+			name: "an untrusted peer's own Kelvin-sign Host is not the allowed ASCII host",
+			request: func(t *testing.T) *http.Request {
+				t.Helper()
+
+				req := request("key.example", "198.51.100.7:41000", nil)(t)
+				req.Host = "\u212Aey.example"
+
+				return req
+			},
+			htu: "http://key.example/api/orders", assert: refused,
+		},
+		{
+			name:    "an untrusted peer's own Host in ASCII capitals is the allowed host",
+			request: request("KEY.example", "198.51.100.7:41000", nil),
+			htu:     "http://key.example/api/orders", assert: accepted,
 		},
 	}
 

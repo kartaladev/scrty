@@ -40,10 +40,11 @@ type suiteCase[S any] struct {
 
 // optionalCase is a case for a capability the contract leaves optional, such
 // as a reaper: it runs assert on the store as an R. For a store that is not
-// one it fails when required, and otherwise logs that the case did not run
-// and passes.
+// one it fails when an option demands it, naming that option in demandedBy
+// (the empty string demands nothing), and otherwise logs that the case did not
+// run and passes.
 func optionalCase[S, R any](
-	required bool, name string, assert func(t *testing.T, ctx context.Context, s S, r R, clk *clockwork.FakeClock),
+	demandedBy string, name string, assert func(t *testing.T, ctx context.Context, s S, r R, clk *clockwork.FakeClock),
 ) suiteCase[S] {
 	return suiteCase[S]{
 		name: name,
@@ -52,8 +53,10 @@ func optionalCase[S, R any](
 			switch {
 			case ok:
 				assert(t, ctx, s, r, clk)
-			case required:
-				t.Fatalf("store does not implement %v, which RequireReaper demands", reflect.TypeFor[R]())
+			case demandedBy != "":
+				t.Fatalf("store does not implement %v, which %s demands "+
+					"(drop the option only for a store that does not have it)",
+					reflect.TypeFor[R](), demandedBy)
 			default:
 				t.Logf("store does not implement %v: case not run", reflect.TypeFor[R]())
 			}
@@ -120,6 +123,23 @@ type SuiteOption func(*suiteConfig)
 // suiteConfig is what the options set. Its zero value is the default.
 type suiteConfig struct {
 	requireReaper bool
+	durable       bool
+}
+
+// The names of the options that demand a capability, as a failure reports them.
+const (
+	optionRequireReaper = "RequireReaper"
+	optionDurable       = "Durable"
+)
+
+// reaperDemand is the option name a reaper case is demanded by, or empty when
+// the reaper is optional.
+func (c suiteConfig) reaperDemand() string {
+	if c.requireReaper {
+		return optionRequireReaper
+	}
+
+	return ""
 }
 
 func newSuiteConfig(opts []SuiteOption) suiteConfig {
@@ -142,4 +162,16 @@ func newSuiteConfig(opts []SuiteOption) suiteConfig {
 // reaper, and may leave it out when it does not.
 func RequireReaper() SuiteOption {
 	return func(c *suiteConfig) { c.requireReaper = true }
+}
+
+// Durable declares the store durable: it takes each charge in a transaction
+// that a cancelled context rolls back. A suite then also runs the cases that
+// only such a store can answer, such as a charge whose context ends being
+// counted nowhere.
+//
+// By default the store is not assumed durable, and those cases do not run: an
+// in-memory store holds no transaction to roll back. scrty's own database
+// adapters pass it.
+func Durable() SuiteOption {
+	return func(c *suiteConfig) { c.durable = true }
 }

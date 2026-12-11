@@ -288,15 +288,32 @@ func (c *Chain) Assemble(terminal Next) Next {
 		// exchange run many times does not carry every earlier run's context.
 		// It is recorded before the re-entry check, so a pass-through is
 		// covered too, where it changes nothing the terminal did not.
-		defer ex.restoreScope(ex.saveScope())
+		//
+		// The outermost run also keeps, just before that, the context its step
+		// ends with (finalCtx), so the refusal it returns is answered with the
+		// values the run resolved, the client, the CSP nonce and the logger,
+		// rather than with the context put back. A nested run keeps nothing:
+		// by the time the outermost step returns, the nested run's scope has
+		// been put back, so what it set does not reach the answer.
+		outermost := ex.terminalCount() == 0
+		scope := ex.saveScope()
+
+		defer func() {
+			if outermost {
+				ex.finalCtx = ex.Context()
+			}
+
+			ex.restoreScope(scope)
+		}()
 
 		// An outermost run, with no other run live on the exchange, reports
 		// its own refusal, whatever an earlier run of the exchange reported.
 		// Nested runs share the record, so one refusal is reported once.
-		if ex.terminalCount() == 0 {
+		if outermost {
 			ex.refusalReported = false
 			ex.abortReported = false
 			ex.runCtx = nil
+			ex.finalCtx = nil
 
 			// An exchange run again starts with its handler not yet
 			// returned. Every run of its earlier pass has ended, each

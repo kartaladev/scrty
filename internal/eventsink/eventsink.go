@@ -21,12 +21,14 @@ import (
 	"github.com/kartaladev/scrty/authorize"
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/diag"
 	"github.com/kartaladev/scrty/internal/errwalk"
 	"github.com/kartaladev/scrty/internal/hangup"
 )
 
-// MsgSinkPanicked is the record a recovered sink panic is logged with. It
-// carries no attribute: neither the event's contents nor the panic's value,
+// MsgSinkPanicked is the record a recovered sink panic is logged with. Its
+// attributes are the panic's Go type and the frames it happened in
+// (diag.PanicAttrs), never the event's contents and never the panic's value,
 // which a sink may have built from them.
 const MsgSinkPanicked = "scrty: the security event sink panicked; the event was dropped"
 
@@ -68,8 +70,9 @@ func Enabled(ctx context.Context) bool {
 // nothing for a nil sink.
 //
 // A panic in the sink is recovered and logged through log at ERROR as
-// MsgSinkPanicked, with no attribute, so the outcome the event reports stands
-// and nothing of the event reaches the log.
+// MsgSinkPanicked with the panic's type and frames, so the outcome the event
+// reports stands, a maintainer can find the panicking sink, and nothing of the
+// event reaches the log.
 func Deliver(ctx context.Context, sink event.Sink, e event.Event, log *slog.Logger) {
 	if sink == nil {
 		return
@@ -77,7 +80,7 @@ func Deliver(ctx context.Context, sink event.Sink, e event.Event, log *slog.Logg
 
 	defer func() {
 		if r := recover(); r != nil && log != nil {
-			log.LogAttrs(ctx, slog.LevelError, MsgSinkPanicked)
+			log.LogAttrs(ctx, slog.LevelError, MsgSinkPanicked, diag.PanicAttrs(r)...)
 		}
 	}()
 

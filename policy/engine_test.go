@@ -1514,3 +1514,180 @@ func TestEngine_UnwiredFederatedAssuranceFor(t *testing.T) {
 		})
 	}
 }
+
+func TestEngine_RefusesContradictoryAllow(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name string
+		// before is registered ahead of the policy under test, to put the
+		// engine in a state (a held challenge) the contradictory allow meets.
+		before   []policy.Decision
+		decision policy.Decision
+		assert   func(t *testing.T, d policy.Decision)
+	}
+
+	cases := []testCase{
+		{
+			name:     "a contradictory allow after a held challenge is still denied",
+			before:   []policy.Decision{policy.ChallengeDecision(policy.ChallengeMFA)},
+			decision: policy.Decision{Reason: errDenied},
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				require.Equal(t, policy.Deny, d.Outcome, "a held challenge let a contradictory allow through")
+				assert.ErrorIs(t, d.Reason, errDenied)
+			},
+		},
+		{
+			name:     "an allow carrying a reason and a challenge is denied, keeping the reason",
+			decision: policy.Decision{Reason: errDenied, Challenge: policy.ChallengeMFA},
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				require.Equal(t, policy.Deny, d.Outcome)
+				assert.ErrorIs(t, d.Reason, errDenied)
+				assert.Equal(t, policy.ChallengeNone, d.Challenge)
+			},
+		},
+		{
+			name:     "an allow carrying a reason is denied, keeping the reason",
+			decision: policy.Decision{Reason: errDenied},
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				require.Equal(t, policy.Deny, d.Outcome, "a policy's refusal reason was dropped and the request allowed")
+				assert.ErrorIs(t, d.Reason, errDenied)
+			},
+		},
+		{
+			name:     "an allow carrying a challenge is denied",
+			decision: policy.Decision{Challenge: policy.ChallengeMFA},
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				require.Equal(t, policy.Deny, d.Outcome, "a challenge was dropped and the request allowed")
+				assert.ErrorIs(t, d.Reason, policy.ErrDenied)
+				assert.Equal(t, policy.ChallengeNone, d.Challenge)
+			},
+		},
+		{
+			name:     "a plain allow stays an allow",
+			decision: policy.Decision{},
+			assert: func(t *testing.T, d policy.Decision) {
+				t.Helper()
+
+				assert.Equal(t, policy.Allow, d.Outcome)
+				assert.NoError(t, d.Reason)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			phases := []policy.Phase{policy.PostAuthentication}
+
+			var policies []policy.Policy
+			for _, d := range tc.before {
+				policies = append(policies, stubPolicy{phases: phases, decision: d})
+			}
+
+			policies = append(policies, stubPolicy{phases: phases, decision: tc.decision})
+
+			e, err := policy.NewEngine(policies...)
+			require.NoError(t, err)
+
+			tc.assert(t, e.EvaluatePhase(t.Context(), policy.PostAuthentication, &policy.Input{}))
+		})
+	}
+}
+
+func TestDecisionConstructors(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, policy.Decision{Outcome: policy.Allow}, policy.AllowDecision())
+	assert.Equal(t, policy.Decision{Outcome: policy.Deny, Reason: errDenied}, policy.DenyDecision(errDenied))
+	assert.Equal(t, policy.Decision{Outcome: policy.Deny, Reason: policy.ErrDenied}, policy.DenyDecision(nil))
+	assert.Equal(t,
+		policy.Decision{Outcome: policy.Challenge, Challenge: policy.ChallengeMFA},
+		policy.ChallengeDecision(policy.ChallengeMFA))
+}
+
+// chargerStub is a consumer's policy that reports whether it needs failures
+// charged before the credential is checked.
+type chargerStub struct {
+	stubPolicy
+	requires bool
+}
+
+func (s chargerStub) RequiresAttemptCharge() bool { return s.requires }
+
+// TestRequiredAttemptChargers pins the wiring-time question a chain asks
+// before it lets a password login record after the check: which registered
+// policies need each failure charged before the credential is checked, and
+// through which view, so the chain can tell a registered policy's view from
+// another policy's.
+func TestRequiredAttemptChargers(t *testing.T) {
+	t.Parallel()
+
+	pre := []policy.Phase{policy.PreAuthentication}
+
+	type testCase struct {
+		name     string
+		policies func(t *testing.T) []policy.Policy
+		assert   func(t *testing.T, policies []policy.Policy, got []policy.RequiredAttemptView)
+	}
+
+	cases := []testCase{
+		{
+			name: "a lockout policy, capped or not, needs the charge through its own view",
+			policies: func(t *testing.T) []policy.Policy {
+				t.Helper()
+
+				return []policy.Policy{must.Must(lockout.New()), must.Must(lockout.New(lockout.WithFailureStreakLimit(10)))}
+			},
+			assert: func(t *testing.T, policies []policy.Policy, got []policy.RequiredAttemptView) {
+				require.Len(t, got, 2)
+				for i, r := range got {
+					assert.Equal(t, "account-lockout", r.Policy)
+					assert.Same(t, policies[i].(*lockout.Policy).Attempts(), r.View, "policy %d's own view", i+1)
+				}
+			},
+		},
+		{
+			name: "a consumer policy says for itself, and names no view without one",
+			policies: func(*testing.T) []policy.Policy {
+				return []policy.Policy{
+					chargerStub{stubPolicy: stubPolicy{name: "needs", phases: pre}, requires: true},
+					chargerStub{stubPolicy: stubPolicy{name: "does-not", phases: pre}},
+				}
+			},
+			assert: func(t *testing.T, _ []policy.Policy, got []policy.RequiredAttemptView) {
+				assert.Equal(t, []policy.RequiredAttemptView{{Policy: "needs"}}, got)
+			},
+		},
+		{
+			name: "a policy that does not implement the interface needs nothing",
+			policies: func(*testing.T) []policy.Policy {
+				return []policy.Policy{stubPolicy{name: "plain", phases: pre}}
+			},
+			assert: func(t *testing.T, _ []policy.Policy, got []policy.RequiredAttemptView) {
+				assert.Nil(t, got)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			policies := tc.policies(t)
+			e, err := policy.NewEngine(policies...)
+			require.NoError(t, err)
+
+			tc.assert(t, policies, e.RequiredAttemptChargers())
+		})
+	}
+}

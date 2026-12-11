@@ -26,6 +26,15 @@ type fakePool struct {
 	name string
 }
 
+// Commit and Rollback make a fakePool a gorm.TxCommitter, as a transaction is:
+// a handle supplied as the caller's transaction must be one.
+func (*fakePool) Commit() error   { return nil }
+func (*fakePool) Rollback() error { return nil }
+
+// barePool is a connection pool that is no transaction: it has no Commit and
+// no Rollback.
+type barePool struct{ gorm.ConnPool }
+
 // fakeDB returns a *gorm.DB over a pool of its own, named name, that never
 // reaches a database.
 func fakeDB(t *testing.T, name string) (*gorm.DB, *fakePool) {
@@ -99,6 +108,15 @@ func TestConfigConn(t *testing.T) {
 			name:   "a WithTx handle that already carries an error is refused with it",
 			ctx:    func(ctx context.Context) context.Context { return WithTx(ctx, failed) },
 			assert: refusesWith(errHandle),
+		},
+		{
+			name: "a WithTx handle on a pool that is no transaction is refused",
+			ctx: func(ctx context.Context) context.Context {
+				db, err := gorm.Open(tests.DummyDialector{}, &gorm.Config{ConnPool: barePool{}})
+				require.NoError(t, err)
+				return WithTx(ctx, db)
+			},
+			assert: refusesWith(ErrNotATransaction),
 		},
 		{
 			name:     "a base handle that gains an error after construction is refused with it",

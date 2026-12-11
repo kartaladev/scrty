@@ -18,6 +18,7 @@ import (
 
 	"github.com/kartaladev/scrty/internal/ctxlog"
 	"github.com/kartaladev/scrty/internal/diag"
+	"github.com/kartaladev/scrty/internal/hostreq"
 	"github.com/kartaladev/scrty/internal/porterr"
 	"github.com/kartaladev/scrty/pkg/clock"
 )
@@ -27,6 +28,12 @@ import (
 // It is the implementation of Request a consumer gets without configuring
 // anything, and an integration for a framework that still carries net/http's
 // own request and response types reuses it rather than writing its own.
+//
+// It does not normalise the host: Request.Host reads r.Host as it is, case and
+// trailing dots included. Middleware normalises the host before it adapts the
+// request; an integration that calls NewHTTPRequest and Assemble itself, in
+// front of a router that compares hosts exactly, normalises the host the same
+// way first, or a host rule and the router may judge different hosts.
 func NewHTTPRequest(r *http.Request) Request { return &httpRequest{r: r} }
 
 type httpRequest struct {
@@ -960,7 +967,11 @@ func (h *httpResponseWriter) committed() bool { return h.wrote }
 // cancellation both survive.
 //
 // A refusal is answered by the error handler: the mapped status and no body by
-// default, and whatever WithErrorHandler was given instead.
+// default, and whatever WithErrorHandler was given instead. The request a
+// consumer's handler is given carries the run's context as the run ended,
+// without its cancellation: it reads the resolved client (ClientFromContext)
+// and the CSP nonce (CSPNonce) as the route would have, and its context is not
+// done because the client went away first.
 //
 // The chain reads the path as the client sent it, encoding included, while the
 // request's URL is untouched. A handler in front of the chain that changes the
@@ -969,9 +980,22 @@ func (h *httpResponseWriter) committed() bool { return h.wrote }
 // favour of URL.EscapedPath, which re-encodes a path that holds a raw quote or
 // a raw non-ASCII byte. A prefix strip that drops RawPath, leaving the rest of
 // the path as sent, is recovered from the request-target.
+//
+// The chain's rules and the handler see the request's host normalised: its
+// letters A-Z lower-cased and every trailing dot removed, the port kept, so
+// "DOCS.Example..:8443" reads "docs.example:8443" on r.Host and, when the
+// request's URL carries a host, on r.URL.Host. A router behind the chain that
+// compares hosts exactly, as ServeMux does, then routes the host the rules
+// judged. Normalising is idempotent, so a chain mounted inside another sees
+// the host the outer one judged. A host holding a non-ASCII byte, and a name
+// made only of dots, are handed on as sent. The chain works on its own copy of
+// the request: the *http.Request the caller passed in, and its URL, are not
+// modified. NewHTTPRequest alone does not normalise.
 func (c *Chain) Middleware() func(http.Handler) http.Handler {
 	return func(downstream http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r = hostreq.Normalise(r)
+
 			// Seeded from the incoming context, never replaced, so values and
 			// cancellation set before the chain survive it.
 			ex := NewExchange(r.Context(), NewHTTPRequest(r), NewHTTPResponseWriter(w))
@@ -995,6 +1019,21 @@ func (c *Chain) Middleware() func(http.Handler) http.Handler {
 	}
 }
 
+// answerContext is the context a refusal the exchange's outermost run returned
+// is answered on: the run's final context, else the exchange's own when no
+// run has returned on it, without its cancellation either way. The answer is
+// written after the run, often because the client went away or a deadline
+// passed, and a handler rendering it must not find its context already done;
+// it keeps every value, so it still reads the run's client, nonce and logger.
+func (e *Exchange) answerContext() context.Context {
+	ctx := e.finalCtx
+	if ctx == nil {
+		ctx = e.Context()
+	}
+
+	return context.WithoutCancel(ctx)
+}
+
 // handleError answers a refusal.
 //
 // The default is the mapped status and nothing else: a body would either leak
@@ -1006,16 +1045,24 @@ func (c *Chain) Middleware() func(http.Handler) http.Handler {
 // status, so an interceptor that already answered the request keeps the status
 // it chose. A consumer's handler is handed the framework's writer and owns the
 // whole response, including that decision.
+//
+// Both are given the run's values without its cancellation (answerContext):
+// the consumer's handler reads them on r.Context(), the client the chain
+// resolved, the CSP nonce the response's policy carries and the chain's
+// logger included, and is not cut short when the request's own context ended
+// before the refusal is answered.
 func (c *Chain) handleError(ex *Exchange, w http.ResponseWriter, r *http.Request, err error) {
+	ctx := ex.answerContext()
+
 	if c.errorHandler != nil {
-		c.errorHandler(w, r, err)
+		c.errorHandler(w, r.WithContext(ctx), err)
 
 		return
 	}
 
 	status, _, abort := lookup(err)
 	if abort != nil {
-		c.logClassificationAborted(ex.Context(), abort)
+		c.logClassificationAborted(ctx, abort)
 	}
 
 	ex.Writer.WriteHeader(status)

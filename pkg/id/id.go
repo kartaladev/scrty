@@ -13,13 +13,18 @@ import (
 type ID [16]byte
 
 // Nil is the zero ID. It means "no identifier", and no generator scrty ships returns it.
+//
+// Nil is a variable only because Go has no array constants. It must not be assigned:
+// [ID.IsZero] compares with the zero value, not with Nil, so IsZero does not depend on what
+// Nil holds. The library's own functions do return Nil as their "none" value, so assigning
+// to Nil changes what they return: never assign it. Test for the zero ID with IsZero.
 var Nil ID
 
 // ErrInvalid is wrapped by every error returned for input that is not a canonical identifier.
 var ErrInvalid = errors.New("id: invalid identifier")
 
 // IsZero reports whether i is the zero ID.
-func (i ID) IsZero() bool { return i == Nil }
+func (i ID) IsZero() bool { return i == ID{} }
 
 // String formats i as a lowercase RFC 9562 string: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx.
 func (i ID) String() string {

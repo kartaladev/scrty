@@ -63,6 +63,11 @@ var (
 	// ErrUnknownProvider is returned for a provider name the registry does not
 	// hold. It maps to 404.
 	ErrUnknownProvider = errors.New("oidc: unknown identity provider")
+
+	// ErrInvalidHandoffChallenge is returned for a handoff challenge that is
+	// not the unpadded base64url encoding of a SHA-256 digest. A login start
+	// carrying one is a malformed request, and no flow is stored for it.
+	ErrInvalidHandoffChallenge = errors.New("oidc: malformed handoff challenge")
 )
 
 // Provider failures. They are not refusals of the user, and map to 500.
@@ -104,6 +109,11 @@ var (
 	// ErrHandoffNotFound is returned by a HandoffStore for a missing handoff
 	// record, and by Consume for one already consumed.
 	ErrHandoffNotFound = errors.New("oidc: handoff code not found")
+
+	// ErrHandoffUnbound is returned by a HandoffStore asked to insert a record
+	// whose Binding is not a valid one: a kind other than BindingCookie or
+	// BindingVerifier, or a digest that is not 32 bytes. Nothing is stored.
+	ErrHandoffUnbound = errors.New("oidc: a handoff record must be bound to its client")
 
 	// ErrRetainSinceRequired is returned by a store asked to purge expired
 	// records with the zero time as its cutoff. The zero time is what a caller

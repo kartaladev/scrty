@@ -125,7 +125,7 @@ func (p *Provider) EndSession(ctx context.Context, in EndSessionInput) (*EndSess
 		return nil, err
 	}
 
-	if !p.cfg.logoutConfirmation && req.family != id.Nil {
+	if !p.cfg.logoutConfirmation && !req.family.IsZero() {
 		signIn, err := p.browserSignIn(ctx, in.BrowserSessionSecret)
 		if err != nil {
 			return nil, err
@@ -260,7 +260,7 @@ func (p *Provider) parkLogout(ctx context.Context, req endSessionRequest, flowSe
 		State:              req.state,
 		IDTokenHintSubject: req.subject,
 	}
-	if req.family != id.Nil {
+	if !req.family.IsZero() {
 		parked.SignIn = &SignIn{User: identity.UserID(req.subject), Family: req.family}
 	}
 

@@ -146,6 +146,12 @@ func (p *ConcurrentSessions) Evaluate(ctx context.Context, in *Input) Decision {
 	count, err := p.counter.CountActiveByUser(ctx, in.User)
 	err = porterr.SanitizeTo(ctx, nil, err, porterr.ErrUnwalkable)
 
+	if err == nil && count < 0 {
+		// A count below zero is no count: reading it as under the cap would
+		// lift the cap for as long as the counter misbehaves.
+		err = fmt.Errorf("the counter returned the impossible count %d", count)
+	}
+
 	if err != nil {
 		return Decision{
 			Outcome: Deny,

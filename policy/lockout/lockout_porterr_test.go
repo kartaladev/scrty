@@ -395,22 +395,22 @@ func lockoutPortSites() []lockoutPortSite {
 			},
 		},
 		{
-			name: "PurgeExpired, DeleteAttemptsBefore",
+			name: "PurgeExpired, DeleteExpiredAttempts",
 			run: func(t *testing.T, ctx context.Context, storeErr error, logger *slog.Logger) lockoutPortVerdict {
 				s := newStreakReaperStore(t)
-				s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), lockoutDefaultCutoff).Return(7, storeErr)
+				s.MockAttemptReaper.EXPECT().DeleteExpiredAttempts(gomock.Any(), lockoutNow).Return(7, storeErr)
 
 				return lockoutPortPurge(ctx, t, lockoutPortPolicy(t, s, logger, streakLimit))
 			},
 		},
 		{
-			name: "PurgeExpired, DeleteStreaksBefore",
+			name: "PurgeExpired, DeleteExpiredStreaks",
 			run: func(t *testing.T, ctx context.Context, storeErr error, logger *slog.Logger) lockoutPortVerdict {
 				s := newStreakReaperStore(t)
 				gomock.InOrder(
-					s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), lockoutDefaultCutoff).Return(3, nil),
+					s.MockAttemptReaper.EXPECT().DeleteExpiredAttempts(gomock.Any(), lockoutNow).Return(3, nil),
 					s.MockStore.EXPECT().
-						DeleteStreaksBefore(gomock.Any(), lockoutNow.Add(-defaultCapRetention)).Return(2, storeErr),
+						DeleteExpiredStreaks(gomock.Any(), lockoutNow).Return(2, storeErr),
 				)
 
 				return lockoutPortPurge(ctx, t, lockoutPortPolicy(t, s, logger, streakLimit))

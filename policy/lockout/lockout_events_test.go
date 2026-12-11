@@ -66,7 +66,7 @@ func countingAttemptStore(t *testing.T, under lockout.Store, failOn int32) (*Moc
 
 	reads := &atomic.Int32{}
 	store := NewMockStore(gomock.NewController(t))
-	store.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(under.RecordFailure).AnyTimes()
+	store.EXPECT().RecordFailureUntil(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(under.RecordFailureUntil).AnyTimes()
 	store.EXPECT().Reset(gomock.Any(), gomock.Any()).DoAndReturn(under.Reset).AnyTimes()
 	store.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(ctx context.Context, username string, since time.Time) (int, error) {
@@ -126,13 +126,13 @@ func countingStreakStore(
 
 	reads := &readCounts{}
 	store := NewMockStore(gomock.NewController(t))
-	store.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
-		DoAndReturn(func(ctx context.Context, username string, at time.Time) error {
+	store.EXPECT().RecordFailureUntil(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
+		DoAndReturn(func(ctx context.Context, username string, at, retainUntil time.Time) error {
 			if faults.logWrite {
 				return errAttemptStoreDown
 			}
 
-			return under.RecordFailure(ctx, username, at)
+			return under.RecordFailureUntil(ctx, username, at, retainUntil)
 		})
 	store.EXPECT().Reset(gomock.Any(), gomock.Any()).DoAndReturn(under.Reset).AnyTimes()
 	store.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
@@ -142,7 +142,7 @@ func countingStreakStore(
 			return under.FailureCount(ctx, username, since)
 		})
 	store.EXPECT().AddStreakFailure(
-		gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
+		gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
 	).DoAndReturn(under.AddStreakFailure).AnyTimes()
 	store.EXPECT().FailureStreak(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		DoAndReturn(func(ctx context.Context, username string, since time.Time) (lockout.FailureStreak, error) {
@@ -659,6 +659,21 @@ func (b *barrierStore) RecordFailures(ctx context.Context, key, typed string, at
 	return b.Store.RecordFailures(ctx, key, typed, at)
 }
 
+// RecordFailureUntil and RecordFailuresUntil wait at the same barrier: they
+// are the writes the policy makes, and would otherwise be promoted from the
+// embedded store.
+func (b *barrierStore) RecordFailureUntil(ctx context.Context, username string, at, retainUntil time.Time) error {
+	b.wait()
+
+	return b.Store.RecordFailureUntil(ctx, username, at, retainUntil)
+}
+
+func (b *barrierStore) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
+	b.wait()
+
+	return b.Store.RecordFailuresUntil(ctx, key, typed, at, retainUntil)
+}
+
 // TestSecurityEvents_LockReportedOnce pins that one lock is reported once:
 // failures recorded at the same moment that together take an identifier past
 // its threshold report authn_login_fail_max and authn_login_lock once between
@@ -972,13 +987,13 @@ func panickingAttemptStore(t *testing.T, under lockout.Store) *MockStore {
 
 	var calls atomic.Int32
 	store := NewMockStore(gomock.NewController(t))
-	store.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
-		DoAndReturn(func(ctx context.Context, username string, at time.Time) error {
+	store.EXPECT().RecordFailureUntil(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
+		DoAndReturn(func(ctx context.Context, username string, at, retainUntil time.Time) error {
 			if calls.Add(1) == 1 {
 				panic("the consumer's store failed")
 			}
 
-			return under.RecordFailure(ctx, username, at)
+			return under.RecordFailureUntil(ctx, username, at, retainUntil)
 		})
 	store.EXPECT().FailureCount(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(under.FailureCount).AnyTimes()
 

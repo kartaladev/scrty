@@ -20,6 +20,10 @@ import (
 // replica, exactly one succeeds; an unknown record, an already-consumed one
 // and an empty token id are all oidc.ErrHandoffNotFound, and the first
 // consumption time is kept.
+//
+// A record's binding is stored as its kind and digest, never the binder or
+// verifier itself. A row stored before bindings existed reads back with no
+// binding, and the handoff manager refuses its code at redemption.
 type HandoffStore struct{ c *config }
 
 // NewHandoffStore returns a durable handoff store on db.
@@ -47,10 +51,16 @@ func NewHandoffStore(db *gorm.DB, opts ...Option) (*HandoffStore, error) {
 
 // Insert stores rec: one INSERT. A zero rec.ID is refused before any
 // statement runs, since it is the row's primary key and the caller's to mint.
+// A record whose Binding is not Valid is refused with oidc.ErrHandoffUnbound,
+// and nothing is written.
 func (s *HandoffStore) Insert(ctx context.Context, rec oidc.HandoffRecord) error {
 	const op = "insert handoff"
 
 	if err := storekit.CheckID(rec.ID, "handoff"); err != nil {
+		return failed(op, err)
+	}
+	bindingKind, bindingDigest, err := storekit.HandoffBindingColumns(rec.Binding)
+	if err != nil {
 		return failed(op, err)
 	}
 	if err := storekit.CheckStorable(
@@ -74,20 +84,22 @@ func (s *HandoffStore) Insert(ctx context.Context, rec oidc.HandoffRecord) error
 		return failed(op, err)
 	}
 	err = q.Create(&handoffRow{
-		ID:         rec.ID,
-		TokenID:    rec.TokenID,
-		SecretHash: storekit.OrEmpty(rec.SecretHash),
-		UserID:     string(rec.UserID),
-		Provider:   rec.Provider,
-		Issuer:     rec.Issuer,
-		SessionID:  rec.SessionID,
-		IDToken:    rec.IDToken,
-		Next:       rec.Next,
-		ExpiresAt:  storekit.Time(rec.ExpiresAt),
-		CreatedAt:  storekit.Time(rec.CreatedAt),
-		ConsumedAt: tsPtr(rec.ConsumedAt),
-		AMR:        amr,
-		ACR:        rec.ACR,
+		ID:            rec.ID,
+		TokenID:       rec.TokenID,
+		SecretHash:    storekit.OrEmpty(rec.SecretHash),
+		UserID:        string(rec.UserID),
+		Provider:      rec.Provider,
+		Issuer:        rec.Issuer,
+		SessionID:     rec.SessionID,
+		IDToken:       rec.IDToken,
+		Next:          rec.Next,
+		ExpiresAt:     storekit.Time(rec.ExpiresAt),
+		CreatedAt:     storekit.Time(rec.CreatedAt),
+		ConsumedAt:    tsPtr(rec.ConsumedAt),
+		AMR:           amr,
+		ACR:           rec.ACR,
+		BindingKind:   &bindingKind,
+		BindingDigest: bindingDigest,
 	}).Error
 	if err != nil {
 		return failed(op, err)
@@ -133,6 +145,7 @@ func (s *HandoffStore) FindByTokenID(ctx context.Context, tokenID string) (*oidc
 		ExpiresAt:  row.ExpiresAt.UTC(),
 		CreatedAt:  row.CreatedAt.UTC(),
 		ConsumedAt: utcPtr(row.ConsumedAt),
+		Binding:    storekit.HandoffBindingFromColumns(row.BindingKind, row.BindingDigest),
 	}, nil
 }
 

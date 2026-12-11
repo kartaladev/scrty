@@ -12,7 +12,6 @@ import (
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/guardauth"
-	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/session"
 )
@@ -629,6 +628,14 @@ type Exchange struct {
 	// exchange did not already: the run's context derives from ctx, and an
 	// exchange is built per request (NewExchange) and never pooled.
 	runCtx context.Context //nolint:containedctx // read after the run's step returns, see above
+
+	// finalCtx is the context the outermost run's step ended with, taken just
+	// before the step put the exchange's scope back, nil before one has
+	// returned. It carries everything the run resolved (the client, the CSP
+	// nonce, the chain's logger), which the restored ctx no longer does, and
+	// is what a refusal the run returned is answered on (answerContext). Like
+	// runCtx it is not in runScope and is cleared as an outermost run starts.
+	finalCtx context.Context //nolint:containedctx // read after the run's step returns, see above
 }
 
 // runContextOf is how guardauth.RunContext reads an exchange's runCtx: the
@@ -642,9 +649,24 @@ func runContextOf(exchange any) context.Context {
 	return e.runCtx
 }
 
-//nolint:gochecknoinits // installs the module-internal reader of runCtx before any request
+// answerContextOf is how guardauth.AnswerContext reads the context a refusal
+// of the exchange's run is answered on (answerContext), for the adapters
+// outside this package, which answer after the run's step has returned. An
+// exchange with no context at all (one not built by NewExchange, with no run
+// returned on it) has none to answer on, and answers nil rather than panicking.
+func answerContextOf(exchange any) context.Context {
+	e, ok := exchange.(*Exchange)
+	if !ok || e == nil || (e.finalCtx == nil && e.ctx == nil) {
+		return nil
+	}
+
+	return e.answerContext()
+}
+
+//nolint:gochecknoinits // installs the module-internal readers of runCtx and finalCtx before any request
 func init() {
 	guardauth.SetRunContext(runContextOf)
+	guardauth.SetAnswerContext(answerContextOf)
 }
 
 // runTerminal is one run in progress on an exchange: the chain running and the
@@ -1190,7 +1212,7 @@ func (e *Exchange) publishSession(authentication *authenticate.Authentication, s
 		}
 	}
 
-	if sess != nil && sess.FamilyID == id.Nil {
+	if sess != nil && sess.FamilyID.IsZero() {
 		return errors.New("httpsec: a session with no family cannot be published; every stored session belongs to one")
 	}
 

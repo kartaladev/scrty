@@ -371,7 +371,7 @@ func (f countingFactory) NewLimiter(namespace string, limit int, window time.Dur
 }
 
 // countingAttempts is the PostgreSQL attempt store that also counts the keys a
-// login's failure was recorded under, for the login path check: a known
+// login's failure was recorded or charged under, for the login path check: a known
 // subject records the account's key and the identifier as typed, an unknown one
 // records the identifier alone. A key is counted only when the store accepted
 // the call (returned nil): a refused or partly written record is not what a
@@ -410,6 +410,53 @@ func (a countingAttempts) RecordFailures(ctx context.Context, key, typed string,
 	}
 
 	return nil
+}
+
+// RecordFailureUntil and RecordFailuresUntil count as RecordFailure and
+// RecordFailures do: they are the writes the lockout policy makes.
+func (a countingAttempts) RecordFailureUntil(ctx context.Context, key string, at, retainUntil time.Time) error {
+	if err := a.Store.RecordFailureUntil(ctx, key, at, retainUntil); err != nil {
+		return err
+	}
+
+	a.keys.Add(1)
+
+	return nil
+}
+
+func (a countingAttempts) RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error {
+	if err := a.Store.RecordFailuresUntil(ctx, key, typed, at, retainUntil); err != nil {
+		return err
+	}
+
+	if key == typed {
+		a.keys.Add(1)
+	} else {
+		a.keys.Add(2)
+	}
+
+	return nil
+}
+
+// ChargeFailures counts as RecordFailures does, for a charge the store
+// admitted cleanly: it is how a login records its failure, before the
+// password check. A charge not admitted, or one whose typed record was
+// dropped, counts nothing.
+func (a countingAttempts) ChargeFailures(
+	ctx context.Context, key, typed string, at time.Time, rule lockout.ChargeRule,
+) (lockout.Charge, error) {
+	c, err := a.Store.ChargeFailures(ctx, key, typed, at, rule)
+	if err != nil || !c.Admitted {
+		return c, err
+	}
+
+	if key == typed {
+		a.keys.Add(1)
+	} else {
+		a.keys.Add(2)
+	}
+
+	return c, nil
 }
 
 // maxErrorMessages bounds the messages an errorLog keeps between takes; the

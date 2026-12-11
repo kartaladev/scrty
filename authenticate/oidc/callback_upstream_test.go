@@ -169,7 +169,7 @@ func TestCallback_Upstream(t *testing.T) {
 				store := &recordingHandoffStore{MemoryHandoffStore: oidc.NewMemoryHandoffStore()}
 				h, err := oidc.NewHandoff(store, NewMockUserLoader(gomock.NewController(t)))
 				require.NoError(t, err)
-				_, err = h.Issue(t.Context(), got)
+				_, err = h.Issue(t.Context(), got, handoffBinding())
 				require.NoError(t, err)
 				require.Len(t, store.inserted, 1)
 

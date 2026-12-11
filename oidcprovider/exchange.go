@@ -371,7 +371,7 @@ func checkCodeRecord(ctx context.Context, record *CodeRecord, err error) error {
 		return dependencyFailure(ctx, err, "oidcprovider: load the code record")
 	case record == nil:
 		return dependencyFailure(ctx, errNoRecord, "oidcprovider: load the code record")
-	case record.GrantFamily == id.Nil:
+	case record.GrantFamily.IsZero():
 		// A store breaking its contract, or a code issued before the nil identifier was refused:
 		// no grant may live under the nil family, so the code is not spent and nothing is issued.
 		return dependencyFailure(ctx, errNilGrantFamily, "oidcprovider: load the code record")

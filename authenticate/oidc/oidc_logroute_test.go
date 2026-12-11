@@ -144,7 +144,7 @@ func TestLogRoute_Handoff(t *testing.T) { //nolint:paralleltest // it replaces s
 			h, err := oidc.NewHandoff(oidc.NewMemoryHandoffStore(), NewMockUserLoader(gomock.NewController(t)), opts...)
 			require.NoError(t, err)
 
-			_, err = h.Redeem(ctx, "not-a-handoff-code")
+			_, err = h.Redeem(ctx, "not-a-handoff-code", handoffProof)
 			require.Error(t, err)
 		},
 		func(t *testing.T) error {
@@ -280,7 +280,7 @@ func TestLogRoute_SuppressedSummary(t *testing.T) { //nolint:paralleltest // it 
 				require.NoError(t, err)
 
 				for range 3 {
-					_, err = h.Redeem(ctx, "not-a-handoff-code")
+					_, err = h.Redeem(ctx, "not-a-handoff-code", handoffProof)
 					require.Error(t, err)
 				}
 

@@ -116,6 +116,23 @@ func TestDPoP_Proof(t *testing.T) {
 			},
 			assert: refusedUnsigned,
 		},
+		{
+			// A lenient base64url decoder ignores the unused low bits of a
+			// last character, so the proof still verifies: it is one signed
+			// message in two spellings, refused before any signature check.
+			name: "a signature segment with its unused bits set",
+			req: func(t *testing.T) *http.Request {
+				return dpopRequest(t, http.MethodGet, orders, withUnusedBitsSet(t, valid.sign(t), 2))
+			},
+			assert: refusedUnsigned,
+		},
+		{
+			name: "a payload segment with its unused bits set",
+			req: func(t *testing.T) *http.Request {
+				return dpopRequest(t, http.MethodGet, orders, withUnusedBitsSet(t, valid.with(map[string]any{"pad": "xx"}).sign(t), 1))
+			},
+			assert: refusedUnsigned,
+		},
 		{name: "a typ other than dpop+jwt", req: get(orders, valid.withHeader(jws.TypeKey, "JWT")), assert: refusedUnsigned},
 		{name: "no typ", req: get(orders, valid.withHeader(jws.TypeKey, nil)), assert: refusedUnsigned},
 		{name: "alg none", req: get(orders, none), assert: refusedUnsigned},
@@ -202,6 +219,59 @@ func TestDPoP_Proof(t *testing.T) {
 			req: get("http://example.com/api/a%2Fb",
 				valid.with(map[string]any{"htu": "http://example.com/api/a%2fb"})),
 			assert: accepted,
+		},
+		// The htu's host is compared in the form the chain hands the rules
+		// (ASCII case, every trailing dot removed), on both sides.
+		{
+			name:   "htu with a trailing dot on the host",
+			req:    get(orders, valid.with(map[string]any{"htu": "http://example.com./api/orders"})),
+			assert: accepted,
+		},
+		{
+			name:   "htu with several trailing dots, upper case and the default port",
+			req:    get(orders, valid.with(map[string]any{"htu": "http://EXAMPLE.com..:80/api/orders"})),
+			assert: accepted,
+		},
+		{
+			name:  "a trailing-dot request host and htu against the allowlist",
+			hosts: []string{"docs.example"},
+			req: get("https://docs.example./r",
+				valid.with(map[string]any{"htu": "https://docs.example./r"})),
+			assert: accepted,
+		},
+		{
+			name:   "htu for another host with a trailing dot",
+			req:    get(orders, valid.with(map[string]any{"htu": "http://evil.example./api/orders"})),
+			assert: refused,
+		},
+		{
+			name:   "htu with a trailing dot on another port",
+			req:    get(orders, valid.with(map[string]any{"htu": "http://example.com.:8080/api/orders"})),
+			assert: refused,
+		},
+		{
+			name:   "htu with a trailing dot on another scheme",
+			req:    get(orders, valid.with(map[string]any{"htu": "https://example.com./api/orders"})),
+			assert: refused,
+		},
+		{
+			name:   "htu with a trailing dot on another path",
+			req:    get(orders, valid.with(map[string]any{"htu": "http://example.com./api/payments"})),
+			assert: refused,
+		},
+		{
+			name: "the Kelvin sign in the htu is not k",
+			d:    httpsec.DPoP{PublicURL: "http://key.example"},
+			req: get("http://key.example/r",
+				valid.with(map[string]any{"htu": "http://\u212aey.example/r"})),
+			assert: refused,
+		},
+		{
+			name:  "the Kelvin sign in the htu is not k, against the allowlist",
+			hosts: []string{"key.example"},
+			req: get("http://key.example/r",
+				valid.with(map[string]any{"htu": "http://\u212aey.example/r"})),
+			assert: refused,
 		},
 		{
 			name:   "iat at the lifetime's edge in the past",
@@ -313,4 +383,30 @@ func TestDPoP_ThumbprintKnownAnswer(t *testing.T) {
 	got, err := httpsec.ProofKeyThumbprint(key)
 	require.NoError(t, err)
 	assert.Equal(t, "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", got)
+}
+
+// withUnusedBitsSet returns the compact JWS with the last character of its
+// segment at index seg (0 header, 1 payload, 2 signature) replaced by the one
+// that has its lowest bit set, which a lenient base64url decoder reads as the
+// same bytes. It skips when the segment has no unused bits to set.
+func withUnusedBitsSet(t *testing.T, compact string, seg int) string {
+	t.Helper()
+
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+	parts := strings.Split(compact, ".")
+	require.Len(t, parts, 3)
+
+	s := parts[seg]
+	if len(s)%4 == 0 {
+		t.Skip("the segment has no unused bits")
+	}
+
+	idx := strings.IndexByte(alphabet, s[len(s)-1])
+	require.GreaterOrEqual(t, idx, 0)
+
+	parts[seg] = s[:len(s)-1] + string(alphabet[idx|1])
+	require.NotEqual(t, compact, strings.Join(parts, "."), "the last character already had its low bit set")
+
+	return strings.Join(parts, ".")
 }

@@ -210,7 +210,7 @@ func TestDefaultLockoutStore_PurgesOldFailures(t *testing.T) {
 				reaper, ok := any(s).(lockout.AttemptReaper)
 				require.True(t, ok, "the in-memory store cannot purge")
 
-				return reaper.DeleteAttemptsBefore(t.Context(), time.Time{})
+				return reaper.DeleteExpiredAttempts(t.Context(), time.Time{})
 			},
 			assert: func(t *testing.T, s *lockout.MemoryAttemptStore, removed int, err error) {
 				require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)

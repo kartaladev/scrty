@@ -131,7 +131,7 @@ func RunIsolationSuite(t *testing.T, fixture IsolationFixture) {
 			since := at.Add(-time.Hour)
 			// Committed first, so the racers advance an existing row rather
 			// than take the conflict path of a row only inserted.
-			_, _, err := s.AddStreakFailure(t.Context(), "iso-streak", at, since, 1000)
+			_, _, err := s.AddStreakFailure(t.Context(), "iso-streak", at, since, 1000, at.Add(streakRetention))
 			require.NoError(t, err)
 
 			// Overlap is forced, because releasing racers together does not
@@ -141,13 +141,13 @@ func RunIsolationSuite(t *testing.T, fixture IsolationFixture) {
 			// The caller's transaction holds the row until a racer waits on
 			// it: that racer's snapshot predates the commit below.
 			tx := fixture.Begin(t, ReadCommitted)
-			_, _, err = s.AddStreakFailure(tx.Ctx, "iso-streak", at, since, 1000)
+			_, _, err = s.AddStreakFailure(tx.Ctx, "iso-streak", at, since, 1000, at.Add(streakRetention))
 			require.NoError(t, err)
 
 			raced := make(chan []error, 1)
 			go func() {
 				raced <- raceAll(t.Context(), isolationRacers, func(ctx context.Context, _ int) error {
-					_, _, err := s.AddStreakFailure(ctx, "iso-streak", at, since, 1000)
+					_, _, err := s.AddStreakFailure(ctx, "iso-streak", at, since, 1000, at.Add(streakRetention))
 					return err
 				})
 			}()
@@ -170,6 +170,27 @@ func RunIsolationSuite(t *testing.T, fixture IsolationFixture) {
 			got, err := s.FailureStreak(t.Context(), "iso-streak", since)
 			require.NoError(t, err)
 			assert.Equal(t, 2+isolationRacers, got.Failures, "concurrent failures were not all counted")
+		}},
+		{"racing charges admit exactly one, and a charge commits apart from a caller's transaction", func(t *testing.T) {
+			s := fixture.Streaks(t)
+			const key = "iso-charge"
+			seedLapsed(t.Context(), t, s, key)
+
+			// The database defaults to REPEATABLE READ; the charge runs in a
+			// READ COMMITTED transaction of its own, so each racer counts the
+			// failure the one before it committed.
+			admitted := chargeRace(t.Context(), t, isolationRacers, key, func(int) lockout.Store { return s })
+			assert.Equal(t, 1, admitted, "charges admitted at one lapse")
+
+			// A charge ignores a caller's transaction, so its per-key lock never
+			// outlives the charge: rolling the caller's transaction back leaves
+			// the charged failure counted.
+			tx := fixture.Begin(t, RepeatableRead)
+			c, err := s.ChargeFailures(tx.Ctx, key, key, attemptChargeAt, admitAll(attemptChargeAt))
+			require.NoError(t, err)
+			require.True(t, c.Admitted)
+			require.NoError(t, tx.Rollback())
+			assertFailureCount(t.Context(), t, s, key, suiteStart, chargeThreshold+2)
 		}},
 		{"of two overlapping saved-code replacements, only the later set remains", func(t *testing.T) {
 			s := fixture.RecoveryCodes(t)
@@ -278,7 +299,7 @@ func RunIsolationSuite(t *testing.T, fixture IsolationFixture) {
 			since := suiteStart.Add(-time.Hour)
 
 			tx := fixture.Begin(t, RepeatableRead)
-			_, _, err := s.AddStreakFailure(tx.Ctx, "iso-streak-refused", suiteStart, since, 1000)
+			_, _, err := s.AddStreakFailure(tx.Ctx, "iso-streak-refused", suiteStart, since, 1000, suiteStart.Add(streakRetention))
 
 			assertIsolationRefused(t, fixture, err)
 			require.NoError(t, tx.Probe(), "the caller's transaction is not usable after the refusal")
@@ -401,7 +422,7 @@ func RunIsolationSuite(t *testing.T, fixture IsolationFixture) {
 
 			tx := fixture.Begin(t, ReadCommitted)
 			require.NoError(t, codes.ReplaceSet(tx.Ctx, user, codeSet("joined"), suiteStart))
-			_, _, err := streaks.AddStreakFailure(tx.Ctx, "iso-streak-joined", suiteStart, since, 1000)
+			_, _, err := streaks.AddStreakFailure(tx.Ctx, "iso-streak-joined", suiteStart, since, 1000, suiteStart.Add(streakRetention))
 			require.NoError(t, err)
 			require.NoError(t, tx.Rollback())
 

@@ -39,10 +39,28 @@ func faultResolver() gormstore.Option {
 // transaction or pool.
 func overPool(ctx context.Context, tx *gormdb.DB, pool gormdb.ConnPool) *gormdb.DB {
 	h := tx.Session(&gormdb.Session{NewDB: true, Context: ctx})
+	// A consumer's connection beneath a transaction still reports it is one,
+	// as gorm's own transaction pools do: the store refuses a handle that is
+	// no transaction (ErrNotATransaction).
+	if c, ok := tx.Statement.ConnPool.(gormdb.TxCommitter); ok {
+		pool = txOverPool{ConnPool: pool, tx: c}
+	}
 	h.Statement.ConnPool = pool
 
 	return h
 }
+
+// txOverPool is a consumer's connection that runs on a transaction's behalf:
+// statements go through the embedded pool, Commit and Rollback to the
+// transaction itself.
+type txOverPool struct {
+	gormdb.ConnPool
+
+	tx gormdb.TxCommitter
+}
+
+func (p txOverPool) Commit() error   { return p.tx.Commit() }
+func (p txOverPool) Rollback() error { return p.tx.Rollback() }
 
 // faultingPool is a consumer's connection beneath a caller's transaction that
 // runs hook once, the first time a statement satisfies matches: after that
@@ -495,9 +513,10 @@ FROM scrty_assigned_roles WHERE user_id = $1`,
 			t.Parallel()
 
 			ctx := t.Context()
-			pool := &scanFaultPool{ConnPool: d.db.Statement.ConnPool, grants: tc.grants}
+			tx := beginGorm(ctx, t, d.db)
+			pool := &scanFaultPool{ConnPool: tx.Statement.ConnPool, grants: tc.grants}
 			faulty := newIdentityStore(t, d.db, gormstore.WithTxResolver(
-				func(context.Context) (*gormdb.DB, bool) { return overPool(ctx, d.db, pool), true }))
+				func(context.Context) (*gormdb.DB, bool) { return overPool(ctx, tx, pool), true }))
 
 			_, err := faulty.LoadByUsername(ctx, "scan-error-user")
 			tc.assert(t, err)

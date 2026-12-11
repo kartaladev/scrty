@@ -43,7 +43,7 @@ func TestHandoff_RedeemRefusesCodeExpiredDuringChecks(t *testing.T) {
 			f.clock.Advance(handoffT0.Add(59 * time.Second).Sub(f.clock.Now()))
 			f.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).Return(handoffUser(), nil)
 
-			res, err := f.m.Redeem(t.Context(), f.code, func(context.Context, oidc.RedeemCandidate) error {
+			res, err := f.m.Redeem(t.Context(), f.code, handoffProof, func(context.Context, oidc.RedeemCandidate) error {
 				f.clock.Advance(tc.checkTakes)
 				return nil
 			})

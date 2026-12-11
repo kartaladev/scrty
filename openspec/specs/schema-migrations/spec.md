@@ -162,7 +162,7 @@ The identity set SHALL create a unique index over the lower-cased email of users
 - **THEN** the write succeeds
 
 ### Requirement: The security-state set is one baseline migration
-The security-state set SHALL consist of one baseline migration that creates every relation of the set directly under its `scrty_` name. It SHALL create no relation under an unprefixed name at any point, so it applies to a schema that already holds a consumer's `sessions` or `users` table. Later schema changes SHALL be added as new migrations after the baseline.
+The security-state set SHALL consist of one baseline migration, followed by the migrations added after it. The baseline creates every relation of the set directly under its `scrty_` name. No migration of the set SHALL create a relation under an unprefixed name at any point, so the set applies to a schema that already holds a consumer's `sessions` or `users` table. Later schema changes SHALL be added as new migrations after the baseline.
 
 #### Scenario: Beside a consumer's tables of the same names
 - **WHEN** the set is applied to a schema that already holds the consumer's own `sessions` and `users` tables
@@ -171,7 +171,7 @@ The security-state set SHALL consist of one baseline migration that creates ever
 
 #### Scenario: One migration recorded
 - **WHEN** the set is applied to an empty database
-- **THEN** its version table records exactly one applied migration
+- **THEN** its version table records the baseline and each later migration exactly once, in order
 
 ### Requirement: The baseline produces the schema of the earlier chain
 The schema the security-state baseline creates SHALL equal the schema the set's earlier migrations produced once all were applied: the same tables and their persistence and storage parameters, the same columns in the same order with their types, nullability, defaults and identity generation, the same index names and definitions, the same sequences, and the same constraint definitions. Only the names of constraints that no index backs MAY differ.
@@ -237,3 +237,18 @@ The identity set SHALL add a migration, ordered after every earlier identity mig
 #### Scenario: Rolled back
 - **WHEN** the migration is applied and then rolled back
 - **THEN** the column is gone and every user reads back as before
+
+### Requirement: The security-state set records handoff bindings and attempt retention
+A migration after the baseline SHALL add the handoff binding's kind and digest, the flow's verifier challenge, and the retention of each attempt and consecutive-failure count. It SHALL apply to a populated database without shortening what a lockout still counts, and rolling it back SHALL remove only what it added.
+
+#### Scenario: Populated database
+- **WHEN** the migration is applied to a database holding login attempts and an unexpired handoff
+- **THEN** the migration applies, every attempt reads back with a retention of its attempt time plus 24 hours, and redeeming the handoff fails with the invalid-handoff outcome
+
+#### Scenario: Existing consecutive counts keep the default retention
+- **WHEN** the migration is applied to a database holding a consecutive-failure count whose newest failure is 3 days old, and a purge runs right after
+- **THEN** the count reads back with a retention of its newest failure plus 30 days, and the purge keeps it
+
+#### Scenario: Rollback
+- **WHEN** the migration is applied and then rolled back
+- **THEN** the handoff, flow and attempt tables have exactly the columns the baseline created

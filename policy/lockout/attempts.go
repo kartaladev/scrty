@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kartaladev/scrty/pkg/clock"
@@ -21,13 +23,14 @@ import (
 // store is growing without bound.
 var ErrReapUnsupported = errors.New("lockout: attempt store cannot purge attempts")
 
-// ErrRetainSinceRequired is returned by an AttemptReaper asked to purge with
-// the zero time as its cutoff, and nothing is deleted.
+// ErrRetainSinceRequired is returned by a purge (AttemptReaper's
+// DeleteExpiredAttempts, Store's DeleteExpiredStreaks) given the zero time as
+// its now, and nothing is deleted.
 //
-// The zero time is what a caller who forgot to compute a cutoff passes. Taken
-// literally it means "retain nothing recorded since the beginning of time",
-// which would delete every failure an account is currently locked by, and so
-// would turn a routine sweep into a way to unlock accounts.
+// The zero time is what a caller who forgot to pass an instant passes. A
+// store comparing retentions against it would delete nothing, and one that
+// substituted its own clock would judge time by a clock the policy never
+// chose; refusing it makes the mistake visible at the first sweep.
 var ErrRetainSinceRequired = errors.New("lockout: a retain-since cutoff is required")
 
 // ErrAttemptStoreFull is returned by MemoryAttemptStore when it already holds
@@ -80,18 +83,23 @@ var ErrInvalidAttemptKey = errors.New("lockout: not a valid attempt key")
 //
 //go:generate mockgen -source=attempts.go -package=lockout_test -destination=attempts_mock_test.go -typed
 type AttemptReaper interface {
-	// DeleteAttemptsBefore removes the failures recorded strictly before
-	// retainSince, whatever identifier they belong to, and reports how many
-	// went.
+	// DeleteExpiredAttempts removes the failures whose retention has ended,
+	// those kept until an instant at or before now, whatever identifier they
+	// belong to, and reports how many went.
 	//
-	// Strictly before is what makes a sweep safe to run at any moment: the
-	// policy derives retainSince from its own window, so every failure the
-	// window still counts is left exactly where it is and no sweep can shorten
-	// a lockout.
+	// Each failure carries its own retention, written with it: the recording
+	// policy's window after it (ChargeRule.RetainUntil for a charge, the
+	// retainUntil of Store.RecordFailureUntil and Store.RecordFailuresUntil
+	// otherwise), or DefaultAttemptRetention for a failure written through the
+	// plain RecordFailure or RecordFailures, outside the policy. That is what makes a sweep safe to
+	// run at any moment and by any policy: a failure is never removed while
+	// the policy that recorded it still counts it, so no sweep can shorten a
+	// lockout, not even one run by a policy with a shorter window sharing the
+	// store.
 	//
-	// A zero retainSince is refused with ErrRetainSinceRequired and nothing is
+	// A zero now is refused with ErrRetainSinceRequired and nothing is
 	// deleted.
-	DeleteAttemptsBefore(ctx context.Context, retainSince time.Time) (int, error)
+	DeleteExpiredAttempts(ctx context.Context, now time.Time) (int, error)
 }
 
 // FailureStreak is an identifier's consecutive failures: how many there have
@@ -113,6 +121,119 @@ type FailureStreak struct {
 
 // Held reports whether the streak has reached a failure-streak limit and is held.
 func (s FailureStreak) Held() bool { return !s.HeldAt.IsZero() }
+
+// DefaultAttemptRetention is how long a store keeps a failure written through
+// the plain policy.AttemptStore.RecordFailure or
+// policy.AttemptPairRecorder.RecordFailures, which carry no retention of their
+// own: 24 hours after the failure, the longest default window. Those are the
+// writes of a caller outside the lockout policy; the policy itself writes
+// every failure with its own window as the retention, through
+// Store.RecordFailureUntil, Store.RecordFailuresUntil or Store.ChargeFailures.
+//
+// It is also the retention the security-state migration back-fills existing
+// attempts with, and the column default for writers of a release that
+// predates the column.
+const DefaultAttemptRetention = 24 * time.Hour
+
+// ChargeRule is what Store.ChargeFailures judges a charge by and records it
+// with. The lockout policy builds one per charge from its own configuration;
+// a store never interprets the escalation itself.
+//
+// A caller that builds its own rule, rather than charging through
+// Policy.Charge, owns two obligations the store does not check: Since is not
+// the zero time, since a window that starts at the zero time counts every
+// failure the key ever had, and RetainUntil is after the charge's at, since a
+// failure kept until an instant at or before it is removed by the next purge
+// while its window still counts it.
+type ChargeRule struct {
+	// Since is the start of the window the charge is judged on: Admit is given
+	// the key's failures recorded strictly after it. It must not be the zero
+	// time.
+	Since time.Time
+
+	// RetainUntil is stored with every failure the charge writes. A purge
+	// (AttemptReaper.DeleteExpiredAttempts) removes the failure once its
+	// instant is at or before the purge's now, and never earlier, whichever
+	// policy runs the purge. It must be after the charge's at.
+	RetainUntil time.Time
+
+	// Admit reports whether a key whose window holds count failures, the
+	// newest of them at newest (the zero time when count is zero), may be
+	// charged one more. It is pure, and the store calls it while it holds the
+	// key's lock, so no other charge of the key is judged in between.
+	Admit func(count int, newest time.Time) bool
+}
+
+// Charge is the outcome of Store.ChargeFailures: whether the failure was
+// admitted and recorded, and, when it was, a reference to exactly the rows the
+// charge wrote, which Store.Refund deletes.
+//
+// The zero Charge is a charge that was not admitted: it wrote nothing, and
+// refunding it does nothing. A Charge is a comparable value, safe to copy; a
+// copy is the same charge, so a charge Policy.Fail has failed is failed in
+// every copy. It is handed back as it was returned: a Charge rebuilt with
+// NewCharge from another's Ref is a different charge, which Policy.Fail
+// refuses and the in-memory store cannot refund.
+//
+// A Charge formats, through fmt and log/slog alike, as whether it was admitted
+// and nothing else: the identifiers it keeps for Policy.Fail and Refund, and
+// the store's reference, are never printed.
+type Charge struct {
+	// Admitted reports whether the charge recorded a failure.
+	Admitted bool
+
+	// ref names the rows the charge wrote, in the store's own terms.
+	ref string
+
+	// mem is what MemoryAttemptStore keeps of a charge it took, in place of a
+	// reference that would spell out the identifiers.
+	mem *memoryCharge
+
+	// life is what Policy.Charge keeps of a charge it admitted, for Fail and
+	// Refund, and nil for a charge a store returned to anyone else.
+	life *chargeLife
+}
+
+// NewCharge returns an admitted charge whose rows ref names. A store calls it
+// from ChargeFailures with whatever its Refund needs to find exactly those
+// rows again (their identifiers, for a SQL store); the policy never reads it.
+// ref should name nothing a log must not hold, such as an identifier.
+func NewCharge(ref string) Charge { return Charge{Admitted: true, ref: ref} }
+
+// Ref returns the reference the store gave NewCharge, or the empty string for
+// a charge that was not admitted.
+func (c Charge) Ref() string { return c.ref }
+
+// String reports whether the charge was admitted, and nothing else.
+func (c Charge) String() string {
+	if c.Admitted {
+		return "lockout.Charge{Admitted:true}"
+	}
+
+	return "lockout.Charge{Admitted:false}"
+}
+
+// GoString is String, so %#v prints no identifier either.
+func (c Charge) GoString() string { return c.String() }
+
+// Format prints String for every verb, quoted for %q, so no verb or flag
+// prints the fields String leaves out.
+func (c Charge) Format(state fmt.State, verb rune) {
+	if verb == 'q' {
+		_, _ = fmt.Fprintf(state, "%q", c.String())
+
+		return
+	}
+	_, _ = state.Write([]byte(c.String()))
+}
+
+// stored is the charge as its store returned it, without what the policy
+// added, for handing back to the store.
+func (c Charge) stored() Charge {
+	c.life = nil
+
+	return c
+}
 
 // Store is where a lockout policy counts failures: the windowed failure log of
 // policy.AttemptStore, plus each identifier's consecutive failures, for a
@@ -151,16 +272,19 @@ func (s FailureStreak) Held() bool { return !s.HeldAt.IsZero() }
 //
 // An implementation is called on the request path, once per failed login, so
 // it must be safe for concurrent use. Purging failures is the separate,
-// optional AttemptReaper; purging streaks, DeleteStreaksBefore, is part of
+// optional AttemptReaper; purging streaks, DeleteExpiredStreaks, is part of
 // Store, because a failure-streak limit's retention depends on it.
 //
 // A store that embeds another Store and overrides the attempt methods of
 // policy.AttemptStore inherits AddStreakFailure, FailureStreak and
-// DeleteStreaksBefore, which act on the embedded store's streaks and not the
+// DeleteExpiredStreaks, which act on the embedded store's streaks and not the
 // override's: a failure-streak limit then holds, or releases, a user by
 // records the override never wrote. Such a store overrides the three streak
 // methods too, and overrides them as a set, since a streak written through
-// one and read through another is read from two places.
+// one and read through another is read from two places. It overrides
+// ChargeFailures and Refund with the failure log as well: the lockout charges
+// through them, so an override of RecordFailure alone is skipped by every
+// charged login.
 type Store interface {
 	policy.AttemptStore
 
@@ -186,8 +310,12 @@ type Store interface {
 	//
 	// An identifier the store cannot hold is refused with an error whose text
 	// does not contain it.
+	//
+	// The streak is kept until retainUntil, or until the retention an earlier
+	// add gave it when that is later: an add never shortens a streak's
+	// retention. A held streak is kept whatever its retention.
 	AddStreakFailure(
-		ctx context.Context, key string, at, since time.Time, limit int,
+		ctx context.Context, key string, at, since time.Time, limit int, retainUntil time.Time,
 	) (streak FailureStreak, setHold bool, err error)
 
 	// FailureStreak reads key's streak. One that is not held and whose
@@ -207,13 +335,14 @@ type Store interface {
 	// storetest, fails on such a store.
 	FailureStreak(ctx context.Context, key string, since time.Time) (FailureStreak, error)
 
-	// DeleteStreaksBefore removes every streak that is not held and whose
-	// newest failure is strictly before retainSince, and reports how many
-	// went. A held streak is never removed.
+	// DeleteExpiredStreaks removes every streak that is not held and whose
+	// retention (AddStreakFailure's retainUntil) has ended, at or before now,
+	// and reports how many went. A held streak is never removed, whatever its
+	// retention.
 	//
-	// A zero retainSince is refused with ErrRetainSinceRequired and nothing is
+	// A zero now is refused with ErrRetainSinceRequired and nothing is
 	// deleted.
-	DeleteStreaksBefore(ctx context.Context, retainSince time.Time) (int, error)
+	DeleteExpiredStreaks(ctx context.Context, now time.Time) (int, error)
 
 	// RecordFailures records one failed attempt under each of two attempt
 	// keys at the instant at, in one store call: key, the key the lockout
@@ -250,9 +379,81 @@ type Store interface {
 	// identifier on every guess.
 	//
 	// A wrapper that embeds a Store and overrides RecordFailure, to count,
-	// filter or inject faults, must override RecordFailures too: otherwise the
-	// pair write is promoted from the inner store and skips the wrapper.
+	// filter or inject faults, must override RecordFailures,
+	// RecordFailureUntil and RecordFailuresUntil too: otherwise those writes
+	// are promoted from the inner store and skip the wrapper. The lockout
+	// policy writes only through the Until forms and ChargeFailures.
+	//
+	// RecordFailures keeps each failure for DefaultAttemptRetention.
 	RecordFailures(ctx context.Context, key, typed string, at time.Time) error
+
+	// RecordFailureUntil records one failed attempt under key at the instant
+	// at, as RecordFailure does, and keeps it until retainUntil: a purge
+	// (AttemptReaper.DeleteExpiredAttempts) removes it once retainUntil is at
+	// or before the purge's now, and never earlier. RecordFailure is this
+	// method with a retainUntil of at plus DefaultAttemptRetention.
+	//
+	// It is how the lockout policy writes a failure, with retainUntil at
+	// plus its window, so that a purge removes the failure as soon as the
+	// policy that recorded it no longer counts it, and never while it still
+	// does. It joins a transaction the caller attached to ctx, as
+	// RecordFailure does.
+	//
+	// The caller passes a retainUntil after at. A store need not validate it,
+	// and does not refuse a zero or past retainUntil: the failure is
+	// recorded and counted, and the next purge removes it. The policy always
+	// passes at plus a positive window.
+	RecordFailureUntil(ctx context.Context, key string, at, retainUntil time.Time) error
+
+	// RecordFailuresUntil records one failure under key and one under typed
+	// at at, exactly as RecordFailures records them, one when the two are the
+	// same string, and keeps each until retainUntil, as RecordFailureUntil
+	// keeps its one. typed is best effort, with ErrTypedRecordNotStored, as
+	// for RecordFailures. It joins a transaction the caller attached to ctx.
+	//
+	// The caller passes a retainUntil after at, under the same terms as
+	// RecordFailureUntil.
+	RecordFailuresUntil(ctx context.Context, key, typed string, at, retainUntil time.Time) error
+
+	// ChargeFailures records one failure under key and one under typed at at,
+	// as RecordFailures records them, but only when rule.Admit admits the
+	// charge; otherwise it records nothing and returns the zero Charge with a
+	// nil error.
+	//
+	// Admit is given key's failures recorded strictly after rule.Since, and
+	// the newest of them, as the store holds them: the newest is the stored
+	// one, never at, so a caller whose clock lags another replica's is judged
+	// on the failure that replica recorded. The count, the call to Admit and
+	// the write are one atomic step, serialised per key across every store
+	// instance over the same data: a mutex for an in-memory store, a per-key
+	// lock held for the transaction in a SQL store. Of any number of charges
+	// racing for one key, each is judged on the count the previous one left.
+	// A SQL store charges in a transaction of its own, ignoring one the
+	// caller attached, so its lock is never held for longer than the charge.
+	// Called inside a caller's transaction, it therefore takes a second
+	// connection from the pool while the caller's is held: over a pool of one
+	// connection it waits for a connection until ctx ends, and fails then.
+	// A caller that charges inside its own transaction sizes its pool for it.
+	//
+	// Every failure it writes is kept until rule.RetainUntil. The admitted
+	// Charge names exactly the rows it wrote, for Refund.
+	//
+	// typed is best effort, as for RecordFailures: when it cannot be written,
+	// key's failure is recorded alone and charged, and the error is
+	// ErrTypedRecordNotStored alongside an admitted Charge. When key and typed
+	// are the same string, one failure is recorded.
+	//
+	// A rule with no Admit is refused with an error, and nothing is written.
+	// A store that cannot answer returns its error, and nothing is written;
+	// the lockout policy then denies the attempt.
+	ChargeFailures(ctx context.Context, key, typed string, at time.Time, rule ChargeRule) (Charge, error)
+
+	// Refund deletes exactly the rows an admitted Charge wrote, and nothing
+	// else. Refunding a charge that was not admitted, a charge already
+	// refunded, or one whose rows a Reset or a purge has removed, deletes
+	// nothing and is not an error. A charge whose reference the store cannot
+	// read is refused with an error, and nothing is deleted.
+	Refund(ctx context.Context, charge Charge) error
 }
 
 // defaultAttemptStoreCapacity is how many identifiers MemoryAttemptStore holds
@@ -294,10 +495,23 @@ func keyFor(username string) attemptKey {
 	return attemptKey{id: string(sum[:]), digested: true}
 }
 
+// failureRow is one failure MemoryAttemptStore holds: when it happened, until
+// when it is kept, and the charge that wrote it, zero for a failure recorded
+// without a charge.
+type failureRow struct {
+	at          time.Time
+	retainUntil time.Time
+	charge      uint64
+}
+
 // attemptEntry is everything MemoryAttemptStore holds for one identifier.
 type attemptEntry struct {
-	failures []time.Time
+	failures []failureRow
 	streak   FailureStreak
+
+	// streakRetainUntil is how long the streak is kept, the latest any add
+	// asked for.
+	streakRetainUntil time.Time
 }
 
 // empty reports whether the entry holds nothing the policy needs: no failure
@@ -352,6 +566,16 @@ func WithAttemptStoreMaxIdentifiers(maxIdentifiers int) MemoryAttemptOption {
 //     each of them before any one locks the account.
 //   - It does not survive a restart. A deploy clears every count, and every
 //     account locked at that moment is unlocked.
+//   - Holds never age out. Under a failure-streak limit (WithFailureStreakLimit)
+//     an identifier held by it stays in the store until its failures are
+//     cleared, by Reset or a password change, whatever the retention, because
+//     forgetting a hold would lift it. Held identifiers count against the
+//     maximum like any other, so enough of them, which anyone who knows or
+//     invents usernames can cause, fill the store: from then on every new
+//     identifier is refused with ErrAttemptStoreFull, and its login denied,
+//     until a hold is cleared or the process restarts. A durable store
+//     (WithAttemptStore), which holds as many identifiers as its database
+//     does, is the override.
 //
 // A lockout policy tells the store its retention only when the store passed to
 // WithAttemptStore is a *MemoryAttemptStore itself. A consumer type that wraps
@@ -494,7 +718,7 @@ func (s *MemoryAttemptStore) pruneLocked(now time.Time) {
 	for key, e := range s.entries {
 		e.failures = dropBefore(e.failures, cutoff)
 		if !e.streak.Held() && !e.streak.Newest.After(cutoff) {
-			e.streak = FailureStreak{}
+			e.streak, e.streakRetainUntil = FailureStreak{}, time.Time{}
 		}
 		if e.empty() {
 			delete(s.entries, key)
@@ -518,16 +742,22 @@ func (s *MemoryAttemptStore) compactLocked() {
 	s.entries, s.highWater = fresh, n
 }
 
-// dropBefore removes, in place, the instants strictly before cutoff, and
-// returns the ones kept.
-func dropBefore(at []time.Time, cutoff time.Time) []time.Time {
-	kept := at[:0]
-	for _, t := range at {
-		if !t.Before(cutoff) {
-			kept = append(kept, t)
+// dropBefore removes, in place, the failures recorded strictly before cutoff,
+// and returns the ones kept.
+func dropBefore(rows []failureRow, cutoff time.Time) []failureRow {
+	return dropWhere(rows, func(r failureRow) bool { return r.at.Before(cutoff) })
+}
+
+// dropWhere removes, in place, the failures drop reports, and returns the ones
+// kept.
+func dropWhere(rows []failureRow, drop func(failureRow) bool) []failureRow {
+	kept := rows[:0]
+	for _, r := range rows {
+		if !drop(r) {
+			kept = append(kept, r)
 		}
 	}
-	clear(at[len(kept):])
+	clear(rows[len(kept):])
 
 	return kept
 }
@@ -540,7 +770,19 @@ func dropBefore(at []time.Time, cutoff time.Time) []time.Time {
 //
 // A full store refuses an identifier it does not hold with
 // ErrAttemptStoreFull; see MemoryAttemptStore.
-func (s *MemoryAttemptStore) RecordFailure(_ context.Context, key string, at time.Time) error {
+//
+// The failure is kept for DefaultAttemptRetention, as RecordFailureUntil with
+// that retention would keep it.
+func (s *MemoryAttemptStore) RecordFailure(ctx context.Context, key string, at time.Time) error {
+	return s.RecordFailureUntil(ctx, key, at, at.Add(DefaultAttemptRetention))
+}
+
+// RecordFailureUntil records one failed attempt for key at the instant at,
+// kept until retainUntil, as RecordFailure records it. A zero or past
+// retainUntil is not refused: the failure counts until the next purge. Once a
+// policy has been built over the store, the store's clamp decides what a
+// purge removes instead; see DeleteExpiredAttempts.
+func (s *MemoryAttemptStore) RecordFailureUntil(_ context.Context, key string, at, retainUntil time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -550,7 +792,7 @@ func (s *MemoryAttemptStore) RecordFailure(_ context.Context, key string, at tim
 	if _, ok := s.entries[k]; !ok && !s.roomForLocked(at, 1) {
 		return ErrAttemptStoreFull
 	}
-	s.appendFailureLocked(k, at)
+	s.appendFailureLocked(k, failureRow{at: at, retainUntil: retainUntil})
 
 	return nil
 }
@@ -558,7 +800,7 @@ func (s *MemoryAttemptStore) RecordFailure(_ context.Context, key string, at tim
 // appendFailureLocked appends a failure at at to key's entry, creating the
 // entry when the store does not hold it, and drops the entry's failures older
 // than the retention. The caller holds s.mu and has made room for a new entry.
-func (s *MemoryAttemptStore) appendFailureLocked(key attemptKey, at time.Time) {
+func (s *MemoryAttemptStore) appendFailureLocked(key attemptKey, row failureRow) {
 	e, ok := s.entries[key]
 	if !ok {
 		e = &attemptEntry{}
@@ -566,9 +808,9 @@ func (s *MemoryAttemptStore) appendFailureLocked(key attemptKey, at time.Time) {
 		s.highWater = max(s.highWater, len(s.entries))
 	}
 	if s.retention > 0 {
-		e.failures = dropBefore(e.failures, at.Add(-s.retention))
+		e.failures = dropBefore(e.failures, row.at.Add(-s.retention))
 	}
-	e.failures = append(e.failures, at)
+	e.failures = append(e.failures, row)
 }
 
 // Reset clears key's recorded failures and its consecutive-failure
@@ -607,12 +849,7 @@ func (s *MemoryAttemptStore) FailureCount(_ context.Context, key string, since t
 		return 0, nil
 	}
 
-	var count int
-	for _, at := range e.failures {
-		if at.After(since) {
-			count++
-		}
-	}
+	count, _ := windowOf(e, since)
 
 	return count, nil
 }
@@ -632,45 +869,52 @@ func (s *MemoryAttemptStore) fullLocked() bool {
 
 var _ policy.AttemptStore = (*MemoryAttemptStore)(nil)
 
-// clampCutoffLocked returns cutoff, or now minus the store's longest retention
-// when that is earlier. Without a retention, which no policy has set yet, or
-// without a clock, the cutoff stands. The caller holds s.mu.
-func (s *MemoryAttemptStore) clampCutoffLocked(cutoff time.Time) time.Time {
+// clampFloorLocked returns the store clock's now minus the longest retention
+// any policy built over the store has asked for, before which nothing a purge
+// removes may have happened, and whether there is such a floor: without a
+// retention, which no policy has set yet, or without a clock, there is none.
+// The caller holds s.mu.
+func (s *MemoryAttemptStore) clampFloorLocked() (time.Time, bool) {
 	if s.retention <= 0 || s.clk == nil {
-		return cutoff
+		return time.Time{}, false
 	}
 
-	floor := s.clk.Now().Add(-s.retention)
-	if floor.Before(cutoff) {
-		return floor
-	}
-
-	return cutoff
+	return s.clk.Now().Add(-s.retention), true
 }
 
-// DeleteAttemptsBefore removes the failures recorded strictly before
-// retainSince, whatever identifier they belong to, and reports how many went.
-// An identifier left with no failures and no streak is forgotten. A zero
-// retainSince is refused with ErrRetainSinceRequired and nothing is deleted.
+// DeleteExpiredAttempts removes the failures whose retention has ended, at or
+// before now, whatever identifier they belong to, and reports how many went.
+// An identifier left with no failures and no streak is forgotten. A zero now
+// is refused with ErrRetainSinceRequired and nothing is deleted.
 //
-// The cutoff is clamped to no later than now minus the longest retention any
-// policy built over the store has asked for, so a store shared by policies
-// with different windows keeps what the longest-retaining of them still counts,
-// whichever policy purges.
-func (s *MemoryAttemptStore) DeleteAttemptsBefore(_ context.Context, retainSince time.Time) (int, error) {
-	if retainSince.IsZero() {
+// Once a policy has been built over the store, the store keeps its clamp
+// instead: it knows the longest retention any policy over it needs, and a
+// failure is removed exactly when it happened strictly before the store's now
+// minus that retention, whatever retention it was written with. A store
+// shared by policies with different windows so keeps what the
+// longest-retaining of them still counts, whichever policy purges, and no
+// longer than any of them counts it. A store no policy has been built over
+// removes by each failure's own retention.
+func (s *MemoryAttemptStore) DeleteExpiredAttempts(_ context.Context, now time.Time) (int, error) {
+	if now.IsZero() {
 		return 0, ErrRetainSinceRequired
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	retainSince = s.clampCutoffLocked(retainSince)
+	floor, clamped := s.clampFloorLocked()
 
 	var n int
 	for key, e := range s.entries {
 		before := len(e.failures)
-		e.failures = dropBefore(e.failures, retainSince)
+		e.failures = dropWhere(e.failures, func(r failureRow) bool {
+			if clamped {
+				return r.at.Before(floor)
+			}
+
+			return !r.retainUntil.After(now)
+		})
 		n += before - len(e.failures)
 		if e.empty() {
 			delete(s.entries, key)
@@ -693,7 +937,7 @@ var _ AttemptReaper = (*MemoryAttemptStore)(nil)
 // It holds any identifier, long ones by digest, but a full store refuses one
 // it does not hold with ErrAttemptStoreFull; see MemoryAttemptStore.
 func (s *MemoryAttemptStore) AddStreakFailure(
-	_ context.Context, key string, at, since time.Time, limit int,
+	_ context.Context, key string, at, since time.Time, limit int, retainUntil time.Time,
 ) (FailureStreak, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -716,6 +960,9 @@ func (s *MemoryAttemptStore) AddStreakFailure(
 		cur.HeldAt, setHold = at, true
 	}
 	e.streak = cur
+	if retainUntil.After(e.streakRetainUntil) {
+		e.streakRetainUntil = retainUntil
+	}
 
 	return cur, setHold, nil
 }
@@ -739,33 +986,38 @@ func (s *MemoryAttemptStore) FailureStreak(_ context.Context, key string, since 
 	return cur, nil
 }
 
-// DeleteStreaksBefore removes every streak that is not held and whose newest
-// failure is strictly before retainSince, and reports how many went. A held
-// streak is kept whatever its age. A zero retainSince is refused with
+// DeleteExpiredStreaks removes every streak that is not held and whose
+// retention has ended, at or before now, and reports how many went. A held
+// streak is kept whatever its retention. A zero now is refused with
 // ErrRetainSinceRequired and nothing is deleted.
 //
-// The cutoff is clamped as DeleteAttemptsBefore's is: to no later than now
-// minus the longest retention any policy built over the store has asked for,
-// so a policy with a shorter failure-streak retention cannot drop a count another policy
-// on the same store still holds.
-func (s *MemoryAttemptStore) DeleteStreaksBefore(_ context.Context, retainSince time.Time) (int, error) {
-	if retainSince.IsZero() {
+// Once a policy has been built over the store, the clamp DeleteExpiredAttempts
+// keeps decides instead: a streak not held goes exactly when its newest
+// failure is strictly before the store's now minus the longest retention any
+// policy built over it has asked for, so a policy with a shorter
+// failure-streak retention cannot drop a count another policy on the same
+// store still holds.
+func (s *MemoryAttemptStore) DeleteExpiredStreaks(_ context.Context, now time.Time) (int, error) {
+	if now.IsZero() {
 		return 0, ErrRetainSinceRequired
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	retainSince = s.clampCutoffLocked(retainSince)
+	floor, clamped := s.clampFloorLocked()
 
 	var n int
 	for key, e := range s.entries {
-		if e.streak.Failures == 0 || e.streak.Held() || !e.streak.Newest.Before(retainSince) {
+		if e.streak.Failures == 0 || e.streak.Held() {
 			continue
 		}
-		e.streak = FailureStreak{}
+		if clamped && !e.streak.Newest.Before(floor) || !clamped && e.streakRetainUntil.After(now) {
+			continue
+		}
+		e.streak, e.streakRetainUntil = FailureStreak{}, time.Time{}
 		n++
-		if len(e.failures) == 0 {
+		if e.empty() {
 			delete(s.entries, key)
 		}
 	}
@@ -784,7 +1036,17 @@ func (s *MemoryAttemptStore) DeleteStreaksBefore(_ context.Context, retainSince 
 // ErrTypedRecordNotStored wrapping ErrAttemptStoreFull. Only when there is no
 // room for key itself is nothing recorded, with ErrAttemptStoreFull, even if
 // the store holds typed. See MemoryAttemptStore.
-func (s *MemoryAttemptStore) RecordFailures(_ context.Context, key, typed string, at time.Time) error {
+//
+// Each failure is kept for DefaultAttemptRetention, as RecordFailuresUntil
+// with that retention would keep it.
+func (s *MemoryAttemptStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	return s.RecordFailuresUntil(ctx, key, typed, at, at.Add(DefaultAttemptRetention))
+}
+
+// RecordFailuresUntil records one failure under key and one under typed at
+// at, each kept until retainUntil, as RecordFailures records them, under the
+// terms RecordFailureUntil states for retainUntil.
+func (s *MemoryAttemptStore) RecordFailuresUntil(_ context.Context, key, typed string, at, retainUntil time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -794,7 +1056,8 @@ func (s *MemoryAttemptStore) RecordFailures(_ context.Context, key, typed string
 	if _, ok := s.entries[k]; !ok && !s.roomForLocked(at, 1) {
 		return ErrAttemptStoreFull
 	}
-	s.appendFailureLocked(k, at)
+	row := failureRow{at: at, retainUntil: retainUntil}
+	s.appendFailureLocked(k, row)
 
 	// The room for typed is judged after key is written, so the full sweep a
 	// full store may run here cannot forget key: its failure at at is inside
@@ -806,12 +1069,148 @@ func (s *MemoryAttemptStore) RecordFailures(_ context.Context, key, typed string
 	if _, ok := s.entries[tk]; !ok && !s.roomForLocked(at, 1) {
 		return fmt.Errorf("%w: %w", ErrTypedRecordNotStored, ErrAttemptStoreFull)
 	}
-	s.appendFailureLocked(tk, at)
+	s.appendFailureLocked(tk, row)
 
 	return nil
 }
 
+// The in-memory store is a lockout Store and, through its plain writes, still
+// a policy.AttemptPairRecorder (and a policy.AttemptStore, asserted above), so
+// it can be handed to the HTTP chain directly.
 var (
 	_ Store                      = (*MemoryAttemptStore)(nil)
 	_ policy.AttemptPairRecorder = (*MemoryAttemptStore)(nil)
 )
+
+// windowOf reports how many of e's failures were recorded strictly after
+// since, and the newest of them, the zero time when there are none.
+func windowOf(e *attemptEntry, since time.Time) (int, time.Time) {
+	var (
+		count  int
+		newest time.Time
+	)
+	for _, r := range e.failures {
+		if !r.at.After(since) {
+			continue
+		}
+		count++
+		if r.at.After(newest) {
+			newest = r.at
+		}
+	}
+
+	return count, newest
+}
+
+// chargeSeq numbers the charges of every MemoryAttemptStore in the process, so
+// a charge's reference names its rows in this store and in no other.
+var chargeSeq atomic.Uint64
+
+// errChargeRuleNoAdmit is the refusal of a ChargeRule with no Admit.
+var errChargeRuleNoAdmit = errors.New("lockout: a charge rule without Admit cannot judge a charge")
+
+// errChargeRefUnreadable is the refusal of a charge this store did not take:
+// one another store took, one rebuilt with NewCharge, or one with no
+// reference. Its text names nothing the charge holds.
+var errChargeRefUnreadable = errors.New("lockout: the charge was not taken by this in-memory attempt store")
+
+// memoryCharge is what MemoryAttemptStore keeps of a charge it took: the
+// store, so another store's charge is refused, the charge's number, which
+// marks its rows, and the keys it wrote them under. It travels with the Charge
+// instead of in a table of the store's, so the store holds nothing for a
+// charge once its caller lets it go, and it never reaches the reference, so
+// no identifier is ever printed with it.
+type memoryCharge struct {
+	store      *MemoryAttemptStore
+	id         uint64
+	key, typed attemptKey
+}
+
+// ChargeFailures records one failure under key and one under typed at at,
+// each kept until rule.RetainUntil, when rule.Admit admits it for key's
+// failures after rule.Since, in one critical section under the store's lock,
+// as Store's contract describes. When key and typed are the same string it
+// records one.
+//
+// Room is judged as RecordFailures judges it: a full store that does not hold
+// key refuses the charge with ErrAttemptStoreFull, and one that has no room
+// for typed charges key alone, with ErrTypedRecordNotStored wrapping
+// ErrAttemptStoreFull alongside the admitted Charge.
+func (s *MemoryAttemptStore) ChargeFailures(
+	_ context.Context, key, typed string, at time.Time, rule ChargeRule,
+) (Charge, error) {
+	if rule.Admit == nil {
+		return Charge{}, errChargeRuleNoAdmit
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.sweepLocked(at)
+
+	k := keyFor(key)
+	e, ok := s.entries[k]
+	if !ok && !s.roomForLocked(at, 1) {
+		return Charge{}, ErrAttemptStoreFull
+	}
+	var (
+		count  int
+		newest time.Time
+	)
+	if e != nil {
+		count, newest = windowOf(e, rule.Since)
+	}
+	if !rule.Admit(count, newest) {
+		return Charge{}, nil
+	}
+
+	id := chargeSeq.Add(1)
+	mem := &memoryCharge{store: s, id: id, key: k, typed: k}
+	c := NewCharge("memory:" + strconv.FormatUint(id, 10))
+	c.mem = mem
+	row := failureRow{at: at, retainUntil: rule.RetainUntil, charge: id}
+	s.appendFailureLocked(k, row)
+
+	tk := keyFor(typed)
+	if tk == k {
+		return c, nil
+	}
+	if _, ok := s.entries[tk]; !ok && !s.roomForLocked(at, 1) {
+		return c, fmt.Errorf("%w: %w", ErrTypedRecordNotStored, ErrAttemptStoreFull)
+	}
+	s.appendFailureLocked(tk, row)
+	mem.typed = tk
+
+	return c, nil
+}
+
+// Refund deletes exactly the failures charge wrote, under its key and its typed
+// identifier, and forgets an identifier left with nothing. A charge that was
+// not admitted, or whose failures are already gone, deletes nothing. A charge
+// this store did not take, another store's or one rebuilt with NewCharge, is
+// refused with an error, and nothing is deleted.
+func (s *MemoryAttemptStore) Refund(_ context.Context, charge Charge) error {
+	if !charge.Admitted {
+		return nil
+	}
+	m := charge.mem
+	if m == nil || m.store != s {
+		return errChargeRefUnreadable
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, k := range []attemptKey{m.key, m.typed} {
+		e, held := s.entries[k]
+		if !held {
+			continue
+		}
+		e.failures = dropWhere(e.failures, func(r failureRow) bool { return r.charge == m.id })
+		if e.empty() {
+			delete(s.entries, k)
+		}
+	}
+
+	return nil
+}

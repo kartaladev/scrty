@@ -265,6 +265,73 @@ func (o ImportOutcome) String() string {
 	}
 }
 
+// ImportChanges names, as a set of bits, the security-relevant fields an
+// import changed on an existing user: the password hash, the active flag, the
+// username and the email. It names fields, never their values. The zero value
+// names none, which is what a creation and an unchanged import report; a
+// change to any other field, such as the display name, the roles or the
+// attributes, sets no bit.
+type ImportChanges uint8
+
+// The fields ImportChanges names, one bit each.
+const (
+	// ImportChangedPasswordHash is a stored password hash replaced by one
+	// that differs byte for byte, an empty hash (no password) included.
+	ImportChangedPasswordHash ImportChanges = 1 << iota
+	// ImportChangedActive is the active flag turned either way.
+	ImportChangedActive
+	// ImportChangedUsername is the username changed, in letter case only
+	// included.
+	ImportChangedUsername
+	// ImportChangedEmail is the email changed, in letter case only or to no
+	// address included.
+	ImportChangedEmail
+
+	// importChangesAll is every defined bit; any other is a store's mistake.
+	importChangesAll = ImportChangedPasswordHash | ImportChangedActive | ImportChangedUsername | ImportChangedEmail
+)
+
+// Has reports whether c names every field of fields.
+func (c ImportChanges) Has(fields ImportChanges) bool { return fields != 0 && c&fields == fields }
+
+// Fields returns the names of the fields c names, in the order of the
+// constants: "password", "active", "username" and "email", the names the
+// user services' events use. It returns nil when c names none, and never a
+// value.
+func (c ImportChanges) Fields() []string {
+	var out []string
+
+	for _, f := range []struct {
+		bit  ImportChanges
+		name string
+	}{
+		{ImportChangedPasswordHash, userFieldPassword},
+		{ImportChangedActive, userFieldActive},
+		{ImportChangedUsername, userFieldUsername},
+		{ImportChangedEmail, userFieldEmail},
+	} {
+		if c.Has(f.bit) {
+			out = append(out, f.name)
+		}
+	}
+
+	return out
+}
+
+// ImportResult is what an import did: its outcome, the security-relevant
+// fields it changed, and whether it deactivated the user.
+type ImportResult struct {
+	Outcome ImportOutcome
+	// Changed names the security-relevant fields an update changed. It is
+	// zero for ImportCreated and ImportUnchanged, and for an update that
+	// changed only other fields.
+	Changed ImportChanges
+	// Deactivated reports that the update turned the active flag from true to
+	// false; Changed then names ImportChangedActive. A reactivation sets
+	// ImportChangedActive without it.
+	Deactivated bool
+}
+
 // Role is a role as an administrator sees it. Its Name is the immutable key of
 // its grants and assignments; DisplayName is what a "rename" changes.
 type Role struct {

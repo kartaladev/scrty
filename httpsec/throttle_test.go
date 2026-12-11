@@ -906,9 +906,11 @@ func TestChain_RateLimiterFactoryReachesFlows(t *testing.T) {
 			assert: built,
 		},
 		{
-			name: "oidc handoff flow",
+			name: "oidc handoff flow, and the login-start guard beside it",
 			factory: func(t *testing.T) *MockLimiterFactory {
 				return factoryExpecting(t,
+					limiterAsked{"oidc.login-start", 300, time.Minute},
+					limiterAsked{"oidc.login-start-ipv6-aggregate", 1200, time.Minute},
 					limiterAsked{"oidc.handoff", 10, 5 * time.Minute},
 					limiterAsked{"oidc.handoff-ipv6-aggregate", 40, 5 * time.Minute})
 			},

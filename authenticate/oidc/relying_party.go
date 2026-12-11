@@ -405,12 +405,17 @@ func WithFlowStore(store FlowStore) Option {
 
 // WithFlowTTL sets how long a login flow stays completable after Authorize,
 // and so the longest a user may take at the provider. The default is
-// DefaultFlowTTL (10 minutes). A TTL of zero or less is refused: no login
-// could complete.
+// DefaultFlowTTL (10 minutes). A TTL of zero or less is refused, since no
+// login could complete, and so is one above MaxFlowTTL (30 minutes): every
+// unfinished flow holds a slot of the flow store for its whole lifetime, and
+// its state, nonce and verifier stay live as long.
 func WithFlowTTL(ttl time.Duration) Option {
 	return func(m *RelyingParty) error {
 		if ttl <= 0 {
 			return fmt.Errorf("%w: WithFlowTTL must be positive, got %s", ErrConfig, ttl)
+		}
+		if ttl > MaxFlowTTL {
+			return fmt.Errorf("%w: WithFlowTTL must be at most %s, got %s", ErrConfig, MaxFlowTTL, ttl)
 		}
 		m.flowTTL = ttl
 		return nil

@@ -25,6 +25,7 @@ import (
 	"github.com/valyala/fasthttp"
 
 	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/diag"
 )
 
@@ -68,7 +69,7 @@ var (
 )
 
 func (r request) Method() string           { return r.c.Method() }
-func (r request) Query(name string) string { return r.c.Query(name) }
+func (r request) Query(name string) string { return strings.Clone(r.c.Query(name)) }
 
 // FoldsRoutes reports the folding of the app serving this request, as
 // newRequest read it when the request was built. By default only literal
@@ -108,7 +109,10 @@ func (r request) Header(name string) string {
 	// is inlined to a single load, measured at the cost of the interface call
 	// that reaches the app.
 	if !r.c.App().Config().DisableHeaderNormalizing && len(h.PeekTrailerKeys()) == 0 {
-		return r.c.Get(name)
+		// fiber's Get is a view into the buffer fasthttp reuses for the next
+		// request on the connection; the chain keeps what it reads (a
+		// session's user agent), so it holds a copy.
+		return strings.Clone(r.c.Get(name))
 	}
 
 	return walkedHeader(h, name)
@@ -117,7 +121,9 @@ func (r request) Header(name string) string {
 // walkedHeader is fiber's walking lookup of name, evaluated on a scratch copy
 // of h so that h itself is never parsed: absent when name is a field of h's
 // trailer section, and otherwise the first value that is not empty under a key
-// equal to name in ASCII case, as fiber matches it. The value is copied before
+// equal to name in ASCII case, as fiber matches it (ascii.EqualFoldBytes: a
+// Unicode fold would equate the Kelvin sign with "k", so a received name fiber
+// does not match would be read as one it does). The value is copied before
 // the scratch header goes back to the pool.
 func walkedHeader(h *fasthttp.RequestHeader, name string) string {
 	scratch, _ := scratchHeaders.Get().(*fasthttp.RequestHeader)
@@ -130,7 +136,7 @@ func walkedHeader(h *fasthttp.RequestHeader, name string) string {
 	h.CopyTo(scratch)
 
 	for _, key := range scratch.PeekTrailerKeys() {
-		if asciiEqualFold(key, name) {
+		if ascii.EqualFoldBytes(key, name) {
 			return ""
 		}
 	}
@@ -138,43 +144,12 @@ func walkedHeader(h *fasthttp.RequestHeader, name string) string {
 	// All parses the copy's cookies and yields Cookie as the line rebuilt
 	// from them, which is what fiber's own walk reads.
 	for key, value := range scratch.All() {
-		if len(value) > 0 && asciiEqualFold(key, name) {
+		if len(value) > 0 && ascii.EqualFoldBytes(key, name) {
 			return string(value)
 		}
 	}
 
 	return ""
-}
-
-// asciiEqualFold reports whether key and name are equal under ASCII case
-// folding, the comparison fiber matches header names with. Unicode folding
-// would not do: it equates the Kelvin sign with "k", so a received name fiber
-// does not match would be read as one it does.
-func asciiEqualFold(key []byte, name string) bool {
-	if len(key) != len(name) {
-		return false
-	}
-
-	for i := range len(key) {
-		a, b := key[i], name[i]
-		if a == b {
-			continue
-		}
-
-		if 'A' <= a && a <= 'Z' {
-			a += 'a' - 'A'
-		}
-
-		if 'A' <= b && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-
-		if a != b {
-			return false
-		}
-	}
-
-	return true
 }
 
 // Path returns the request path decoded exactly as net/http decodes URL.Path,
@@ -1051,12 +1026,12 @@ func (r request) HeaderValues(name string) []string {
 
 // rawLines is every line named name in the header block h received, as
 // received, or nil when it has none. AllInOrder scans that block, so it parses
-// no cookie.
+// no cookie. Names compare by ASCII case only, as fiber's own lookup does.
 func rawLines(h *fasthttp.RequestHeader, name string) []string {
 	var out []string
 
 	for k, v := range h.AllInOrder() {
-		if strings.EqualFold(string(k), name) {
+		if ascii.EqualFoldBytes(k, name) {
 			out = append(out, string(v))
 		}
 	}
@@ -1065,13 +1040,16 @@ func rawLines(h *fasthttp.RequestHeader, name string) []string {
 }
 
 // Host is the host the client asked for: the request's Host header, or the
-// host of an absolute request target, as fasthttp parsed it.
+// host of an absolute request target, as fasthttp parsed it, normalised for the
+// rules: its ASCII letters lower-cased and every trailing dot of the name
+// removed, as fiber's Domain router compares it. Only the rules' view changes;
+// fiber's own request keeps the host as fasthttp parsed it.
 //
 // It never calls fiber's Host, Hostname or Scheme, which follow a forwarded
 // header once fiber's proxy trust is enabled: which proxies may name a host is
 // the chain's decision (httpsec.EnableTrustedProxies), made the same way on
 // every adapter. The result is copied out of fasthttp's reused buffer.
-func (r request) Host() string { return string(r.c.Request().Host()) }
+func (r request) Host() string { return ascii.NormaliseHost(string(r.c.Request().Host())) }
 
 // Secure reports whether the connection the request arrived on is TLS.
 //

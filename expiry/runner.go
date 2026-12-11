@@ -14,6 +14,7 @@ import (
 	"github.com/kartaladev/scrty/internal/errwalk"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/internal/porterr"
+	"github.com/kartaladev/scrty/internal/recovered"
 	"github.com/kartaladev/scrty/pkg/clock"
 )
 
@@ -151,8 +152,10 @@ func WithRunTimeout(timeout time.Duration) Option {
 // are only logged. A nil fn fails construction with ErrInvalidOption.
 //
 // fn is called synchronously on the run's goroutine, after the result's log
-// record is written. It must neither block nor panic, because the next task
-// waits for it. A consumer feeding results to slower code hands them off
+// record is written. It must not block, because the next task waits for it. A
+// panic in fn is recovered and logged once, at ERROR, with the panic value's
+// type and frames and never its text, and the runner goes on with its next
+// task. A consumer feeding results to slower code hands them off
 // without blocking:
 //
 //	results := make(chan expiry.Result, 64)
@@ -379,6 +382,31 @@ func (r *Runner) execute(ctx context.Context, t Task) (res Result) {
 // owner's store and can quote values the library never saw. The full error is
 // in the Result the observer and the caller receive.
 func (r *Runner) report(ctx context.Context, res Result) {
+	// The logger and the observer are the consumer's, and a scheduler calls
+	// the runner on a goroutine with no recovery of its own, so a panic in
+	// either would end the process. Each is recovered apart, so a panicking
+	// logger does not keep the observer from its result.
+	_ = recovered.Call(ctx, r.logger, whatLogger, func() error {
+		r.log(ctx, res)
+		return nil
+	})
+	if r.observer != nil {
+		_ = recovered.Call(ctx, r.logger, whatObserver, func() error {
+			r.observer(res)
+			return nil
+		})
+	}
+}
+
+// What recovered.Call names in its record for each consumer callback report
+// makes.
+const (
+	whatLogger   = "expiry logger"
+	whatObserver = "expiry observer"
+)
+
+// log writes res's record to the runner's logger.
+func (r *Runner) log(ctx context.Context, res Result) {
 	task := slog.String("task", res.Task)
 	switch {
 	case res.Skipped:
@@ -391,9 +419,6 @@ func (r *Runner) report(ctx context.Context, res Result) {
 	default:
 		r.logger.LogAttrs(ctx, slog.LevelDebug, "expiry task finished",
 			task, slog.Int("removed", res.Removed), slog.Duration("elapsed", res.Elapsed))
-	}
-	if r.observer != nil {
-		r.observer(res)
 	}
 }
 

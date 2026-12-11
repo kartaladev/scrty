@@ -53,22 +53,26 @@ type FormLoginDeps struct {
 	// from New.
 	Tokens token.Generator
 
-	// Attempts is where a failed login is recorded and a successful one clears
-	// what came before. Supply the account-lockout policy's own view,
+	// Attempts is where a failed login is charged, before its password is
+	// checked, and where a successful one clears what came before. Supply the
+	// account-lockout policy's own view,
 	// [github.com/kartaladev/scrty/policy/lockout.Policy.Attempts]: it records
-	// into the store the policy reads, and it is what reports lockout transitions
-	// to an observer the policy was given and a lock as the security events
-	// authn_login_fail_max and authn_login_lock. A bare store the policy also
-	// reads locks just the same, but nothing recorded through it is reported. A failure
-	// recorded in one store and counted in another locks nothing.
+	// into the store the policy reads; it charges each login before its
+	// password is checked (lockout.Charger), so concurrent guesses at the
+	// moment a wait lapses get one password check between them; and it is what
+	// reports lockout transitions to an observer the policy was given and a
+	// lock as the security events authn_login_fail_max and authn_login_lock.
+	// A failure recorded in one store and counted in another locks nothing.
 	//
-	// When the policy has a consecutive-failure cap (lockout.WithFailureStreakLimit),
-	// its view is required: only the view advances the consecutive count, so
-	// any other store here, the policy's own bare store included, fails New
-	// with a configuration error naming this field. That check covers only
-	// the policies registered in the engine before New runs: a capped policy
-	// added later is not checked, and its view must still be what this login
-	// records into.
+	// While a lockout policy is registered in the engine, this store must offer
+	// lockout.Charger: a bare store, or a wrapper around the view that does not
+	// forward it, fails New with a configuration error naming this field, since
+	// it could only record after the check. When the policy has a
+	// consecutive-failure cap (lockout.WithFailureStreakLimit), the view itself
+	// is required: only the view advances the consecutive count. Both checks
+	// cover only the policies registered in the engine before New runs. On a
+	// chain with no lockout policy any store will do, and a refused password is
+	// recorded into it after the check.
 	Attempts policy.AttemptStore
 }
 
@@ -110,8 +114,24 @@ type LoginOption func(*formLogin) error
 //     reason, except a locked account, which by default is refused as a
 //     wrong password after a decoy password verification (WithLockDisclosure)
 //     and counts against the source.
-//  4. Authenticate. A failure is recorded against the account (the attempt
-//     store) and against the source; a success clears the account's failures
+//  4. Charge the account lockout, when FormLoginDeps.Attempts is the lockout
+//     policy's view (lockout.Policy.Attempts, which offers lockout.Charger):
+//     the failure is recorded before the password is checked, and only while
+//     the account owes no wait and its window is below its ceiling, in one
+//     atomic step per account. Of the logins racing for an account when its
+//     wait lapses, on one replica or many sharing the store, exactly one has
+//     its password checked; the others are refused as a lock is, as in the
+//     step before. A charge the store cannot take is denied
+//     (policy.ErrDenied, 403) before any password work. A store that offers no charge records the
+//     failure after the check instead, and races at a lapse may each be
+//     checked.
+//  5. Authenticate. A wrong password counts the charge, and advances the
+//     account's consecutive count under lockout.WithFailureStreakLimit
+//     (lockout.Policy.Fail), even when the client has left meanwhile; it is
+//     counted against the source too. A charge is never counted for anything
+//     else: a success, an outage and a client that left before its password
+//     was checked give it back (lockout.Policy.Refund), and a store that
+//     cannot give it back is logged. A success clears the account's failures
 //     and spends nothing of the source's allowance. A user store that could
 //     not answer (authenticate.ErrUnavailable) judged no credential: it is
 //     refused with that error, answered 401 as a wrong password is, and
@@ -122,7 +142,7 @@ type LoginOption func(*formLogin) error
 //     nothing recorded against the account. Account recovery's password
 //     proof, which runs this step, treats both the same way, and counts
 //     neither against the user's recovery limit.
-//  5. Run the post-authentication phase, then build the session, mark a
+//  6. Run the post-authentication phase, then build the session, mark a
 //     challenge on it when one is raised, issue the access token, store the
 //     session in one write, and hand the token out, in that order: a token is
 //     issued before anything is stored, so a token that cannot be issued

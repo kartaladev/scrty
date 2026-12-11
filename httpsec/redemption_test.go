@@ -325,8 +325,8 @@ func TestRedemption_DecisionBindsTheCheckedPrincipal(t *testing.T) {
 		h.issueTokens()
 
 		r := NewMockHandoffRedeemer(gomock.NewController(t))
-		r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any()).
-			DoAndReturn(func(ctx context.Context, _ string, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
+		r.EXPECT().Redeem(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+			DoAndReturn(func(ctx context.Context, _ string, _ oidc.BindingProof, checks ...oidc.RedeemCheck) (oidc.HandoffResult, error) {
 				for _, check := range checks {
 					if err := check(ctx, oidc.RedeemCandidate{Principal: checked.principal, PasswordChangedAt: checked.changed}); err != nil {
 						return oidc.HandoffResult{}, err

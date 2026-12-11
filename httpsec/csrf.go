@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/ctxlog"
 	"github.com/kartaladev/scrty/internal/porterr"
 	"github.com/kartaladev/scrty/session"
@@ -362,12 +363,18 @@ func (l *csrfLayer) judge(req Request) error {
 	return ErrCrossSiteRequest
 }
 
-// sameOriginAsRequest reports whether origin, normalised, is the request's own
-// origin: the scheme and host the chain resolved, normalised the same way. An
-// origin that does not parse, "null" among them, is never the request's.
+// sameOriginAsRequest reports whether origin is the request's own origin: the
+// scheme and host the chain resolved. Both hosts are compared in the form the
+// chain hands its rules and the router (ascii.NormaliseHost: ASCII case and
+// every trailing dot), so a page on "https://docs.example." posting to its own
+// host is same-origin whether or not the adapter normalised the request. An
+// origin that does not parse, "null" among them, is never the request's, and
+// neither is one holding a non-ASCII byte: a browser serialises the host as
+// punycode, and comparing a raw non-ASCII host under Unicode case rules would
+// equate U+212A (the Kelvin sign) with "k".
 func sameOriginAsRequest(origin string, req Request) bool {
-	theirs, err := normaliseOrigin(origin)
-	if err != nil {
+	theirs, ok := sameOriginKey(origin)
+	if !ok {
 		return false
 	}
 
@@ -376,12 +383,25 @@ func sameOriginAsRequest(origin string, req Request) bool {
 		scheme = "https"
 	}
 
-	ours, err := normaliseOrigin(scheme + "://" + req.Host())
-	if err != nil {
-		return false
+	ours, ok := sameOriginKey(scheme + "://" + req.Host())
+
+	return ok && theirs == ours
+}
+
+// sameOriginKey is raw serialised as an origin whose host is normalised by
+// ascii.NormaliseHost, and false when raw is not an ASCII http or https
+// origin.
+func sameOriginKey(raw string) (string, bool) {
+	if !isASCII(raw) {
+		return "", false
 	}
 
-	return theirs == ours
+	scheme, host, port, err := parseOrigin(raw)
+	if err != nil {
+		return "", false
+	}
+
+	return joinOrigin(scheme, ascii.NormaliseHost(host), port), true
 }
 
 // WithCSRFTrustedOrigins trusts origins, in addition to the CORS layer's, so

@@ -74,8 +74,11 @@
 // library does not make on a consumer's behalf. Within that window, a code
 // whose redemption was refused — by policy, by a consumer check, or because
 // the redeemer was rate limited — stays exactly as live as it was: refusing a
-// redemption never spends the code, so a copy of the URL can redeem it again
-// once the refusing condition clears, until the code expires or is spent.
+// redemption never spends the code, so the client that started the login can
+// redeem it again once the refusing condition clears, until the code expires
+// or is spent. A copy of the URL alone redeems nothing: every code is bound to
+// that client, by a cookie binder or a verifier (HandoffBinding), and a
+// redemption without the proof is refused and spends nothing.
 // httpsec's handoff redemption limiter (10 failures per source per 5 minutes
 // by default) bounds how often a source may try.
 //

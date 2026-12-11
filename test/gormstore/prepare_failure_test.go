@@ -148,7 +148,7 @@ func TestGormStore_StatementThatCannotPrepareIsAnError(t *testing.T) {
 			call: func(ctx context.Context, t *testing.T, d database) error {
 				_, err := d.conn.DB.ExecContext(ctx, "DROP TABLE scrty_login_failure_streaks")
 				require.NoError(t, err)
-				_, _, err = newAttemptStore(t, d.db).AddStreakFailure(ctx, "alice", at, at.Add(-time.Hour), 3)
+				_, _, err = newAttemptStore(t, d.db).AddStreakFailure(ctx, "alice", at, at.Add(-time.Hour), 3, at.Add(time.Hour))
 
 				return err
 			},
@@ -157,7 +157,7 @@ func TestGormStore_StatementThatCannotPrepareIsAnError(t *testing.T) {
 		{
 			name: "isolation check in a caller's transaction aborted",
 			call: func(ctx context.Context, t *testing.T, d database) error {
-				_, _, err := newAttemptStore(t, d.db).AddStreakFailure(abortedTx(ctx, t, d.db), "alice", at, at.Add(-time.Hour), 3)
+				_, _, err := newAttemptStore(t, d.db).AddStreakFailure(abortedTx(ctx, t, d.db), "alice", at, at.Add(-time.Hour), 3, at.Add(time.Hour))
 
 				return err
 			},

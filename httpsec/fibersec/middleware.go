@@ -25,6 +25,16 @@ import (
 // derived from the incoming context and never replaces it, so a value fiber
 // middleware outside the chain set is still readable behind it.
 //
+// A refusal the chain returns, before the route or after it ran, reaches
+// fiber's error handler, fibersec.ErrorHandler or the consumer's, with
+// c.Context() carrying every value the chain's run ended with (the client, the
+// CSP nonce, the chain's logger and what an interceptor added, even after the
+// route), without the run's cancellation or a deadline, so the handler answers
+// on a live context. A value the route or a later fiber handler added with
+// c.SetContext is not among them: after a refusal that came once the route had
+// run, c.Context() is the chain's context instead, as the net/http adapter's
+// error handler never sees a context its handler derived.
+//
 // An error the route or a later fiber handler returns is not a refusal. It
 // passes back unchanged, so fiber answers it as it would without the chain.
 //
@@ -56,6 +66,14 @@ import (
 // chain published. Its deadline, cancellation and cause remain those of the
 // context that middleware set up, never the chain's end-of-request
 // cancellation.
+//
+// A refused request is the exception. fiber runs its error handler only once
+// the handlers have returned, so the context set for that handler is the one a
+// fiber middleware registered before the chain reads after c.Next() too, and
+// it has no cancellation and no deadline: its Done channel is nil and never
+// closes. Middleware outside the chain must not wait on c.Context().Done()
+// after a refusal; one that needs the client's cancellation, or a deadline it
+// set, keeps the context it held before calling c.Next().
 //
 // A route behind the chain reads a context that carries every value the chain
 // added, while its deadline and cancellation are those of fiber's own context
@@ -115,14 +133,6 @@ func Middleware(chain *httpsec.Chain) fiber.Handler {
 		// route's to answer and is not a refusal of the request.
 		var nextErr error
 
-		// reportCtx is the context an abort is reported on: the chain's, whose
-		// run has ended and so no longer answers the logger of the chain once
-		// ex.Context() is read back, as the route's context still does. It is
-		// the route's once the remaining handlers have run, and until then
-		// nothing but the exchange's own, which the chain restored when its
-		// run ended.
-		var reportCtx context.Context
-
 		outer := fc.Context()
 
 		//nolint:contextcheck // ex.Context() derives from fc.Context(), which is what is written back here
@@ -139,7 +149,6 @@ func Middleware(chain *httpsec.Chain) fiber.Handler {
 			// chain's side is WithoutCancel so the context package's cause
 			// lookup falls through to fiber's context, not the chain's cancel.
 			fc.SetContext(routeContext{Context: outer, chain: context.WithoutCancel(ex.Context())})
-			reportCtx = fc.Context()
 
 			nextErr = fc.Next()
 
@@ -166,6 +175,16 @@ func Middleware(chain *httpsec.Chain) fiber.Handler {
 		ex := httpsec.NewExchange(ctx, newRequest(fc), w)
 
 		if err := run(ex); err != nil {
+			// Every refusal the chain makes is answered on the run's final
+			// context, as net/http answers it, whether or not the route ran, and
+			// aborts are reported on it. What the route returned as it came is
+			// not a refusal and keeps the context the route read.
+			answered := func() context.Context {
+				answerOn(outer, fc, ex)
+
+				return fc.Context()
+			}
+
 			// What the route or a later handler returned goes back as it came,
 			// so fiber's own handling reads its status and text. Matching with
 			// the bounded walk also covers an interceptor that wrapped it on the way
@@ -185,12 +204,12 @@ func Middleware(chain *httpsec.Chain) fiber.Handler {
 
 				chain, abort := errwalk.FlattenInto(buf[:], err)
 				if abort != nil {
-					return abortedRefusal(reportOn(reportCtx, ex), err, abort)
+					return abortedRefusal(answered(), err, abort)
 				}
 
 				same, abort := errwalk.Is(chain, nextErr)
 				if abort != nil {
-					return abortedRefusal(reportOn(reportCtx, ex), err, abort)
+					return abortedRefusal(answered(), err, abort)
 				}
 
 				if same {
@@ -198,7 +217,7 @@ func Middleware(chain *httpsec.Chain) fiber.Handler {
 				}
 			}
 
-			return newRefusal(reportOn(reportCtx, ex), err)
+			return newRefusal(answered(), err)
 		}
 
 		refused = false
@@ -235,19 +254,21 @@ func (c routeContext) Value(key any) any {
 	return c.Context.Value(key)
 }
 
-// reportOn is the context an abort found after the chain ran is reported on:
-// the route's, when the remaining handlers ran; else, for a refusal an
-// interceptor made before the route, the context of the chain's run, which
-// answers the chain's lookup and logger after its step has put the exchange's
-// own context back; else the exchange's, when no run was made on it.
-func reportOn(routeCtx context.Context, ex *httpsec.Exchange) context.Context {
-	if routeCtx != nil {
-		return routeCtx
+// answerOn puts on fiber's context, for the error handler that answers a
+// refusal, every value the chain's run resolved: the
+// client, the CSP nonce, the chain's logger and anything an interceptor added.
+// Values come from the run's answer context, then from outer, fiber's original
+// context. Neither the run's cancellation nor outer's cancellation or deadline
+// is carried, so the handler answers on a live context even when the client has
+// gone or a deadline outside the chain has passed. A chain with no run on the
+// exchange leaves outer's values alone and still drops the cancellation. Nothing
+// here outlives the handler: the context is fiber's, which fiber resets with the
+// request.
+func answerOn(outer context.Context, fc fiber.Ctx, ex *httpsec.Exchange) {
+	answer := guardauth.AnswerContext(ex)
+	if answer == nil {
+		answer = context.WithoutCancel(ex.Context())
 	}
 
-	if runCtx := guardauth.RunContext(ex); runCtx != nil {
-		return runCtx
-	}
-
-	return ex.Context()
+	fc.SetContext(routeContext{Context: context.WithoutCancel(outer), chain: answer}) //nolint:contextcheck // answer derives from the run's context, which derives from outer
 }

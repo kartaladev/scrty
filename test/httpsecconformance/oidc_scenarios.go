@@ -183,7 +183,7 @@ func completeLogin(t *testing.T, e *Effects) {
 	res, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle})
 	require.NoError(t, err)
 
-	fx.HandoffCode, err = fx.Handoffs.Issue(t.Context(), res)
+	fx.HandoffCode, err = fx.Handoffs.Issue(t.Context(), res, oidc.CookieBinding(oidcBinder))
 	require.NoError(t, err)
 }
 
@@ -217,6 +217,21 @@ func withFlowCookie(target, handle string) RequestSpec {
 		Header:        map[string]string{"Cookie": httpsec.DefaultOIDCFlowCookieName + "=" + handle},
 		ClientAddress: ClientAddress,
 	}
+}
+
+// oidcBinder is the handoff binding cookie's value held by the browser of
+// every scenario that redeems a code completeLogin or assertedLogin issued:
+// those codes are bound to it, as the callback binds a code to the browser it
+// sets the cookie in.
+const oidcBinder = "conformance-browser-binder-0123456789abcdef0123456789"
+
+// postHandoff is a POST of code to the handoff endpoint from the browser
+// holding oidcBinder in the handoff binding cookie.
+func postHandoff(code string) RequestSpec {
+	spec := postForm(httpsec.DefaultOIDCHandoffPath, url.Values{httpsec.DefaultOIDCHandoffParam: {code}})
+	spec.Header["Cookie"] = httpsec.OIDCHandoffCookie + "=" + oidcBinder
+
+	return spec
 }
 
 // postForm is a URL-encoded POST of values to target.
@@ -264,6 +279,7 @@ func oidcScenarios() []Scenario {
 		oidcIssuerAfterARawHashIsRefused(),
 		oidcRedemptionOpensAFederatedSession(),
 		oidcHandoffInTheQueryIsRefused(),
+		oidcHandoffWithoutItsBindingIsRefused(),
 		oidcBackchannelEndsTheSession(),
 		oidcForgedBackchannelIsRefused(),
 		oidcUnknownProviderIsNotFound(),
@@ -331,15 +347,28 @@ func oidcCallbackConveysAHandoff() Scenario {
 			code := loc.Query().Get(httpsec.DefaultOIDCHandoffParam)
 			require.NotEmpty(t, code)
 
-			cookies := responseCookies(res.Header)
-			require.Len(t, cookies, 1, "the flow cookie is cleared")
-			assert.Equal(t, httpsec.DefaultOIDCFlowCookieName, cookies[0].Name)
-			assert.Negative(t, cookies[0].MaxAge)
+			cookies := map[string]*http.Cookie{}
+			for _, c := range responseCookies(res.Header) {
+				cookies[c.Name] = c
+			}
+			require.Len(t, cookies, 2, "the flow cookie is cleared and the handoff binder set")
+
+			flow := cookies[httpsec.DefaultOIDCFlowCookieName]
+			require.NotNil(t, flow)
+			assert.Negative(t, flow.MaxAge)
+
+			binder := cookies[httpsec.OIDCHandoffCookie]
+			require.NotNil(t, binder, "the code is bound to the browser")
+			assert.NotEmpty(t, binder.Value)
+			assert.Equal(t, "/", binder.Path)
+			assert.True(t, binder.HttpOnly)
+			assert.True(t, binder.Secure)
+			assert.Equal(t, http.SameSiteLaxMode, binder.SameSite)
 
 			assert.Equal(t, 0, res.Effects.ActiveSessions(t), "the callback opens no session")
 
-			redeemed, err := res.Effects.OIDC.Handoffs.Redeem(t.Context(), code)
-			require.NoError(t, err, "the conveyed code is live")
+			redeemed, err := res.Effects.OIDC.Handoffs.Redeem(t.Context(), code, oidc.BindingProof{Cookie: binder.Value})
+			require.NoError(t, err, "the conveyed code is live, for the browser holding its binder")
 			assert.Equal(t, UserID, redeemed.Principal.ID)
 		},
 	}
@@ -521,8 +550,7 @@ func oidcRedemptionOpensAFederatedSession() Scenario {
 		Name:  "OIDC handoff redemption establishes a federated session",
 		Build: oidcBuild(completeLogin),
 		Request: func(spec ChainSpec) RequestSpec {
-			return postForm(httpsec.DefaultOIDCHandoffPath,
-				url.Values{httpsec.DefaultOIDCHandoffParam: {spec.Effects.OIDC.HandoffCode}})
+			return postHandoff(spec.Effects.OIDC.HandoffCode)
 		},
 		Assert: func(t *testing.T, res Result) {
 			require.NoError(t, res.Refusal)
@@ -565,7 +593,36 @@ func oidcHandoffInTheQueryIsRefused() Scenario {
 
 			assert.Equal(t, 0, res.Effects.ActiveSessions(t), "a refusal opens no session")
 
-			_, err := res.Effects.OIDC.Handoffs.Redeem(t.Context(), res.Effects.OIDC.HandoffCode)
+			_, err := res.Effects.OIDC.Handoffs.Redeem(t.Context(), res.Effects.OIDC.HandoffCode,
+				oidc.BindingProof{Cookie: oidcBinder})
+			assert.NoError(t, err, "the refused request did not spend the code")
+		},
+	}
+}
+
+func oidcHandoffWithoutItsBindingIsRefused() Scenario {
+	// A code posted by a browser that does not hold the binder it was issued
+	// with, the attacker's code in the victim's browser, is refused, and the
+	// refusal must not spend it. Every adapter must hand the chain the cookie
+	// header the browser sent, and nothing else.
+	return Scenario{
+		Name:  "OIDC handoff code without its binding cookie is refused",
+		Build: oidcBuild(completeLogin),
+		Request: func(spec ChainSpec) RequestSpec {
+			req := postHandoff(spec.Effects.OIDC.HandoffCode)
+			req.Header["Cookie"] = httpsec.OIDCHandoffCookie + "=another-browsers-binder"
+
+			return req
+		},
+		Assert: func(t *testing.T, res Result) {
+			assert.Equal(t, http.StatusUnauthorized, res.Status)
+			require.ErrorIs(t, res.Refusal, oidc.ErrInvalidHandoff)
+			assert.False(t, res.NoRouteRan)
+
+			assert.Equal(t, 0, res.Effects.ActiveSessions(t), "a refusal opens no session")
+
+			_, err := res.Effects.OIDC.Handoffs.Redeem(t.Context(), res.Effects.OIDC.HandoffCode,
+				oidc.BindingProof{Cookie: oidcBinder})
 			assert.NoError(t, err, "the refused request did not spend the code")
 		},
 	}

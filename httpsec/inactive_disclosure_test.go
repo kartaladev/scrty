@@ -124,7 +124,7 @@ func TestChain_InactiveDisclosure(t *testing.T) {
 				Return(&identity.Details{ID: "u-ada", Username: "ada", Password: inactiveHash, Active: false}, nil)
 			h.enc.EXPECT().Match(tc.password, inactiveHash).Return(tc.password == rightPassword).Times(1)
 
-			c, err := h.chain(t, nil, tc.opts...)
+			c, err := h.chain(t, nil, nil, tc.opts...)
 			require.NoError(t, err)
 
 			if tc.basic {

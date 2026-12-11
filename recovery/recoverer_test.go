@@ -16,6 +16,7 @@ import (
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/expiry"
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/must"
 	"github.com/kartaladev/scrty/notify"
 	"github.com/kartaladev/scrty/recovery"
@@ -679,6 +680,81 @@ func TestRecoverer_Regenerate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRegenerate_NotifiesEvenWhenCallerLeavesAfterTheSetIsWritten pins that the
+// notice after a regeneration is detached from the caller: once the new set is
+// written, the user load and the notice run with the caller's cancellation
+// stripped, under the library's detached-write bound. It stands apart from
+// TestRecoverer_Regenerate because its user loader, code store and sender all
+// honour the context they are given, which that table's env does not.
+func TestRegenerate_NotifiesEvenWhenCallerLeavesAfterTheSetIsWritten(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+
+	// The store writes the set and then the caller leaves.
+	codes, err := recovery.NewCodes(recovery.WithCodesClock(f.clock), recovery.WithCodesStore(cancellingCodeStore{
+		MemoryCodeStore: recovery.NewMemoryCodeStore(), cancel: cancel,
+	}))
+	require.NoError(t, err)
+	f.codes = codes
+
+	var loadBound time.Duration
+
+	f.users.EXPECT().LoadByUserID(gomock.Any(), anaID).DoAndReturn(
+		func(lctx context.Context, _ identity.UserID) (*identity.Details, error) {
+			if err := lctx.Err(); err != nil {
+				return nil, err
+			}
+
+			dl, ok := lctx.Deadline()
+			require.True(t, ok, "the user load is unbounded")
+			loadBound = time.Until(dl)
+
+			return anaDetails(), nil
+		}).Times(1)
+
+	var sent []notify.Message
+
+	f.sender.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(func(sctx context.Context, m notify.Message) error {
+		if err := sctx.Err(); err != nil {
+			return err
+		}
+
+		sent = append(sent, m)
+
+		return nil
+	}).Times(1)
+
+	r, err := recovery.NewRecoverer(f.deps(), f.opts()...)
+	require.NoError(t, err)
+
+	set, err := r.Regenerate(ctx, anaID)
+	require.NoError(t, err)
+	require.Len(t, set, 10)
+
+	require.ErrorIs(t, ctx.Err(), context.Canceled, "precondition: the caller left after the write")
+	require.Len(t, sent, 1, "one notice is sent")
+	assert.Equal(t, anaUsername, sent[0].To)
+	assert.Positive(t, loadBound)
+	assert.LessOrEqual(t, loadBound, detach.WriteTimeout, "the user load is bounded by the detached-write deadline")
+}
+
+// cancellingCodeStore is a code store that ends the caller's context once it
+// has written a set.
+type cancellingCodeStore struct {
+	*recovery.MemoryCodeStore
+
+	cancel context.CancelFunc
+}
+
+func (s cancellingCodeStore) ReplaceSet(ctx context.Context, user identity.UserID, hashes [][]byte, at time.Time) error {
+	err := s.MemoryCodeStore.ReplaceSet(ctx, user, hashes, at)
+	s.cancel()
+
+	return err
 }
 
 // TestNewRecoverer_UserLimiterFactory pins where the per-user limiter comes

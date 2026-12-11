@@ -486,6 +486,36 @@ func TestAdminRequestHelpers(t *testing.T) {
 			{name: "a key given twice, second spelled by escape", contentType: ct, body: `{"name":"ada","\u006eame":"eve"}`, assert: refusedNaming("name", "eve")},
 			{name: "a refused key given twice is refused", contentType: ct, body: `{"id":1,"id":2}`, assert: refusedNaming("id", "")},
 			{
+				name: "a key given twice inside attributes names attributes", contentType: ct,
+				body: `{"attributes":{"tier":"basic","tier":"gold"}}`, assert: refusedNaming("attributes", "tier"),
+			},
+			{
+				name: "a nested key given twice, second spelled by escape", contentType: ct,
+				body: `{"attributes":{"tier":"basic","ti\u0065r":"gold"}}`, assert: refusedNaming("attributes", "tier"),
+			},
+			{
+				name: "a key given twice in an object inside an array", contentType: ct,
+				body: `{"attributes":{"rows":[{"a":1},{"k":1,"k":2}]}}`, assert: refusedNaming("attributes", "\"k\""),
+			},
+			{
+				name: "a key given twice at depth three", contentType: ct,
+				body: `{"attributes":{"x":{"y":{"z":1,"z":2}}}}`, assert: refusedNaming("attributes", "\"z\""),
+			},
+			{
+				name: "the same key in sibling objects is not a repeat", contentType: ct,
+				body: `{"attributes":{"a":{"k":1},"b":{"k":2},"rows":[{"k":1},{"k":2}]}}`,
+				assert: decoded(func(t *testing.T, d *adminBodyDst) {
+					assert.Contains(t, d.Attributes, "rows")
+				}),
+			},
+			{
+				name: "keys that differ only in case are two keys", contentType: ct,
+				body: `{"attributes":{"tier":"basic","Tier":"gold"}}`,
+				assert: decoded(func(t *testing.T, d *adminBodyDst) {
+					assert.Equal(t, map[string]any{"tier": "basic", "Tier": "gold"}, d.Attributes)
+				}),
+			},
+			{
 				name: "review focus 2: keys differing in case name the unknown one", contentType: ct, body: `{"name":1,"Name":2}`,
 				assert: func(t *testing.T, _ *adminBodyDst, err error) {
 					t.Helper()

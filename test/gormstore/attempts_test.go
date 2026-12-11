@@ -45,12 +45,85 @@ func TestAttemptStore(t *testing.T) {
 	t.Run("gorm", func(t *testing.T) {
 		storetest.RunAttemptStoreSuite(t, func(t *testing.T) policy.AttemptStore {
 			return newAttemptStore(t, emptied(t, d, "scrty_login_attempts"))
-		}, storetest.RequireReaper())
+		}, storetest.RequireReaper(), storetest.Durable())
 	})
 }
 
 // The durable login-attempt store keeps consecutive-failure streaks too.
 var _ lockout.Store = (*gormstore.AttemptStore)(nil)
+
+// TestAttemptStoreChargeRace races the lockout's charge for identifiers whose
+// wait has just lapsed through two store instances on one database, each with
+// its own connection pool: exactly one charge of each identifier is admitted.
+func TestAttemptStoreChargeRace(t *testing.T) {
+	t.Parallel()
+
+	d := migratedDB(t)
+
+	t.Run("gorm", func(t *testing.T) {
+		storetest.RunAttemptChargeRace(t, durableHarness(d,
+			func(t *testing.T, db *gormdb.DB, opts ...gormstore.Option) lockout.Store {
+				return newAttemptStore(t, db, opts...)
+			}))
+	})
+}
+
+// TestAttemptStore_ChargeAndRefundPrepared runs the charge and its refund
+// over a handle that prepares its statements and over one that does not: the
+// refund removes the charge's row, the count follows, and a charge at the
+// ceiling is refused.
+func TestAttemptStore_ChargeAndRefundPrepared(t *testing.T) {
+	t.Parallel()
+
+	const ceiling = 3
+	at := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
+	rule := lockout.ChargeRule{
+		Since: at.Add(-time.Hour), RetainUntil: at.Add(time.Hour),
+		Admit: func(count int, _ time.Time) bool { return count < ceiling },
+	}
+
+	for _, prepared := range []bool{false, true} {
+		name := "plain"
+		if prepared {
+			name = "prepared"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			d := migratedDB(t)
+			g := openGormWith(t, d.conn.DSN, &gormdb.Config{PrepareStmt: prepared})
+			s := newAttemptStore(t, g)
+			const key = "name:prepared-charge"
+
+			charge := func() lockout.Charge {
+				c, err := s.ChargeFailures(ctx, key, key, at, rule)
+				require.NoError(t, err)
+				return c
+			}
+
+			first := charge()
+			require.True(t, first.Admitted)
+			require.NoError(t, s.Refund(ctx, first))
+			require.True(t, charge().Admitted)
+			require.True(t, charge().Admitted)
+			assertAttemptCount(ctx, t, s, key, at, 2)
+
+			require.True(t, charge().Admitted)
+			refused := charge()
+			assert.False(t, refused.Admitted, "a charge at the ceiling was admitted")
+			assertAttemptCount(ctx, t, s, key, at, ceiling)
+		})
+	}
+}
+
+func assertAttemptCount(ctx context.Context, t *testing.T, s *gormstore.AttemptStore, key string, at time.Time, want int) {
+	t.Helper()
+
+	n, err := s.FailureCount(ctx, key, at.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, want, n)
+}
 
 // TestAttemptStoreStreaks runs the streak conformance suite and its race
 // against the store, each case on emptied attempt and streak tables.
@@ -290,9 +363,9 @@ func TestAttemptStore_Refusals(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name: "a zero cutoff is refused",
+			name: "a zero now is refused",
 			assert: func(t *testing.T, ctx context.Context) {
-				n, err := s.DeleteAttemptsBefore(ctx, time.Time{})
+				n, err := s.DeleteExpiredAttempts(ctx, time.Time{})
 				require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)
 				assert.Zero(t, n)
 			},

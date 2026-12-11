@@ -213,6 +213,10 @@ func (s *RecoveryCodeStore) underSavepoint(ctx context.Context, q DBTX, op strin
 	name := "scrty_recovery_codes_" + strconv.FormatUint(s.savepoints.Add(1), 10)
 
 	if _, err := q.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
+		if noTransaction(err) {
+			return failed(op, ErrNotATransaction)
+		}
+
 		return failed(op, err)
 	}
 

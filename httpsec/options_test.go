@@ -1382,9 +1382,9 @@ func TestUnknownUsernameLock(t *testing.T) {
 			chain, err := httpsec.New(append([]httpsec.Option{
 				httpsec.WithPolicyEngine(engineOf(t, lockoutPolicy)),
 				httpsec.EnableFormLogin(httpsec.FormLoginDeps{
-					Authenticator: authn, Sessions: sessions, Tokens: newMockGenerator(gomock.NewController(t)), Attempts: attempts,
+					Authenticator: authn, Sessions: sessions, Tokens: newMockGenerator(gomock.NewController(t)), Attempts: lockoutPolicy.Attempts(),
 				}),
-				httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{Authenticator: authn, Attempts: attempts}),
+				httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{Authenticator: authn, Attempts: lockoutPolicy.Attempts()}),
 			}, tc.opts...)...)
 			require.NoError(t, err)
 
@@ -1480,9 +1480,9 @@ func TestUnknownUsernameLockRealAuthenticator(t *testing.T) {
 			chain, err := httpsec.New(
 				httpsec.WithPolicyEngine(engineOf(t, lockoutPolicy)),
 				httpsec.EnableFormLogin(httpsec.FormLoginDeps{
-					Authenticator: authn, Sessions: sessions, Tokens: newMockGenerator(ctrl), Attempts: attempts,
+					Authenticator: authn, Sessions: sessions, Tokens: newMockGenerator(ctrl), Attempts: lockoutPolicy.Attempts(),
 				}),
-				httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{Authenticator: authn, Attempts: attempts}),
+				httpsec.EnableBasicAuth(httpsec.BasicAuthDeps{Authenticator: authn, Attempts: lockoutPolicy.Attempts()}),
 			)
 			require.NoError(t, err)
 
@@ -1593,13 +1593,29 @@ func TestLockoutCapWiring(t *testing.T) {
 			assert: builds,
 		},
 		{
-			name: "Raw store without a cap: Basic given the store builds",
+			// Any lockout needs each login charged before its password check,
+			// which a raw store cannot do (TestNew_RefusesLockoutAttemptsWithoutCharger).
+			name: "Raw store without a cap: Basic given the store is refused, as it cannot charge",
 			wire: func(t *testing.T) wiring {
 				store := must.Must(lockout.NewMemoryAttemptStore())
 				p, err := lockout.New(lockout.WithAttemptStore(store))
 				require.NoError(t, err)
 
 				return wiring{lockouts: lockouts(p), basic: store}
+			},
+			assert: func(t *testing.T, err error) {
+				t.Helper()
+
+				require.ErrorIs(t, err, httpsec.ErrConfig)
+				assert.ErrorContains(t, err, "BasicAuthDeps.Attempts offers no lockout.Charger")
+			},
+		},
+		{
+			name: "View without a cap: Basic given the view builds",
+			wire: func(*testing.T) wiring {
+				p := must.Must(lockout.New())
+
+				return wiring{lockouts: lockouts(p), basic: p.Attempts()}
 			},
 			assert: builds,
 		},

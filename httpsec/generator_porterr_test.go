@@ -198,7 +198,7 @@ func generatorPortPaths() []generatorPortPath {
 				h.recOpts = []httpsec.RecoveryOption{
 					httpsec.WithRecoveryTokens(gen),
 					httpsec.WithRecoveryLimiter(countingLimiter(t, 0)),
-					httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)),
+					httpsec.WithRecoveryUserLimiter(userChargingLimiter(t, 0)),
 				}
 				h.build(t)
 

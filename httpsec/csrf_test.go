@@ -568,3 +568,88 @@ func TestCSRF_RefusesCleartextTrustedOrigin(t *testing.T) {
 		})
 	}
 }
+
+// TestCSRF_SameOriginAfterHostNormalisation pins the spec scenario "Same-origin
+// check after normalisation": a browser without Fetch Metadata that posts from
+// a page on a trailing-dot or upper-case host to that same host passes, because
+// the Origin's host and the request's host are compared with both normalised
+// as the chain normalises the request (ASCII case, every trailing dot). The
+// normalisation must not open a cross-origin pass: another host, port or
+// scheme, and a host that only Unicode case folding would equate, are still
+// refused. Rows run through Middleware, which normalises the request's host,
+// unless direct is set, where the request is adapted by NewHTTPRequest alone
+// and its host is compared as sent.
+func TestCSRF_SameOriginAfterHostNormalisation(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		host   string // the request's Host; the request is https
+		origin string
+		direct bool
+		assert func(t *testing.T, status int, handlerRan bool)
+	}
+
+	passes := func(t *testing.T, status int, handlerRan bool) {
+		t.Helper()
+		assert.Equal(t, http.StatusOK, status)
+		assert.True(t, handlerRan, "a same-origin post reaches the handler")
+	}
+	refused := func(t *testing.T, status int, handlerRan bool) {
+		t.Helper()
+		assert.Equal(t, http.StatusForbidden, status)
+		assert.False(t, handlerRan, "a cross-origin post never reaches the handler")
+	}
+
+	cases := []testCase{
+		{name: "trailing-dot page posting to its own trailing-dot host", host: "docs.example.", origin: "https://docs.example.", assert: passes},
+		{name: "trailing-dot page posting to the host without the dot", host: "docs.example", origin: "https://docs.example.", assert: passes},
+		{name: "page without the dot posting to a trailing-dot host", host: "docs.example.", origin: "https://docs.example", assert: passes},
+		{name: "upper-case trailing-dot host", host: "DOCS.Example.", origin: "https://docs.example.", assert: passes},
+		{name: "several trailing dots with the default port", host: "docs.example..:443", origin: "https://DOCS.example..", assert: passes},
+		{name: "a trailing-dot host compared as sent, without Middleware", host: "docs.example.", origin: "https://docs.example", direct: true, assert: passes},
+		{name: "the same host still passes", host: "docs.example", origin: "https://docs.example", assert: passes},
+		{name: "another host with a trailing dot", host: "docs.example.", origin: "https://evil.example.", assert: refused},
+		{name: "a suffix of the host", host: "docs.example.", origin: "https://example.", assert: refused},
+		{name: "another host in upper case", host: "docs.example", origin: "https://EVIL.example", assert: refused},
+		{name: "a port that differs", host: "docs.example.", origin: "https://docs.example.:8443", assert: refused},
+		{name: "an http page against an https request", host: "docs.example.", origin: "http://docs.example.", assert: refused},
+		{name: "long s is not s", host: "docs.example", origin: "https://docſ.example", assert: refused},
+		{name: "the Kelvin sign is not k", host: "key.example", origin: "https://Key.example", assert: refused},
+		{name: "the Kelvin sign is not k, without Middleware", host: "key.example", origin: "https://Key.example", direct: true, assert: refused},
+		{name: "a non-ASCII request host matches no ASCII origin", host: "docſ.example", origin: "https://docs.example", assert: refused},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			chain, err := httpsec.New(httpsec.EnableCSRFProtection())
+			require.NoError(t, err)
+
+			req := csrfRequest(t.Context(), http.MethodPost, "https://docs.example/settings",
+				map[string]string{"Origin": tc.origin}, "")
+			req.Host = tc.host
+
+			if tc.direct {
+				out := serve(t, chain, req)
+				status := http.StatusOK
+				if out.err != nil {
+					status = httpsec.StatusForError(out.err)
+				}
+				tc.assert(t, status, out.handlerRan)
+
+				return
+			}
+
+			ran := false
+			rec := httptest.NewRecorder()
+			chain.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				ran = true
+				w.WriteHeader(http.StatusOK)
+			})).ServeHTTP(rec, req)
+
+			tc.assert(t, rec.Code, ran)
+		})
+	}
+}

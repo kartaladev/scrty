@@ -231,7 +231,7 @@ func TestIssuingFailureIsNeverARefusal(t *testing.T) {
 			h.recOpts = []httpsec.RecoveryOption{
 				httpsec.WithRecoveryTokens(failingGenerator(t, cause)),
 				httpsec.WithRecoveryLimiter(countingLimiter(t, 0)),
-				httpsec.WithRecoveryUserLimiter(countingLimiter(t, 0)),
+				httpsec.WithRecoveryUserLimiter(userChargingLimiter(t, 0)),
 			}
 			h.build(t)
 

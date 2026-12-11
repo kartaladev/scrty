@@ -192,8 +192,13 @@ const defaultLockoutCapRetention = 30 * 24 * time.Hour
 //   - the per-source password-login guard of the httpsec chain (50 failures
 //     per 15 minutes by default) bounds what one source can send;
 //   - the escalating waits allow one identifier about 24 failures a day after
-//     the first day, so reaching a streak limit of 100 takes about four days, in which
-//     the owner's own successful login clears the count.
+//     the first day, because each lapse of the wait admits one charged guess
+//     (Policy.Charge), across every replica sharing the attempt store, however
+//     many requests arrive at once. Reaching a streak limit of 100 so takes
+//     about four days, in which the owner's own successful login clears the
+//     count. A login flow that records through Evaluate and RecordFailure
+//     instead of Charge gives a concurrent burst one guess per request in
+//     flight at each lapse, and reaches the limit sooner.
 //
 // The policy cannot tell an identifier that names an account from one that
 // does not, and holds them alike. Held records are never pruned, by the
@@ -202,8 +207,10 @@ const defaultLockoutCapRetention = 30 * 24 * time.Hour
 //
 // The limit is enforced from the consecutive failures the attempt store keeps,
 // which every Store does. Failures count toward the streak limit only when recorded through the
-// policy's view, Attempts, or its RecordFailure, so the view, not the bare
-// store, is what the chain's login endpoints must record into. The httpsec
+// policy's view, Attempts, or its RecordFailure, or when a charged attempt's
+// password is judged wrong (Policy.Fail), so the view, not the bare store, is
+// what the chain's login endpoints must record into. A charge (Policy.Charge)
+// that is refunded, or never judged, does not count toward it. The httpsec
 // chain checks this at construction, but only for policies registered in its
 // engine before httpsec.New runs; a policy with a failure-streak limit added later is not checked.
 // A count below the streak limit expires after the retention (WithFailureStreakRetention,
@@ -232,5 +239,54 @@ func WithFailureStreakRetention(retention time.Duration) Option {
 	return func(p *Policy) {
 		p.capRetention = retention
 		p.setCapRetention = true
+	}
+}
+
+// WithChargeSettleWait replaces how long Charge waits, for a charge refused
+// while this process holds unsettled charges of the same identifier, for one of
+// them to settle before it charges again. The default is DefaultChargeSettleWait
+// (2 seconds, the password provider's default verification-slot wait).
+//
+// A charge counts in the window from the moment it is admitted until it is
+// settled, so without the wait a burst of concurrent logins of one identifier,
+// all with the right password, would see each other's charges and refuse the
+// ones beyond the threshold as locked. A login whose password was right
+// settles by refunding (Refund), so the waiting charge is admitted on its
+// retry; a wrong guess settles with Fail, so the retry stays refused and one
+// guess per lapse still holds. The wait ends with ctx, with Charge returning
+// ctx's error and charging nothing, and it repeats until the charge is
+// admitted, the identifier has nothing of this process's left unsettled, or
+// the bound passes.
+//
+// The bound is hard. It starts at the first refusal and covers every retry,
+// and each retry, even one for a settlement that has just landed, checks ctx
+// and the bound first, so a stream of settlements never carries a caller past
+// it.
+//
+// Pre-authentication (Evaluate) waits the same way, for a window lock its own
+// process's unsettled charges hold up, and still never writes.
+//
+// A password login that waits keeps its verification slot (httpsec takes the
+// slot before the charge, so a busy answer never tells a locked account from a
+// free one). A waiter parks only while a charge of the same identifier is
+// unsettled, and that charge's own login is being verified in a slot, so it
+// holds its slot for about one verification, not the whole bound.
+//
+// A charge counts as unsettled from before its store call, so a charge
+// refused while another's failure is already in the store but its Charge has
+// not yet returned still waits for it. A waiter waits only for the charges in
+// their store call when it was refused, never for ones that start after, so a
+// stream of guesses at a locked identifier cannot keep it waiting: once those
+// charges end refused and nothing is pending, it is refused at once.
+//
+// Only this process's charges are waited for: a charge in flight on another
+// replica sharing the store is not, so concurrent logins of one identifier
+// spread across replicas can still be refused as locked. A held identifier is
+// never waited for: its hold does not lift when a charge settles.
+//
+// Zero turns the wait off. A negative wait is a configuration error.
+func WithChargeSettleWait(wait time.Duration) Option {
+	return func(p *Policy) {
+		p.settleWait = wait
 	}
 }

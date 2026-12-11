@@ -243,13 +243,14 @@ func peEngineFlow(name string, outcome policy.Outcome, kind policy.ChallengeKind
 	}
 }
 
-// refusalOf is outcome when it refuses, and the zero Outcome when it does not.
+// refusalOf is the outcome the engine reduces a policy's answer to. An allow
+// that carries a reason is contradictory, and the engine denies it.
 func refusalOf(outcome policy.Outcome) policy.Outcome {
-	if outcome == policy.Deny || outcome == policy.Challenge {
-		return outcome
+	if outcome == policy.Allow {
+		return policy.Deny
 	}
 
-	return 0
+	return outcome
 }
 
 // peFlows are the sites, each reached the way a caller reaches it.
@@ -267,7 +268,7 @@ func peFlows() []peFlow {
 	return []peFlow{
 		peEngineFlow("engine: a consumer policy's deny reason", policy.Deny, policy.ChallengeNone, 1),
 		peEngineFlow("engine: a consumer policy's challenge reason", policy.Challenge, policy.ChallengeMFA, 1),
-		peEngineFlow("engine: a consumer policy's allow reason is dropped", policy.Allow, policy.ChallengeNone, 0),
+		peEngineFlow("engine: a consumer policy's allow reason is denied", policy.Allow, policy.ChallengeNone, 1),
 		{
 			name: "mfa: enrolment lookup in the second walk (enrolledOnAny)", aborts: 1,
 			build: func(t *testing.T, err error, lg *slog.Logger) func(context.Context) (string, error) {

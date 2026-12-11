@@ -2,6 +2,7 @@ package httpsec
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -29,13 +30,12 @@ import (
 // what they have found.
 const DefaultBasicAuthRealm = "Restricted"
 
-// basicPrefix is matched exactly, with its trailing space and its case.
-//
-// A case-insensitive match here would also claim headers meant for another
-// scheme registered at a nearby slot, and this interceptor answers every header
-// it claims — a header it claimed by mistake is a request refused rather than
-// one passed on.
-const basicPrefix = "Basic "
+// basicScheme is the scheme Basic claims, matched as RFC 9110 §11.1 and
+// §11.4 define it (presentedCredential): without regard to case, and
+// followed by one or more spaces and a credential. A header naming any other
+// scheme, or this one with nothing after it, is not claimed and passes
+// through.
+const basicScheme = "Basic"
 
 // basicAuth authenticates a Basic credential and establishes no session.
 type basicAuth struct {
@@ -116,12 +116,12 @@ func (b *basicAuth) flushRefusalLogs() error {
 // answered 403, carries none. What the protected handler
 // returns is its own, and is never challenged here.
 func (b *basicAuth) Intercept(ex *Exchange, next Next) error {
-	header := ex.Request.Header("Authorization")
-	if !strings.HasPrefix(header, basicPrefix) {
+	credential, ok := presentedCredential(ex.Request.Header("Authorization"), basicScheme, false)
+	if !ok {
 		return next(ex)
 	}
 
-	auth, err := b.authenticate(ex, strings.TrimPrefix(header, basicPrefix))
+	auth, err := b.authenticate(ex, credential)
 	if err != nil {
 		err = answerBusy(ex, err)
 
@@ -220,14 +220,34 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 			return nil, err
 		}
 
-		// A source hammering a locked account spends its own allowance.
-		recordSourceFailure(ctx, b.guard, src)
-		emitEvent(ctx, userEvent(event.AuthnLoginFail, event.OutcomeFailure, "", factor.Basic))
-
 		// Concealed, the lock is a 401 and challenged; disclosed, a 429,
 		// which is not.
-		return nil, refuseLocked(ctx, b.authn, b.discloseLocks,
-			identity.NewUsernamePassword(username, password), err)
+		return nil, b.refuseLocked(ctx, src, username, password, err)
+	}
+
+	// The lockout's charge, once the pre-authentication phase let the attempt
+	// through and before the password is checked, as at the login form (see
+	// judgePassword): of the attempts racing for one identifier when its wait
+	// lapses, exactly one has its password checked. A charge refused is a lock;
+	// one the store could not take is denied, a 403 with no challenge, with
+	// nothing checked and nothing charged to the source.
+	charge, err := chargeAttempt(ctx, b.log, b.attempts, at)
+	if err != nil {
+		if !errors.Is(err, lockout.ErrAccountLocked) {
+			return nil, err
+		}
+
+		return nil, b.refuseLocked(ctx, src, username, password, err)
+	}
+	defer charge.refundUnsettled(ctx, b.log)
+
+	// A caller that left once its charge was taken has nothing judged: the
+	// charge is refunded and no password is compared. The source still pays,
+	// as for any load its hang-up ended.
+	if charge.active() && ctx.Err() != nil {
+		recordSourceFailure(ctx, b.guard, src)
+
+		return nil, resolveEndedByCaller(ctx)
 	}
 
 	verifyCtx, upgrade := requestRehash(ctx, b.rehash)
@@ -267,22 +287,34 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 		// an attempt store that honours cancellation would otherwise drop the
 		// failure. Reset is different, and stays on the request's context:
 		// nobody is owed a clearing the client did not wait for.
+		var held error
+
 		if credentialRefused(ctx, err) {
 			emitEvent(ctx, userEvent(event.AuthnLoginFail, event.OutcomeFailure, "", factor.Basic))
 
-			// The lockout's view reports a lock this failure decides, with the
-			// factor the context names.
-			bounded, cancel := detach.Bounded(ctx, detach.WriteTimeout)
-			defer cancel()
+			if charge.active() {
+				// The charge taken before the check counts as the failure:
+				// nothing further is recorded (attemptCharge.fail).
+				held = charge.fail(ctx, b.log, factor.Basic)
+			} else {
+				// The lockout's view reports a lock this failure decides, with
+				// the factor the context names.
+				bounded, cancel := detach.Bounded(ctx, detach.WriteTimeout)
+				defer cancel()
 
-			// Under the key the pre-authentication phase judged, which lockout
-			// reports, and under the identifier as typed, which the automation
-			// challenge reads, unreported so one account's lock is reported
-			// once, in one pair write: see recordAttemptFailure.
-			recordAttemptFailure(eventsink.WithFactor(bounded, factor.Basic), ctx, b.log, b.attempts, at, now)
+				// Under the key the pre-authentication phase judged, which
+				// lockout reports, and under the identifier as typed, which the
+				// automation challenge reads, unreported so one account's lock
+				// is reported once, in one pair write: see recordAttemptFailure.
+				recordAttemptFailure(eventsink.WithFactor(bounded, factor.Basic), ctx, b.log, b.attempts, at, now)
+			}
 		}
 
 		recordSourceFailure(ctx, b.guard, src)
+
+		if held != nil {
+			return nil, refuseHeld(b.discloseLocks, err, held)
+		}
 
 		// The authenticator's own refusal, not a restatement of it: it already
 		// carries no detail that would tell one refusal from another, unless
@@ -299,6 +331,10 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 		return nil, requireUserIdentifier(ctx,
 			loginTailDeps{log: b.log, sampler: b.sampler, now: b.now}, &policy.Input{})
 	}
+
+	// A right password is no failure: its charge is given back before the
+	// clearing, so the clearing reports only the failures before it.
+	charge.refundUnsettled(ctx, b.log)
 
 	// A proven password supersedes the guesses before it, as at the login
 	// form: a Basic client's typos must not add up to a lock its owner keeps
@@ -324,6 +360,20 @@ func (b *basicAuth) authenticate(ex *Exchange, credential string) (*authenticate
 	runRehash(ctx, b.log, b.rehash, upgrade)
 
 	return auth, nil
+}
+
+// refuseLocked refuses a locked account, found by the pre-authentication
+// phase or by the lockout's charge: the source spends its own allowance, the
+// failure is reported, and the lock is answered as login answers it
+// (refuseLocked).
+func (b *basicAuth) refuseLocked(
+	ctx context.Context, src ratelimit.Source, username string, password []byte, reason error,
+) error {
+	// A source hammering a locked account spends its own allowance.
+	recordSourceFailure(ctx, b.guard, src)
+	emitEvent(ctx, userEvent(event.AuthnLoginFail, event.OutcomeFailure, "", factor.Basic))
+
+	return refuseLocked(ctx, b.authn, b.discloseLocks, identity.NewUsernamePassword(username, password), reason)
 }
 
 // decodeBasic reads the user-id and password out of the credential.
@@ -385,24 +435,26 @@ type BasicAuthDeps struct {
 	// establishes no session and no token, so nothing it writes needs one.
 	Authenticator authenticate.Authenticator
 
-	// Attempts is where a refused credential is recorded. Supply the
-	// account-lockout policy's own view, [lockout.Policy.Attempts]: it records
-	// into the store the policy reads, and it is what reports lockout transitions
-	// to an observer the policy was given and a lock as the security events
-	// authn_login_fail_max and authn_login_lock. A bare store the policy also
-	// reads locks just the same, but nothing recorded through it is reported. A password
-	// guessed at over Basic counts towards the same lockout as one guessed at over
-	// the login form. A successful authentication clears the account's failures
-	// (or the identifier's, for an authenticator that resolves no account)
-	// through it, as form login does.
+	// Attempts is where a refused credential is charged, before its password
+	// is checked. Supply the account-lockout policy's own view,
+	// [lockout.Policy.Attempts]: it records into the store the policy reads;
+	// it charges each request before its password is checked
+	// (lockout.Charger); and it is what reports lockout transitions to an
+	// observer the policy was given and a lock as the security events
+	// authn_login_fail_max and authn_login_lock. A password guessed at over
+	// Basic counts towards the same lockout as one guessed at over the login
+	// form. A successful authentication clears the account's failures (or the
+	// identifier's, for an authenticator that resolves no account) through it,
+	// as form login does.
 	//
-	// When the policy has a consecutive-failure cap (lockout.WithFailureStreakLimit),
-	// its view is required: only the view advances the consecutive count, so
-	// any other store here, the policy's own bare store included, fails New
-	// with a configuration error naming this field. That check covers only
-	// the policies registered in the engine before New runs: a capped policy
-	// added later is not checked, and its view must still be what this login
-	// records into.
+	// While a lockout policy is registered in the engine, this store must offer
+	// lockout.Charger: a bare store, or a wrapper around the view that does not
+	// forward it, fails New with a configuration error naming this field. When
+	// the policy has a consecutive-failure cap (lockout.WithFailureStreakLimit),
+	// the view itself is required: only the view advances the consecutive
+	// count. Both checks cover only the policies registered in the engine
+	// before New runs. On a chain with no lockout policy any store will do, and
+	// a refused password is recorded into it after the check.
 	Attempts policy.AttemptStore
 }
 
@@ -416,8 +468,10 @@ type BasicAuthOption func(*basicAuth) error
 // carries.
 //
 // Default: the realm DefaultBasicAuthRealm, named in the WWW-Authenticate
-// header a refusal carries. Requests whose Authorization header does not start
-// with the exact prefix "Basic " pass through untouched.
+// header a refusal carries. The scheme is matched as RFC 9110 §11.1 and §11.4
+// define it: "Basic" in any letter case, followed by one or more spaces and the
+// credential. Requests whose Authorization header names another scheme, or
+// "Basic" with no credential after it, pass through untouched.
 //
 // Basic authentication is stateless: it opens no session and issues no token,
 // so a caller presents its credential on every request and has nothing to come
@@ -436,7 +490,16 @@ type BasicAuthOption func(*basicAuth) error
 //     reason, except a locked account, which by default is refused as a
 //     wrong password after a decoy password verification (WithLockDisclosure)
 //     and counts against the source.
-//  4. Authenticate. A failure is recorded against the account and the source.
+//  4. Charge the account lockout, as form login does (see EnableFormLogin,
+//     step 4): with the lockout policy's view as BasicAuthDeps.Attempts, the
+//     failure is recorded before the password is checked, so of the requests
+//     racing for an account when its wait lapses exactly one is checked; the
+//     others are refused as a lock. A charge the store cannot take is denied
+//     (a 403, unchallenged) before any password work.
+//  5. Authenticate. A wrong password counts the charge
+//     (lockout.Policy.Fail), or, with a store that offers no charge, is
+//     recorded against the account; it is counted against the source too.
+//     Every other outcome gives the charge back (lockout.Policy.Refund).
 //     A user store that could not answer (authenticate.ErrUnavailable)
 //     judged no credential: it is refused with that error, answered as a
 //     wrong password is, 401 with the challenge, and counted once against
@@ -458,7 +521,7 @@ type BasicAuthOption func(*basicAuth) error
 //     and the request still succeeds. It costs one reset of
 //     the attempt store per successful request; for a policy with a cap that
 //     reset clears both the failure log and the consecutive count.
-//  5. Run the stateless-authentication phase, and continue with the caller
+//  6. Run the stateless-authentication phase, and continue with the caller
 //     published.
 //
 // Every refusal StatusForError answers 401 carries the WWW-Authenticate

@@ -190,14 +190,14 @@ func (p *Provider) logAndReportEndFailure(ctx context.Context, r session.EndRepo
 // selectorOf reads what a report names, the narrowest selection first.
 func selectorOf(r session.EndReport) (SignInSelector, bool) {
 	switch {
-	case r.Family != id.Nil:
+	case !r.Family.IsZero():
 		return SignInSelector{Family: r.Family}, true
 	case r.ExternalIssuer != "" && r.ExternalSessionID != "":
 		return SignInSelector{ExternalIssuer: r.ExternalIssuer, ExternalSessionID: r.ExternalSessionID}, true
 	case r.User == "" || r.ExternalSessionID != "":
 		// A session without its issuer names no sign-in, and must not widen to the user's.
 		return SignInSelector{}, false
-	case r.KeptFamily != id.Nil:
+	case !r.KeptFamily.IsZero():
 		return SignInSelector{User: r.User, ExceptFamily: r.KeptFamily}, true
 	case r.ExternalIssuer != "":
 		return SignInSelector{User: r.User, ExternalIssuer: r.ExternalIssuer}, true

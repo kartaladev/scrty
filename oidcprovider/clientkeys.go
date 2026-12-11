@@ -41,11 +41,17 @@ type clientKeySets struct {
 	flight singleflight.Group
 
 	mu      sync.Mutex
-	entries map[string]*clientKeySet
+	entries map[string]*clientKeySet // by client identifier
+	swept   time.Time                // when idle entries were last dropped
 }
+
+// sweepEvery is how seldom idle entries are looked for: at most once in this time, on
+// a write.
+const sweepEvery = time.Minute
 
 // clientKeySet is what is known of one client's published set.
 type clientKeySet struct {
+	uri     string // the document the entry is of; a client moved elsewhere starts afresh
 	set     jwk.Set
 	fetched time.Time // when set was fetched; zero until the first success
 
@@ -59,8 +65,10 @@ type clientKeySet struct {
 // for no particular key. An error is an outage and no verdict on the client.
 func (c *clientKeySets) get(ctx context.Context, clientID, uri, kid string) (jwk.Set, error) {
 	// A client identifier is printable ASCII, so this cannot run two clients together.
-	// The URI is in the key so that a client moved elsewhere starts afresh. A deleted
-	// client's entry stays, and only registered clients ever get one.
+	// The flight is keyed by the URI too, so a fetch of a moved client's old document
+	// is never shared with a fetch of its new one. The cache keeps one entry per client:
+	// a change of URI replaces it, and idle entries are dropped on a write, so a
+	// deleted client's entry does not stay for good.
 	key := clientID + "\x00" + uri
 
 	// The clock is the consumer's, so it is read before mu is taken: a panic in it
@@ -72,7 +80,7 @@ func (c *clientKeySets) get(ctx context.Context, clientID, uri, kid string) (jwk
 		held bool
 	)
 	c.locked(func() {
-		e = c.entry(key)
+		e = c.entry(clientID, uri, now)
 		if held = c.holds(e, kid, now); held {
 			set = e.set
 		}
@@ -85,7 +93,7 @@ func (c *clientKeySets) get(ctx context.Context, clientID, uri, kid string) (jwk
 	// leaving does not fail those sharing it. The outbound client's timeout bounds it,
 	// and each caller stops waiting when its own context ends.
 	ch := c.flight.DoChan(key, func() (any, error) {
-		return c.settle(context.WithoutCancel(ctx), e, uri, kid, now)
+		return c.settle(context.WithoutCancel(ctx), clientID, e, uri, kid, now)
 	})
 
 	select {
@@ -123,12 +131,12 @@ var errFlightPanicked = fmt.Errorf("%w: a client key set fetch panicked: %w", Er
 //
 // mu is only ever held through locked, and never around consumer code, so a panic
 // cannot leave it held.
-func (c *clientKeySets) settle(ctx context.Context, e *clientKeySet, uri, kid string, seen time.Time) (jwk.Set, error) {
+func (c *clientKeySets) settle(ctx context.Context, clientID string, e *clientKeySet, uri, kid string, seen time.Time) (jwk.Set, error) {
 	var set jwk.Set
 	returned := false
 	err := recovered.Call(ctx, c.logger, clientKeysFlight, func() error {
 		var err error
-		set, err = c.settleEntry(ctx, e, uri, kid, &seen)
+		set, err = c.settleEntry(ctx, clientID, e, uri, kid, &seen)
 		returned = true
 
 		return err
@@ -146,7 +154,10 @@ func (c *clientKeySets) settle(ctx context.Context, e *clientKeySet, uri, kid st
 
 		return nil
 	})
-	c.locked(func() { e.failed, e.until = errFlightPanicked, now.Add(c.cooldown) })
+	c.locked(func() {
+		c.attach(clientID, e)
+		e.failed, e.until = errFlightPanicked, now.Add(c.cooldown)
+	})
 
 	return nil, errFlightPanicked
 }
@@ -155,7 +166,7 @@ func (c *clientKeySets) settle(ctx context.Context, e *clientKeySet, uri, kid st
 // finished after the caller looked may have filled the entry, opened a failure window
 // or claimed the cooldown. It is what lets the cooldown hold however callers
 // interleave. Each clock read that returns is stored in seen.
-func (c *clientKeySets) settleEntry(ctx context.Context, e *clientKeySet, uri, kid string, seen *time.Time) (jwk.Set, error) {
+func (c *clientKeySets) settleEntry(ctx context.Context, clientID string, e *clientKeySet, uri, kid string, seen *time.Time) (jwk.Set, error) {
 	now := c.clock.Now()
 	*seen = now
 
@@ -188,6 +199,7 @@ func (c *clientKeySets) settleEntry(ctx context.Context, e *clientKeySet, uri, k
 	now = c.clock.Now()
 	*seen = now
 	c.locked(func() {
+		c.attach(clientID, e)
 		if err != nil {
 			e.failed, e.until = err, now.Add(c.cooldown)
 
@@ -242,18 +254,58 @@ func (c *clientKeySets) locked(f func()) {
 	f()
 }
 
-// entry returns the entry for key, creating an empty one. The caller holds mu.
-func (c *clientKeySets) entry(key string) *clientKeySet {
+// entry returns the client's entry for uri, creating an empty one, and replacing one of
+// another URI, so no key of the old document survives. It first drops idle entries,
+// when a sweepEvery has passed. A sweep may drop an entry while its fetch is in flight;
+// the fetch then re-attaches its entry when it settles (see attach), so its result and
+// any failure window it opens are kept. The caller holds mu.
+func (c *clientKeySets) entry(clientID, uri string, now time.Time) *clientKeySet {
 	if c.entries == nil {
 		c.entries = make(map[string]*clientKeySet)
 	}
-	e, ok := c.entries[key]
-	if !ok {
-		e = &clientKeySet{}
-		c.entries[key] = e
+	if now.Sub(c.swept) >= sweepEvery {
+		c.sweep(now)
+		c.swept = now
+	}
+	e, ok := c.entries[clientID]
+	if !ok || e.uri != uri {
+		e = &clientKeySet{uri: uri}
+		c.entries[clientID] = e
 	}
 
 	return e
+}
+
+// attach puts e back in the cache when a sweep dropped it while its fetch was in
+// flight, or when a later call made an empty entry for the same URI meanwhile: both
+// are of no use without the result of that fetch. An entry of another URI, or one with
+// anything written to it, is the client's and stays. The caller holds mu.
+func (c *clientKeySets) attach(clientID string, e *clientKeySet) {
+	cur, ok := c.entries[clientID]
+	if ok && (cur == e || cur.uri != e.uri || !cur.unwritten()) {
+		return
+	}
+	if c.entries == nil {
+		c.entries = make(map[string]*clientKeySet)
+	}
+	c.entries[clientID] = e
+}
+
+// unwritten says nothing was ever written to the entry: its fetch is in flight.
+func (e *clientKeySet) unwritten() bool {
+	return e.fetched.IsZero() && e.until.IsZero() && e.cooled.IsZero()
+}
+
+// sweep drops the entries that are past their lifetime and have no failure window or
+// cooldown open. An entry never written to is a fetch in flight, and is kept. The caller
+// holds mu.
+func (c *clientKeySets) sweep(now time.Time) {
+	for id, e := range c.entries {
+		if e.unwritten() || c.fresh(e, now) || now.Before(e.until) || now.Before(e.cooled) {
+			continue
+		}
+		delete(c.entries, id)
+	}
 }
 
 // fresh says the entry's set is within its lifetime. The caller holds mu.

@@ -443,20 +443,30 @@ func isJSONContentType(lines []string) bool {
 // checkAdminKeys walks the tokens of body, a valid JSON object, and refuses
 // nesting past adminBodyMaxDepth (ErrAdminMalformed), then every top-level key
 // that is not exactly one of allowed or that appeared before
-// (ErrAdminFieldRefused). A key is compared as decoded, so "\u006eame" is
-// "name". Numbers are scanned as text, so one out of float range is judged
-// later, by the field that cannot hold it.
+// (ErrAdminFieldRefused). A key repeated inside any nested object, at any
+// depth and inside arrays too, is refused the same way and names the top-level
+// field that holds it, never the nested key. Each object has its own set of
+// names, so sibling objects may reuse one. A key is compared as decoded and
+// case-sensitively, so "\u006eame" is "name" and "Tier" is not "tier". The
+// sets hold only names already inside the body, which the caller has bounded
+// by the body limit. Numbers are scanned as text, so one out of float range is
+// judged later, by the field that cannot hold it.
 func checkAdminKeys(body []byte, allowed []string) error {
 	type frame struct {
 		object bool
 		// key is set while the next string token of an object is a name.
 		key bool
+		// names holds the decoded names this object has had, for a nested
+		// object (the top-level object uses seen), allocated on its first name.
+		names map[string]struct{}
 	}
 
 	var (
 		dec   = json.NewDecoder(bytes.NewReader(body))
 		stack = make([]frame, 0, 4)
 		seen  = make(map[string]struct{})
+		// field is the top-level field whose value the walk is inside.
+		field string
 	)
 
 	// UseNumber keeps a number as its text. Without it the scan converts every
@@ -511,13 +521,25 @@ func checkAdminKeys(body []byte, allowed []string) error {
 
 		top.key = false
 
-		if len(stack) != 1 {
-			continue
-		}
-
 		// Invariant: a token in a name position is a string, so the
 		// assertion cannot fail.
 		name, _ := tok.(string)
+
+		if len(stack) != 1 {
+			if top.names == nil {
+				top.names = make(map[string]struct{})
+			}
+
+			if _, dup := top.names[name]; dup {
+				return adminFieldRefused(field)
+			}
+
+			top.names[name] = struct{}{}
+
+			continue
+		}
+
+		field = name
 		if _, dup := seen[name]; dup || !slices.Contains(allowed, name) {
 			return adminFieldRefused(name)
 		}

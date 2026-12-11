@@ -807,6 +807,53 @@ func TestCountingAttempts(t *testing.T) {
 				assert.Zero(t, keys)
 			},
 		},
+		{
+			// A login charges its failure before the password check: an
+			// admitted charge of two keys is what a known login records.
+			name: "an admitted charge of different keys counts two",
+			expect: func(m *MockStoreMockRecorder) {
+				m.ChargeFailures(gomock.Any(), "acct", "typed", at, gomock.Any()).Return(lockout.NewCharge("r"), nil)
+			},
+			call: chargeCall("acct", "typed", at),
+			assert: func(t *testing.T, keys int64, err error) {
+				require.NoError(t, err)
+				assert.EqualValues(t, 2, keys)
+			},
+		},
+		{
+			name: "an admitted charge of the same key counts one",
+			expect: func(m *MockStoreMockRecorder) {
+				m.ChargeFailures(gomock.Any(), "k", "k", at, gomock.Any()).Return(lockout.NewCharge("r"), nil)
+			},
+			call: chargeCall("k", "k", at),
+			assert: func(t *testing.T, keys int64, err error) {
+				require.NoError(t, err)
+				assert.EqualValues(t, 1, keys)
+			},
+		},
+		{
+			name: "a charge not admitted counts nothing",
+			expect: func(m *MockStoreMockRecorder) {
+				m.ChargeFailures(gomock.Any(), "acct", "typed", at, gomock.Any()).Return(lockout.Charge{}, nil)
+			},
+			call: chargeCall("acct", "typed", at),
+			assert: func(t *testing.T, keys int64, err error) {
+				require.NoError(t, err)
+				assert.Zero(t, keys)
+			},
+		},
+		{
+			name: "a charge whose typed record was dropped counts nothing",
+			expect: func(m *MockStoreMockRecorder) {
+				m.ChargeFailures(gomock.Any(), "acct", "typed", at, gomock.Any()).
+					Return(lockout.NewCharge("r"), lockout.ErrTypedRecordNotStored)
+			},
+			call: chargeCall("acct", "typed", at),
+			assert: func(t *testing.T, keys int64, err error) {
+				require.ErrorIs(t, err, lockout.ErrTypedRecordNotStored)
+				assert.Zero(t, keys)
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -821,5 +868,14 @@ func TestCountingAttempts(t *testing.T) {
 			err := tc.call(t.Context(), countingAttempts{Store: store, keys: &keys})
 			tc.assert(t, keys.Load(), err)
 		})
+	}
+}
+
+// chargeCall is a TestCountingAttempts call that charges key and typed at at.
+func chargeCall(key, typed string, at time.Time) func(ctx context.Context, a countingAttempts) error {
+	return func(ctx context.Context, a countingAttempts) error {
+		_, err := a.ChargeFailures(ctx, key, typed, at, lockout.ChargeRule{})
+
+		return err
 	}
 }

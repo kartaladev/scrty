@@ -128,6 +128,13 @@ const (
 	maxRecordThreads    uint64 = 16
 	maxRecordSaltLen           = 64 // bytes
 	maxRecordKeyLen            = 64 // bytes
+
+	// minRecordKeyLen and minRecordSaltLen are the floors on a stored record.
+	// A record with a 1-byte derived key is a lottery, not a verifier: about one
+	// wrong password in 256 would match it. A record below a floor is not
+	// recognised and never matches, whatever wrote it.
+	minRecordKeyLen  = 16 // bytes
+	minRecordSaltLen = 8  // bytes
 )
 
 // The OWASP floors for Argon2id. Memory and iterations trade against each other,
@@ -208,8 +215,11 @@ func (e *Argon2idEncoder) validateCeilings() error {
 // The encoder itself bounds nothing: the peak is the memory times the number of
 // derivations running at once. The authenticator bounds that number with its
 // verification slots (authenticate.WithPasswordVerificationLimit), so size the
-// slots from the memory budget: slots times this memory is the most the
-// authenticator allocates. The source rate limit bounds sustained guessing, not
+// slots from the memory budget. A verification derives with the memory its
+// stored record demands, and a record stronger than this encoder's is not
+// downgraded, so the peak is slots × the largest memory any stored record
+// demands, at most 1 GiB, which can exceed slots times this encoder's own
+// memory. The source rate limit bounds sustained guessing, not
 // a burst of concurrent attempts. A caller that runs Match outside the
 // authenticator bounds its own concurrency.
 func NewArgon2idEncoder(opts ...Argon2idOption) (*Argon2idEncoder, error) {
@@ -308,13 +318,19 @@ func parseArgon2id(encoded []byte) (
 		return 0, 0, 0, nil, nil, false
 	}
 
+	// Measured before decoding, so an oversized field costs a length check and
+	// not an allocation the size of the field.
+	if b64.DecodedLen(len(parts[4])) > maxRecordSaltLen || b64.DecodedLen(len(parts[5])) > maxRecordKeyLen {
+		return 0, 0, 0, nil, nil, false
+	}
+
 	salt, err = b64.DecodeString(parts[4])
-	if err != nil || len(salt) == 0 || len(salt) > maxRecordSaltLen {
+	if err != nil || len(salt) < minRecordSaltLen || len(salt) > maxRecordSaltLen {
 		return 0, 0, 0, nil, nil, false
 	}
 
 	key, err = b64.DecodeString(parts[5])
-	if err != nil || len(key) == 0 || len(key) > maxRecordKeyLen {
+	if err != nil || len(key) < minRecordKeyLen || len(key) > maxRecordKeyLen {
 		return 0, 0, 0, nil, nil, false
 	}
 

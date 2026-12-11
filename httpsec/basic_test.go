@@ -83,14 +83,20 @@ func TestBasicAuth(t *testing.T) {
 			},
 		},
 		{
-			name:    "the prefix is matched exactly, so a lowercase scheme is not claimed",
-			engine:  noEngine,
-			wire:    func(*testing.T, *authHarness) {},
+			name:   "the scheme is matched in any case, so a lowercase scheme is claimed",
+			engine: noEngine,
+			wire: func(_ *testing.T, h *authHarness) {
+				h.expectAuthenticated(testPrincipal())
+				h.attempts.EXPECT().Reset(gomock.Any(), identKey("ada")).Return(nil)
+			},
 			request: func(ctx context.Context) *http.Request { return rawBasicRequest(ctx, "basic YWRhOnMzY3JldA==") },
 			assert: func(t *testing.T, s served) {
 				require.NoError(t, s.err)
-				assert.True(t, s.handlerRan,
-					"a loose match here would claim headers meant for a neighbouring scheme")
+				require.True(t, s.handlerRan)
+
+				auth, ok := authenticate.AuthenticationFromContext(s.handled.Context())
+				require.True(t, ok, "RFC 9110 compares the scheme without regard to case")
+				assert.Equal(t, identity.UserID("u-1"), auth.Principal.ID)
 			},
 		},
 		{

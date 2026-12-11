@@ -217,6 +217,11 @@ const (
 	// maxRecordParallelism bounds p, which multiplies both the work and, in the
 	// working memory, the term that N alone does not account for.
 	maxRecordParallelism = 16
+	// maxScryptSaltLen and maxScryptKeyLen bound the salt and the derived key a
+	// record may carry, the same 64 bytes as Argon2id's, so a record cannot make
+	// Match allocate a derived key of its own choosing.
+	maxScryptSaltLen = 64
+	maxScryptKeyLen  = 64
 )
 
 // scryptFootprintWithinCeiling reports whether deriving at N, r and p stays
@@ -259,11 +264,17 @@ func parseScrypt(encoded []byte) (n, r, p int, salt, key []byte, ok bool) {
 		return 0, 0, 0, nil, nil, false
 	}
 
-	if salt, err = b64.DecodeString(parts[4]); err != nil || len(salt) == 0 {
+	// Measured before decoding, so an oversized field costs a length check and
+	// not an allocation the size of the field.
+	if b64.DecodedLen(len(parts[4])) > maxScryptSaltLen || b64.DecodedLen(len(parts[5])) > maxScryptKeyLen {
 		return 0, 0, 0, nil, nil, false
 	}
 
-	if key, err = b64.DecodeString(parts[5]); err != nil || len(key) == 0 {
+	if salt, err = b64.DecodeString(parts[4]); err != nil || len(salt) < minRecordSaltLen || len(salt) > maxScryptSaltLen {
+		return 0, 0, 0, nil, nil, false
+	}
+
+	if key, err = b64.DecodeString(parts[5]); err != nil || len(key) < minRecordKeyLen || len(key) > maxScryptKeyLen {
 		return 0, 0, 0, nil, nil, false
 	}
 

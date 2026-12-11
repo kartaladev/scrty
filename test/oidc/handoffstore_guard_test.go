@@ -36,6 +36,12 @@ const (
 	handoffDefectAcceptsZeroCutoff handoffDefect = "accepts-zero-cutoff"
 	// FindByTokenID hands back the store's own record.
 	handoffDefectFindReturnsSharedPointer handoffDefect = "find-returns-shared-pointer"
+	// Insert keeps every field but the binding.
+	handoffDefectDropsBinding handoffDefect = "drops-binding"
+	// Insert stores a record whose binding is not Valid.
+	handoffDefectAcceptsUnbound handoffDefect = "accepts-unbound"
+	// FindByTokenID hands back the store's own binding digest.
+	handoffDefectSharesDigest handoffDefect = "shares-digest"
 )
 
 // everyHandoffDefect is every flaw the guard expects the suite to catch.
@@ -44,6 +50,9 @@ var everyHandoffDefect = []handoffDefect{
 	handoffDefectReadThenWrite,
 	handoffDefectAcceptsZeroCutoff,
 	handoffDefectFindReturnsSharedPointer,
+	handoffDefectDropsBinding,
+	handoffDefectAcceptsUnbound,
+	handoffDefectSharesDigest,
 }
 
 // brokenHandoffStore is a handoff store over process memory carrying exactly
@@ -79,8 +88,11 @@ func (s *brokenHandoffStore) meet(want int64) {
 	}
 }
 
-func cloneBrokenHandoffRecord(rec oidc.HandoffRecord) *oidc.HandoffRecord {
+func cloneBrokenHandoffRecord(rec oidc.HandoffRecord, shareDigest bool) *oidc.HandoffRecord {
 	rec.SecretHash = append([]byte(nil), rec.SecretHash...)
+	if !shareDigest {
+		rec.Binding.Digest = append([]byte(nil), rec.Binding.Digest...)
+	}
 	if rec.ConsumedAt != nil {
 		at := *rec.ConsumedAt
 		rec.ConsumedAt = &at
@@ -89,10 +101,17 @@ func cloneBrokenHandoffRecord(rec oidc.HandoffRecord) *oidc.HandoffRecord {
 }
 
 func (s *brokenHandoffStore) Insert(_ context.Context, rec oidc.HandoffRecord) error {
+	if !rec.Binding.Valid() && s.d != handoffDefectAcceptsUnbound {
+		return oidc.ErrHandoffUnbound
+	}
+	if s.d == handoffDefectDropsBinding {
+		rec.Binding = oidc.HandoffBinding{}
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.records[rec.TokenID] = cloneBrokenHandoffRecord(rec)
+	s.records[rec.TokenID] = cloneBrokenHandoffRecord(rec, false)
 	return nil
 }
 
@@ -107,7 +126,7 @@ func (s *brokenHandoffStore) FindByTokenID(_ context.Context, tokenID string) (*
 	if s.d == handoffDefectFindReturnsSharedPointer {
 		return rec, nil
 	}
-	return cloneBrokenHandoffRecord(*rec), nil
+	return cloneBrokenHandoffRecord(*rec, s.d == handoffDefectSharesDigest), nil
 }
 
 func (s *brokenHandoffStore) Consume(_ context.Context, tokenID string, at time.Time) error {

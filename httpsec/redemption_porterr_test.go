@@ -497,12 +497,12 @@ type oidcRedemptionPortSite struct {
 }
 
 // handoffRedeemerFunc adapts a function to httpsec.HandoffRedeemer.
-type handoffRedeemerFunc func(context.Context, string, ...oidc.RedeemCheck) (oidc.HandoffResult, error)
+type handoffRedeemerFunc func(context.Context, string, oidc.BindingProof, ...oidc.RedeemCheck) (oidc.HandoffResult, error)
 
 func (f handoffRedeemerFunc) Redeem(
-	ctx context.Context, code string, checks ...oidc.RedeemCheck,
+	ctx context.Context, code string, proof oidc.BindingProof, checks ...oidc.RedeemCheck,
 ) (oidc.HandoffResult, error) {
-	return f(ctx, code, checks...)
+	return f(ctx, code, proof, checks...)
 }
 
 func oidcRedemptionPortSites() []oidcRedemptionPortSite {
@@ -535,7 +535,7 @@ func oidcRedemptionPortSites() []oidcRedemptionPortSite {
 				res := h.handoffResult()
 
 				return []httpsec.OIDCOption{httpsec.WithOIDCHandoffRedeemer(handoffRedeemerFunc(func(
-					ctx context.Context, _ string, checks ...oidc.RedeemCheck,
+					ctx context.Context, _ string, _ oidc.BindingProof, checks ...oidc.RedeemCheck,
 				) (oidc.HandoffResult, error) {
 					c := oidc.RedeemCandidate{Principal: *res.Principal, Provider: res.Provider}
 					for _, check := range checks {

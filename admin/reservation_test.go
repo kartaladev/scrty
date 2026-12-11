@@ -220,7 +220,7 @@ func TestImporter_ReleaseGiven(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			store, rec := NewMockImportStore(ctrl), NewMockRecognizer(ctrl)
 			rec.EXPECT().Recognizes(gomock.Any()).Return(true)
-			store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), tc.want).Return(admin.ImportUpdated, nil)
+			store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), tc.want).Return(admin.ImportResult{Outcome: admin.ImportUpdated}, nil)
 
 			im, err := admin.NewImporter(store, rec, append([]admin.ImporterOption{admin.WithClock(fixedClock())}, tc.opts...)...)
 			require.NoError(t, err)

@@ -540,7 +540,7 @@ func (l *formLogin) attemptPasswordAs(
 	}
 	defer release()
 
-	return l.judgePassword(held, username, password, now, func() {
+	return l.judgePassword(held, username, password, now, release, func() {
 		recordSourceFailure(ctx, l.guard, src)
 	}, refused)
 }
@@ -572,14 +572,15 @@ func (l *formLogin) authenticatePassword(
 	password []byte,
 	now time.Time,
 ) (*authenticate.Authentication, error) {
-	auth, _, err := l.judgePassword(ctx, username, password, now, func() {}, nil)
+	auth, _, err := l.judgePassword(ctx, username, password, now, func() {}, func() {}, nil)
 
 	return auth, err
 }
 
 // judgePassword is the pre-authentication phase, a lock refused as a login
-// refuses it, then the password check, calling charge for a lock and for
-// every refused password check, and for nothing else.
+// refuses it, the lockout's charge (chargeAttempt), then the password check,
+// calling chargeSource for a lock and for every refused password check, and
+// for nothing else.
 //
 // refused, when not nil, is called for a lock and for a credential the
 // authenticator refused, and never for a user store that could not answer or
@@ -596,21 +597,45 @@ func (l *formLogin) authenticatePassword(
 // refused (refuseUnresolved) before the pre-authentication phase and without
 // asking the authenticator, charged to the source like an outage, and reported
 // to refused never: it decided nothing.
+//
+// With an attempt store that offers the lockout's charge (lockout.Charger, as
+// the lockout policy's view does), the failure is charged once the
+// pre-authentication phase lets the attempt through and before the password
+// is checked, so that of the attempts racing for one identifier when its wait
+// lapses exactly one has its password checked. A charge the lockout refuses is
+// refused as a lock is, without a password check. A charge the store could not
+// take is denied (policy.ErrDenied) with no password checked and nothing
+// charged to the source. The charge is then settled by what the check decided
+// (attemptCharge): a password judged wrong fails it, and nothing else does;
+// every other outcome refunds it, a success included (a right password is no
+// failure, whether or not the caller then clears the identifier's failures), a
+// dependency failure, a caller that ended its request before the check, and a
+// panic.
+// Without a charge, a refused password is recorded after the check
+// (recordFailure).
 func (l *formLogin) judgePassword(
 	ctx context.Context,
 	username string,
 	password []byte,
 	now time.Time,
-	charge func(),
+	release func(),
+	chargeSource func(),
 	refused func(ctx context.Context),
 ) (*authenticate.Authentication, passwordAttempt, error) {
 	ctx, at, err := resolveIdentifier(ctx, l.authn, username, now)
 	if err != nil {
-		charge()
+		chargeSource()
 
 		return nil, at, refuseUnresolved(ctx, unresolvedDeps{
 			authn: l.authn, log: l.log, sampler: l.sampler, flow: l.flow, now: now,
 		}, identity.NewUsernamePassword(username, password), err)
+	}
+
+	locked := func(reason error) error {
+		chargeSource()
+		reportRefused(ctx, refused)
+
+		return refuseLocked(ctx, l.authn, l.discloseLocks, identity.NewUsernamePassword(username, password), reason)
 	}
 
 	if err := l.preAuthenticate(ctx, at); err != nil {
@@ -618,19 +643,47 @@ func (l *formLogin) judgePassword(
 			return nil, at, err
 		}
 
-		charge()
-		reportRefused(ctx, refused)
-
-		return nil, at, refuseLocked(ctx, l.authn, l.discloseLocks,
-			identity.NewUsernamePassword(username, password), err)
+		return nil, at, locked(err)
 	}
 
-	auth, err := l.verifyPassword(ctx, at, password, now)
+	charge, err := chargeAttempt(ctx, l.log, l.attempts, at)
 	if err != nil {
-		charge()
+		if !errors.Is(err, lockout.ErrAccountLocked) {
+			return nil, at, err
+		}
 
-		if credentialRefused(ctx, err) {
-			reportRefused(ctx, refused)
+		return nil, at, locked(err)
+	}
+	defer charge.refundUnsettled(ctx, l.log)
+
+	// A caller that left once its charge was taken has nothing judged: the
+	// charge is refunded and no password is compared. The source still pays,
+	// as for any load its hang-up ended, so hang-ups timed against the charge
+	// are throttled like any other.
+	if charge.active() && ctx.Err() != nil {
+		chargeSource()
+
+		return nil, at, resolveEndedByCaller(ctx)
+	}
+
+	auth, err := l.verifyPassword(ctx, at, password, now, charge)
+
+	// The slot is given back once the authenticator has answered: settling
+	// the charge (Fail may take up to a minute against a slow store, and the
+	// deferred refund) holds none, as at Basic.
+	release()
+
+	if err != nil {
+		chargeSource()
+
+		if !credentialRefused(ctx, err) {
+			return nil, at, discloseInactive(l.discloseInactive, err)
+		}
+
+		reportRefused(ctx, refused)
+
+		if held := charge.fail(ctx, l.log, factor.Password); held != nil {
+			return nil, at, refuseHeld(l.discloseLocks, err, held)
 		}
 
 		return nil, at, discloseInactive(l.discloseInactive, err)
@@ -1018,11 +1071,16 @@ func evaluatePreAuthentication(ctx context.Context, engine *policy.Engine, at pa
 // compared, and recording it would let client timeouts in front of a slow
 // store hold an account. Both are returned as they are, for the caller to
 // charge to the source.
+//
+// With an active charge (chargeAttempt), a refused password records nothing
+// here: judgePassword settles the charge, failing it for a refused password
+// (attemptCharge.fail) once the verification slot is released.
 func (l *formLogin) verifyPassword(
 	ctx context.Context,
 	at passwordAttempt,
 	password []byte,
 	now time.Time,
+	charge *attemptCharge,
 ) (*authenticate.Authentication, error) {
 	auth, err := l.authn.Authenticate(ctx, identity.NewUsernamePassword(at.identifier, password))
 	// The authenticator may be the consumer's, and so is its error. One whose
@@ -1035,12 +1093,27 @@ func (l *formLogin) verifyPassword(
 		return nil, err
 	}
 	if err != nil {
-		l.recordFailure(ctx, at, now)
+		if !charge.active() {
+			l.recordFailure(ctx, at, now)
+		}
 
 		return nil, err
 	}
 
 	return auth, nil
+}
+
+// refuseHeld is the refusal of a password judged wrong, err, whose charge
+// found its identifier held by another attempt in the meantime (held,
+// matching lockout.ErrAccountHeld): the hold alone when the consumer discloses
+// locks, and otherwise the credential refusal joined with it, answered as a
+// wrong password is. No decoy is spent: the password was already checked.
+func refuseHeld(disclose bool, err, held error) error {
+	if disclose {
+		return held
+	}
+
+	return errors.Join(err, held)
 }
 
 // recordUnreported records a failure for typed, the identifier as presented

@@ -131,8 +131,37 @@ func TestSecurityStateSet(t *testing.T) {
 	for i, e := range entries {
 		names[i] = e.Name()
 	}
-	assert.Equal(t, []string{"20261201000000_security_state.sql"}, names,
-		"the security-state set is one baseline migration")
+	assert.Equal(t, []string{
+		"20261201000000_security_state.sql",
+		"20261210000000_handoff_binding_attempt_retention.sql",
+	}, names, "the security-state set is the baseline and the handoff-binding and attempt-retention migration")
+
+	retention, err := fs.ReadFile(sub, "20261210000000_handoff_binding_attempt_retention.sql")
+	require.NoError(t, err)
+	up, down, found := strings.Cut(string(retention), "-- +goose Down")
+	require.True(t, found, "the retention migration has a Down section")
+	assertInOrder(t, up,
+		"SET LOCAL lock_timeout = '5s'",
+		"ALTER TABLE scrty_oidc_handoffs ADD COLUMN binding_kind text NULL, ADD COLUMN binding_digest bytea NULL;",
+		"ALTER TABLE scrty_oidc_flows ADD COLUMN handoff_challenge text NULL;",
+		"ALTER TABLE scrty_login_attempts ADD COLUMN retain_until timestamptz NULL;",
+		"UPDATE scrty_login_attempts SET retain_until = attempted_at + interval '24 hours';",
+		"ALTER TABLE scrty_login_attempts ALTER COLUMN retain_until SET DEFAULT now() + interval '24 hours', ALTER COLUMN retain_until SET NOT NULL;",
+		"ALTER TABLE scrty_login_failure_streaks ADD COLUMN retain_until timestamptz NULL;",
+		"UPDATE scrty_login_failure_streaks SET retain_until = newest_failure_at + interval '30 days';",
+		"ALTER TABLE scrty_login_failure_streaks ALTER COLUMN retain_until SET DEFAULT now() + interval '30 days', ALTER COLUMN retain_until SET NOT NULL;",
+		"CREATE INDEX scrty_login_attempts_retain_until_idx ON scrty_login_attempts (retain_until);",
+		"CREATE INDEX scrty_login_failure_streaks_retain_until_idx ON scrty_login_failure_streaks (retain_until) WHERE held_at IS NULL;",
+	)
+	assertInOrder(t, down,
+		"SET LOCAL lock_timeout = '5s'",
+		"DROP INDEX IF EXISTS scrty_login_failure_streaks_retain_until_idx;",
+		"DROP INDEX IF EXISTS scrty_login_attempts_retain_until_idx;",
+		"ALTER TABLE IF EXISTS scrty_login_failure_streaks DROP COLUMN IF EXISTS retain_until;",
+		"ALTER TABLE IF EXISTS scrty_login_attempts DROP COLUMN IF EXISTS retain_until;",
+		"ALTER TABLE IF EXISTS scrty_oidc_flows DROP COLUMN IF EXISTS handoff_challenge;",
+		"ALTER TABLE IF EXISTS scrty_oidc_handoffs DROP COLUMN IF EXISTS binding_digest, DROP COLUMN IF EXISTS binding_kind;",
+	)
 
 	for _, name := range names {
 		data, err := fs.ReadFile(sub, name)

@@ -47,6 +47,17 @@ func handoffCallback() oidc.CallbackResult {
 	}
 }
 
+// handoffBinder is the binder the callback set in the cookie of the browser
+// that started the login, for every code the tables issue.
+const handoffBinder = "binder-of-the-browser-that-started-the-login"
+
+// handoffBinding binds a code to handoffBinder. It is a fresh value per call,
+// so no two tests share its digest's backing array.
+func handoffBinding() oidc.HandoffBinding { return oidc.CookieBinding(handoffBinder) }
+
+// handoffProof is what the browser holding handoffBinder presents.
+var handoffProof = oidc.BindingProof{Cookie: handoffBinder}
+
 // handoffLogSink collects every record a handoff manager writes, at every
 // level, and is safe for concurrent writes.
 type handoffLogSink struct {
@@ -181,7 +192,7 @@ func TestHandoffIssue(t *testing.T) {
 				require.NoError(t, err)
 				m, err := oidc.NewHandoff(d.store, NewMockUserLoader(gomock.NewController(t)))
 				require.NoError(t, err)
-				other, err := m.Issue(t.Context(), handoffCallback())
+				other, err := m.Issue(t.Context(), handoffCallback(), handoffBinding())
 				require.NoError(t, err)
 				assert.NotEqual(t, code, other)
 			},
@@ -295,13 +306,13 @@ func TestHandoffIssue(t *testing.T) {
 				require.NoError(t, err)
 
 				d.clock.Advance(handoffT0.Add(60 * time.Second).Sub(d.clock.Now()))
-				_, err = d.m.Redeem(t.Context(), code)
+				_, err = d.m.Redeem(t.Context(), code, handoffProof)
 				require.ErrorIs(t, err, oidc.ErrInvalidHandoff, "a code issued at 10:00:00 is refused at 10:01:00")
 
 				d.clock.Advance(handoffT0.Add(60*time.Second - time.Nanosecond).Sub(d.clock.Now()))
 				d.users.EXPECT().LoadByUserID(gomock.Any(), identity.UserID("u-1")).
 					Return(&identity.Details{ID: "u-1", Active: true}, nil)
-				_, err = d.m.Redeem(t.Context(), code)
+				_, err = d.m.Redeem(t.Context(), code, handoffProof)
 				require.NoError(t, err, "the refusal at expiry spent nothing, and the code is live until then")
 			},
 		},
@@ -344,7 +355,7 @@ func TestHandoffIssue(t *testing.T) {
 				res = tc.res()
 			}
 
-			code, err := m.Issue(ctx, res)
+			code, err := m.Issue(ctx, res, handoffBinding())
 			tc.assert(t, deps{store: store, clock: clock, m: m, users: users}, code, err)
 		})
 	}
@@ -383,7 +394,7 @@ func TestHandoffIssueConstruction(t *testing.T) {
 			},
 			assert: func(t *testing.T, m *oidc.Handoff, err error) {
 				require.NoError(t, err)
-				code, err := m.Issue(t.Context(), handoffCallback())
+				code, err := m.Issue(t.Context(), handoffCallback(), handoffBinding())
 				require.NoError(t, err)
 				tokenID, secret := splitHandoffCode(t, code)
 				assert.Len(t, tokenID, 22)
@@ -547,7 +558,7 @@ func newHandoffRedeemFixture(
 
 	issuer, err := oidc.NewHandoff(f.mem, NewMockUserLoader(f.ctrl), oidc.WithHandoffClock(f.clock))
 	require.NoError(t, err)
-	f.code, err = issuer.Issue(t.Context(), handoffCallback())
+	f.code, err = issuer.Issue(t.Context(), handoffCallback(), handoffBinding())
 	require.NoError(t, err)
 
 	var s oidc.HandoffStore = f.mem
@@ -638,7 +649,7 @@ func TestHandoffRedeem(t *testing.T) {
 				require.NotNil(t, rec.ConsumedAt, "a redeemed code is spent")
 				assert.Equal(t, handoffT0.Add(30*time.Second), *rec.ConsumedAt)
 
-				again, err := f.m.Redeem(t.Context(), f.code)
+				again, err := f.m.Redeem(t.Context(), f.code, handoffProof)
 				refusedAsInvalid(t, again, err)
 			},
 		},
@@ -800,7 +811,7 @@ func TestHandoffRedeem(t *testing.T) {
 			},
 			assert: func(t *testing.T, f *handoffRedeemFixture, res oidc.HandoffResult, err error) {
 				refusedAsInvalid(t, res, err)
-				_, wrongErr := f.m.Redeem(t.Context(), f.wrongSecret(t))
+				_, wrongErr := f.m.Redeem(t.Context(), f.wrongSecret(t), handoffProof)
 				assert.Equal(t, wrongErr, err, "a disabled user and a wrong secret must be indistinguishable")
 				assert.Equal(t, wrongErr.Error(), err.Error())
 				loggedAt(t, f, "DEBUG")
@@ -855,7 +866,7 @@ func TestHandoffRedeem(t *testing.T) {
 				loggedAt(t, f, "ERROR")
 				assert.False(t, f.consumed(t), "an outage leaves the code")
 
-				again, err := f.m.Redeem(t.Context(), f.code)
+				again, err := f.m.Redeem(t.Context(), f.code, handoffProof)
 				require.NoError(t, err, "the same code redeems once the loader recovers")
 				assert.Equal(t, identity.UserID("u-1"), again.Principal.ID)
 				assert.True(t, f.consumed(t))
@@ -877,7 +888,7 @@ func TestHandoffRedeem(t *testing.T) {
 				assert.False(t, f.consumed(t), "a check refusal leaves the code")
 
 				pass := func(context.Context, oidc.RedeemCandidate) error { return nil }
-				_, err = f.m.Redeem(t.Context(), f.code, pass)
+				_, err = f.m.Redeem(t.Context(), f.code, handoffProof, pass)
 				require.NoError(t, err, "a following redemption with a passing check succeeds")
 				assert.True(t, f.consumed(t))
 			},
@@ -1044,7 +1055,7 @@ func TestHandoffRedeem(t *testing.T) {
 			assert: func(t *testing.T, f *handoffRedeemFixture, res oidc.HandoffResult, err error) {
 				refusedAsInvalid(t, res, err)
 				for _, c := range []string{f.code, f.wrongSecret(t), f.code + ".x", ""} {
-					_, err := f.m.Redeem(t.Context(), c)
+					_, err := f.m.Redeem(t.Context(), c, handoffProof)
 					require.Error(t, err)
 				}
 				// The runner asserts no code, half of one, or ID token in the
@@ -1075,7 +1086,7 @@ func TestHandoffRedeem(t *testing.T) {
 				ctx = tc.ctx(ctx)
 			}
 
-			res, err := f.m.Redeem(ctx, code, checks...)
+			res, err := f.m.Redeem(ctx, code, handoffProof, checks...)
 			tc.assert(t, f, res, err)
 
 			tokenID, secret := splitHandoffCode(t, f.code)
@@ -1108,7 +1119,7 @@ func TestHandoffRedeemRacing(t *testing.T) {
 	for i := range racers {
 		wg.Go(func() {
 			<-start
-			_, errs[i] = f.m.Redeem(t.Context(), f.code)
+			_, errs[i] = f.m.Redeem(t.Context(), f.code, handoffProof)
 		})
 	}
 	close(start)
@@ -1287,13 +1298,13 @@ func TestHandoff_Assurance(t *testing.T) {
 			require.NoError(t, err)
 
 			res := tc.callback()
-			e.code, err = e.m.Issue(t.Context(), res)
+			e.code, err = e.m.Issue(t.Context(), res, handoffBinding())
 			require.NoError(t, err)
 			if tc.afterIssue != nil {
 				tc.afterIssue(&res)
 			}
 
-			got, err := e.m.Redeem(t.Context(), e.code, e.record(tc.mutate))
+			got, err := e.m.Redeem(t.Context(), e.code, handoffProof, e.record(tc.mutate))
 			tc.assert(t, e, got, err)
 		})
 	}
@@ -1378,7 +1389,7 @@ func TestHandoffFailureRecords(t *testing.T) {
 				tc.arrange(f)
 			}
 
-			res, err := f.m.Redeem(t.Context(), f.code)
+			res, err := f.m.Redeem(t.Context(), f.code, handoffProof)
 			refusedAsInvalid(t, res, err)
 			tc.assert(t, f.logs.String())
 		})
@@ -1395,9 +1406,9 @@ func TestHandoffFailureRecords(t *testing.T) {
 		issuer, err := oidc.NewHandoff(mem, NewMockUserLoader(gomock.NewController(t)))
 		require.NoError(t, err)
 
-		code1, err := issuer.Issue(t.Context(), handoffCallback())
+		code1, err := issuer.Issue(t.Context(), handoffCallback(), handoffBinding())
 		require.NoError(t, err)
-		code2, err := issuer.Issue(t.Context(), handoffCallback())
+		code2, err := issuer.Issue(t.Context(), handoffCallback(), handoffBinding())
 		require.NoError(t, err)
 
 		tokenID1, _ := splitHandoffCode(t, code1)
@@ -1416,9 +1427,9 @@ func TestHandoffFailureRecords(t *testing.T) {
 		m, err := oidc.NewHandoff(store, users, oidc.WithHandoffLogger(logs.Logger()))
 		require.NoError(t, err)
 
-		res1, err1 := m.Redeem(t.Context(), code1)
+		res1, err1 := m.Redeem(t.Context(), code1, handoffProof)
 		refusedAsInvalid(t, res1, err1)
-		res2, err2 := m.Redeem(t.Context(), code2)
+		res2, err2 := m.Redeem(t.Context(), code2, handoffProof)
 		refusedAsInvalid(t, res2, err2)
 
 		out := logs.String()
@@ -1448,7 +1459,7 @@ func TestHandoffManagerFlushRefusalLogs(t *testing.T) {
 			oidc.WithHandoffClock(flushFixedClock()), oidc.WithHandoffLogger(logs.Logger()))
 		require.NoError(t, err)
 
-		code, err = m.Issue(t.Context(), handoffCallback())
+		code, err = m.Issue(t.Context(), handoffCallback(), handoffBinding())
 		require.NoError(t, err)
 
 		return m, code, logs
@@ -1480,7 +1491,7 @@ func TestHandoffManagerFlushRefusalLogs(t *testing.T) {
 
 		wrong := wrongSecretFor(t, code)
 		for range 3 {
-			_, err := m.Redeem(t.Context(), wrong)
+			_, err := m.Redeem(t.Context(), wrong, handoffProof)
 			require.ErrorIs(t, err, oidc.ErrInvalidHandoff)
 		}
 	}
@@ -1514,7 +1525,7 @@ func TestHandoffManagerFlushRefusalLogs(t *testing.T) {
 				// One more refusal of the same reason, after the flush, must
 				// be written again rather than counted as still suppressed.
 				wrong := wrongSecretFor(t, code)
-				_, err := m.Redeem(t.Context(), wrong)
+				_, err := m.Redeem(t.Context(), wrong, handoffProof)
 				require.ErrorIs(t, err, oidc.ErrInvalidHandoff)
 			},
 			assert: func(t *testing.T, err error, logs string) {
@@ -1570,6 +1581,7 @@ func handoffStoreRecord(tokenID string) oidc.HandoffRecord {
 		Next:       "/home",
 		AMR:        []string{"pwd", "mfa"},
 		ACR:        "urn:corp:loa:2",
+		Binding:    oidc.CookieBinding("binder-of-" + tokenID),
 		CreatedAt:  handoffStoreT0,
 		ExpiresAt:  handoffStoreT0.Add(time.Minute),
 	}
@@ -1602,6 +1614,7 @@ func TestMemoryHandoffStore(t *testing.T) {
 				first, err := s.FindByTokenID(ctx, "tok-a")
 				require.NoError(t, err)
 				clear(first.SecretHash)
+				clear(first.Binding.Digest)
 				first.AMR[1] = "x"
 				first.UserID = "u-2"
 				spent := handoffStoreT0
@@ -1618,10 +1631,13 @@ func TestMemoryHandoffStore(t *testing.T) {
 				rec := handoffStoreRecord("tok-a")
 				require.NoError(t, s.Insert(ctx, rec))
 				clear(rec.SecretHash)
+				clear(rec.Binding.Digest)
 				rec.AMR[1] = "x"
 
 				got, err := s.FindByTokenID(ctx, "tok-a")
 				require.NoError(t, err)
+				assert.Equal(t, handoffStoreRecord("tok-a").Binding, got.Binding,
+					"the store aliased the caller's binding digest on write")
 				assert.Equal(t, handoffStoreRecord("tok-a").SecretHash, got.SecretHash,
 					"the store aliased the caller's buffer on write")
 				assert.Equal(t, handoffStoreRecord("tok-a").AMR, got.AMR,
@@ -1639,6 +1655,39 @@ func TestMemoryHandoffStore(t *testing.T) {
 				got, err := s.FindByTokenID(ctx, "tok-a")
 				require.NoError(t, err)
 				assert.Equal(t, handoffStoreRecord("tok-a"), *got)
+			},
+		},
+		{
+			name: "an insert with no binding is refused and nothing is stored",
+			assert: func(t *testing.T, ctx context.Context, s *oidc.MemoryHandoffStore) {
+				rec := handoffStoreRecord("tok-a")
+				rec.Binding = oidc.HandoffBinding{}
+				require.ErrorIs(t, s.Insert(ctx, rec), oidc.ErrHandoffUnbound)
+
+				_, err := s.FindByTokenID(ctx, "tok-a")
+				require.ErrorIs(t, err, oidc.ErrHandoffNotFound, "a refused insert stores nothing")
+			},
+		},
+		{
+			name: "an insert whose binding has an unknown kind is refused",
+			assert: func(t *testing.T, ctx context.Context, s *oidc.MemoryHandoffStore) {
+				rec := handoffStoreRecord("tok-a")
+				rec.Binding.Kind = oidc.BindingVerifier + 1
+				require.ErrorIs(t, s.Insert(ctx, rec), oidc.ErrHandoffUnbound)
+
+				_, err := s.FindByTokenID(ctx, "tok-a")
+				require.ErrorIs(t, err, oidc.ErrHandoffNotFound)
+			},
+		},
+		{
+			name: "an insert whose binding digest is not 32 bytes is refused",
+			assert: func(t *testing.T, ctx context.Context, s *oidc.MemoryHandoffStore) {
+				rec := handoffStoreRecord("tok-a")
+				rec.Binding.Digest = rec.Binding.Digest[:31]
+				require.ErrorIs(t, s.Insert(ctx, rec), oidc.ErrHandoffUnbound)
+
+				_, err := s.FindByTokenID(ctx, "tok-a")
+				require.ErrorIs(t, err, oidc.ErrHandoffNotFound)
 			},
 		},
 		{

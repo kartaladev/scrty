@@ -102,7 +102,7 @@ func runImportQueue(t *testing.T, h Harness, newImported func(t *testing.T, role
 	first.Username = uniq("probe-b")
 	out, err := h.Imports.ImportUser(ctxB, first, admin.UsernameRelease{})
 	require.NoError(t, err)
-	require.Equal(t, admin.ImportCreated, out)
+	require.Equal(t, admin.ImportCreated, out.Outcome)
 
 	second := first
 	second.Username = uniq("probe-a")
@@ -112,7 +112,7 @@ func runImportQueue(t *testing.T, h Harness, newImported func(t *testing.T, role
 	defer cancelA()
 	go func() {
 		o, err := h.Imports.ImportUser(ctxA, second, admin.UsernameRelease{})
-		done <- importResult{o, err}
+		done <- importResult{o.Outcome, err}
 	}()
 
 	waitBlockedBy(t, h.DB, pidB, done)
@@ -121,7 +121,7 @@ func runImportQueue(t *testing.T, h Harness, newImported func(t *testing.T, role
 	defer cancelB()
 	out, err = h.Imports.ImportUser(ctxB2, second, admin.UsernameRelease{})
 	require.NoError(t, err, "the caller's second import of the identifier must not deadlock with the waiting one")
-	assert.Equal(t, admin.ImportUpdated, out)
+	assert.Equal(t, admin.ImportUpdated, out.Outcome)
 
 	rollbackB()
 
@@ -150,7 +150,7 @@ func runImportKeySpace(t *testing.T, h Harness, newImported func(t *testing.T, r
 	in := newImported(t)
 	out, err := h.Imports.ImportUser(ctx, in, admin.UsernameRelease{})
 	require.NoError(t, err)
-	require.Equal(t, admin.ImportCreated, out)
+	require.Equal(t, admin.ImportCreated, out.Outcome)
 
 	ctxB, pidB, _, rollbackB := h.Ambient(ctx, t)
 	user, err := h.Users.GetUser(ctx, in.ID)
@@ -168,7 +168,7 @@ func runImportKeySpace(t *testing.T, h Harness, newImported func(t *testing.T, r
 	defer cancelA()
 	go func() {
 		o, err := h.Imports.ImportUser(ctxA, changed, admin.UsernameRelease{})
-		done <- importResult{o, err}
+		done <- importResult{o.Outcome, err}
 	}()
 
 	waitBlockedBy(t, h.DB, pidB, done)

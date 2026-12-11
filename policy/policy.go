@@ -139,6 +139,11 @@ func phaseFromContext(ctx context.Context) (Phase, bool) {
 // evaluates to. That is safe only because a policy builds its Decision
 // deliberately: a policy that means to refuse says so, and one that has nothing
 // to say allows.
+//
+// An Allow is only an Allow: the engine denies an Allow that carries a Reason
+// or a Challenge, because that is a policy contradicting itself, and the safe
+// reading of a contradiction is a refusal. Build a Decision with AllowDecision,
+// DenyDecision or ChallengeDecision to keep the fields consistent.
 type Outcome int
 
 const (
@@ -268,6 +273,10 @@ func (c ChallengeKind) String() string {
 //
 // It is a value, not an error, because allowing and challenging are ordinary
 // outcomes that no policy should have to express as the absence of a failure.
+//
+// The zero Decision is an Allow. An Allow with a Reason or a Challenge is
+// contradictory, and the Engine denies it (with that Reason, or ErrDenied when
+// there is none) rather than let the request through with the refusal dropped.
 type Decision struct {
 	// Outcome is the answer itself.
 	Outcome Outcome
@@ -502,4 +511,24 @@ type LoginAdmission interface {
 	// A lookup the answer depends on that fails is returned as an error,
 	// never as false or true.
 	AdmitsWithoutLocalSecondFactor(ctx context.Context, user identity.UserID, kind factor.Kind) (bool, error)
+}
+
+// AllowDecision is the Decision that allows: the zero Decision, named.
+func AllowDecision() Decision { return Decision{Outcome: Allow} }
+
+// DenyDecision is the Decision that refuses with reason. A nil reason gives
+// ErrDenied, so the decision always carries one.
+func DenyDecision(reason error) Decision {
+	if reason == nil {
+		reason = ErrDenied
+	}
+
+	return Decision{Outcome: Deny, Reason: reason}
+}
+
+// ChallengeDecision is the Decision that asks for the challenge of kind. kind
+// should not be ChallengeNone: a Challenge that asks for nothing names no
+// challenge for a caller to enforce.
+func ChallengeDecision(kind ChallengeKind) Decision {
+	return Decision{Outcome: Challenge, Challenge: kind}
 }

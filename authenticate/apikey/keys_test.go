@@ -423,12 +423,15 @@ func TestManagerIssue(t *testing.T) {
 			},
 		},
 		{
-			name:      "a negative lifetime never expires",
+			name:      "a negative lifetime is refused and stores nothing",
 			principal: "svc-billing",
 			lifetime:  -time.Hour,
-			assert: func(t *testing.T, _ string, rec apikey.Key, err error, _ int) {
-				require.NoError(t, err)
-				assert.Nil(t, rec.ExpiresAt, "a lifetime of zero or less means no expiry")
+			assert: func(t *testing.T, presented string, _ apikey.Key, err error, stored int) {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, apikey.ErrConfig,
+					"a past deadline gives a negative lifetime, and minting a permanent key from it is the wrong reading")
+				assert.Empty(t, presented)
+				assert.Zero(t, stored)
 			},
 		},
 		{
@@ -727,7 +730,7 @@ func TestManagerExpiry(t *testing.T) {
 	clk.Advance(base.AddDate(5, 0, 0).Sub(clk.Now()))
 
 	_, _, err = m.Verify(ctx, never)
-	assert.NoError(t, err, "a lifetime of zero or less never expires")
+	assert.NoError(t, err, "a lifetime of zero never expires")
 }
 
 // Standalone: it verifies, revokes and verifies again in sequence, then revokes an unknown key.
@@ -1138,6 +1141,8 @@ func TestManagerRotate(t *testing.T) {
 		name string
 		// lifetime is how long the key rotated lives; zero is no expiry.
 		lifetime time.Duration
+		// rotateLifetime is the lifetime Rotate is given for the replacement.
+		rotateLifetime time.Duration
 		// advance moves the manager's clock once the key is issued.
 		advance time.Duration
 		// store wraps the inner store; clk is the manager's clock and cancel
@@ -1198,6 +1203,22 @@ func TestManagerRotate(t *testing.T) {
 
 				_, _, oldErr := m.Verify(t.Context(), old)
 				assert.ErrorIs(t, oldErr, apikey.ErrVerificationFailed)
+			},
+		},
+		{
+			name:           "a negative lifetime is refused, no replacement is stored and the old key stays live",
+			rotateLifetime: -time.Hour,
+			target:         sameKey,
+			assert: func(t *testing.T, m *apikey.Keys, old, fresh string, _ apikey.Key, err error) {
+				require.ErrorIs(t, err, apikey.ErrConfig)
+				assert.Empty(t, fresh)
+
+				keys, listErr := m.List(t.Context(), "svc-billing")
+				require.NoError(t, listErr)
+				assert.Len(t, keys, 1, "nothing was stored for the replacement")
+
+				_, _, oldErr := m.Verify(t.Context(), old)
+				assert.NoError(t, oldErr, "the old key was not revoked")
 			},
 		},
 		{
@@ -1359,7 +1380,7 @@ func TestManagerRotate(t *testing.T) {
 
 			clk.Advance(tc.advance)
 
-			fresh, rec, rotateErr := m.Rotate(ctx, tc.target(t, issued), 0)
+			fresh, rec, rotateErr := m.Rotate(ctx, tc.target(t, issued), tc.rotateLifetime)
 			tc.assert(t, m, old, fresh, rec, rotateErr)
 		})
 	}

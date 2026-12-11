@@ -32,10 +32,11 @@ type FlowStore struct{ c *config }
 // primary keys), and refuses any other option.
 //
 // Limits, stated: PostgreSQL text cannot hold a NUL byte or invalid UTF-8. A
-// flow whose provider, state, nonce, verifier or next location holds either
-// is refused with an error that names the field, never the value, and
-// nothing is written; a completion with such a value is refused as
-// oidc.ErrInvalidState. The flow's values are stored as given: they are
+// flow whose provider, state, nonce, verifier, next location or handoff
+// challenge holds either is refused with an error that names the field, never
+// the value, and nothing is written; a completion with such a value is
+// refused as oidc.ErrInvalidState. A flow begun with no handoff challenge
+// stores NULL and completes with none. The flow's values are stored as given: they are
 // single-use and short-lived, and are not sealed. Stored times are UTC,
 // truncated to the microsecond. The table has no size cap: counting rows
 // before a Begin would be a second statement and a race, so it is bounded by
@@ -57,6 +58,7 @@ func (s *FlowStore) Begin(ctx context.Context, flow oidc.Flow) (string, error) {
 	if err := storekit.CheckStorable(
 		storekit.Text("provider", flow.Provider), storekit.Text("state", flow.State), storekit.Text("nonce", flow.Nonce),
 		storekit.Text("verifier", flow.Verifier), storekit.Text("next location", flow.Next),
+		storekit.Text("handoff challenge", flow.HandoffChallenge),
 	); err != nil {
 		return "", failed(op, err)
 	}
@@ -82,6 +84,8 @@ func (s *FlowStore) Begin(ctx context.Context, flow oidc.Flow) (string, error) {
 		Verifier:  flow.Verifier,
 		Next:      flow.Next,
 		ExpiresAt: storekit.Time(flow.ExpiresAt),
+
+		HandoffChallenge: storekit.NullableText(flow.HandoffChallenge),
 	}).Error
 	if err != nil {
 		return "", failed(op, err)
@@ -121,6 +125,8 @@ func (s *FlowStore) Complete(ctx context.Context, handle, provider, state string
 		Verifier:  row.Verifier,
 		Next:      row.Next,
 		ExpiresAt: row.ExpiresAt.UTC(),
+
+		HandoffChallenge: storekit.TextOrEmpty(row.HandoffChallenge),
 	}, nil
 }
 

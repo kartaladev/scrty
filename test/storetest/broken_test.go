@@ -244,10 +244,23 @@ var portableVariants = []brokenVariant{
 	},
 	attemptVariant(attemptConforming, ""),
 	attemptVariant(attemptCountInclusive, "the failure count is exact and excludes a failure recorded at since"),
-	attemptVariant(attemptReapInclusive,
-		"a purge removes exactly the failures recorded strictly before the cutoff, for every identifier"),
+	attemptVariant(attemptReapEarly,
+		"a purge removes exactly the failures whose retention has ended, for every identifier"),
 	attemptVariant(attemptStripsNUL, "a username holding a NUL byte is refused or counted as given, never altered"),
 	attemptVariant(attemptRefusesNUL, ""),
+	attemptVariant(attemptChargeIgnoresRetention, "failures charged with two retentions each keep their own through a purge"),
+	attemptVariant(attemptChargeChecksThenRecords,
+		"racing charges at the moment a wait lapses admit and record exactly one"),
+	attemptVariant(attemptChargeIgnoresLaterNewest,
+		"a charge is judged on the newest failure stored, not on its own earlier instant"),
+	attemptVariant(attemptRefundKeepsRows, "a refund removes exactly the failures its charge recorded"),
+	attemptVariant(attemptUntilIgnoresRetention, "failures written with their own retention each keep it through a purge"),
+	attemptVariant(attemptChargeRefusedKeyWritesTyped,
+		"a charge for a key the store cannot hold is refused and writes nothing, or is charged as given"),
+	attemptVariant(attemptChargeDropUnadmitted,
+		"an identifier as typed the store cannot hold is dropped and the key charged alone, or charged as given, and a refund removes exactly the charge"),
+	attemptVariant(attemptRefundAcceptsForeign, "a refund of a charge the store did not take errors and deletes nothing"),
+	attemptsLossyVariant,
 	{
 		name: "attempts-reaper-required-but-missing",
 		run: func(t *testing.T) {
@@ -256,8 +269,19 @@ var portableVariants = []brokenVariant{
 				return withoutAttemptReaper{must.Must(lockout.NewMemoryAttemptStore())}
 			}, storetest.RequireReaper())
 		},
-		failsCase: "a purge with a zero cutoff is refused and deletes nothing",
+		failsCase: "a purge with a zero now is refused and deletes nothing",
 		failsWith: "store does not implement lockout.AttemptReaper, which RequireReaper demands",
+	},
+	{
+		name: "attempts-durable-declared-but-not-a-lockout-store",
+		run: func(t *testing.T) {
+			storetest.RunAttemptStoreSuite(t, func(t *testing.T) policy.AttemptStore {
+				t.Helper()
+				return withoutAttemptReaper{must.Must(lockout.NewMemoryAttemptStore())}
+			}, storetest.Durable())
+		},
+		failsCase: "a charge whose context ended before it ran writes nothing",
+		failsWith: "store does not implement lockout.Store, which Durable demands",
 	},
 	{
 		name: "signingkey-loadall-unordered",
@@ -381,6 +405,19 @@ func apiKeyVariant(d apiKeyDefect, failsCase string) brokenVariant {
 		},
 		failsCase: failsCase,
 	}
+}
+
+// attemptsLossyVariant is the attempt store that loses a failure recorded
+// while another is: the suite's concurrent case must catch it.
+var attemptsLossyVariant = brokenVariant{
+	name: "attempts-lossy",
+	run: func(t *testing.T) {
+		storetest.RunAttemptStoreSuite(t, func(t *testing.T) policy.AttemptStore {
+			t.Helper()
+			return newBrokenLossyAttemptStore()
+		}, storetest.RequireReaper())
+	},
+	failsCase: "failures recorded concurrently for one identifier are all counted",
 }
 
 func attemptVariant(d attemptDefect, failsCase string) brokenVariant {
@@ -636,32 +673,50 @@ func TestSuitesCatchBrokenStores(t *testing.T) {
 		t.Run(v.name, func(t *testing.T) {
 			t.Parallel()
 
-			//nolint:gosec // G204: this test binary re-executed with fixed arguments
-			cmd := exec.CommandContext(t.Context(), os.Args[0],
-				"-test.run=^TestBrokenStoreConformance$", "-test.count=1", "-test.v", "-test.timeout=5m")
-			cmd.Env = append(os.Environ(), brokenVar+"="+v.name)
-			out, err := cmd.CombinedOutput()
-			output := string(out)
-
-			require.NotContains(t, output, "--- SKIP: TestBrokenStoreConformance",
-				"the child skipped rather than running the suite, so nothing was checked")
-
-			if v.failsCase == "" {
-				require.NoError(t, err, "the suite rejected a conforming store:\n%s", output)
-				return
-			}
-
-			require.Error(t, err, "the suite passed a store carrying the %s defect:\n%s", v.name, output)
-			var failed []string
-			for _, m := range failedCase.FindAllStringSubmatch(output, -1) {
-				failed = append(failed, m[1])
-			}
-			t.Logf("cases failed by %s: %v", v.name, failed)
-			assert.Contains(t, failed, strings.ReplaceAll(v.failsCase, " ", "_"),
-				"the suite failed, but not at the case that guards this defect:\n%s", output)
-			if v.failsWith != "" {
-				assert.Contains(t, output, v.failsWith, "the failure does not report the violation")
-			}
+			assertVariantCaught(t, v)
 		})
+	}
+}
+
+// TestAttemptStoreSuite_RejectsAStoreThatLosesConcurrentFailures is the
+// store-conformance scenario "Lossy store rejected": the attempt suite, run
+// in a child process against a store that drops a failure recorded while
+// another is, fails at its concurrent case.
+func TestAttemptStoreSuite_RejectsAStoreThatLosesConcurrentFailures(t *testing.T) {
+	t.Parallel()
+
+	assertVariantCaught(t, attemptsLossyVariant)
+}
+
+// assertVariantCaught runs v's suite in a child process and requires it to
+// fail at v's failing case, or to pass when v names none.
+func assertVariantCaught(t *testing.T, v brokenVariant) {
+	t.Helper()
+
+	//nolint:gosec // G204: this test binary re-executed with fixed arguments
+	cmd := exec.CommandContext(t.Context(), os.Args[0],
+		"-test.run=^TestBrokenStoreConformance$", "-test.count=1", "-test.v", "-test.timeout=5m")
+	cmd.Env = append(os.Environ(), brokenVar+"="+v.name)
+	out, err := cmd.CombinedOutput()
+	output := string(out)
+
+	require.NotContains(t, output, "--- SKIP: TestBrokenStoreConformance",
+		"the child skipped rather than running the suite, so nothing was checked")
+
+	if v.failsCase == "" {
+		require.NoError(t, err, "the suite rejected a conforming store:\n%s", output)
+		return
+	}
+
+	require.Error(t, err, "the suite passed a store carrying the %s defect:\n%s", v.name, output)
+	var failed []string
+	for _, m := range failedCase.FindAllStringSubmatch(output, -1) {
+		failed = append(failed, m[1])
+	}
+	t.Logf("cases failed by %s: %v", v.name, failed)
+	assert.Contains(t, failed, strings.ReplaceAll(v.failsCase, " ", "_"),
+		"the suite failed, but not at the case that guards this defect:\n%s", output)
+	if v.failsWith != "" {
+		assert.Contains(t, output, v.failsWith, "the failure does not report the violation")
 	}
 }

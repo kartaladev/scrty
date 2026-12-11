@@ -514,13 +514,34 @@ func matchSegments(segs []patternSegment, path string, caseFold bool) bool {
 }
 
 // RequestWithHost returns a matcher that accepts a request whose Request.Host
-// names host. The comparison ignores letter case and one trailing dot on
-// either side ("Example.COM" matches "example.com." too), and checks the port
-// only when host gives one: "example.com" matches "example.com:8443", while
+// names host. The comparison ignores the case of the ASCII letters A to Z only,
+// as DNS does (RFC 4343). One trailing dot on host, the rule's own argument, is
+// ignored ("example.com." names "example.com"). The request's host is compared
+// as the chain hands it on, and the matcher strips no dot of its own, so it
+// judges the host the router sees. Every adapter (net/http, fiber, and gin)
+// hands the rules a normalised host; a request built with NewHTTPRequest alone,
+// outside the chain, is not normalised, and a trailing dot left on it makes the
+// request match no host rule. A request whose host holds any non-ASCII byte
+// matches nothing, so neither U+017F (long s) nor U+212A (the Kelvin sign)
+// stands in for "s" or "k", as a Unicode case fold would let them, and the rule
+// never selects a host a router routes elsewhere. It checks the port only when
+// host gives one: "example.com" matches "example.com:8443", while
 // "example.com:8443" matches only that port and not a request with none. A
 // bracketed IPv6 address works with and without a port ("[::1]", "[::1]:8080").
 // A request whose Host cannot be read as a host with an optional port matches
 // nothing.
+//
+// The chain normalises the request's host before any rule runs: Middleware
+// (net/http), the fiber adapter and the gin adapter lower-case its ASCII letters
+// and remove every trailing dot. On net/http and gin the consumer's handler
+// reads the same normalised host, so a router behind the chain that compares
+// hosts exactly, as ServeMux does, routes the host the rules judged. On fiber
+// only the rules' view changes: the handler keeps the host as fasthttp parsed
+// it (lower-cased, trailing dots kept), and fiber's Domain router, which
+// ignores trailing dots, routes the host the rules judged. That guarantee
+// assumes the chain sits in front of the host router: a router that picks a
+// handler before the chain runs (the chain mounted per route) has already
+// chosen, on the host as sent.
 //
 // The Host header is chosen by the client unless the server, or a trusted
 // proxy through EnableTrustedProxies with ForwardedHost, pins it. A rule that
@@ -532,7 +553,9 @@ func matchSegments(segs []patternSegment, path string, caseFold bool) bool {
 // is a URL or holds userinfo or a path ("/", "@"), holds whitespace or a
 // control character, has no name, holds a non-ASCII character (write the
 // punycode form), or has a port that is not a number or has a leading zero, or
-// an unbracketed IPv6 address.
+// an unbracketed IPv6 address, or ends in more than one trailing dot (the
+// request side removes every dot, so a rule with several could never be told
+// from one with a single dot, and is refused as a likely typo).
 func RequestWithHost(host string) RequestMatcher {
 	const fn = "RequestWithHost"
 
@@ -548,6 +571,8 @@ func RequestWithHost(host string) RequestMatcher {
 	name = strings.TrimSuffix(name, ".")
 
 	switch {
+	case strings.HasSuffix(name, "."):
+		panic(newConfigError("%s was given %q, which ends in more than one trailing dot; write the host with at most one, as in \"docs.example.\"", fn, host))
 	case !isASCII(host):
 		panic(newConfigError("%s was given %q, which holds a non-ASCII character; use the punycode form of the host name", fn, host))
 	case hasPort && len(port) > 1 && port[0] == '0':
@@ -559,8 +584,12 @@ func RequestWithHost(host string) RequestMatcher {
 	}
 
 	return func(r Request) bool {
+		// The rule is ASCII, so a host holding any other byte cannot be the
+		// one it names: DNS folds the case of ASCII letters only (RFC 4343),
+		// and a Unicode fold would equate U+017F with "s" and U+212A with
+		// "k", selecting a host the router routes elsewhere.
 		got, gotPort, _, ok := splitHostPort(r.Host())
-		if !ok || !strings.EqualFold(strings.TrimSuffix(got, "."), name) {
+		if !ok || !isASCII(got) || !ascii.EqualFold(got, name) {
 			return false
 		}
 

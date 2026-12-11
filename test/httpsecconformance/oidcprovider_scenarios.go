@@ -81,6 +81,7 @@ func OIDCProviderScenarios() []Scenario {
 		opEndSessionFormPostBounceLeavesAParkedRequest(),
 		opAuthorizeRawQueryIsRefused(),
 		opResumeAnswersJSON(),
+		opResumeRepeatedAuthorizationIsMalformed(),
 		opTokenAnswersJSONNoStore(),
 		opTokenFormQueryIsRefused(),
 		opTokenWrongMethodIsRefused(),

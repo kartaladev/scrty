@@ -5,6 +5,7 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/kartaladev/scrty/policy/lockout"
 	"github.com/kartaladev/scrty/ratelimit"
 	"github.com/kartaladev/scrty/recovery"
+	"github.com/kartaladev/scrty/token/onetime"
 )
 
 // withCancelLink is the cancel link every hold needs.
@@ -339,7 +341,7 @@ func TestRecoverer_Verify(t *testing.T) {
 				assert.Equal(t, lockout.ErrAccountLocked.Error(), err.Error())
 				assert.True(t, recovery.RefusedAfterValidCode(err))
 				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]))
-				assert.Equal(t, int32(1), e.failures.Load())
+				assert.Zero(t, e.failures.Load(), "a lock judged no password, so the user's charge is refunded")
 			},
 		},
 		{
@@ -530,7 +532,7 @@ func TestRecoverer_Verify(t *testing.T) {
 			},
 			assert: func(t *testing.T, e *recoverEnv, _ *recovery.Recoverer, _ *recovery.Verified, err error) {
 				require.NoError(t, err)
-				assert.Equal(t, int32(1), e.failures.Load())
+				assert.Zero(t, e.failures.Load(), "a consumer check's refusal of valid proofs is refunded")
 			},
 		},
 		{
@@ -550,7 +552,7 @@ func TestRecoverer_Verify(t *testing.T) {
 			name: "a wrong MFA code spends no recovery code",
 			setup: func(e *recoverEnv) {
 				e.totp.EXPECT().Enrolled(gomock.Any(), anaID).Return(true, nil)
-				e.totp.EXPECT().Verify(gomock.Any(), anaID, []byte("123456")).Return(errors.New("mfa: invalid code"))
+				e.totp.EXPECT().Verify(gomock.Any(), anaID, []byte("123456")).Return(mfa.ErrInvalidCode)
 			},
 			req: issuedAndTOTP,
 			assert: func(t *testing.T, e *recoverEnv, r *recovery.Recoverer, _ *recovery.Verified, err error) {
@@ -637,7 +639,7 @@ func TestRecoverer_Verify(t *testing.T) {
 			},
 		},
 		{
-			name: "a policy error refuses before any spend and is counted",
+			name: "a policy error refuses before any spend, and is refunded since it judged no proof",
 			opts: func(e *recoverEnv) []recovery.Option {
 				return e.opts(recovery.WithResetPolicy(func(context.Context, recovery.ResetInput) ([]recovery.AuthenticatorRef, error) {
 					return nil, errConsumer
@@ -648,7 +650,7 @@ func TestRecoverer_Verify(t *testing.T) {
 				require.ErrorIs(t, err, errConsumer)
 				assert.True(t, recovery.RefusedAfterValidCode(err))
 				nothingSpent(t, e, r)
-				assert.Equal(t, int32(1), e.failures.Load())
+				assert.Zero(t, e.failures.Load())
 			},
 		},
 		{
@@ -705,7 +707,7 @@ func TestRecoverer_Verify(t *testing.T) {
 		{
 			name: "a throttled user is refused before any code is checked",
 			setup: func(e *recoverEnv) {
-				e.limiter.EXPECT().Exceeded(gomock.Any(), recovery.UserThrottleKey(anaID)).Return(true, nil)
+				e.limiter.EXPECT().Charge(gomock.Any(), recovery.UserThrottleKey(anaID)).Return(ratelimit.Receipt{}, true, nil)
 			},
 			req: savedAndPassword(anaPassword),
 			assert: func(t *testing.T, e *recoverEnv, r *recovery.Recoverer, _ *recovery.Verified, err error) {
@@ -718,7 +720,8 @@ func TestRecoverer_Verify(t *testing.T) {
 			name: "a user limiter that cannot answer refuses",
 			setup: func(e *recoverEnv) {
 				// Not exceeded, so only honouring the error refuses.
-				e.limiter.EXPECT().Exceeded(gomock.Any(), recovery.UserThrottleKey(anaID)).Return(false, errOutage)
+				e.limiter.EXPECT().Charge(gomock.Any(), recovery.UserThrottleKey(anaID)).
+					Return(ratelimit.Receipt{}, false, errOutage)
 			},
 			req: savedAndIssued,
 			assert: func(t *testing.T, e *recoverEnv, r *recovery.Recoverer, _ *recovery.Verified, err error) {
@@ -741,7 +744,7 @@ func TestRecoverer_Verify(t *testing.T) {
 			assert: func(t *testing.T, e *recoverEnv, _ *recovery.Recoverer, _ *recovery.Verified, err error) {
 				refused(t, err)
 				assert.NotErrorIs(t, err, recovery.ErrCodeThrottled)
-				assert.Equal(t, int32(1), e.failures.Load())
+				assert.Zero(t, e.failures.Load(), "a throttled presentation judged no code, so the user's charge is refunded")
 			},
 		},
 		{
@@ -1267,4 +1270,632 @@ func TestRecoverer_TOTPProofIsCharged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []recovery.ProofKind{recovery.ProofIssued, recovery.ProofMFA}, v.Proofs())
 	assert.Equal(t, 1, attempts(), "the valid code gave its own charge back")
+}
+
+// TestRecover_ConcurrentPasswordGuessesStayWithinUserLimit pins the per-user
+// recovery limit under a burst: every recovery charges the limit before it
+// checks a proof, so concurrent guesses behind one valid saved code cannot all
+// read the count before any is recorded. It stands apart from the tables
+// because it releases its recoveries together over a real limiter.
+func TestRecover_ConcurrentPasswordGuessesStayWithinUserLimit(t *testing.T) {
+	t.Parallel()
+
+	const (
+		limit    = 5
+		attempts = 20
+	)
+
+	f := newFixture(t)
+	f.users.EXPECT().LoadByUsername(gomock.Any(), anaUsername).Return(anaDetails(), nil).AnyTimes()
+	f.kind.EXPECT().Held(gomock.Any(), anaID).Return([]recovery.AuthenticatorRef{refTOTP}, nil).AnyTimes()
+
+	// The saved-code limiter is generous, so only the user limit can hold the
+	// burst back.
+	codeLimiter, err := ratelimit.NewMemoryLimiter(attempts*2, 15*time.Minute, ratelimit.WithMemoryLimiterClock(f.clock))
+	require.NoError(t, err)
+	f.codes, err = recovery.NewCodes(recovery.WithCodesClock(f.clock), recovery.WithCodesLimiter(codeLimiter))
+	require.NoError(t, err)
+	saved := mustGenerate(t, f.codes, anaID)
+
+	userLimiter, err := ratelimit.NewMemoryLimiter(limit, 15*time.Minute, ratelimit.WithMemoryLimiterClock(f.clock))
+	require.NoError(t, err)
+
+	// The check is slow, so every guess of the burst is in flight before the
+	// first is refused.
+	var checked atomic.Int32
+	check := func(context.Context, string, []byte) error {
+		checked.Add(1)
+		time.Sleep(20 * time.Millisecond)
+
+		return fmt.Errorf("bad password: %w", authenticate.ErrAuthenticationFailed)
+	}
+
+	r, err := recovery.NewRecoverer(f.deps(), f.opts(
+		recovery.WithProofs(recovery.ProofSaved, recovery.ProofPassword),
+		recovery.WithPasswordCheck(check),
+		recovery.WithUserLimiter(userLimiter),
+	)...)
+	require.NoError(t, err)
+
+	start := make(chan struct{})
+	errs := make([]error, attempts)
+
+	var wg sync.WaitGroup
+	for i := range attempts {
+		wg.Go(func() {
+			<-start
+
+			_, errs[i] = r.Recover(t.Context(), recovery.Request{
+				Username: anaUsername, Saved: saved[0], Password: fmt.Appendf(nil, "wrong-%d", i),
+			})
+		})
+	}
+
+	close(start)
+	wg.Wait()
+
+	assert.Equal(t, int32(limit), checked.Load(), "exactly the user limit's worth of passwords is checked")
+
+	throttled := 0
+	for i, err := range errs {
+		require.ErrorIs(t, err, recovery.ErrRefused, "recovery %d", i)
+
+		// A throttled recovery checked no proof, so it is not marked as a
+		// refusal after a valid code; a checked password is.
+		if !recovery.RefusedAfterValidCode(err) {
+			throttled++
+		}
+	}
+
+	assert.Equal(t, attempts-int(checked.Load()), throttled, "every recovery that checked no password was throttled")
+	assert.True(t, savedUsableOn(t, f.codes, saved[0]), "no proof was spent")
+}
+
+// savedUsableOn reports whether code is still an unspent saved code of
+// ana's on codes.
+func savedUsableOn(t *testing.T, codes *recovery.Codes, code string) bool {
+	t.Helper()
+
+	return codes.Confirm(t.Context(), anaID, code) == nil
+}
+
+// TestRecover_UserChargeRefunded pins which outcomes give the user's recovery
+// charge back: success and every outcome the limit does not count refund it
+// once, and a counted refusal keeps it. It stands apart from TestRecoverer_Verify
+// because it runs the whole of Recover over its own strict limiter.
+func TestRecover_UserChargeRefunded(t *testing.T) {
+	t.Parallel()
+
+	errOutage := errors.New("store unreachable: ana@example.com row 42")
+	errIssuer := errors.New("issuer down")
+	errRefund := errors.New("limiter unreachable")
+	key := recovery.UserThrottleKey(anaID)
+	receipt := ratelimit.NewReceipt(key, monday1000)
+
+	savedAndPassword := func(pw string) func(e *completeEnv) recovery.Request {
+		return func(e *completeEnv) recovery.Request {
+			return recovery.Request{Username: anaUsername, Saved: e.saved[0], Password: []byte(pw)}
+		}
+	}
+	cancelled := func(ctx context.Context) context.Context {
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		return cctx
+	}
+	savedAndTOTP := func(e *completeEnv) recovery.Request {
+		return recovery.Request{Username: anaUsername, Saved: e.saved[0], MFAMethod: "totp", MFACode: "123456"}
+	}
+	// totpAnswers makes ana enrolled on TOTP, and its verification answer err.
+	totpAnswers := func(err error) func(t *testing.T, e *completeEnv) {
+		return func(_ *testing.T, e *completeEnv) {
+			e.totp.EXPECT().Enrolled(gomock.Any(), anaID).Return(true, nil)
+			e.totp.EXPECT().Verify(gomock.Any(), anaID, []byte("123456")).Return(err)
+		}
+	}
+	// issuedStore gives the recoverer an issued-code store over ana's, whose
+	// lookup or consume fails as the hooks say.
+	issuedStore := func(find, consume *func(context.Context) error) func(e *completeEnv) []recovery.Option {
+		return func(e *completeEnv) []recovery.Option {
+			faulty := &onFaultStore{Store: e.tokens}
+			if find != nil {
+				faulty.find.Store(find)
+			}
+			if consume != nil {
+				faulty.consume.Store(consume)
+			}
+
+			return []recovery.Option{recovery.WithIssuedCodeStore(faulty)}
+		}
+	}
+	callerEnded := func(ctx context.Context) error { return ctx.Err() }
+	// failingRecords gives the recoverer ana's record store with its insert
+	// failing.
+	failingRecords := func(e *completeEnv, d *recovery.Deps) {
+		e.faults.arm(faultRecordsInsert, errOutage)
+		d.Records = faultyRecordStore{RecordStore: e.records, f: e.faults}
+	}
+	// wrongThenLeave is a password check that refuses the password and then
+	// sees its caller leave: the ctx modifier gives the cancellation it calls.
+	wrongThenLeave := func() (func(context.Context) context.Context, func(*completeEnv) []recovery.Option) {
+		var cancel context.CancelFunc
+
+		ctxMod := func(ctx context.Context) context.Context {
+			// The row's password check calls the cancellation; the parent, the
+			// test's own context, ends it at the latest.
+			cctx, c := context.WithCancel(ctx) //nolint:gosec // G118: cancel is called by the row's password check
+			cancel = c
+
+			return cctx
+		}
+		opts := func(*completeEnv) []recovery.Option {
+			return []recovery.Option{recovery.WithPasswordCheck(func(context.Context, string, []byte) error {
+				cancel()
+
+				return fmt.Errorf("bad password: %w", authenticate.ErrAuthenticationFailed)
+			})}
+		}
+
+		return ctxMod, opts
+	}
+	leaveCtx, leaveOpts := wrongThenLeave()
+
+	type testCase struct {
+		name  string
+		setup func(t *testing.T, e *completeEnv)
+		ctx   func(ctx context.Context) context.Context
+		req   func(e *completeEnv) recovery.Request
+		// opts are extra recoverer options, and deps changes the recoverer's
+		// ports; panics marks a row whose Recover panics, so it is called
+		// under require.Panics and its assert sees neither a result nor an
+		// error.
+		opts   func(e *completeEnv) []recovery.Option
+		deps   func(e *completeEnv, d *recovery.Deps)
+		panics bool
+		// exceeded is what the charge answers; refunds is how many times the
+		// receipt is refunded, and refundErr what the refund fails with.
+		exceeded  bool
+		refunds   int
+		refundErr error
+		assert    func(t *testing.T, e *completeEnv, res *recovery.Result, err error)
+	}
+
+	cases := []testCase{
+		{
+			name:    "a recovery that succeeds refunds its charge",
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, res *recovery.Result, err error) {
+				require.NoError(t, err)
+				require.NotNil(t, res.Session)
+			},
+		},
+		{
+			name:    "a password-check outage refunds the charge",
+			setup:   func(_ *testing.T, e *completeEnv) { e.passwordErr = authenticate.ErrUnavailable },
+			req:     savedAndPassword(anaPassword),
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, authenticate.ErrUnavailable)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "nothing is spent")
+			},
+		},
+		{
+			name: "a password load the caller ended refunds the charge",
+			setup: func(_ *testing.T, e *completeEnv) {
+				e.passwordErr = errors.Join(authenticate.ErrAuthenticationFailed, context.Canceled)
+			},
+			ctx:     cancelled,
+			req:     savedAndPassword(anaPassword),
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				require.ErrorIs(t, err, context.Canceled)
+			},
+		},
+		{
+			name: "a saved-code store outage refunds the charge",
+			setup: func(t *testing.T, e *completeEnv) {
+				codes, err := recovery.NewCodes(recovery.WithCodesClock(e.clock), recovery.WithCodesStore(crStore{
+					MemoryCodeStore: recovery.NewMemoryCodeStore(), site: crMatch, err: errOutage,
+				}))
+				require.NoError(t, err)
+				e.codes = codes
+			},
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, errOutage)
+				assert.NotErrorIs(t, err, recovery.ErrRefused)
+			},
+		},
+		{
+			name:    "a credential that cannot be issued refunds the charge",
+			setup:   func(_ *testing.T, e *completeEnv) { e.failIssue(errIssuer) },
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, errIssuer)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "nothing is spent")
+			},
+		},
+		{
+			name: "a busy password check refunds the charge",
+			setup: func(_ *testing.T, e *completeEnv) {
+				e.passwordErr = fmt.Errorf("consumer check: %w", authenticate.ErrVerificationBusy)
+			},
+			req:     savedAndPassword(anaPassword),
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, authenticate.ErrUnavailable)
+			},
+		},
+		{
+			name:    "an authenticator listing outage refunds the charge",
+			setup:   func(_ *testing.T, e *completeEnv) { e.held.failListing(errOutage) },
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.Error(t, err)
+				assert.NotErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "nothing is spent")
+			},
+		},
+		{
+			name:    "a wrong password keeps the charge",
+			req:     savedAndPassword("wrong"),
+			refunds: 0,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, recovery.RefusedAfterValidCode(err))
+				assert.Equal(t, int32(1), e.passwordCalls.Load())
+			},
+		},
+		{
+			name:     "a user at the limit is refused before any proof, with nothing to refund",
+			req:      savedAndPassword(anaPassword),
+			exceeded: true,
+			refunds:  0,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.False(t, recovery.RefusedAfterValidCode(err))
+				assert.Zero(t, e.passwordCalls.Load(), "no password is checked")
+			},
+		},
+		{
+			name:    "an issued-code store that fails at the check refunds the charge",
+			opts:    issuedStore(failing(errOutage), nil),
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "nothing is spent")
+			},
+		},
+		{
+			name:    "an issued-code check the caller ended refunds the charge",
+			opts:    issuedStore(&callerEnded, nil),
+			ctx:     cancelled,
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+			},
+		},
+		{
+			name:    "a password check failing with a bare cancellation the caller caused refunds the charge",
+			setup:   func(_ *testing.T, e *completeEnv) { e.passwordErr = context.Canceled },
+			ctx:     cancelled,
+			req:     savedAndPassword(anaPassword),
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, context.Canceled)
+			},
+		},
+		{
+			name:    "a password check failing with an error that judges no password refunds the charge",
+			setup:   func(_ *testing.T, e *completeEnv) { e.passwordErr = errOutage },
+			req:     savedAndPassword(anaPassword),
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.Error(t, err)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "nothing is spent")
+			},
+		},
+		{
+			name:    "a throttled saved-code presentation refunds the charge",
+			setup:   func(t *testing.T, e *completeEnv) { e.codes = throttledCodes(t, e) },
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+			},
+		},
+		{
+			name:    "a risk hook that fails refunds the charge",
+			opts:    func(*completeEnv) []recovery.Option { return riskOf(time.Hour, errOutage) },
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "nothing is spent")
+			},
+		},
+		{
+			name:    "a hold that cannot be represented refunds the charge",
+			opts:    func(*completeEnv) []recovery.Option { return riskOf(time.Duration(math.MaxInt64), nil) },
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "nothing is spent")
+			},
+		},
+		{
+			name: "a consumer check that refuses valid proofs refunds the charge",
+			opts: func(*completeEnv) []recovery.Option {
+				return []recovery.Option{recovery.WithChecks(func(context.Context, identity.UserID, []recovery.ProofKind) error {
+					return errOutage
+				})}
+			},
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, errOutage)
+			},
+		},
+		{
+			name: "an MFA enrolment lookup outage refunds the charge",
+			setup: func(_ *testing.T, e *completeEnv) {
+				e.totp.EXPECT().Enrolled(gomock.Any(), anaID).Return(false, errOutage)
+			},
+			req:     savedAndTOTP,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.Error(t, err)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "nothing is spent")
+			},
+		},
+		{
+			name:    "an MFA verifier whose store fails during the spend refunds the charge",
+			setup:   totpAnswers(errOutage),
+			req:     savedAndTOTP,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name:    "an issued-code store that fails at the consume refunds the charge",
+			opts:    issuedStore(nil, failing(errOutage)),
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name:    "an MFA code throttled refunds the charge",
+			setup:   totpAnswers(mfa.ErrVerifyThrottled),
+			req:     savedAndTOTP,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name:    "an MFA code refused by its authenticator refunds the charge",
+			setup:   totpAnswers(mfa.ErrAuthenticatorRefused),
+			req:     savedAndTOTP,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name:    "an MFA code on the channel that cannot serve it refunds the charge",
+			setup:   totpAnswers(mfa.ErrSameChannel),
+			req:     savedAndTOTP,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name:    "an issued code consumed by a racing recovery refunds the charge",
+			opts:    issuedStore(nil, failing(onetime.ErrTokenNotFound)),
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name: "a saved code spent by a racing recovery refunds the charge",
+			setup: func(t *testing.T, e *completeEnv) {
+				codes, err := recovery.NewCodes(recovery.WithCodesClock(e.clock), recovery.WithCodesStore(crStore{
+					MemoryCodeStore: recovery.NewMemoryCodeStore(), site: crSpend,
+				}))
+				require.NoError(t, err)
+				// The code is held, so its check passes and only the spend,
+				// which another recovery won, finds it gone.
+				e.saved, err = codes.Generate(t.Context(), anaID)
+				require.NoError(t, err)
+				e.codes = codes
+			},
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+			},
+		},
+		{
+			name: "a first grant revocation that fails refunds the charge",
+			opts: func(e *completeEnv) []recovery.Option {
+				revoker := NewMockGrantRevoker(e.ctrl)
+				revoker.EXPECT().RevokeUserGrants(gomock.Any(), anaID, gomock.Any()).Return(errOutage)
+
+				return []recovery.Option{recovery.WithGrantRevoker(revoker)}
+			},
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.Error(t, err)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "the saved code is not spent")
+			},
+		},
+		{
+			name:    "a record that cannot be written after the spend refunds the charge",
+			deps:    failingRecords,
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, errOutage)
+			},
+		},
+		{
+			name:    "a hold that cannot be started refunds the charge",
+			opts:    func(*completeEnv) []recovery.Option { return holdFor(time.Hour) },
+			deps:    failingRecords,
+			req:     savedAndIssuedReq,
+			refunds: 1,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, errOutage)
+			},
+		},
+		{
+			name: "a wrong saved code keeps the charge",
+			req: func(e *completeEnv) recovery.Request {
+				return recovery.Request{Username: anaUsername, Saved: wrongCode, Issued: e.issued}
+			},
+			refunds: 0,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+			},
+		},
+		{
+			name: "a wrong issued code keeps the charge",
+			req: func(e *completeEnv) recovery.Request {
+				return recovery.Request{Username: anaUsername, Saved: e.saved[0], Issued: "wrong"}
+			},
+			refunds: 0,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "nothing is spent")
+			},
+		},
+		{
+			name:    "a wrong MFA code keeps the charge",
+			setup:   totpAnswers(mfa.ErrInvalidCode),
+			req:     savedAndTOTP,
+			refunds: 0,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+			},
+		},
+		{
+			name:    "a wrong password keeps the charge though the caller leaves after the guess",
+			opts:    leaveOpts,
+			ctx:     leaveCtx,
+			req:     savedAndPassword("wrong"),
+			refunds: 0,
+			assert: func(t *testing.T, _ *completeEnv, _ *recovery.Result, err error) {
+				require.ErrorIs(t, err, recovery.ErrRefused)
+			},
+		},
+		{
+			name: "a port that panics propagates the panic with the charge kept",
+			opts: func(*completeEnv) []recovery.Option {
+				return []recovery.Option{recovery.WithPasswordCheck(func(context.Context, string, []byte) error {
+					panic("password check panicked")
+				})}
+			},
+			req:     savedAndPassword(anaPassword),
+			panics:  true,
+			refunds: 0,
+			assert: func(t *testing.T, e *completeEnv, _ *recovery.Result, _ error) {
+				assert.True(t, e.savedUsable(t.Context(), t, e.saved[0]), "nothing is spent")
+			},
+		},
+		{
+			name:      "a refund that fails is logged and the recovery still stands",
+			req:       savedAndIssuedReq,
+			refunds:   1,
+			refundErr: errRefund,
+			assert: func(t *testing.T, e *completeEnv, res *recovery.Result, err error) {
+				require.NoError(t, err)
+				require.NotNil(t, res.Session)
+				assert.Contains(t, e.logs.String(), `level=ERROR msg="recovery: the user's recovery charge could not be refunded"`,
+					"the failed refund is logged at error level")
+				assert.NotContains(t, e.logs.String(), errRefund.Error(), "the limiter's text is not logged")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newCompleteEnv(t)
+
+			limiter := NewMockLimiter(e.ctrl)
+			if tc.exceeded {
+				limiter.EXPECT().Charge(gomock.Any(), key).Return(ratelimit.Receipt{}, true, nil).Times(1)
+			} else {
+				limiter.EXPECT().Charge(gomock.Any(), key).Return(receipt, false, nil).Times(1)
+			}
+			limiter.EXPECT().Refund(gomock.Any(), receipt).Return(tc.refundErr).Times(tc.refunds)
+
+			if tc.setup != nil {
+				tc.setup(t, e)
+			}
+
+			extra := []recovery.Option{recovery.WithUserLimiter(limiter)}
+			if tc.opts != nil {
+				extra = append(extra, tc.opts(e)...)
+			}
+
+			deps := e.completeDeps()
+			if tc.deps != nil {
+				tc.deps(e, &deps)
+			}
+
+			r, err := recovery.NewRecoverer(deps, e.recovererOpts(extra...)...)
+			require.NoError(t, err)
+
+			ctx := t.Context()
+			if tc.ctx != nil {
+				ctx = tc.ctx(ctx)
+			}
+
+			var res *recovery.Result
+			if tc.panics {
+				require.Panics(t, func() { _, _ = r.Recover(ctx, tc.req(e)) })
+			} else {
+				res, err = r.Recover(ctx, tc.req(e))
+			}
+
+			tc.assert(t, e, res, err)
+		})
+	}
+}
+
+// throttledCodes is a saved-code manager over e's clock whose limiter answers
+// every presentation as over its limit.
+func throttledCodes(t *testing.T, e *completeEnv) *recovery.Codes {
+	t.Helper()
+
+	l := NewMockLimiter(e.ctrl)
+	l.EXPECT().Charge(gomock.Any(), recovery.CodeThrottleKey(anaID)).Return(ratelimit.Receipt{}, true, nil).AnyTimes()
+
+	codes, err := recovery.NewCodes(recovery.WithCodesClock(e.clock), recovery.WithCodesLimiter(l))
+	require.NoError(t, err)
+
+	return codes
 }

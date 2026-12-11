@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/kartaladev/scrty/authenticate"
@@ -129,8 +130,21 @@ type passwordChangeGate struct {
 
 	// now is the chain's clock, handed over at assembly, which tells whether
 	// the arriving session is still well inside its grace window when the
-	// end runs; see keptOnEnd.
+	// end runs (see keptOnEnd), and judges the session's recency.
 	now func() time.Time
+
+	// window is how recently a full session must have authenticated to use
+	// the resolve endpoint: DefaultRecentAuthenticationWindow unless
+	// WithPasswordChangeRecency, which sets windowGiven, replaces it.
+	window      time.Duration
+	windowGiven bool
+
+	// currentField is the form field the current password is read from, and
+	// empty unless WithPasswordChangeCurrentPassword turned the check on.
+	// login is the chain's form login the password is checked through, found
+	// at construction when the check is on.
+	currentField string
+	login        *formLogin
 }
 
 // wirePasswordChange hands every password-change gate the chain's logout path,
@@ -315,6 +329,19 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 
 	s := ex.Session
 	gated := s
+	recovering := s.MFA == session.MFARecoveryPending
+
+	// The proofs come before anything else: before the rotation, the
+	// revocation, the consumer's function and the end of the other sessions,
+	// so a stale or hijacked session, or one that cannot show the current
+	// password, changes nothing. A recovery-pending session is exempt from
+	// both: its authentication is the recovery, it cannot re-prove, and the
+	// recovery confines it and bounds its life.
+	if !recovering {
+		if err := g.prove(ex, s); err != nil {
+			return err
+		}
+	}
 
 	// What the session becomes is worked out before the consumer's function
 	// runs, so that a recovery-pending session already past its lowered
@@ -322,7 +349,6 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 	// not revived, and the caller is answered as for any session that no
 	// longer loads.
 	resolved := *s
-	recovering := s.MFA == session.MFARecoveryPending
 	if recovering {
 		if err := g.sessions.RestoreEnrolmentDeadlines(&resolved); err != nil {
 			return ErrAuthenticationRequired
@@ -417,9 +443,10 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 	target, targetErr := resolutionTarget(gated, s, src)
 
 	// After the change, never before it: a refused change must end nothing,
-	// since the endpoint asks for no recent proof and ending sign-ins without
-	// one is what session management guards; and a sign-in with the old
-	// password that completed while the function ran is caught here.
+	// since ending sign-ins is the consequence of a change, not of a request
+	// for one (and a recovery-pending session reaches here with no recent
+	// proof); and a sign-in with the old password that completed while the
+	// function ran is caught here.
 	if !g.keepOtherSessions {
 		var made []*session.Session
 		if src != nil {
@@ -453,6 +480,81 @@ func (g *passwordChangeGate) resolve(ex *Exchange) error {
 
 		return err
 	}
+
+	return nil
+}
+
+// prove refuses a full session that may not change its password: one whose
+// authentication is older than the window (session.AuthenticatedWithin, at
+// the chain's clock) with a *ReauthenticationRequiredError, and, when
+// WithPasswordChangeCurrentPassword is on, one that cannot show the current
+// password (proveCurrentPassword). It reads the body only for the second, and
+// only once the first has passed.
+func (g *passwordChangeGate) prove(ex *Exchange, s *session.Session) error {
+	if !session.AuthenticatedWithin(s.AuthenticatedAt, g.now(), g.window) {
+		return &ReauthenticationRequiredError{Window: g.window}
+	}
+
+	if g.currentField == "" {
+		return nil
+	}
+
+	return g.proveCurrentPassword(ex, s)
+}
+
+// proveCurrentPassword checks the current password through form login's own
+// password order, as a password re-proof does (reprove): the password-login
+// source guard, a verification slot, the pre-authentication phase, the
+// lockout's charge, the check, and the charge settled by what the check
+// decided, so the endpoint is no lockout-free way to test passwords.
+//
+// The password is read from currentField alone, the form field or else the
+// JSON member of that name, under form login's body limit: a missing or empty
+// one is ErrCredentialsMissing and an oversized body ErrRequestTooLarge, each
+// with nothing checked or counted. The username is the resolved caller's,
+// never the request's, so a session cannot check, or lock, another user's
+// password: a caller who is not the session's user, or who has no username,
+// is refused as authenticate.ErrAuthenticationFailed before any password is
+// checked. A wrong password is refused as a login refuses it (401), counted
+// against the user and the source, and reported as a failed password change;
+// a lock is refused as a lock; a busy slot answers 503 with Retry-After; a
+// charge the store cannot take is denied (403).
+//
+// A proved password clears the user's recorded failures, as a login and a
+// re-proof do, whether or not the consumer's function then accepts the new
+// password: the user has authenticated.
+func (g *passwordChangeGate) proveCurrentPassword(ex *Exchange, s *session.Session) error {
+	if ex.Authentication == nil || ex.Authentication.Principal == nil {
+		return ErrAuthenticationRequired
+	}
+
+	principal := ex.Authentication.Principal
+	if principal.ID != s.UserID || principal.Username == "" {
+		return authenticate.ErrAuthenticationFailed
+	}
+
+	ctx := ex.Context()
+
+	current, err := readPostedPassword(ctx, g.login, ex.Request, g.currentField)
+	if err != nil {
+		return err
+	}
+
+	auth, err := g.login.attemptPassword(ctx, ex.Request.ClientIP(), principal.Username, current, g.now(),
+		func(ctx context.Context) {
+			emitEvent(ctx, sessionEvent(event.AuthnPasswordChangeFail, event.OutcomeFailure, s))
+		}, nil)
+	if err != nil {
+		return answerBusy(ex, err)
+	}
+
+	// The username is the caller's as published, so the account it proved is
+	// confirmed to be the session's own.
+	if auth == nil || auth.Principal == nil || auth.Principal.ID != s.UserID {
+		return authenticate.ErrAuthenticationFailed
+	}
+
+	g.clearFailures(ctx, clearable{id: s.UserID, username: principal.Username})
 
 	return nil
 }
@@ -792,16 +894,24 @@ type PasswordChangeOption func(*passwordChangeGate) error
 // ChangePasswordFunc); there is no option to keep them, since they were
 // guesses at a password that no longer exists.
 //
+// Default: the resolve endpoint needs a recent authentication. A full session
+// that last proved its user's identity longer ago than
+// DefaultRecentAuthenticationWindow (15 minutes) is refused with a
+// *ReauthenticationRequiredError and nothing changes; WithPasswordChangeRecency
+// replaces the window, and a recovery-pending session is exempt.
+// WithPasswordChangeCurrentPassword adds a check of the current password.
+//
 // Default: a successful change at the resolve endpoint ends every other session
 // of the user, keeping the session the request arrived with and its rotated
 // successor. WithoutPasswordChangeSessionRevocation turns that off. The steps
-// run in this order: rotation (cookie chains), grant revocation (only with
-// WithPasswordChangeGrantRevocation), the consumer's ChangePasswordFunc, the
-// end of the other sessions, then the AuthnPasswordChange event, the
-// credential_changed signal, the clearing of lockout failures and the save of
-// the resolved session. A change the function refuses ends nothing: ending
-// sign-ins is not done on an unproven request, and the endpoint asks for no
-// recent authentication. The end runs on a context detached from the caller's
+// run in this order: the recency check, the current-password check (only with
+// WithPasswordChangeCurrentPassword), rotation (cookie chains), grant
+// revocation (only with WithPasswordChangeGrantRevocation), the consumer's
+// ChangePasswordFunc, the end of the other sessions, then the
+// AuthnPasswordChange event, the credential_changed signal, the clearing of
+// lockout failures and the save of the resolved session. A change the
+// function refuses ends nothing: sign-ins end because a password changed, not
+// because one was asked for. The end runs on a context detached from the caller's
 // cancellation and bounded by a fixed timeout. A failure to end them does not
 // undo the change: it is logged and reported as a SignInEnded failure event
 // with Cause "password_change", and the user can end sessions from session
@@ -838,7 +948,7 @@ func EnablePasswordChangeGate(sessions *session.Sessions, opts ...PasswordChange
 	const option = "EnablePasswordChangeGate"
 
 	return func(c *config) error {
-		g := &passwordChangeGate{sessions: sessions}
+		g := &passwordChangeGate{sessions: sessions, window: DefaultRecentAuthenticationWindow}
 
 		for _, opt := range opts {
 			if opt == nil {
@@ -855,6 +965,10 @@ func EnablePasswordChangeGate(sessions *session.Sessions, opts ...PasswordChange
 			}
 
 			if err := g.checkGrantRevocation(c); err != nil {
+				return err
+			}
+
+			if err := g.checkProof(c); err != nil {
 				return err
 			}
 
@@ -925,6 +1039,124 @@ func WithoutPasswordChangeSessionRevocation() PasswordChangeOption {
 
 		return nil
 	}
+}
+
+// DefaultPasswordChangeCurrentPasswordField is the form field, or JSON
+// member, WithPasswordChangeCurrentPassword reads the current password from
+// when it is given no name.
+const DefaultPasswordChangeCurrentPasswordField = "current_password"
+
+// WithPasswordChangeRecency replaces how recently a full session must have
+// proved its user's identity to use the resolve endpoint.
+//
+// Default: DefaultRecentAuthenticationWindow, 15 minutes, the recency guard's
+// own default, judged by its rule (session.AuthenticatedWithin) against the
+// chain's clock: the window's end is admitted, a session with no recorded
+// authentication time is never recent, and one whose time is ahead of the
+// clock counts as just authenticated. A stale session is refused with a
+// *ReauthenticationRequiredError (403) carrying the window, before the
+// rotation, the grant revocation, the consumer's function and the end of the
+// other sessions, so nothing changes; the client re-authenticates
+// (EnableReauthentication) and tries again. A recovery-pending session is
+// exempt: its authentication is the recovery it came from, which confines it
+// and bounds its life. A session owing a password change is not: its user can
+// sign in again, and that sign-in is recent.
+//
+// A window of zero or less is refused with a configuration error, and so is
+// the option on a gate without WithPasswordChangeEndpoint, which has no
+// endpoint to apply it to. There is no option to turn the check off: a
+// consumer who wants a longer window gives a longer one.
+func WithPasswordChangeRecency(window time.Duration) PasswordChangeOption {
+	return func(g *passwordChangeGate) error {
+		if window <= 0 {
+			return newConfigError("WithPasswordChangeRecency needs a window above zero, got %s", window)
+		}
+
+		g.window = window
+		g.windowGiven = true
+
+		return nil
+	}
+}
+
+// WithPasswordChangeCurrentPassword has the resolve endpoint check the user's
+// current password before anything changes, read from the form field (or JSON
+// member) named field, DefaultPasswordChangeCurrentPasswordField
+// ("current_password") when none is given.
+//
+// Default: off. The endpoint then asks only for a recent authentication
+// (WithPasswordChangeRecency). OWASP ASVS 5.0 requirement 6.2.3 asks for the
+// current password at a password change, so a consumer who must conform turns
+// this on or checks it in their own ChangePasswordFunc.
+//
+// The password is checked through the chain's form login, exactly as a login
+// checks it: the password-login source guard, a verification slot, the
+// pre-authentication phase and the account lockout, whose charge a wrong
+// password keeps and every other outcome gives back. So the endpoint is no
+// way around the lockout to test guesses at a password. It is checked for the
+// session's own user, as the resolved caller names them, never for a username
+// the request carries. It runs after the recency check and before the
+// rotation, the grant revocation, the consumer's function and the end of the
+// other sessions. A wrong password is refused with
+// authenticate.ErrAuthenticationFailed (401) and recorded as a failed
+// attempt; a locked account is refused as form login refuses it; a missing or
+// empty password is ErrCredentialsMissing (400) and counts nothing; a body
+// over form login's limit is ErrRequestTooLarge. A recovery-pending session is
+// exempt: a user recovering an account does not know the password.
+//
+// Without EnableFormLogin on the chain there is nothing to check the password
+// through, so the option is refused with a configuration error, as it is on a
+// gate without WithPasswordChangeEndpoint, and when given an empty name or
+// more than one.
+func WithPasswordChangeCurrentPassword(field ...string) PasswordChangeOption {
+	return func(g *passwordChangeGate) error {
+		name := DefaultPasswordChangeCurrentPasswordField
+
+		switch len(field) {
+		case 0:
+		case 1:
+			name = field[0]
+		default:
+			return newConfigError("WithPasswordChangeCurrentPassword takes at most one field name, got %d", len(field))
+		}
+
+		if strings.TrimSpace(name) == "" {
+			return newConfigError("WithPasswordChangeCurrentPassword was given an empty field name; omit it " +
+				"to read " + DefaultPasswordChangeCurrentPasswordField)
+		}
+
+		g.currentField = name
+
+		return nil
+	}
+}
+
+// checkProof refuses the recency and current-password options on a gate with
+// no endpoint to apply them to, and the current-password check on a chain
+// without form login, which it checks the password through. It finds that
+// form login.
+func (g *passwordChangeGate) checkProof(c *config) error {
+	if g.windowGiven && g.change == nil {
+		return newConfigError("WithPasswordChangeRecency needs WithPasswordChangeEndpoint: " +
+			"with no resolve endpoint there is no change to require a recent authentication for")
+	}
+
+	if g.currentField == "" {
+		return nil
+	}
+
+	if g.change == nil {
+		return newConfigError("WithPasswordChangeCurrentPassword needs WithPasswordChangeEndpoint: " +
+			"with no resolve endpoint there is no change to check the current password for")
+	}
+
+	g.login = c.formLogin()
+	if g.login == nil {
+		return newConfigError("WithPasswordChangeCurrentPassword needs EnableFormLogin: the current " +
+			"password is checked through the chain's password login, and this chain has none")
+	}
+
+	return nil
 }
 
 // checkSessionRevocation refuses WithoutPasswordChangeSessionRevocation on a

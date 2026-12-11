@@ -52,8 +52,11 @@ var (
 	// WithSessionRevocation configures, or the grant revocation
 	// WithGrantRevocation configures, returned an error or did not finish
 	// within the library's revocation limit. It covers a rename (Users.Update),
-	// a deactivation (Users.Deactivate), a deletion (Users.Delete) and an
-	// administrator's password set (Users.SetPassword). The revocation runs on
+	// a deactivation (Users.Deactivate), a deletion (Users.Delete), an
+	// administrator's password set (Users.SetPassword), and an import that
+	// changed the password hash or deactivated the user (Importer.Import,
+	// with WithImportSessionRevocation or WithImportGrantRevocation, which
+	// returns the ImportResult with the error). The revocation runs on
 	// a context detached from the caller's cancellation, so a caller that
 	// hangs up after the commit does not cause it. The error wraps every
 	// revoker's error, and the deadline's when the bound passed.

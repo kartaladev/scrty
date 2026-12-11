@@ -10,7 +10,6 @@ import (
 	"github.com/kartaladev/scrty/event"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/porterr"
-	"github.com/kartaladev/scrty/pkg/id"
 )
 
 // paramDeviceCode is the token request's device code (RFC 8628 section 3.4).
@@ -147,7 +146,7 @@ func (p *Provider) replayDeviceCode(
 	ctx context.Context, r TokenRequest, rc *RegisteredClient, record *DeviceAuthorization, now time.Time,
 ) error {
 	a := record.Approval
-	if a == nil || a.GrantFamily == id.Nil {
+	if a == nil || a.GrantFamily.IsZero() {
 		return dependencyFailure(ctx, errNoApproval, "oidcprovider: load the device authorization")
 	}
 	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), revocationBudget)
@@ -201,7 +200,7 @@ func (p *Provider) exchangeDevice(
 	ctx context.Context, r TokenRequest, rc *RegisteredClient, record *DeviceAuthorization, now time.Time,
 ) (*TokenResponse, error) {
 	a := record.Approval
-	if a == nil || a.GrantFamily == id.Nil {
+	if a == nil || a.GrantFamily.IsZero() {
 		return nil, dependencyFailure(ctx, errNoApproval, "oidcprovider: load the device authorization")
 	}
 	if err := p.judgeDeviceUser(ctx, a.User); err != nil {

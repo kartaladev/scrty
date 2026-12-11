@@ -86,8 +86,8 @@ var errLimiterDown = errors.New("limiter: connection refused")
 type limSite string
 
 const (
-	limUserExceeded      limSite = "Recover's user-limit check"
-	limUserRecord        limSite = "Recover's failure record"
+	limUserCharge        limSite = "Recover's user-limit charge"
+	limUserRefund        limSite = "Recover's user-limit refund"
 	limCodeChargeRecover limSite = "Recover's saved-code charge"
 	limCodeChargeConfirm limSite = "Confirm's saved-code charge"
 	limCodeRefund        limSite = "Confirm's saved-code refund"
@@ -96,10 +96,10 @@ const (
 // limSiteMessage is the record the site writes for a limiter that failed.
 func limSiteMessage(site limSite) string {
 	switch site {
-	case limUserExceeded:
+	case limUserCharge:
 		return "recovery: user limiter could not be consulted"
-	case limUserRecord:
-		return "recovery: user failure could not be recorded"
+	case limUserRefund:
+		return "recovery: the user's recovery charge could not be refunded"
 	case limCodeRefund:
 		return "recovery: saved-code charge could not be refunded"
 	default:
@@ -131,7 +131,8 @@ type limOutcome struct {
 	events   int
 	messages int
 
-	// recorded is how many failures the user limiter recorded.
+	// recorded is how many charges on the user limiter stand: those taken
+	// and not refunded.
 	recorded int32
 
 	// issuedUsable is the issued code still being unspent after a recovery;
@@ -168,7 +169,7 @@ func runLimSite(ctx context.Context, t *testing.T, site limSite, limErr error) l
 	)
 
 	switch site {
-	case limUserExceeded, limUserRecord, limCodeChargeRecover:
+	case limUserCharge, limUserRefund, limCodeChargeRecover:
 		e := newCompleteEnv(t) //nolint:contextcheck // fixtures are built on t.Context(); the case's ctx is the caller's
 		own := &recoveryEvents{}
 
@@ -176,18 +177,31 @@ func runLimSite(ctx context.Context, t *testing.T, site limSite, limErr error) l
 
 		userLim := NewMockLimiter(e.ctrl)
 		key := recovery.UserThrottleKey(anaID)
+		receipt := ratelimit.NewReceipt(key, time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC))
 
 		switch site {
-		case limUserExceeded:
-			// No RecordFailure is expected: an outage is not counted.
-			userLim.EXPECT().Exceeded(gomock.Any(), key).Return(false, limErr).Times(1)
-		case limUserRecord:
-			userLim.EXPECT().Exceeded(gomock.Any(), key).Return(false, nil).Times(1)
-			userLim.EXPECT().RecordFailure(gomock.Any(), key).Return(limErr).Times(1)
+		case limUserCharge:
+			// No refund is expected: a charge that failed took nothing.
+			userLim.EXPECT().Charge(gomock.Any(), key).Return(ratelimit.Receipt{}, false, limErr).Times(1)
+		case limUserRefund:
+			gomock.InOrder(
+				userLim.EXPECT().Charge(gomock.Any(), key).DoAndReturn(
+					func(context.Context, string) (ratelimit.Receipt, bool, error) {
+						recorded.Add(1)
+
+						return receipt, false, nil
+					}).Times(1),
+				userLim.EXPECT().Refund(gomock.Any(), receipt).Return(limErr).Times(1),
+			)
 		case limCodeChargeRecover:
-			userLim.EXPECT().Exceeded(gomock.Any(), key).Return(false, nil).Times(1)
-			userLim.EXPECT().RecordFailure(gomock.Any(), key).DoAndReturn(func(context.Context, string) error {
-				recorded.Add(1)
+			userLim.EXPECT().Charge(gomock.Any(), key).DoAndReturn(
+				func(context.Context, string) (ratelimit.Receipt, bool, error) {
+					recorded.Add(1)
+
+					return receipt, false, nil
+				}).Times(1)
+			userLim.EXPECT().Refund(gomock.Any(), receipt).DoAndReturn(func(context.Context, ratelimit.Receipt) error {
+				recorded.Add(-1)
 
 				return nil
 			}).AnyTimes()
@@ -206,9 +220,6 @@ func runLimSite(ctx context.Context, t *testing.T, site limSite, limErr error) l
 			recovery.WithLogger(recLogger))
 
 		req := savedAndIssuedReq(e)
-		if site == limUserRecord {
-			req.Saved = "AAAA-BBBB-CCCC"
-		}
 
 		call = func() limOutcome {
 			_, err := r.Recover(ctx, req)
@@ -354,12 +365,13 @@ func limDefaultRecords(t *testing.T) *syncBuffer {
 
 // TestPortErrors_Limiter pins that a rate limiter call failing with an error
 // whose chain cannot be walked is answered exactly as a plain limiter outage
-// is, at each of the recoverer's user-limit check and failure record and the
+// is, at each of the recoverer's user-limit charge and refund and the
 // saved-code manager's charge and refund:
 //
-//   - the user-limit check refuses with ErrRefused, its own text, counts
+//   - the user-limit charge refuses with ErrRefused, its own text, counts
 //     nothing, sends nothing and reports no refusal event;
-//   - the failure record leaves the refusal and its event as they were;
+//   - the user-limit refund leaves the recovery successful, and its charge
+//     standing;
 //   - the saved-code charge answers Confirm as a throttled code and Recover as
 //     an uncounted-by-the-limiter refusal with no event, spending nothing;
 //   - the refund leaves the confirmation successful.
@@ -412,15 +424,19 @@ func TestPortErrors_Limiter(t *testing.T) { //nolint:paralleltest // it replaces
 		assert.Equal(t, plain.siteRecords, got.siteRecords, "the same failure record")
 
 		switch site {
-		case limUserExceeded:
+		case limUserCharge:
 			require.True(t, plain.refused, "precondition: a plain outage refuses")
 			assert.Equal(t, recovery.ErrRefused.Error(), got.text)
 			assert.Zero(t, got.events, "an outage reports no refusal event")
 			assert.Zero(t, got.messages)
 			assert.True(t, got.issuedUsable, "nothing is spent")
-		case limUserRecord:
-			require.True(t, plain.refused, "precondition: a wrong code is refused")
-			assert.Equal(t, 1, got.events, "the wrong code's refusal is still reported")
+		case limUserRefund:
+			// A recovery the caller's context ended is not counted either, so
+			// it refunds too; either way the refund's failure changes nothing.
+			// TestRecover_UserChargeRefunded pins that a plain one leaves a
+			// successful recovery successful.
+			assert.Equal(t, plain.err == nil, got.err == nil, "a failed refund leaves the outcome as it was")
+			assert.Equal(t, int32(1), got.recorded, "a refund that failed leaves the charge standing")
 		case limCodeChargeRecover:
 			require.True(t, plain.refused, "precondition: a plain outage refuses")
 			assert.False(t, got.throttled, "the answer is the refusal, not the throttle")
@@ -450,7 +466,7 @@ func TestPortErrors_Limiter(t *testing.T) { //nolint:paralleltest // it replaces
 
 			sameAsPlain(t, site, plain, got)
 
-			if site == limUserExceeded || site == limCodeChargeRecover || site == limCodeChargeConfirm {
+			if site == limUserCharge || site == limCodeChargeRecover || site == limCodeChargeConfirm {
 				assert.True(t, got.unwalkable, "the refusal carries the sanitizer's fault")
 			}
 
@@ -467,7 +483,7 @@ func TestPortErrors_Limiter(t *testing.T) { //nolint:paralleltest // it replaces
 
 	var cases []testCase
 
-	for _, site := range []limSite{limUserExceeded, limUserRecord, limCodeChargeRecover, limCodeChargeConfirm, limCodeRefund} {
+	for _, site := range []limSite{limUserCharge, limUserRefund, limCodeChargeRecover, limCodeChargeConfirm, limCodeRefund} {
 		prefix := string(site) + ": "
 
 		cases = append(cases,

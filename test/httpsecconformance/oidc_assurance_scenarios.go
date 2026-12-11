@@ -2,7 +2,6 @@ package httpsecconformance
 
 import (
 	"net/http"
-	"net/url"
 	"testing"
 	"time"
 
@@ -80,7 +79,7 @@ func assertedLogin(claims map[string]any) func(t *testing.T, e *Effects) {
 		res, err := fx.RelyingParty.Callback(t.Context(), oidc.CallbackParams{Provider: OIDCProvider, Code: q.Get("code"), State: q.Get("state"), Handle: fx.FlowHandle})
 		require.NoError(t, err)
 
-		fx.HandoffCode, err = fx.Handoffs.Issue(t.Context(), res)
+		fx.HandoffCode, err = fx.Handoffs.Issue(t.Context(), res, oidc.CookieBinding(oidcBinder))
 		require.NoError(t, err)
 	}
 }
@@ -100,8 +99,7 @@ func assuranceRedemption(
 			return ChainSpec{Options: assuranceOptions(t, effects, mode), Effects: effects, NoRoute: true}
 		},
 		Request: func(spec ChainSpec) RequestSpec {
-			return postForm(httpsec.DefaultOIDCHandoffPath,
-				url.Values{httpsec.DefaultOIDCHandoffParam: {spec.Effects.OIDC.HandoffCode}})
+			return postHandoff(spec.Effects.OIDC.HandoffCode)
 		},
 		Assert: assert,
 	}

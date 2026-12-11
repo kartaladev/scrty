@@ -7,7 +7,6 @@ import (
 
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/porterr"
-	"github.com/kartaladev/scrty/pkg/id"
 )
 
 // consentNeeded decides whether a pending request must go through the consent stage.
@@ -25,7 +24,7 @@ import (
 // section 11). Other scopes a first-party client skips, and any other client needs
 // covered by what is remembered. Consent given to another client counts for nothing.
 func consentNeeded(c *RegisteredClient, req *PendingRequest, remembered *Consent) bool {
-	if req.DeviceAuthorizationID != id.Nil || slices.Contains(req.Prompt, promptConsent) {
+	if !req.DeviceAuthorizationID.IsZero() || slices.Contains(req.Prompt, promptConsent) {
 		return true
 	}
 	if remembered != nil && remembered.ClientID != c.ID {

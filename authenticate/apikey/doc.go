@@ -50,12 +50,13 @@
 // # Revocable
 //
 // A key issued with a positive lifetime stops being accepted after it. A key
-// issued with a lifetime of zero or less never expires: nothing ages it out,
-// and revocation is the only thing that ever ends it. That is deliberate — a
-// machine credential on no rotation schedule is the ordinary case — but it
-// means a deployment that issues such keys has to find the forgotten ones
-// itself, which is what the record's LastUsedAt is for. Revoke takes effect on
-// the next verification.
+// issued with a lifetime of zero never expires: nothing ages it out, and
+// revocation is the only thing that ever ends it. A negative lifetime is
+// refused with ErrConfig. Never expiring is deliberate — a machine credential
+// on no rotation schedule is the ordinary case — but it means a deployment
+// that issues such keys has to find the forgotten ones itself, which is what
+// the record's LastUsedAt is for. Revoke takes effect on the next
+// verification.
 //
 // Rotation is not atomic. Rotate issues a replacement with the same principal,
 // name and scopes, and then revokes the old key, and outside a transaction the

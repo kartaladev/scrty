@@ -1043,7 +1043,7 @@ func TestAccountLockoutPolicyRecordsAndResetsThroughTheStore(t *testing.T) {
 		t.Parallel()
 
 		store := NewMockStore(gomock.NewController(t))
-		store.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
+		store.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
 		require.NoError(t, p.RecordFailure(t.Context(), adaKey))
@@ -1053,7 +1053,7 @@ func TestAccountLockoutPolicyRecordsAndResetsThroughTheStore(t *testing.T) {
 		t.Parallel()
 
 		store := NewMockStore(gomock.NewController(t))
-		store.EXPECT().RecordFailure(gomock.Any(), adaStored, gomock.Any()).Return(errAttemptStoreDown)
+		store.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, gomock.Any(), gomock.Any()).Return(errAttemptStoreDown)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
 		require.ErrorIs(t, p.RecordFailure(t.Context(), adaKey), errAttemptStoreDown,
@@ -1266,39 +1266,55 @@ func newReapableAttemptStore(t *testing.T) *reapableAttemptStore {
 	}
 }
 
-func (s *reapableAttemptStore) DeleteAttemptsBefore(ctx context.Context, retainSince time.Time) (int, error) {
-	return s.reaper.DeleteAttemptsBefore(ctx, retainSince)
+func (s *reapableAttemptStore) DeleteExpiredAttempts(ctx context.Context, now time.Time) (int, error) {
+	return s.reaper.DeleteExpiredAttempts(ctx, now)
 }
 
 // sweepingAttemptStore implements the AttemptReaper contract as a consumer's
-// own store would, because no store in this package does: MemoryAttemptStore
-// deliberately cannot purge. It exists to exercise the contract end to end —
-// what a sweep removes and what it leaves — not to stand in for a mock.
+// own durable store would, keeping each failure until the retention it was
+// written with: the given retainUntil for RecordFailureUntil and
+// RecordFailuresUntil, and DefaultAttemptRetention for the plain writes. It
+// exists to exercise the contract end to end — what a sweep removes and what
+// it leaves — over a store that, unlike MemoryAttemptStore, learns no
+// retention from the policies built over it, and not to stand in for a mock.
 type sweepingAttemptStore struct {
 	mu       sync.Mutex
-	failures map[string][]time.Time
+	failures map[string][]sweptFailure
 }
+
+// sweptFailure is one failure sweepingAttemptStore holds: its instant and the
+// instant a purge may remove it.
+type sweptFailure struct{ at, retainUntil time.Time }
 
 func newSweepingAttemptStore() *sweepingAttemptStore {
-	return &sweepingAttemptStore{failures: make(map[string][]time.Time)}
+	return &sweepingAttemptStore{failures: make(map[string][]sweptFailure)}
 }
 
-func (s *sweepingAttemptStore) RecordFailure(_ context.Context, username string, at time.Time) error {
+func (s *sweepingAttemptStore) RecordFailure(ctx context.Context, username string, at time.Time) error {
+	return s.RecordFailureUntil(ctx, username, at, at.Add(lockout.DefaultAttemptRetention))
+}
+
+func (s *sweepingAttemptStore) RecordFailures(ctx context.Context, key, typed string, at time.Time) error {
+	return s.RecordFailuresUntil(ctx, key, typed, at, at.Add(lockout.DefaultAttemptRetention))
+}
+
+func (s *sweepingAttemptStore) RecordFailureUntil(_ context.Context, username string, at, retainUntil time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.failures[username] = append(s.failures[username], at)
+	s.failures[username] = append(s.failures[username], sweptFailure{at: at, retainUntil: retainUntil})
 
 	return nil
 }
 
-func (s *sweepingAttemptStore) RecordFailures(_ context.Context, key, typed string, at time.Time) error {
+func (s *sweepingAttemptStore) RecordFailuresUntil(_ context.Context, key, typed string, at, retainUntil time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.failures[key] = append(s.failures[key], at)
+	row := sweptFailure{at: at, retainUntil: retainUntil}
+	s.failures[key] = append(s.failures[key], row)
 	if typed != key {
-		s.failures[typed] = append(s.failures[typed], at)
+		s.failures[typed] = append(s.failures[typed], row)
 	}
 
 	return nil
@@ -1318,8 +1334,8 @@ func (s *sweepingAttemptStore) FailureCount(_ context.Context, username string, 
 	defer s.mu.Unlock()
 
 	var count int
-	for _, at := range s.failures[username] {
-		if at.After(since) {
+	for _, f := range s.failures[username] {
+		if f.at.After(since) {
 			count++
 		}
 	}
@@ -1327,8 +1343,10 @@ func (s *sweepingAttemptStore) FailureCount(_ context.Context, username string, 
 	return count, nil
 }
 
-func (s *sweepingAttemptStore) DeleteAttemptsBefore(_ context.Context, retainSince time.Time) (int, error) {
-	if retainSince.IsZero() {
+// DeleteExpiredAttempts removes the failures kept until now or earlier, each
+// by the retention it was written with.
+func (s *sweepingAttemptStore) DeleteExpiredAttempts(_ context.Context, now time.Time) (int, error) {
+	if now.IsZero() {
 		return 0, lockout.ErrRetainSinceRequired
 	}
 
@@ -1336,15 +1354,15 @@ func (s *sweepingAttemptStore) DeleteAttemptsBefore(_ context.Context, retainSin
 	defer s.mu.Unlock()
 
 	var removed int
-	for username, instants := range s.failures {
-		kept := instants[:0]
-		for _, at := range instants {
-			if at.Before(retainSince) {
+	for username, rows := range s.failures {
+		kept := rows[:0]
+		for _, f := range rows {
+			if !f.retainUntil.After(now) {
 				removed++
 
 				continue
 			}
-			kept = append(kept, at)
+			kept = append(kept, f)
 		}
 		s.failures[username] = kept
 	}
@@ -1358,7 +1376,7 @@ func (s *sweepingAttemptStore) DeleteAttemptsBefore(_ context.Context, retainSin
 var errSweepingStoreKeepsNoStreaks = errors.New("sweepingAttemptStore keeps no streaks: a streak method was called without a cap")
 
 func (s *sweepingAttemptStore) AddStreakFailure(
-	context.Context, string, time.Time, time.Time, int,
+	context.Context, string, time.Time, time.Time, int, time.Time,
 ) (lockout.FailureStreak, bool, error) {
 	return lockout.FailureStreak{}, false, errSweepingStoreKeepsNoStreaks
 }
@@ -1367,8 +1385,22 @@ func (s *sweepingAttemptStore) FailureStreak(context.Context, string, time.Time)
 	return lockout.FailureStreak{}, errSweepingStoreKeepsNoStreaks
 }
 
-func (s *sweepingAttemptStore) DeleteStreaksBefore(context.Context, time.Time) (int, error) {
+func (s *sweepingAttemptStore) DeleteExpiredStreaks(context.Context, time.Time) (int, error) {
 	return 0, errSweepingStoreKeepsNoStreaks
+}
+
+// errSweepingStoreTakesNoCharges is what sweepingAttemptStore's charge methods
+// report: its tests record failures and purge them, and never charge.
+var errSweepingStoreTakesNoCharges = errors.New("sweepingAttemptStore takes no charges")
+
+func (s *sweepingAttemptStore) ChargeFailures(
+	context.Context, string, string, time.Time, lockout.ChargeRule,
+) (lockout.Charge, error) {
+	return lockout.Charge{}, errSweepingStoreTakesNoCharges
+}
+
+func (s *sweepingAttemptStore) Refund(context.Context, lockout.Charge) error {
+	return errSweepingStoreTakesNoCharges
 }
 
 // held reports how many failures the store still holds for username, whatever
@@ -1384,47 +1416,22 @@ func (s *sweepingAttemptStore) held(username string) int {
 func TestAccountLockoutPolicyPurgeExpired(t *testing.T) {
 	t.Parallel()
 
-	t.Run("the cutoff is the policy's own window and nothing else", func(t *testing.T) {
+	t.Run("the purge is given the policy's own now, whatever its window", func(t *testing.T) {
 		t.Parallel()
 
+		// Each failure carries its own retention, so the policy hands the
+		// store its now and no cutoff: a window shorter than another policy's
+		// can no longer reach that policy's failures.
 		store := newReapableAttemptStore(t)
 		store.reaper.EXPECT().
-			DeleteAttemptsBefore(gomock.Any(), lockoutDefaultCutoff).
+			DeleteExpiredAttempts(gomock.Any(), lockoutNow).
 			Return(3, nil)
 
-		p := lockoutWith(t, lockout.WithAttemptStore(store))
+		p := lockoutWith(t, lockout.WithAttemptStore(store), lockout.WithFailureWindow(time.Hour))
 
 		removed, err := p.PurgeExpired(t.Context())
 		require.NoError(t, err)
 		assert.Equal(t, 3, removed)
-	})
-
-	t.Run("a consumer's own window moves the cutoff with it", func(t *testing.T) {
-		t.Parallel()
-
-		store := newReapableAttemptStore(t)
-		store.reaper.EXPECT().
-			DeleteAttemptsBefore(gomock.Any(), lockoutNow.Add(-time.Hour)).
-			Return(0, nil)
-
-		p := lockoutWith(t, lockout.WithAttemptStore(store), lockout.WithFailureWindow(time.Hour))
-
-		_, err := p.PurgeExpired(t.Context())
-		require.NoError(t, err)
-	})
-
-	t.Run("a sliding lock's own window is the cutoff", func(t *testing.T) {
-		t.Parallel()
-
-		store := newReapableAttemptStore(t)
-		store.reaper.EXPECT().
-			DeleteAttemptsBefore(gomock.Any(), lockoutCutoff).
-			Return(0, nil)
-
-		p := lockoutWith(t, lockout.WithAttemptStore(store), lockout.WithSliding(5, 15*time.Minute))
-
-		_, err := p.PurgeExpired(t.Context())
-		require.NoError(t, err)
 	})
 
 	t.Run("a purge does not free a failure the window still counts", func(t *testing.T) {
@@ -1478,7 +1485,7 @@ func TestAccountLockoutPolicyPurgeExpired(t *testing.T) {
 		store := newSweepingAttemptStore()
 		require.NoError(t, store.RecordFailure(t.Context(), adaStored, lockoutNow.Add(-time.Hour)))
 
-		removed, err := store.DeleteAttemptsBefore(t.Context(), time.Time{})
+		removed, err := store.DeleteExpiredAttempts(t.Context(), time.Time{})
 		require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)
 		assert.Zero(t, removed)
 		assert.Equal(t, 1, store.held(adaStored), "a sweep with no cutoff deleted what it was asked to retain")
@@ -1489,7 +1496,7 @@ func TestAccountLockoutPolicyPurgeExpired(t *testing.T) {
 
 		store := newReapableAttemptStore(t)
 		store.reaper.EXPECT().
-			DeleteAttemptsBefore(gomock.Any(), lockoutDefaultCutoff).
+			DeleteExpiredAttempts(gomock.Any(), lockoutNow).
 			Return(0, errAttemptStoreDown)
 
 		p := lockoutWith(t, lockout.WithAttemptStore(store))
@@ -1520,7 +1527,7 @@ func TestLockoutReturnedErrors(t *testing.T) {
 		t.Helper()
 
 		store := NewMockStore(gomock.NewController(t))
-		store.EXPECT().RecordFailure(gomock.Any(), gomock.Any(), gomock.Any()).Return(errLeakyStore).AnyTimes()
+		store.EXPECT().RecordFailureUntil(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(errLeakyStore).AnyTimes()
 		store.EXPECT().Reset(gomock.Any(), gomock.Any()).Return(errLeakyStore).AnyTimes()
 
 		return store
@@ -1580,7 +1587,7 @@ func TestLockoutReturnedErrors(t *testing.T) {
 				t.Helper()
 
 				store := newReapableAttemptStore(t)
-				store.reaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), gomock.Any()).Return(0, errLeakyStore)
+				store.reaper.EXPECT().DeleteExpiredAttempts(gomock.Any(), gomock.Any()).Return(0, errLeakyStore)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(store))
 
@@ -1597,7 +1604,7 @@ func TestLockoutReturnedErrors(t *testing.T) {
 
 				store := newReapableAttemptStore(t)
 				store.reaper.EXPECT().
-					DeleteAttemptsBefore(gomock.Any(), gomock.Any()).
+					DeleteExpiredAttempts(gomock.Any(), gomock.Any()).
 					Return(0, lockout.ErrRetainSinceRequired)
 
 				p := lockoutWith(t, lockout.WithAttemptStore(store))
@@ -1652,7 +1659,7 @@ func TestLockoutCapView(t *testing.T) {
 		{
 			name: "without a cap the view only records, and never touches the streak",
 			expect: func(s *MockStore) {
-				s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil)
+				s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil)
 			},
 			act: recordAda,
 			assert: func(t *testing.T, p *lockout.Policy, _ *MockStore, err error) {
@@ -1666,9 +1673,9 @@ func TestLockoutCapView(t *testing.T) {
 			expect: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().
-						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
+						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100, gomock.Any()).
 						Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
-					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil),
+					s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil),
 				)
 			},
 			act: recordAda,
@@ -1689,9 +1696,9 @@ func TestLockoutCapView(t *testing.T) {
 				at := lockoutNow.Add(-time.Hour)
 				gomock.InOrder(
 					s.EXPECT().
-						AddStreakFailure(gomock.Any(), adaStored, at, at.Add(-7*24*time.Hour), 20).
+						AddStreakFailure(gomock.Any(), adaStored, at, at.Add(-7*24*time.Hour), 20, gomock.Any()).
 						Return(lockout.FailureStreak{Failures: 1, Newest: at}, false, nil),
-					s.EXPECT().RecordFailure(gomock.Any(), adaStored, at).Return(nil),
+					s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, at, gomock.Any()).Return(nil),
 				)
 			},
 			act: func(t *testing.T, p *lockout.Policy) error {
@@ -1712,9 +1719,9 @@ func TestLockoutCapView(t *testing.T) {
 			expect: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().
-						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
+						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100, gomock.Any()).
 						Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(nil),
+					s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(nil),
 				)
 			},
 			act: recordAda,
@@ -1730,9 +1737,9 @@ func TestLockoutCapView(t *testing.T) {
 			expect: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().
-						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
+						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100, gomock.Any()).
 						Return(lockout.FailureStreak{}, false, errAttemptStoreDown),
-					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errLogDown),
+					s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(errLogDown),
 				)
 			},
 			act: recordAda,
@@ -1747,9 +1754,9 @@ func TestLockoutCapView(t *testing.T) {
 			expect: func(s *MockStore) {
 				gomock.InOrder(
 					s.EXPECT().
-						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100).
+						AddStreakFailure(gomock.Any(), adaStored, lockoutNow, lockoutNow.Add(-defaultCapRetention), 100, gomock.Any()).
 						Return(lockout.FailureStreak{Failures: 1, Newest: lockoutNow}, false, nil),
-					s.EXPECT().RecordFailure(gomock.Any(), adaStored, lockoutNow).Return(errAttemptStoreDown),
+					s.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, lockoutNow, gomock.Any()).Return(errAttemptStoreDown),
 				)
 			},
 			act: recordAda,
@@ -2192,9 +2199,9 @@ var (
 	_ lockout.AttemptReaper = (*streakReaperStore)(nil)
 )
 
-// TestLockoutCapPurge pins what a purge removes under a cap: the inactive
-// streaks behind the policy's own retention, after the failures behind its
-// window, and nothing of the streaks without a cap.
+// TestLockoutCapPurge pins what a purge removes under a cap: the expired
+// streaks, after the expired failures, both judged at the policy's own now,
+// and nothing of the streaks without a cap.
 func TestLockoutCapPurge(t *testing.T) {
 	t.Parallel()
 
@@ -2205,8 +2212,6 @@ func TestLockoutCapPurge(t *testing.T) {
 		assert func(t *testing.T, removed int, err error)
 	}
 
-	windowCutoff := lockoutNow.Add(-24 * time.Hour)
-
 	cases := []testCase{
 		{
 			name: "with a cap the inactive streaks behind the retention are purged too",
@@ -2214,9 +2219,9 @@ func TestLockoutCapPurge(t *testing.T) {
 			store: func(t *testing.T) lockout.Store {
 				s := newStreakReaperStore(t)
 				gomock.InOrder(
-					s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), windowCutoff).Return(3, nil),
+					s.MockAttemptReaper.EXPECT().DeleteExpiredAttempts(gomock.Any(), lockoutNow).Return(3, nil),
 					s.MockStore.EXPECT().
-						DeleteStreaksBefore(gomock.Any(), lockoutNow.Add(-defaultCapRetention)).Return(2, nil),
+						DeleteExpiredStreaks(gomock.Any(), lockoutNow).Return(2, nil),
 				)
 
 				return s
@@ -2227,16 +2232,16 @@ func TestLockoutCapPurge(t *testing.T) {
 			},
 		},
 		{
-			name: "the streaks are purged behind the consumer's retention",
+			name: "the streak purge is given the policy's own now, whatever its retention",
 			opts: []lockout.Option{
 				lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit),
 				lockout.WithFailureStreakRetention(7 * 24 * time.Hour),
 			},
 			store: func(t *testing.T) lockout.Store {
 				s := newStreakReaperStore(t)
-				s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), windowCutoff).Return(0, nil)
+				s.MockAttemptReaper.EXPECT().DeleteExpiredAttempts(gomock.Any(), lockoutNow).Return(0, nil)
 				s.MockStore.EXPECT().
-					DeleteStreaksBefore(gomock.Any(), lockoutNow.Add(-7*24*time.Hour)).Return(4, nil)
+					DeleteExpiredStreaks(gomock.Any(), lockoutNow).Return(4, nil)
 
 				return s
 			},
@@ -2250,7 +2255,7 @@ func TestLockoutCapPurge(t *testing.T) {
 			name: "without a cap the streaks are never touched",
 			store: func(t *testing.T) lockout.Store {
 				s := newStreakReaperStore(t)
-				s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), windowCutoff).Return(3, nil)
+				s.MockAttemptReaper.EXPECT().DeleteExpiredAttempts(gomock.Any(), lockoutNow).Return(3, nil)
 
 				return s
 			},
@@ -2264,9 +2269,9 @@ func TestLockoutCapPurge(t *testing.T) {
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
 			store: func(t *testing.T) lockout.Store {
 				s := newStreakReaperStore(t)
-				s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), windowCutoff).Return(3, nil)
+				s.MockAttemptReaper.EXPECT().DeleteExpiredAttempts(gomock.Any(), lockoutNow).Return(3, nil)
 				s.MockStore.EXPECT().
-					DeleteStreaksBefore(gomock.Any(), gomock.Any()).Return(0, errAttemptStoreDown)
+					DeleteExpiredStreaks(gomock.Any(), gomock.Any()).Return(0, errAttemptStoreDown)
 
 				return s
 			},
@@ -2281,7 +2286,7 @@ func TestLockoutCapPurge(t *testing.T) {
 			opts: []lockout.Option{lockout.WithFailureStreakLimit(lockout.NISTFailureStreakLimit)},
 			store: func(t *testing.T) lockout.Store {
 				s := newStreakReaperStore(t)
-				s.MockAttemptReaper.EXPECT().DeleteAttemptsBefore(gomock.Any(), windowCutoff).Return(0, errAttemptStoreDown)
+				s.MockAttemptReaper.EXPECT().DeleteExpiredAttempts(gomock.Any(), lockoutNow).Return(0, errAttemptStoreDown)
 
 				return s
 			},
@@ -2436,9 +2441,12 @@ func TestLockoutExpiryTask(t *testing.T) {
 
 	cases := []testCase{
 		{
-			name: "a 15m window removes only the failure past it",
+			// The consumer's store keeps each failure recorded without a rule
+			// for the default retention, so the task removes only the one past
+			// it, whatever the policy's window.
+			name: "a 15m window removes only the failure past its retention",
 			setup: func(t *testing.T) (expiry.Task, func(t *testing.T)) {
-				p, held := sweeping(t, 15*time.Minute, 5*time.Minute, 20*time.Minute)
+				p, held := sweeping(t, 15*time.Minute, 5*time.Minute, lockout.DefaultAttemptRetention+time.Minute)
 
 				return lockout.ExpiryTask(p), func(t *testing.T) {
 					assert.Equal(t, 1, held(t))
@@ -2547,7 +2555,7 @@ func TestLockout_NoCapCallsNoStreakMethod(t *testing.T) {
 	t.Parallel()
 
 	store := NewMockStore(gomock.NewController(t))
-	store.EXPECT().RecordFailure(gomock.Any(), adaStored, gomock.Any()).Return(nil).Times(3)
+	store.EXPECT().RecordFailureUntil(gomock.Any(), adaStored, gomock.Any(), gomock.Any()).Return(nil).Times(3)
 	store.EXPECT().FailureCount(gomock.Any(), adaStored, gomock.Any()).Return(3, nil).AnyTimes()
 	store.EXPECT().Reset(gomock.Any(), adaStored).Return(nil)
 

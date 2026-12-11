@@ -9,6 +9,7 @@ package httpsec_test
 // store's DeleteByUserExcept is routed through the mockgen session store.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -35,6 +36,7 @@ import (
 	"github.com/kartaladev/scrty/internal/detach"
 	"github.com/kartaladev/scrty/internal/eventsink"
 	"github.com/kartaladev/scrty/internal/must"
+	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/policy/lockout"
 	"github.com/kartaladev/scrty/session"
 )
@@ -105,6 +107,16 @@ type pwEndSetup struct {
 	endDouble bool
 	// mfa puts the second-factor gate on the chain.
 	mfa bool
+	// lock registers a lockout policy and gives form login its attempt view
+	// in place of a plain in-memory attempt store.
+	lock *lockout.Policy
+	// idle replaces the sessions' idle timeout of an hour, so a row can age a
+	// sign-in past it without the session expiring.
+	idle time.Duration
+	// oneSlot bounds the password authenticator to a single verification slot
+	// that never waits, so a row can hold the slot and see a check refused
+	// busy.
+	oneSlot bool
 }
 
 // pwEndWorld is a chain with form login, role switching and the password-change
@@ -120,6 +132,13 @@ type pwEndWorld struct {
 	ends     *pwEndReports
 	logs     *syncBuffer
 	bearer   bool
+
+	// authn is the password authenticator the world's form login checks
+	// through, for a row that holds one of its verification slots.
+	authn *authenticate.UsernamePasswordAuthenticator
+
+	// attempts is the attempt store form login records into.
+	attempts policy.AttemptStore
 
 	// ada is the sign-in a change arrives with, ada2 her other one and bob
 	// another user's.
@@ -158,7 +177,7 @@ func newPwEndWorld(t *testing.T, setup pwEndSetup) *pwEndWorld {
 	w.sessions = must.Must(session.New(
 		session.WithClock(clk),
 		session.WithStore(store),
-		session.WithIdleTimeout(time.Hour),
+		session.WithIdleTimeout(cmp.Or(setup.idle, time.Hour)),
 		session.WithAbsoluteTimeout(8*time.Hour),
 		session.WithEndObserver(session.EndObserverFunc(w.ends.observe)),
 	))
@@ -189,13 +208,23 @@ func newPwEndWorld(t *testing.T, setup pwEndSetup) *pwEndWorld {
 	users.EXPECT().LoadByUsername(gomock.Any(), e2eAddress).AnyTimes().
 		DoAndReturn(func(context.Context, string) (*identity.Details, error) { return details(e2eUser), nil })
 
-	authn := must.Must(authenticate.NewUsernamePasswordAuthenticator(users,
-		authenticate.WithPasswordEncoder(enc)))
+	authnOpts := []authenticate.PasswordOption{authenticate.WithPasswordEncoder(enc)}
+	if setup.oneSlot {
+		authnOpts = append(authnOpts, authenticate.WithPasswordVerificationLimit(1, 0))
+	}
+
+	authn := must.Must(authenticate.NewUsernamePasswordAuthenticator(users, authnOpts...))
+	w.authn = authn
 
 	deps := httpsec.SessionBearerDeps{Sessions: w.sessions, Users: users}
 	delivery := httpsec.EnableSessionCookie(deps, setup.cookieOpts...)
 	if setup.bearer {
 		delivery = httpsec.EnableSessionBearer(deps)
+	}
+
+	w.attempts = must.Must(lockout.NewMemoryAttemptStore())
+	if setup.lock != nil {
+		w.attempts = setup.lock.Attempts()
 	}
 
 	opts := []httpsec.Option{
@@ -207,11 +236,15 @@ func newPwEndWorld(t *testing.T, setup pwEndSetup) *pwEndWorld {
 		delivery,
 		httpsec.WithSwitchableRoles(),
 		httpsec.EnableFormLogin(httpsec.FormLoginDeps{
-			Authenticator: authn, Sessions: w.sessions, Attempts: must.Must(lockout.NewMemoryAttemptStore()),
+			Authenticator: authn, Sessions: w.sessions, Attempts: w.attempts,
 		}),
 		httpsec.EnablePasswordChangeGate(w.sessions, append([]httpsec.PasswordChangeOption{
 			httpsec.WithPasswordChangeEndpoint(pwEndPath, w.changePassword),
 		}, setup.gateOpts...)...),
+	}
+
+	if setup.lock != nil {
+		opts = append(opts, httpsec.WithPolicyEngine(engineOf(t, setup.lock)))
 	}
 
 	if setup.mfa {

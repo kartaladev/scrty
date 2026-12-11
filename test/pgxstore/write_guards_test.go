@@ -485,7 +485,7 @@ func testGuardRules(t *testing.T) {
 				outcome, err := w.store.ImportUser(ctx, admin.ImportedUser{
 					ID: identity.UserID(freshID(w.t)), Username: "dora", Active: true, Roles: []string{"help"},
 				}, admin.UsernameRelease{})
-				if err == nil && outcome != admin.ImportCreated {
+				if err == nil && outcome.Outcome != admin.ImportCreated {
 					return errors.New("the import did not create the user")
 				}
 				return err

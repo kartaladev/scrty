@@ -69,7 +69,7 @@ func OneTimeAmbient[S onetime.Store]() storetest.Ambient[S] {
 
 // AttemptAmbient is the ambient suite's view of the login-attempt store:
 // record i is a failure of its own user. The contract refuses nothing by a
-// write, so the refusal is the reaper's refusal of a zero cutoff.
+// write, so the refusal is the reaper's refusal of a zero now.
 func AttemptAmbient[S interface {
 	policy.AttemptStore
 	lockout.AttemptReaper
@@ -86,7 +86,7 @@ func AttemptAmbient[S interface {
 		Refuse: func(ctx context.Context, s S) error {
 			// Refused before any statement runs, so this case cannot fail for this store;
 			// the signing-key refusal is the one that runs a statement inside the transaction.
-			_, err := s.DeleteAttemptsBefore(ctx, time.Time{})
+			_, err := s.DeleteExpiredAttempts(ctx, time.Time{})
 			return err
 		},
 		Refusal: lockout.ErrRetainSinceRequired,
@@ -96,14 +96,14 @@ func AttemptAmbient[S interface {
 // FailureStreakAmbient is the ambient suite's view of the streak half of a
 // login-attempt store: record i is a streak of its own user. The contract
 // refuses nothing by an add of a storable identifier, so the refusal is the
-// purge's refusal of a zero cutoff.
+// purge's refusal of a zero now.
 func FailureStreakAmbient[S lockout.Store]() storetest.Ambient[S] {
 	user := func(i int) string { return fmt.Sprintf("ambient-streak-%d", i) }
 
 	return storetest.Ambient[S]{
 		Write: func(ctx context.Context, s S, i int) error {
 			now := time.Now()
-			_, _, err := s.AddStreakFailure(ctx, user(i), now, now.Add(-time.Hour), 100)
+			_, _, err := s.AddStreakFailure(ctx, user(i), now, now.Add(-time.Hour), 100, now.Add(time.Hour))
 			return err
 		},
 		Present: func(t *testing.T, raw *sql.DB, i int) bool {
@@ -111,7 +111,7 @@ func FailureStreakAmbient[S lockout.Store]() storetest.Ambient[S] {
 		},
 		Refuse: func(ctx context.Context, s S) error {
 			// Refused before any statement runs, as the attempt purge is.
-			_, err := s.DeleteStreaksBefore(ctx, time.Time{})
+			_, err := s.DeleteExpiredStreaks(ctx, time.Time{})
 			return err
 		},
 		Refusal: lockout.ErrRetainSinceRequired,
@@ -261,6 +261,7 @@ func HandoffAmbient[S oidc.HandoffStore]() storetest.Ambient[S] {
 			}
 			return s.Insert(ctx, oidc.HandoffRecord{
 				ID: recID, TokenID: token(i), SecretHash: []byte("digest"), UserID: "ambient-user",
+				Binding:   oidc.CookieBinding("ambient-binder-" + token(i)),
 				CreatedAt: OIDCStart, ExpiresAt: OIDCStart.Add(time.Minute),
 			})
 		},

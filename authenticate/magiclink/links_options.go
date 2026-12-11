@@ -22,7 +22,9 @@ type Option func(*Links)
 // httpsec.WithMagicLinkConsumePath. The path must be host-relative:
 // anything absolute or protocol-relative would send the recipient of a live
 // sign-in link somewhere other than the consumer's own application, so it
-// fails construction with ErrConfig.
+// fails construction with ErrConfig. So does a path holding a "?" or a "#":
+// the link appends its own token query, and a fragment would hide it from the
+// server.
 func WithConfirmPath(path string) Option {
 	return func(m *Links) { m.confirmPath = path }
 }

@@ -18,3 +18,12 @@ var ErrConfig = errors.New("gormstore: invalid configuration")
 // operation runs no statement. It marks a defect in the consumer's resolver,
 // not a database failure, and its text carries no values.
 var ErrNilTransaction = errors.New("gormstore: the transaction resolver reported a transaction with a nil handle")
+
+// ErrNotATransaction is wrapped by the error an operation returns when the
+// handle it resolved as the caller's transaction is not one: a *gorm.DB on a
+// pool, attached with WithTx or reported by the configured TxResolver. It
+// marks a wiring mistake in the consumer, not a database failure. The
+// operation writes nothing, because on such a handle a lock taken inside the
+// operation is released with its statement and the operation's atomicity
+// would be lost.
+var ErrNotATransaction = errors.New("gormstore: the handle resolved as the caller's transaction is not a transaction")

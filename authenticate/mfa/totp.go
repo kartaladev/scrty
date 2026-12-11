@@ -467,7 +467,7 @@ func (t *TOTP) BeginEnrolmentGeneration(
 
 	// The nil generation matches nothing on the enrolment path's writes, so an
 	// enrolment stored on it could never be proven or completed.
-	if gen == id.Nil {
+	if gen.IsZero() {
 		return Provisioning{}, id.Nil, errors.New("mfa: totp identifier generator returned the nil identifier")
 	}
 

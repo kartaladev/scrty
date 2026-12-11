@@ -11,6 +11,7 @@ import (
 	"github.com/lestrrat-go/jwx/v4/jwt"
 
 	"github.com/kartaladev/scrty/internal/diag"
+	"github.com/kartaladev/scrty/internal/jose"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/internal/porterr"
 	"github.com/kartaladev/scrty/pkg/clock"
@@ -33,10 +34,11 @@ type Verifier interface {
 	//
 	// The token must be presented exactly as it was issued: one compact JWS,
 	// three unpadded base64url segments, and nothing around it. A re-encoded
-	// presentation of an otherwise valid token is rejected, so one issued
-	// token has one string that verifies and a consumer may key a revocation
-	// list, a replay cache or a rate-limit bucket on it. No option relaxes
-	// this.
+	// presentation of an otherwise valid token, including one whose last
+	// character in a segment sets bits the encoding leaves unused, is
+	// rejected before any key is fetched, so one issued token has one string
+	// that verifies and a consumer may key a revocation list, a replay cache
+	// or a rate-limit bucket on it. No option relaxes this.
 	//
 	// A token that does not declare the type this verifier is for, in its typ
 	// header, is rejected too. See WithVerifyTokenType.
@@ -428,15 +430,18 @@ func classify(err error) error {
 
 // canonicalCompact reports whether raw is the single presentation of a compact
 // JWS this package accepts: exactly three "."-separated segments, each one
-// RFC 7515 base64url with no padding, and a non-empty header and signature.
+// canonical RFC 7515 base64url as jose.CanonicalSegment defines it, and a
+// non-empty header and signature.
 //
 // It exists because jwt.Parse is lenient. It trims surrounding whitespace and
 // verifies against a signing input it rebuilds from the decoded segments, so
-// base64 padding, the standard "+/" alphabet and stray Unicode space all
-// survive it: one issued token would otherwise have unboundedly many distinct
-// strings that verify as it, and a consumer keying a revocation list, a replay
-// cache, an idempotency record or a rate-limit bucket on the presented string
-// would not recognise a re-encoded presentation of a token it already refused.
+// base64 padding, the standard "+/" alphabet, stray Unicode space and a last
+// character with its unused low bits set all survive it: one issued token
+// would otherwise have many distinct strings that verify as it, and a consumer
+// keying a revocation list, a replay cache, an idempotency record or a
+// rate-limit bucket on the presented string would not recognise a re-encoded
+// presentation of a token it already refused. Every segment is held to it,
+// because every segment is decoded before the signature is checked.
 //
 // An empty payload is left to the JOSE stack, which rejects it as it is not
 // JSON. This check is about the encoding, not the content.
@@ -454,22 +459,9 @@ func canonicalCompact(raw string) bool {
 	}
 
 	// A fourth segment lands inside signature, where its "." fails here.
-	return base64URL(header) && base64URL(payload) && base64URL(signature)
-}
-
-// base64URL reports whether s is entirely RFC 7515 base64url characters. It
-// reads bytes, so every byte of a multi-byte rune fails it.
-func base64URL(s string) bool {
-	for i := range len(s) {
-		switch c := s[i]; {
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9',
-			c == '-', c == '_':
-		default:
-			return false
-		}
-	}
-
-	return true
+	return jose.CanonicalSegment(header) &&
+		jose.CanonicalSegment(payload) &&
+		jose.CanonicalSegment(signature)
 }
 
 var _ Verifier = (*JWTVerifier)(nil)

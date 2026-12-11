@@ -486,7 +486,7 @@ func importEmailChange(ctx context.Context, t *testing.T, email string) error {
 	ctrl := gomock.NewController(t)
 	store, recognizer := NewMockImportStore(ctrl), NewMockRecognizer(ctrl)
 	recognizer.EXPECT().Recognizes(importHash).Return(true).AnyTimes()
-	store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Return(admin.ImportUpdated, nil)
+	store.EXPECT().ImportUser(gomock.Any(), gomock.Any(), admin.UsernameRelease{}).Return(admin.ImportResult{Outcome: admin.ImportUpdated}, nil)
 
 	im, err := admin.NewImporter(store, recognizer)
 	require.NoError(t, err)

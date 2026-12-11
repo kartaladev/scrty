@@ -422,7 +422,7 @@ func TestSecurityEvents_RecoveryRefused(t *testing.T) {
 			name: "a user limiter that failed reports nothing, and the answer is still a refusal",
 			opts: func(e *completeEnv, _ context.CancelFunc) []recovery.Option {
 				l := NewMockLimiter(e.ctrl)
-				l.EXPECT().Exceeded(gomock.Any(), gomock.Any()).Return(false, errDown).AnyTimes()
+				l.EXPECT().Charge(gomock.Any(), gomock.Any()).Return(ratelimit.Receipt{}, false, errDown).AnyTimes()
 
 				return []recovery.Option{recovery.WithUserLimiter(l)}
 			},

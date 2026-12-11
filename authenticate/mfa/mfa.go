@@ -166,6 +166,11 @@ type Method interface {
 	// read as Response declares: a form field's value, or a whole JSON body.
 	// A wrong, reused or malformed response returns ErrInvalidCode.
 	//
+	// Single use is the method's own for a method that is not a
+	// ChallengeMethod: Verify must refuse a response it has accepted before.
+	// For a ChallengeMethod the library's challenge spend gives single use, so
+	// Verify need not track it.
+	//
 	// A refusal matches ErrInvalidCode, ErrVerifyThrottled,
 	// ErrAuthenticatorRefused or ErrSameChannel; any other error is taken for
 	// a dependency failure. The distinction is what security events rest on:
@@ -208,6 +213,10 @@ type Method interface {
 // checks the challenge PresentedChallenge extracts against the one it issued,
 // spending it on every attempt, before Verify is called. The method owns its
 // protocol: what the client is sent, and how the answer is checked.
+//
+// Single use of an answer comes from that challenge spend, not from Verify:
+// a replayed response carries a spent challenge and is refused before Verify
+// runs, so Verify does not have to remember what it accepted.
 //
 // An implementation is expected to be safe for concurrent use.
 type ChallengeMethod interface {

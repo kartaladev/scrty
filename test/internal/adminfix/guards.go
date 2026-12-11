@@ -341,7 +341,7 @@ func (s ActingStore) SetPassword(
 // ImportUser makes the write under the context Act returns.
 func (s ActingStore) ImportUser(
 	ctx context.Context, u admin.ImportedUser, release admin.UsernameRelease,
-) (admin.ImportOutcome, error) {
+) (admin.ImportResult, error) {
 	return s.FullStore.ImportUser(s.Act(ctx), u, release)
 }
 

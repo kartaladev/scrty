@@ -162,9 +162,10 @@ func TestIdentityStore_DatabaseErrorText(t *testing.T) {
 			t.Parallel()
 
 			ctx := t.Context()
-			pool := &erroringPool{ConnPool: d.db.Statement.ConnPool, err: tc.err}
+			tx := beginGorm(ctx, t, d.db)
+			pool := &erroringPool{ConnPool: tx.Statement.ConnPool, err: tc.err}
 			s := newIdentityStore(t, d.db, gormstore.WithTxResolver(
-				func(context.Context) (*gormdb.DB, bool) { return overPool(ctx, d.db, pool), true }))
+				func(context.Context) (*gormdb.DB, bool) { return overPool(ctx, tx, pool), true }))
 
 			tc.assert(t, tc.call(ctx, s))
 		})

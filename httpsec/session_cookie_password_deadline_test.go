@@ -113,6 +113,9 @@ func TestSessionCookie_PasswordChangeDeadlines(t *testing.T) {
 				[]session.Option{session.WithIdleTimeout(idle), session.WithTouchInterval(idle - 5*time.Second)},
 				nil, tc.cookieOpts,
 				func(sessions *session.Sessions) []httpsec.Option {
+					// The change arrives nearly the idle timeout after the
+					// sign-in, past the default recency window, so the window
+					// is widened to let it through to the deadlines pinned here.
 					return []httpsec.Option{httpsec.EnablePasswordChangeGate(sessions,
 						httpsec.WithPasswordChangeEndpoint("/orders", func(ex *httpsec.Exchange) error {
 							if tc.change == nil {
@@ -120,7 +123,8 @@ func TestSessionCookie_PasswordChangeDeadlines(t *testing.T) {
 							}
 
 							return tc.change(&w)(ex)
-						}))}
+						}),
+						httpsec.WithPasswordChangeRecency(time.Hour))}
 				})
 
 			s := *w.signIn

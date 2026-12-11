@@ -1116,15 +1116,63 @@ func owingUntilFinished(t *testing.T, owed *atomic.Bool) policy.Policy {
 	return p
 }
 
-// redeem posts code to the handoff endpoint, as the login page's script does.
-func (f *completionFlow) redeem(t *testing.T, code string) flowAnswer {
+// redeem posts code to the handoff endpoint, as the login page's script does,
+// from a browser carrying change (its handoff binding cookie, say).
+func (f *completionFlow) redeem(t *testing.T, code string, change ...flowChange) flowAnswer {
 	t.Helper()
 
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, opIssuer+httpsec.DefaultOIDCHandoffPath,
 		strings.NewReader(url.Values{httpsec.DefaultOIDCHandoffParam: {code}}.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	return f.serve(t, r, nil)
+	return f.serve(t, r, change)
+}
+
+// binderOf is the handoff binding cookie a conveyed login set, as the browser
+// presents it back.
+func binderOf(t *testing.T, a flowAnswer) flowChange {
+	t.Helper()
+
+	binder := a.cookie(httpsec.OIDCHandoffCookie)
+	require.NotNil(t, binder, "the conveyed code is bound to the browser by its cookie")
+
+	return flowCookieOf(binder.Name, binder.Value)
+}
+
+// TestOIDCCompletion_FallbackHandoffIsBound pins that the code an owed step falls
+// back with (D8) is bound as any other handoff code (D1): the fallback sets the
+// binding cookie, a redemption without it is refused with the code left unspent,
+// and the browser holding it redeems.
+func TestOIDCCompletion_FallbackHandoffIsBound(t *testing.T) {
+	t.Parallel()
+
+	var owed atomic.Bool
+	owed.Store(true)
+
+	f := newCompletionFlow(t, completionSetup{
+		chain: func(t *testing.T, f *completionFlow) []httpsec.Option {
+			t.Helper()
+
+			return append(passwordChangeOn(t, f.sessions),
+				httpsec.WithPolicyEngine(engineOf(t, owingUntilFinished(t, &owed))))
+		},
+	})
+	handle, flow := f.park(t, flowWeb)
+
+	fallback := f.signIn(t, parkedAt(handle), flowCookieOf(flowCookie, flow))
+	_, code := handoffTo(t, fallback)
+	binder := binderOf(t, fallback)
+
+	owed.Store(false)
+
+	dropped := f.redeem(t, code)
+	require.ErrorIs(t, dropped.err, oidc.ErrInvalidHandoff)
+	assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(dropped.err))
+	require.Zero(t, f.storedSessions(t), "a refused redemption stores no session")
+
+	a := f.redeem(t, code, binder)
+	require.NoError(t, a.err, "the refusal left the code redeemable")
+	require.Equal(t, http.StatusOK, a.status, a.body)
 }
 
 // TestOIDCCompletion_FallbackRedemptionKeepsDestination pins the allowlist carve-out
@@ -1179,12 +1227,13 @@ func TestOIDCCompletion_FallbackRedemptionKeepsDestination(t *testing.T) {
 			})
 			handle, flow := f.park(t, flowWeb)
 
-			_, code := handoffTo(t, f.signIn(t, parkedAt(handle), flowCookieOf(flowCookie, flow)))
+			fallback := f.signIn(t, parkedAt(handle), flowCookieOf(flowCookie, flow))
+			_, code := handoffTo(t, fallback)
 			require.Zero(t, f.storedSessions(t), "the fallback stores no session")
 
 			owed.Store(false)
 
-			a := f.redeem(t, code)
+			a := f.redeem(t, code, binderOf(t, fallback))
 			require.NoError(t, a.err)
 			require.Equal(t, http.StatusOK, a.status, a.body)
 
@@ -1671,7 +1720,7 @@ func TestOIDCCompletion_FailurePaths(t *testing.T) {
 
 				// The page redeems the code it fell back with, to the parked
 				// destination, and meets the challenge there.
-				r := f.redeem(t, code)
+				r := f.redeem(t, code, binderOf(t, a))
 				require.NoError(t, r.err)
 				require.Equal(t, http.StatusOK, r.status, r.body)
 
@@ -1908,7 +1957,7 @@ func TestOIDCCompletion_Events(t *testing.T) {
 		a := f.signIn(t, parkedAt(handle), flowCookieOf(flowCookie, flow))
 		if off {
 			_, code := handoffTo(t, a)
-			redeemed := f.redeem(t, code)
+			redeemed := f.redeem(t, code, binderOf(t, a))
 			require.Equal(t, http.StatusOK, redeemed.status, redeemed.body)
 		} else {
 			require.NoError(t, a.err)

@@ -456,7 +456,7 @@ func TestMemoryAttemptStoreStreak(t *testing.T) {
 		{
 			name: "counts from one",
 			assert: func(t *testing.T, ctx context.Context, s *lockout.MemoryAttemptStore) {
-				got, set, err := s.AddStreakFailure(ctx, "ada", at, since, 3)
+				got, set, err := s.AddStreakFailure(ctx, "ada", at, since, 3, at.Add(retention))
 				require.NoError(t, err)
 				assert.Equal(t, lockout.FailureStreak{Failures: 1, Newest: at}, got)
 				assert.False(t, set)
@@ -467,7 +467,8 @@ func TestMemoryAttemptStoreStreak(t *testing.T) {
 			assert: func(t *testing.T, ctx context.Context, s *lockout.MemoryAttemptStore) {
 				var sets int
 				for i := range 4 {
-					got, set, err := s.AddStreakFailure(ctx, "ada", at.Add(time.Duration(i)*time.Second), since, 3)
+					added := at.Add(time.Duration(i) * time.Second)
+					got, set, err := s.AddStreakFailure(ctx, "ada", added, since, 3, added.Add(retention))
 					require.NoError(t, err)
 					if set {
 						sets++
@@ -486,14 +487,14 @@ func TestMemoryAttemptStoreStreak(t *testing.T) {
 			name: "an inactive streak restarts and reads as empty",
 			assert: func(t *testing.T, ctx context.Context, s *lockout.MemoryAttemptStore) {
 				for range 2 {
-					_, _, err := s.AddStreakFailure(ctx, "ada", old, oldSince, 3)
+					_, _, err := s.AddStreakFailure(ctx, "ada", old, oldSince, 3, old.Add(retention))
 					require.NoError(t, err)
 				}
 				got, err := s.FailureStreak(ctx, "ada", since)
 				require.NoError(t, err)
 				assert.Equal(t, lockout.FailureStreak{}, got)
 
-				added, set, err := s.AddStreakFailure(ctx, "ada", at, since, 3)
+				added, set, err := s.AddStreakFailure(ctx, "ada", at, since, 3, at.Add(retention))
 				require.NoError(t, err)
 				assert.Equal(t, lockout.FailureStreak{Failures: 1, Newest: at}, added)
 				assert.False(t, set)
@@ -503,7 +504,7 @@ func TestMemoryAttemptStoreStreak(t *testing.T) {
 			name: "Reset clears the streak and the hold",
 			assert: func(t *testing.T, ctx context.Context, s *lockout.MemoryAttemptStore) {
 				for range 3 {
-					_, _, err := s.AddStreakFailure(ctx, "ada", at, since, 3)
+					_, _, err := s.AddStreakFailure(ctx, "ada", at, since, 3, at.Add(retention))
 					require.NoError(t, err)
 				}
 				require.NoError(t, s.Reset(ctx, "ada"))
@@ -515,18 +516,18 @@ func TestMemoryAttemptStoreStreak(t *testing.T) {
 		{
 			name: "a purge removes inactive streaks, keeps holds, and refuses a zero cutoff",
 			assert: func(t *testing.T, ctx context.Context, s *lockout.MemoryAttemptStore) {
-				_, _, err := s.AddStreakFailure(ctx, "old", old, oldSince, 3)
+				_, _, err := s.AddStreakFailure(ctx, "old", old, oldSince, 3, old.Add(retention))
 				require.NoError(t, err)
 				for range 3 {
-					_, _, err = s.AddStreakFailure(ctx, "held", old, oldSince, 3)
+					_, _, err = s.AddStreakFailure(ctx, "held", old, oldSince, 3, old.Add(retention))
 					require.NoError(t, err)
 				}
 
-				n, err := s.DeleteStreaksBefore(ctx, time.Time{})
+				n, err := s.DeleteExpiredStreaks(ctx, time.Time{})
 				require.ErrorIs(t, err, lockout.ErrRetainSinceRequired)
 				assert.Zero(t, n)
 
-				n, err = s.DeleteStreaksBefore(ctx, since)
+				n, err = s.DeleteExpiredStreaks(ctx, at)
 				require.NoError(t, err)
 				assert.Equal(t, 1, n)
 
