@@ -491,7 +491,7 @@ func TestAdminRequestHelpers(t *testing.T) {
 			},
 			{
 				name: "a nested key given twice, second spelled by escape", contentType: ct,
-				body: `{"attributes":{"tier":"basic","tier":"gold"}}`, assert: refusedNaming("attributes", "tier"),
+				body: `{"attributes":{"tier":"basic","ti\u0065r":"gold"}}`, assert: refusedNaming("attributes", "tier"),
 			},
 			{
 				name: "a key given twice in an object inside an array", contentType: ct,
