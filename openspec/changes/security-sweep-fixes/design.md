@@ -482,6 +482,8 @@ Each item below keeps its acceptance, and its rationale is now recorded.
 | Recovery limiter outage | Handled, tested (as today: fail closed) | Dependency failure; nothing spent |
 | Caller leaves after regenerating codes | Handled, tested (D14) | Notice still sent |
 | Consumer's sender hangs on the regenerate notice | Accepted (D14) | `Regenerate` waits for as long as the sender's own bound; the library sets none on the send |
+| A password whose NFC form exceeds the encoder's input limit (`WithNFC`) | Accepted (D17, review 15.3) | `Policy.Check` measures the raw input, so it can pass a password that `Encode` then refuses with `ErrTooLong`; nothing is stored. Measuring the NFC form would need a new public normaliser port; `WithNFC`'s godoc tells consumers to leave room for NFC expansion |
+| A consumer assigns `id.Nil` | Accepted (D19, review 15.3) | `IsZero` is unaffected; library functions that return `Nil` as their "none" value return the assigned value. `Nil`'s godoc says it must not be assigned |
 | Risk hook returns an unrepresentable hold | Handled, tested (D14) | Refused before spend; logged |
 | Explicit empty one-time binding | Handled, tested (D15) | `ErrConfig`; nothing stored |
 | Short-key password record | Handled, tested (D16) | No match; not recognised |
