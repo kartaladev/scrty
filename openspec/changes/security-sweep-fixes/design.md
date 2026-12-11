@@ -465,6 +465,7 @@ Each item below keeps its acceptance, and its rationale is now recorded.
 | Current-password opt-in with a wrong password | Handled, tested | 401; failure recorded under lockout |
 | Current-password opt-in on a chain without password login | Handled, tested | Construction error |
 | Non-ASCII host against an ASCII rule | Handled, tested (D6) | Rule does not match |
+| fiber handler compares `c.Hostname()` exactly with a trailing-dot host | Accepted (D6): fibersec normalises only the rules' view; fiber hands its own context | The handler reads the host as fasthttp parsed it (`docs.example.`); fiber's `Domain` router and the rules agree |
 | fiber buffer reused after the request | Handled, tested (D7) | Stored values unchanged |
 | Two `Authorization` headers | Handled, tested (D8) | 400; no credential judged |
 | Consumer mutates the CSP sources slice after `New` | Handled, tested (D11) | Policy unchanged |
