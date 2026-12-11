@@ -1,5 +1,5 @@
 -- +goose Up
--- Adds the handoff binding and the per-row login-attempt retention.
+-- Adds the handoff binding, the flow's handoff challenge and the per-row login-attempt retention.
 --
 -- scrty_oidc_handoffs.binding_kind and binding_digest are NULL for a row stored
 -- before this migration: it is unbound and refused at redemption, and such a

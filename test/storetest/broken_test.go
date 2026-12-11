@@ -273,6 +273,17 @@ var portableVariants = []brokenVariant{
 		failsWith: "store does not implement lockout.AttemptReaper, which RequireReaper demands",
 	},
 	{
+		name: "attempts-durable-declared-but-not-a-lockout-store",
+		run: func(t *testing.T) {
+			storetest.RunAttemptStoreSuite(t, func(t *testing.T) policy.AttemptStore {
+				t.Helper()
+				return withoutAttemptReaper{must.Must(lockout.NewMemoryAttemptStore())}
+			}, storetest.Durable())
+		},
+		failsCase: "a charge whose context ended before it ran writes nothing",
+		failsWith: "store does not implement lockout.Store, which Durable demands",
+	},
+	{
 		name: "signingkey-loadall-unordered",
 		run: func(t *testing.T) {
 			storetest.RunSigningKeyStoreSuite(t, func(t *testing.T) signingkey.KeyStore {

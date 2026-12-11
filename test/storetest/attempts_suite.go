@@ -230,6 +230,11 @@ func RunAttemptChargeRace(t *testing.T, harness DurableHarness[lockout.Store]) {
 // RequireReaper, as scrty's own durable adapters do, so that losing its reaper
 // fails the suite instead of running fewer cases.
 //
+// Durable declares the store durable: the suite then also runs the cases a
+// durable store alone can answer, such as a charge whose context ends being
+// counted nowhere. Those cases need a lockout.Store, and fail, naming Durable,
+// for a store that is not one.
+//
 // The race cases run within one store instance. A durable store proves its
 // charge across instances on one database, through a DurableHarness, with
 // RunAttemptChargeRace.
@@ -345,7 +350,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				assertFailureCount(ctx, t, s, "alice", suiteStart, attemptRacers)
 			},
 		},
-		optionalCase(false, "racing charges at the moment a wait lapses admit and record exactly one",
+		optionalCase("", "racing charges at the moment a wait lapses admit and record exactly one",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
 				seedLapsed(ctx, t, s, "alice")
 
@@ -354,7 +359,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				assert.Equal(t, 1, admitted, "charges admitted at one lapse")
 				assertFailureCount(ctx, t, s, "alice", suiteStart, chargeThreshold+1)
 			}),
-		optionalCase(false, "a charge is judged on the newest failure stored, not on its own earlier instant",
+		optionalCase("", "a charge is judged on the newest failure stored, not on its own earlier instant",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
 				recordFailures(ctx, t, s, "alice", repeat(attemptChargeAt.Add(-time.Hour), chargeThreshold-1)...)
 				recordFailures(ctx, t, s, "alice", attemptChargeAt.Add(10*time.Second))
@@ -364,7 +369,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				assert.False(t, c.Admitted, "a charge whose clock lags the stored newest failure was admitted")
 				assertFailureCount(ctx, t, s, "alice", suiteStart, chargeThreshold)
 			}),
-		optionalCase(false, "a refund removes exactly the failures its charge recorded",
+		optionalCase("", "a refund removes exactly the failures its charge recorded",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
 				seedLapsed(ctx, t, s, "alice")
 				recordFailures(ctx, t, s, "alice", attemptChargeAt.Add(-time.Minute))
@@ -385,7 +390,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				assertFailureCount(ctx, t, s, "alice", suiteStart, chargeThreshold+1)
 				assertFailureCount(ctx, t, s, "name:alice", suiteStart, 1)
 			}),
-		optionalCase(false, "a charge records the pair, and one failure when both keys are the same",
+		optionalCase("", "a charge records the pair, and one failure when both keys are the same",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
 				c, err := ls.ChargeFailures(ctx, "user:u-alice", "name:alice", attemptChargeAt, admitAll(attemptChargeAt))
 				require.NoError(t, err)
@@ -398,7 +403,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				assertFailureCount(ctx, t, s, "name:alice", suiteStart, 1)
 				assertFailureCount(ctx, t, s, "name:bob", suiteStart, 1)
 			}),
-		optionalCase(false, "a charge for a key the store cannot hold is refused and writes nothing, or is charged as given",
+		optionalCase("", "a charge for a key the store cannot hold is refused and writes nothing, or is charged as given",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
 				for i, key := range unstorableKeys() {
 					typed := "name:typed-" + strconv.Itoa(i)
@@ -420,7 +425,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 					assertNeverAltered(ctx, t, s, key)
 				}
 			}),
-		optionalCase(false,
+		optionalCase("",
 			"an identifier as typed the store cannot hold is dropped and the key charged alone, or charged as given, and a refund removes exactly the charge",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
 				for i, typed := range unstorableKeys() {
@@ -446,7 +451,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 					assertNeverAltered(ctx, t, s, typed)
 				}
 			}),
-		optionalCase(false, "a refund of a charge the store did not take errors and deletes nothing",
+		optionalCase("", "a refund of a charge the store did not take errors and deletes nothing",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
 				recordFailures(ctx, t, s, "name:alice", attemptChargeAt.Add(-time.Minute))
 				c, err := ls.ChargeFailures(ctx, "name:alice", "name:alice", attemptChargeAt, admitAll(attemptChargeAt))
@@ -471,7 +476,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				require.NoError(t, ls.Refund(ctx, c), "the store's own charge")
 				assertFailureCount(ctx, t, s, "name:alice", suiteStart, 1)
 			}),
-		optionalCase(false, "a charge whose rule has no Admit is refused and records nothing",
+		optionalCase("", "a charge whose rule has no Admit is refused and records nothing",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
 				rule := admitAll(attemptChargeAt)
 				rule.Admit = nil
@@ -482,7 +487,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 				assertFailureCount(ctx, t, s, "alice", suiteStart, 0)
 			}),
 		optionalCase(
-			cfg.requireReaper,
+			cfg.reaperDemand(),
 			"a purge with a zero now is refused and deletes nothing",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, reaper lockout.AttemptReaper, _ *clockwork.FakeClock) {
 				recordFailures(ctx, t, s, "alice", suiteStart, since)
@@ -494,7 +499,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 			},
 		),
 		optionalCase(
-			cfg.requireReaper,
+			cfg.reaperDemand(),
 			"a purge removes exactly the failures whose retention has ended, for every identifier",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, reaper lockout.AttemptReaper, _ *clockwork.FakeClock) {
 				// Recorded without a rule, each is kept for the default
@@ -513,7 +518,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 			},
 		),
 		optionalCase(
-			cfg.requireReaper,
+			cfg.reaperDemand(),
 			"failures charged with two retentions each keep their own through a purge",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, reaper lockout.AttemptReaper, _ *clockwork.FakeClock) {
 				ls, ok := s.(lockout.Store)
@@ -550,7 +555,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 			},
 		),
 		optionalCase(
-			cfg.requireReaper,
+			cfg.reaperDemand(),
 			"failures written with their own retention each keep it through a purge",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, reaper lockout.AttemptReaper, _ *clockwork.FakeClock) {
 				ls, ok := s.(lockout.Store)
@@ -590,7 +595,7 @@ func RunAttemptStoreSuite(t *testing.T, newStore func(t *testing.T) policy.Attem
 			},
 		),
 		optionalCase(
-			cfg.requireReaper,
+			cfg.reaperDemand(),
 			"a failure written with a zero retention is recorded and counted, and the next purge removes it",
 			func(t *testing.T, ctx context.Context, s policy.AttemptStore, reaper lockout.AttemptReaper, _ *clockwork.FakeClock) {
 				ls, ok := s.(lockout.Store)
@@ -644,7 +649,7 @@ func cancelledChargeCase(
 	name string, ctxFor func(context.Context) context.Context,
 	admit func(cancel context.CancelFunc) func(int, time.Time) bool,
 ) suiteCase[policy.AttemptStore] {
-	return optionalCase(true, name,
+	return optionalCase(optionDurable, name,
 		func(t *testing.T, ctx context.Context, s policy.AttemptStore, ls lockout.Store, _ *clockwork.FakeClock) {
 			chargeCtx := ctx
 			if ctxFor != nil {

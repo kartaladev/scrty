@@ -237,6 +237,36 @@ func TestManagerAuthorize(t *testing.T) {
 			},
 		},
 		{
+			// The spec scenario "Lifetime within the bound": a flow expires 20
+			// minutes after it starts, in the authorization and in the store.
+			name: "a flow under a 20-minute TTL expires 20 minutes after it starts", provider: "corp",
+			opts: func(*testing.T, *testProvider) []oidc.Option {
+				return []oidc.Option{
+					oidc.WithClock(clockwork.NewFakeClockAt(past)),
+					oidc.WithFlowTTL(20 * time.Minute),
+				}
+			},
+			assert: func(t *testing.T, m *oidc.RelyingParty, _ *testProvider, got oidc.Authorization, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, past.Add(20*time.Minute), got.ExpiresAt)
+				assert.Equal(t, past.Add(20*time.Minute), authorizeFlow(t, m, got.Handle).ExpiresAt)
+			},
+		},
+		{
+			name: "a flow under the longest TTL expires at that bound after it starts", provider: "corp",
+			opts: func(*testing.T, *testProvider) []oidc.Option {
+				return []oidc.Option{
+					oidc.WithClock(clockwork.NewFakeClockAt(past)),
+					oidc.WithFlowTTL(oidc.MaxFlowTTL),
+				}
+			},
+			assert: func(t *testing.T, m *oidc.RelyingParty, _ *testProvider, got oidc.Authorization, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, past.Add(oidc.MaxFlowTTL), got.ExpiresAt)
+				assert.Equal(t, past.Add(oidc.MaxFlowTTL), authorizeFlow(t, m, got.Handle).ExpiresAt)
+			},
+		},
+		{
 			name: "the configured random source is used", provider: "corp",
 			opts: func(*testing.T, *testProvider) []oidc.Option {
 				return []oidc.Option{oidc.WithRandom(bytes.NewReader(bytes.Repeat([]byte{7}, 4096)))}
@@ -559,6 +589,34 @@ func TestManagerCallback(t *testing.T) {
 				require.ErrorIs(t, err, oidc.ErrInvalidIDToken)
 				assert.NotErrorIs(t, err, oidc.ErrFlowUnspent)
 				assert.Contains(t, e.logs.String(), "nonce", "the cause reaches the log")
+				spentByLater(t, e)
+			},
+		},
+		{
+			// The spec scenario "Missing issued-at": the callback refuses the
+			// token and no handoff code is stored. The row is the same
+			// valid token as the control, less its iat.
+			name: "an ID token without iat is refused, reaches no broker and yields nothing to hand off",
+			setup: func(t *testing.T, e *callbackEnv) {
+				noIAT := e.p.Sign(t, map[string]any{
+					"iss": e.p.Issuer(), "aud": "client-corp", "sub": "subject-1",
+					"exp": now.Add(time.Minute).Unix(), "nonce": e.flow.Nonce,
+				})
+				e.p.SetTokenResponse(func(*http.Request) (int, string) {
+					return http.StatusOK, `{"id_token":"` + noIAT + `"}`
+				})
+			},
+			act: func(t *testing.T, e *callbackEnv) (oidc.CallbackResult, error) { return e.genuine(t) },
+			assert: func(t *testing.T, e *callbackEnv, got oidc.CallbackResult, err error) {
+				require.ErrorIs(t, err, oidc.ErrInvalidIDToken)
+				assert.Nil(t, got.Principal, "a refused token produced a principal")
+
+				store := &recordingHandoffStore{MemoryHandoffStore: oidc.NewMemoryHandoffStore()}
+				h, herr := oidc.NewHandoff(store, NewMockUserLoader(gomock.NewController(t)))
+				require.NoError(t, herr)
+				_, herr = h.Issue(t.Context(), got, handoffBinding())
+				require.Error(t, herr, "a refused callback's result was issued a handoff code")
+				assert.Empty(t, store.inserted, "a handoff code was stored for a refused callback")
 				spentByLater(t, e)
 			},
 		},

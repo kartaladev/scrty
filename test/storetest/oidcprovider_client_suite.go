@@ -176,7 +176,7 @@ func clientCases() []suiteCase[oidcprovider.ClientStore] {
 			},
 		},
 		optionalCase(
-			false,
+			"",
 			"put registered holds exactly the secrets given, each with its deadline",
 			func(t *testing.T, ctx context.Context, s store, r ClientRotator, _ *clockwork.FakeClock) {
 				older, err := oidcprovider.NewClientSecret(suiteClientSecret, suiteStart.Add(time.Hour))

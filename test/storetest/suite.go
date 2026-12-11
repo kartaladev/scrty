@@ -40,10 +40,11 @@ type suiteCase[S any] struct {
 
 // optionalCase is a case for a capability the contract leaves optional, such
 // as a reaper: it runs assert on the store as an R. For a store that is not
-// one it fails when required, and otherwise logs that the case did not run
-// and passes.
+// one it fails when an option demands it, naming that option in demandedBy
+// (the empty string demands nothing), and otherwise logs that the case did not
+// run and passes.
 func optionalCase[S, R any](
-	required bool, name string, assert func(t *testing.T, ctx context.Context, s S, r R, clk *clockwork.FakeClock),
+	demandedBy string, name string, assert func(t *testing.T, ctx context.Context, s S, r R, clk *clockwork.FakeClock),
 ) suiteCase[S] {
 	return suiteCase[S]{
 		name: name,
@@ -52,10 +53,10 @@ func optionalCase[S, R any](
 			switch {
 			case ok:
 				assert(t, ctx, s, r, clk)
-			case required:
-				t.Fatalf("store does not implement %v, which RequireReaper demands "+
-					"(a durable store is expected to carry its reaper; drop the option only for a store that has none)",
-					reflect.TypeFor[R]())
+			case demandedBy != "":
+				t.Fatalf("store does not implement %v, which %s demands "+
+					"(drop the option only for a store that does not have it)",
+					reflect.TypeFor[R](), demandedBy)
 			default:
 				t.Logf("store does not implement %v: case not run", reflect.TypeFor[R]())
 			}
@@ -123,6 +124,22 @@ type SuiteOption func(*suiteConfig)
 type suiteConfig struct {
 	requireReaper bool
 	durable       bool
+}
+
+// The names of the options that demand a capability, as a failure reports them.
+const (
+	optionRequireReaper = "RequireReaper"
+	optionDurable       = "Durable"
+)
+
+// reaperDemand is the option name a reaper case is demanded by, or empty when
+// the reaper is optional.
+func (c suiteConfig) reaperDemand() string {
+	if c.requireReaper {
+		return optionRequireReaper
+	}
+
+	return ""
 }
 
 func newSuiteConfig(opts []SuiteOption) suiteConfig {

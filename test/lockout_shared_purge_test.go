@@ -127,6 +127,40 @@ func TestLockoutPurge_SharedStoreKeepsWhatAnotherPolicyCounts(t *testing.T) {
 		assert.Equal(t, 1, got.Failures, "the 7-day policy's purge removed a count the 30-day policy still keeps")
 	}
 
+	// heldIdentifiers is the security-policy scenario "Durable store" of
+	// "Held identifiers stay in the default attempt store until cleared": three
+	// identifiers are held by a cap of 6, a year passes, and the login for a
+	// new username is judged on its own failures, not refused because the
+	// store is full of holds (a durable store has no identifier cap).
+	heldIdentifiers := func(t *testing.T, store lockout.Store) {
+		t.Helper()
+
+		ctx := t.Context()
+		clk := clockwork.NewFakeClockAt(start)
+		p, err := lockout.New(lockout.WithAttemptStore(store), lockout.WithClock(clk), lockout.WithFailureStreakLimit(6))
+		require.NoError(t, err)
+
+		for _, name := range []string{"ada", "bob", "cy"} {
+			key := policy.IdentifierKey(name)
+			for range 6 {
+				require.NoError(t, p.RecordFailure(ctx, key))
+			}
+			held := p.Evaluate(ctx, &policy.Input{Username: name, Now: clk.Now()})
+			require.Equal(t, policy.Deny, held.Outcome, "%s was not held after 6 failures", name)
+		}
+
+		clk.Advance(365 * day)
+		newcomer := policy.IdentifierKey("dee")
+
+		d := p.Evaluate(ctx, &policy.Input{Username: "dee", Now: clk.Now()})
+		assert.Equal(t, policy.Allow, d.Outcome, "a new identifier was refused although it has no failures: %v", d.Reason)
+		assert.NotErrorIs(t, d.Reason, lockout.ErrAttemptStoreFull)
+
+		c, err := p.Charge(ctx, newcomer, newcomer)
+		require.NoError(t, err, "a new identifier's charge was refused by a store holding other identifiers")
+		assert.True(t, c.Admitted, "a new identifier's charge was not admitted")
+	}
+
 	type testCase struct {
 		name     string
 		store    func(t *testing.T) lockout.Store
@@ -142,6 +176,9 @@ func TestLockoutPurge_SharedStoreKeepsWhatAnotherPolicyCounts(t *testing.T) {
 		{name: "sqlstore, streaks of two retentions", store: sqlStore, scenario: streaks},
 		{name: "pgx, streaks of two retentions", store: pgxStore, scenario: streaks},
 		{name: "gorm, streaks of two retentions", store: gormStore, scenario: streaks},
+		{name: "sqlstore, held identifiers and a new username", store: sqlStore, scenario: heldIdentifiers},
+		{name: "pgx, held identifiers and a new username", store: pgxStore, scenario: heldIdentifiers},
+		{name: "gorm, held identifiers and a new username", store: gormStore, scenario: heldIdentifiers},
 	}
 
 	for _, tc := range cases {

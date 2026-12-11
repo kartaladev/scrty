@@ -15,8 +15,9 @@ type ID [16]byte
 // Nil is the zero ID. It means "no identifier", and no generator scrty ships returns it.
 //
 // Nil is a variable only because Go has no array constants. It must not be assigned:
-// [ID.IsZero] compares with the zero value, not with Nil, so a write to Nil changes nothing
-// the library decides. Test for the zero ID with IsZero.
+// [ID.IsZero] compares with the zero value, not with Nil, so IsZero does not depend on what
+// Nil holds. The library's own functions do return Nil as their "none" value, so assigning
+// to Nil changes what they return: never assign it. Test for the zero ID with IsZero.
 var Nil ID
 
 // ErrInvalid is wrapped by every error returned for input that is not a canonical identifier.

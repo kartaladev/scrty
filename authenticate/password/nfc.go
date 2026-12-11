@@ -55,7 +55,11 @@ const maxRawOnlyRemembered = 1024
 // Every Match costs twice what enc's does, so size the verification slots and
 // memory for double. A limit enc states through [InputLimiter] is forwarded,
 // and it applies to the NFC form, which can be longer or shorter than the input
-// in bytes. Input that is not valid UTF-8 is left as it is by normalization and
+// in bytes. [Policy] measures the input as given, before normalization, so a
+// candidate whose NFC form exceeds the limit (U+0958 is 3 bytes raw and 6 in
+// NFC) passes [Policy.Check] and is then refused by Encode with [ErrTooLong];
+// nothing is stored. A consumer who sets a bcrypt-sized maximum should allow
+// for that expansion. Input that is not valid UTF-8 is left as it is by normalization and
 // does not panic. A nil enc, typed nil included, is a wiring mistake and panics
 // at construction with an error wrapping [ErrInvalidParameters].
 func WithNFC(enc Encoder) Encoder {
