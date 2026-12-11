@@ -448,6 +448,8 @@ Each item below keeps its acceptance, and its rationale is now recorded.
   - **Migration default (D21):** `retain_until` gets `DEFAULT now() + interval '24 hours'`, so previous-release writers keep recording failures during a rolling deploy.
 - 2026-12-10, by the main session, on the re-triage's recommendation: I1 option (a), H2 per-row retention, G2 charge and refund, G4 refusal, J1 adapter copy, A3 run values, J2 quoted-printable, K1 `IsZero` only, E1 at 300 a minute with a 30-minute bound, D1 keyed by client. Any of these can be overruled before apply.
 
+- 2026-12-11, by the user, at the final gate (15.2): the gate runs on Go 1.27.5, which ships the standard-library fixes `govulncheck` reported on 1.27.4 (GO-2026-7049, -7039, -7038, -7037 and two more), and `golang.org/x/net` moves from v0.63.0 to v0.64.0 in `httpsec/ginsec`, `httpsec/fibersec` and `test` for GO-2026-7051 (excessive CPU in IDNA processing, reached through net/http's init). Both predate this change; they are folded in because the gate requires a clean scan and the change is a security sweep. CI already builds on the latest 1.27.x.
+
 ## Failure modes
 
 | Failure | State | What the caller sees |
@@ -542,6 +544,12 @@ Each item below keeps its acceptance, and its rationale is now recorded.
    - refresh `sign-in-pages`: its password page (B1) and its nonce in refusals (A3).
 
 ## References
+
+### Researched (accessed 2026-12-11)
+
+- **Final gate, dependency and toolchain fixes:**
+  - [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051): excessive CPU consumption in IDNA processing, `golang.org/x/net` fixed in v0.64.0 (as reported by `govulncheck` in the gate run).
+  - [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049), [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039), [GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038), [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037): standard-library issues fixed in Go 1.27.5 (as reported by `govulncheck`; the advisory pages themselves were not opened).
 
 ### Researched (accessed 2026-12-10)
 
