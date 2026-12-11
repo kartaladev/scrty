@@ -84,6 +84,8 @@ never when it refuses; `httpsec.WithoutPasswordChangeSessionRevocation` keeps th
 session signed in with the old password outlive the change. To let the user choose, opt out and call
 `session.Sessions.EndOtherSignIns` from your own function once the new password is written. Grants of
 the ended sign-ins that lack `offline_access` end with them.
+A session signed in more than 15 minutes ago is refused at that endpoint before anything changes, and
+the current password can be required too: see "The password-change endpoint" under Account recovery.
 
 `Chain.Endpoints()` lists every operation the chain answers, each at its resolved path, with a
 stable `OperationID` (`scrty.sign-in.password`, `scrty.mfa.verify`, ...), the methods it answers
@@ -393,6 +395,25 @@ code an attacker obtained for their own account cannot sign a victim's browser i
   off, refuses the start with `400` and stores no flow. A durable flow store must keep the challenge.
   The POST above is cross-origin, so the chain's CORS settings must allow the client's origin and the
   `application/x-www-form-urlencoded` content type.
+
+  On the server the override is one option, and the redirect allowlists stay yours:
+
+  ```go
+  httpsec.EnableOIDCLogin(deps, // deps is the httpsec.OIDCDeps from the wiring above
+  	httpsec.WithOIDCTokens(tokens),
+  	httpsec.WithOIDCSessions(sessions),
+  	httpsec.WithOIDCAllowedRedirects("https://spa.example.org/landing"),
+  	httpsec.WithOIDCAllowedOrigins("https://spa.example.org"),
+  	httpsec.WithOIDCHandoffVerifier(),
+  )
+  ```
+
+  The option is refused at construction beside `httpsec.WithOIDCCallbackSuccess` and on a cookie
+  chain, which issue no code. A store of your own (`oidc.HandoffStore`, `oidc.FlowStore`) must keep
+  what binds the code: `HandoffRecord.Binding` (a record without a valid one is refused with
+  `oidc.ErrHandoffUnbound`) and `oidc.Flow.HandoffChallenge`. To replace the redemption step
+  (`httpsec.WithOIDCHandoffRedeemer`), refuse a code whose `oidc.BindingProof` does not prove its
+  binding before anything else, as `(*oidc.Handoff).Redeem` does.
 
 No option issues an unbound code; a consumer who wants no handoff at all uses
 `httpsec.WithOIDCCallbackSuccess`.
@@ -1915,6 +1936,43 @@ does. The core's own hook is `recovery.WithCredentialIssuer`, optional on a bare
 recoverer (the result then carries no credential, and issuing one afterwards costs the user the
 spent proofs if it fails); the chain supplies its own, which replaces one passed through
 `httpsec.WithRecoveryCore`.
+
+### The password-change endpoint
+
+`httpsec.EnablePasswordChangeGate` holds a session that owes a password change, and with
+`httpsec.WithPasswordChangeEndpoint` it serves the resolve endpoint that changes it, calling your
+`httpsec.ChangePasswordFunc`. Two options decide what the endpoint asks of the caller first:
+
+```go
+func passwordChange(sessions *session.Sessions, change httpsec.ChangePasswordFunc) httpsec.Option {
+	return httpsec.EnablePasswordChangeGate(sessions,
+		httpsec.WithPasswordChangeEndpoint("/account/password", change),
+		httpsec.WithPasswordChangeRecency(5*time.Minute),
+		httpsec.WithPasswordChangeCurrentPassword(), // reads "current_password"
+	)
+}
+```
+
+- **Recent authentication, always.** A full session that last proved its user's identity longer ago
+  than `httpsec.DefaultRecentAuthenticationWindow` (15 minutes) is refused with a
+  `*httpsec.ReauthenticationRequiredError` (403) before the cookie rotates, a grant is revoked, your
+  function runs or the other sessions end. The client re-authenticates
+  (`httpsec.EnableReauthentication`) and repeats the request.
+  `httpsec.WithPasswordChangeRecency(d)` replaces the window; zero or less is a configuration
+  error, and there is no way to switch the check off. A recovery-pending session is exempt, since
+  its authentication is the recovery that confines it. A session that owes a password change is not
+  exempt: its user can sign in again, and that sign-in is recent.
+- **The current password, opt-in.** `httpsec.WithPasswordChangeCurrentPassword()` checks it through
+  the chain's form login before anything else, with the same source guard, verification slot,
+  pre-authentication and account lockout as a login, for the session's own user. It reads the form
+  field or JSON member `httpsec.DefaultPasswordChangeCurrentPasswordField` (`current_password`), or
+  the name you pass. A wrong password is 401 and counts as a failed attempt; a missing one is 400
+  and counts nothing. OWASP ASVS 5.0 requirement 6.2.3 asks for it, so a consumer who must conform
+  turns this on or checks it in their own function.
+
+Either option without `WithPasswordChangeEndpoint`, and the second on a chain without form login,
+fails construction with `httpsec.ErrConfig`. The recency check runs first, then the current-password
+check, then everything else.
 
 ### The MFA reset kind
 
