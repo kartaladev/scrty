@@ -25,6 +25,12 @@ import (
 // derived from the incoming context and never replaces it, so a value fiber
 // middleware outside the chain set is still readable behind it.
 //
+// A refusal an interceptor made before the route ran reaches fiber's error
+// handler, fibersec.ErrorHandler or the consumer's, with c.Context() carrying
+// every value the chain's run resolved (the client, the CSP nonce, the chain's
+// logger and what an interceptor added), without the run's cancellation or a
+// deadline, so the handler answers on a live context.
+//
 // An error the route or a later fiber handler returns is not a refusal. It
 // passes back unchanged, so fiber answers it as it would without the chain.
 //
@@ -166,6 +172,14 @@ func Middleware(chain *httpsec.Chain) fiber.Handler {
 		ex := httpsec.NewExchange(ctx, newRequest(fc), w)
 
 		if err := run(ex); err != nil {
+			// A refusal an interceptor made before the route: fiber's context
+			// is still the one the handler found, and fiber's error handler
+			// reads it. Hand that handler what the run resolved, as net/http's
+			// handler gets it, before it is asked.
+			if reportCtx == nil {
+				answerOn(outer, fc, ex)
+			}
+
 			// What the route or a later handler returned goes back as it came,
 			// so fiber's own handling reads its status and text. Matching with
 			// the bounded walk also covers an interceptor that wrapped it on the way
@@ -233,6 +247,25 @@ func (c routeContext) Value(key any) any {
 	}
 
 	return c.Context.Value(key)
+}
+
+// answerOn puts on fiber's context, for the error handler that answers a
+// refusal made before the route, every value the chain's run resolved: the
+// client, the CSP nonce, the chain's logger and anything an interceptor added.
+// Values come from the run's answer context, then from outer, fiber's original
+// context. Neither the run's cancellation nor outer's cancellation or deadline
+// is carried, so the handler answers on a live context even when the client has
+// gone or a deadline outside the chain has passed. A chain with no run on the
+// exchange leaves outer's values alone and still drops the cancellation. Nothing
+// here outlives the handler: the context is fiber's, which fiber resets with the
+// request.
+func answerOn(outer context.Context, fc fiber.Ctx, ex *httpsec.Exchange) {
+	answer := guardauth.AnswerContext(ex)
+	if answer == nil {
+		answer = context.WithoutCancel(ex.Context())
+	}
+
+	fc.SetContext(routeContext{Context: context.WithoutCancel(outer), chain: answer}) //nolint:contextcheck // answer derives from the run's context, which derives from outer
 }
 
 // reportOn is the context an abort found after the chain ran is reported on:
