@@ -11,6 +11,15 @@ import (
 	"github.com/kartaladev/scrty/httpsec/ginsec"
 )
 
+// privilegeFinishers is the three ways a privilege guard is finished, over
+// whichever framework built it. The return values are dropped: only whether
+// finishing panicked, and with what, is under test.
+type privilegeFinishers struct {
+	one func(privilege string)
+	all func(privileges ...string)
+	any func(privileges ...string)
+}
+
 // TestGuards_PrivilegeWiringParity pins that the net/http, gin and fiber
 // privilege guards refuse the same bad wiring the same way: a panic, at wiring,
 // with an error matching httpsec.ErrConfig, and that wiring that is right does
@@ -24,129 +33,115 @@ func TestGuards_PrivilegeWiringParity(t *testing.T) {
 		resource = "lead"
 	)
 
-	// mode is which of the three finishers is called.
-	type mode string
+	// newGuard starts a privilege guard over group and resource on one framework.
+	type newGuard func(t *testing.T, group, resource string) privilegeFinishers
 
-	const (
-		modeOne mode = "RequireOne"
-		modeAll mode = "RequireAll"
-		modeAny mode = "RequireAny"
-	)
-
-	type testCase struct {
-		name       string
-		mode       mode
-		group      string
-		resource   string
-		privileges []string
-		wantPanic  bool
-	}
-
-	cases := []testCase{
-		{name: "One with a privilege is wired", mode: modeOne, group: group, resource: resource, privileges: []string{"read"}},
-		{name: "All with privileges is wired", mode: modeAll, group: group, resource: resource, privileges: []string{"read", "write"}},
-		{name: "Any with privileges is wired", mode: modeAny, group: group, resource: resource, privileges: []string{"read", "write"}},
-		{name: "One with a blank privilege", mode: modeOne, group: group, resource: resource, privileges: []string{" "}, wantPanic: true},
-		{name: "All with no privilege", mode: modeAll, group: group, resource: resource, wantPanic: true},
-		{name: "All with a blank privilege among others", mode: modeAll, group: group, resource: resource, privileges: []string{"read", ""}, wantPanic: true},
-		{name: "Any with no privilege", mode: modeAny, group: group, resource: resource, wantPanic: true},
-		{name: "Any with a blank privilege among others", mode: modeAny, group: group, resource: resource, privileges: []string{"read", "\t"}, wantPanic: true},
-		{name: "One with a blank group", mode: modeOne, group: " ", resource: resource, privileges: []string{"read"}, wantPanic: true},
-		{name: "All with a blank resource", mode: modeAll, group: group, resource: "", privileges: []string{"read"}, wantPanic: true},
-		{name: "Any with a blank group", mode: modeAny, group: "", resource: resource, privileges: []string{"read"}, wantPanic: true},
-		{name: "Any with a blank resource", mode: modeAny, group: group, resource: "\n", privileges: []string{"read"}, wantPanic: true},
-	}
-
-	// frameworks builds each adapter's guard for a case, and returns nothing
-	// the table needs: only whether it panicked, and with what.
-	type framework struct {
-		name  string
-		build func(t *testing.T, tc testCase)
-	}
-
-	frameworks := []framework{
-		{name: "net/http", build: func(t *testing.T, tc testCase) {
+	frameworks := map[string]newGuard{
+		"net/http": func(t *testing.T, group, resource string) privilegeFinishers {
 			t.Helper()
 
 			g, err := httpsec.NewGuards(nil, httpsec.WithChainAuthorizer())
 			require.NoError(t, err)
 
-			p := g.ResourcePrivileges(tc.group, tc.resource)
+			p := g.ResourcePrivileges(group, resource)
 
-			switch tc.mode {
-			case modeOne:
-				p.RequireOne(firstOrEmpty(tc.privileges))
-			case modeAll:
-				p.RequireAll(tc.privileges...)
-			case modeAny:
-				p.RequireAny(tc.privileges...)
+			return privilegeFinishers{
+				one: func(s string) { p.RequireOne(s) },
+				all: func(s ...string) { p.RequireAll(s...) },
+				any: func(s ...string) { p.RequireAny(s...) },
 			}
-		}},
-		{name: "gin", build: func(t *testing.T, tc testCase) {
+		},
+		"gin": func(t *testing.T, group, resource string) privilegeFinishers {
 			t.Helper()
 
 			g, err := ginsec.NewGuards(nil, ginsec.WithChainAuthorizer())
 			require.NoError(t, err)
 
-			p := g.ResourcePrivileges(tc.group, tc.resource)
+			p := g.ResourcePrivileges(group, resource)
 
-			switch tc.mode {
-			case modeOne:
-				p.RequireOne(firstOrEmpty(tc.privileges))
-			case modeAll:
-				p.RequireAll(tc.privileges...)
-			case modeAny:
-				p.RequireAny(tc.privileges...)
+			return privilegeFinishers{
+				one: func(s string) { p.RequireOne(s) },
+				all: func(s ...string) { p.RequireAll(s...) },
+				any: func(s ...string) { p.RequireAny(s...) },
 			}
-		}},
-		{name: "fiber", build: func(t *testing.T, tc testCase) {
+		},
+		"fiber": func(t *testing.T, group, resource string) privilegeFinishers {
 			t.Helper()
 
 			g, err := fibersec.NewGuards(nil, fibersec.WithChainAuthorizer())
 			require.NoError(t, err)
 
-			p := g.ResourcePrivileges(tc.group, tc.resource)
+			p := g.ResourcePrivileges(group, resource)
 
-			switch tc.mode {
-			case modeOne:
-				p.RequireOne(firstOrEmpty(tc.privileges))
-			case modeAll:
-				p.RequireAll(tc.privileges...)
-			case modeAny:
-				p.RequireAny(tc.privileges...)
+			return privilegeFinishers{
+				one: func(s string) { p.RequireOne(s) },
+				all: func(s ...string) { p.RequireAll(s...) },
+				any: func(s ...string) { p.RequireAny(s...) },
 			}
-		}},
+		},
+	}
+
+	// wired and refused are the two outcomes a case ends in.
+	wired := func(t *testing.T, recovered any) {
+		t.Helper()
+
+		assert.Nil(t, recovered, "right wiring does not panic")
+	}
+	refused := func(t *testing.T, recovered any) {
+		t.Helper()
+
+		err, ok := recovered.(error)
+		require.True(t, ok, "it panics with an error, got %T: %v", recovered, recovered)
+		assert.ErrorIs(t, err, httpsec.ErrConfig)
+	}
+
+	type testCase struct {
+		name     string
+		group    string
+		resource string
+		// finish is the Require call under test.
+		finish func(f privilegeFinishers)
+		assert func(t *testing.T, recovered any)
+	}
+
+	cases := []testCase{
+		{name: "One with a privilege is wired", group: group, resource: resource,
+			finish: func(f privilegeFinishers) { f.one("read") }, assert: wired},
+		{name: "All with privileges is wired", group: group, resource: resource,
+			finish: func(f privilegeFinishers) { f.all("read", "write") }, assert: wired},
+		{name: "Any with privileges is wired", group: group, resource: resource,
+			finish: func(f privilegeFinishers) { f.any("read", "write") }, assert: wired},
+		{name: "One with a blank privilege", group: group, resource: resource,
+			finish: func(f privilegeFinishers) { f.one(" ") }, assert: refused},
+		{name: "All with no privilege", group: group, resource: resource,
+			finish: func(f privilegeFinishers) { f.all() }, assert: refused},
+		{name: "All with a blank privilege among others", group: group, resource: resource,
+			finish: func(f privilegeFinishers) { f.all("read", "") }, assert: refused},
+		{name: "Any with no privilege", group: group, resource: resource,
+			finish: func(f privilegeFinishers) { f.any() }, assert: refused},
+		{name: "Any with a blank privilege among others", group: group, resource: resource,
+			finish: func(f privilegeFinishers) { f.any("read", "\t") }, assert: refused},
+		{name: "One with a blank group", group: " ", resource: resource,
+			finish: func(f privilegeFinishers) { f.one("read") }, assert: refused},
+		{name: "All with a blank resource", group: group, resource: "",
+			finish: func(f privilegeFinishers) { f.all("read") }, assert: refused},
+		{name: "Any with a blank group", group: "", resource: resource,
+			finish: func(f privilegeFinishers) { f.any("read") }, assert: refused},
+		{name: "Any with a blank resource", group: group, resource: "\n",
+			finish: func(f privilegeFinishers) { f.any("read") }, assert: refused},
 	}
 
 	for _, tc := range cases {
-		for _, fw := range frameworks {
-			t.Run(fw.name+"/"+tc.name, func(t *testing.T) {
+		for name, build := range frameworks {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				if !tc.wantPanic {
-					assert.NotPanics(t, func() { fw.build(t, tc) })
+				f := build(t, tc.group, tc.resource)
 
-					return
-				}
-
-				recovered := recoverValue(func() { fw.build(t, tc) })
-
-				err, ok := recovered.(error)
-				require.True(t, ok, "it panics with an error, got %T: %v", recovered, recovered)
-				assert.ErrorIs(t, err, httpsec.ErrConfig)
+				tc.assert(t, recoverValue(func() { tc.finish(f) }))
 			})
 		}
 	}
-}
-
-// firstOrEmpty is the one privilege RequireOne takes: the first, or the empty
-// string a case with none names.
-func firstOrEmpty(privileges []string) string {
-	if len(privileges) == 0 {
-		return ""
-	}
-
-	return privileges[0]
 }
 
 // recoverValue is what fn panicked with, and nil when it did not.

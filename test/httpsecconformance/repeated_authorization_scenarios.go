@@ -2,6 +2,7 @@ package httpsecconformance
 
 import (
 	"net/http"
+	"net/http/httptrace"
 	"sync"
 	"testing"
 
@@ -35,7 +36,11 @@ const (
 func repeatedAuthorizationScenarios() []Scenario {
 	return []Scenario{
 		repeatedAuthorizationOnABearerChain(),
-		repeatedAuthorizationOnABasicChain(),
+		repeatedAuthorizationOnABasicChain(
+			"repeated Authorization: two lines on a chain with Basic and no bearer are 400 malformed with no challenge",
+			basicAuth(Username, Password)),
+		repeatedAuthorizationOnABasicChain(
+			"repeated Authorization: a second, empty line on a chain with Basic is 400 malformed too", ""),
 		{Name: "a value the chain kept from a request is unchanged after the next request on the connection", Stream: keptValueSurvivesKeepAlive},
 	}
 }
@@ -80,9 +85,11 @@ func repeatedAuthorizationOnABearerChain() Scenario {
 	}
 }
 
-func repeatedAuthorizationOnABasicChain() Scenario {
+// repeatedAuthorizationOnABasicChain is the refusal on a chain with Basic and
+// no bearer, whose second line is second.
+func repeatedAuthorizationOnABasicChain(name, second string) Scenario {
 	return Scenario{
-		Name: "repeated Authorization: two lines on a chain with Basic and no bearer are 400 malformed with no challenge",
+		Name: name,
 		Build: func(t *testing.T) ChainSpec {
 			t.Helper()
 
@@ -98,12 +105,9 @@ func repeatedAuthorizationOnABasicChain() Scenario {
 			}
 		},
 		Request: sending(RequestSpec{
-			Method: http.MethodGet,
-			Path:   RoutePath,
-			HeaderLines: map[string][]string{"Authorization": {
-				basicAuth(Username, Password),
-				basicAuth(Username, Password),
-			}},
+			Method:        http.MethodGet,
+			Path:          RoutePath,
+			HeaderLines:   map[string][]string{"Authorization": {basicAuth(Username, Password), second}},
 			ClientAddress: ClientAddress,
 		}),
 		Assert: func(t *testing.T, res Result) {
@@ -141,8 +145,15 @@ func keptValueSurvivesKeepAlive(t *testing.T, listen func(ChainSpec) StreamServe
 
 	client := &http.Client{Transport: tr}
 
+	// reused is whether each request ran on a connection an earlier one had
+	// used: without it a server that closed the connection would leave this row
+	// green while no buffer was ever reused.
+	var reused []bool
+
 	for _, value := range []string{keptFirst, keptSecond} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+keptPath, http.NoBody)
+		trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = append(reused, info.Reused) }}
+
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodGet, srv.URL+keptPath, http.NoBody)
 		require.NoError(t, err)
 
 		req.Header.Set(keptHeader, value)
@@ -151,6 +162,8 @@ func keptValueSurvivesKeepAlive(t *testing.T, listen func(ChainSpec) StreamServe
 		require.NoError(t, err)
 		require.NoError(t, resp.Body.Close())
 	}
+
+	require.Equal(t, []bool{false, true}, reused, "the second request ran on the first one's connection")
 
 	mu.Lock()
 	defer mu.Unlock()
