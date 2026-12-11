@@ -242,7 +242,7 @@ These tasks are sequential dispatches of one lane, because they share the packag
 - [x] 14.2 ginsec A5, A3 and the host normalisation (D6): the gin privilege guards panic at wiring, the gin error path carries the run values, and the gin chain hands its rules and handlers the normalised host through `ascii.NormaliseHost` from 13.12. It can run in parallel with 14.1.
   - Red: the guard-wiring, error-handler and upper-case/trailing-dot host rows.
   - Verified by `(cd httpsec/ginsec && go test -race -count=1 ./...)`.
-- [ ] 14.3 Add the keep-alive reuse row and the repeated-`Authorization` row to `test/httpsecconformance`, so every adapter is held to the `framework-adapters` and `http-security-chain` scenarios.
+- [x] 14.3 Add the keep-alive reuse row and the repeated-`Authorization` row to `test/httpsecconformance`, so every adapter is held to the `framework-adapters` and `http-security-chain` scenarios.
   - Red: the new conformance rows fail before 14.1 lands. Write them first, or confirm with the change reverted by hand.
   - Verified by `(cd test && go test -race -count=1 ./httpsecconformance/...)`.
 
