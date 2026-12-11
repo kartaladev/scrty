@@ -637,6 +637,7 @@ func TestRequestWithHost_FoldsOnlyASCIILetters(t *testing.T) {
 		{name: "another non-ASCII letter matches nothing", build: host("docs.example"), req: requestWithHost("d\u00f6cs.example"), assert: matches(false)},
 		{name: "a stray non-ASCII byte matches nothing", build: host("docs.example"), req: requestWithHost("docs.example\xff"), assert: matches(false)},
 		{name: "an empty host matches nothing", build: host("docs.example"), req: requestWithHost(""), assert: matches(false)},
+		{name: "trailing dot left on a request that was not normalised", build: host("example.com"), req: requestWithHost("example.com."), assert: matches(false)},
 	})
 }
 
@@ -662,7 +663,9 @@ func TestRequestWithHost_RefusesInvalidHosts(t *testing.T) {
 		{name: "non-ASCII host", build: build("bücher.de"), assert: refused("punycode")},
 		{name: "several trailing dots", build: build("docs.example.."), assert: refused("trailing dot")},
 		{name: "several trailing dots before a port", build: build("docs.example..:8443"), assert: refused("trailing dot")},
-		{name: "several trailing dots on a bracketed host", build: build("[::1].."), assert: refused("RequestWithHost")},
+		// Dots after a closing bracket are not a trailing dot of a name: the host is
+		// refused earlier, as not a host, so the trailing-dot check is never reached.
+		{name: "dots after a bracketed host are not a host", build: build("[::1].."), assert: refused("not a host with an optional numeric port")},
 	})
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/valyala/fasthttp"
 
 	"github.com/kartaladev/scrty/httpsec"
+	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/diag"
 )
 
@@ -1065,13 +1066,16 @@ func rawLines(h *fasthttp.RequestHeader, name string) []string {
 }
 
 // Host is the host the client asked for: the request's Host header, or the
-// host of an absolute request target, as fasthttp parsed it.
+// host of an absolute request target, as fasthttp parsed it, normalised for the
+// rules: its ASCII letters lower-cased and every trailing dot of the name
+// removed, as fiber's Domain router compares it. Only the rules' view changes;
+// fiber's own request keeps the host as sent.
 //
 // It never calls fiber's Host, Hostname or Scheme, which follow a forwarded
 // header once fiber's proxy trust is enabled: which proxies may name a host is
 // the chain's decision (httpsec.EnableTrustedProxies), made the same way on
 // every adapter. The result is copied out of fasthttp's reused buffer.
-func (r request) Host() string { return string(r.c.Request().Host()) }
+func (r request) Host() string { return ascii.NormaliseHost(string(r.c.Request().Host())) }
 
 // Secure reports whether the connection the request arrived on is TLS.
 //

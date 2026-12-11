@@ -96,7 +96,9 @@ func HasPrefixFold(s, prefix string) bool {
 // the form a router compares: the letters A-Z folded to a-z and every trailing
 // dot removed from the name, before any port. The port is kept as it is, and
 // a bracketed IPv6 literal, its zone included, is folded like a name. This is
-// the normalisation RFC 3986 section 6.2.2.1 recommends for the host.
+// the case folding RFC 3986 section 6.2.2.1 recommends for the host. The
+// trailing dots are removed so the rules and a host router that ignores them,
+// such as fiber's Domain, agree on the host; RFC 3986 does not ask for that.
 //
 // host is returned unchanged when it is empty and when it holds any non-ASCII
 // byte (such a host matches no ASCII rule and must reach the router as sent).

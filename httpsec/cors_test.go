@@ -259,7 +259,7 @@ func TestCORS_Origins(t *testing.T) {
 		{name: "a Kelvin sign is not an ASCII k", policy: httpsec.CORSPolicy{AllowedOrigins: []string{"https://key.example"}}, origin: "https://\u212Aey.example", assert: notAllowed},
 		{name: "a configured Kelvin sign is not an ASCII k", policy: httpsec.CORSPolicy{AllowedOrigins: []string{"https://\u212Aey.example"}}, origin: "https://key.example", assert: notAllowed},
 		{name: "a pattern's Kelvin sign is not an ASCII k", opts: []httpsec.CORSOption{httpsec.WithOriginPattern("https://*.\u212Aey.example")}, origin: "https://a.key.example", assert: notAllowed},
-		{name: "a long s is not an ASCII s", policy: httpsec.CORSPolicy{AllowedOrigins: []string{"https://sub.example"}}, origin: "https://\u017Fub.example", assert: notAllowed},
+		{name: "pin of current behaviour: a long s stays a long s and matches no ASCII s", policy: httpsec.CORSPolicy{AllowedOrigins: []string{"https://sub.example"}}, origin: "https://\u017Fub.example", assert: notAllowed},
 		{name: "a look-alike origin", policy: exact, origin: "https://app.example.com.evil.example", assert: notAllowed},
 		{name: "another scheme", policy: exact, origin: "http://app.example.com", assert: notAllowed},
 		{name: "another port", policy: exact, origin: "https://app.example.com:8443", assert: notAllowed},
