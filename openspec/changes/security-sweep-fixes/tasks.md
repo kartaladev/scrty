@@ -43,7 +43,7 @@ Table tests follow the `table-test` skill. Doubles come from `use-mockgen`. Post
 - [x] 2.2 G5 (D15): `onetime` refuses an explicitly given empty binding with `ErrConfig`, and stores nothing.
   - Red: `TestIssue_ExplicitEmptyBindingIsRefused` (table: empty given, refused; none given, unbound).
   - Verified by `go test -race -count=1 ./token/onetime/ ./authenticate/passkey/ ./authenticate/magiclink/`.
-- [ ] 2.3 K1 (D19): `ID.IsZero` compares with `ID{}`, and the 31 library comparisons against `id.Nil` outside tests switch to `IsZero()`, found with gopls references. `Nil`'s godoc says not to assign it.
+- [x] 2.3 K1 (D19): `ID.IsZero` compares with `ID{}`, and the 31 library comparisons against `id.Nil` outside tests switch to `IsZero()`, found with gopls references. `Nil`'s godoc says not to assign it.
   - Red: `TestIsZero_UnaffectedByWritesToNil`.
   - Verified by `go test -count=1 ./pkg/id/`, then the dependents found with `go list`.
 
@@ -248,7 +248,7 @@ These tasks are sequential dispatches of one lane, because they share the packag
 
 ## 15. Documentation and the final gate
 
-- [ ] 15.1 Write CHANGELOG entries for each BREAKING item:
+- [x] 15.1 Write CHANGELOG entries for each BREAKING item:
   - the attempt-store, handoff-store and import-store ports;
   - the handoff binding and the verifier override;
   - Basic scheme matching;
