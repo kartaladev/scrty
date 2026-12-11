@@ -1069,7 +1069,7 @@ func rawLines(h *fasthttp.RequestHeader, name string) []string {
 // host of an absolute request target, as fasthttp parsed it, normalised for the
 // rules: its ASCII letters lower-cased and every trailing dot of the name
 // removed, as fiber's Domain router compares it. Only the rules' view changes;
-// fiber's own request keeps the host as sent.
+// fiber's own request keeps the host as fasthttp parsed it.
 //
 // It never calls fiber's Host, Hostname or Scheme, which follow a forwarded
 // header once fiber's proxy trust is enabled: which proxies may name a host is

@@ -533,9 +533,12 @@ func matchSegments(segs []patternSegment, path string, caseFold bool) bool {
 //
 // The chain normalises the request's host before any rule runs: Middleware
 // (net/http), the fiber adapter and the gin adapter lower-case its ASCII letters
-// and remove every trailing dot. The consumer's handler
+// and remove every trailing dot. On net/http and gin the consumer's handler
 // reads the same normalised host, so a router behind the chain that compares
-// hosts exactly, as ServeMux does, routes the host the rules judged. That
+// hosts exactly, as ServeMux does, routes the host the rules judged. On fiber
+// only the rules' view changes: the handler keeps the host as fasthttp parsed
+// it (lower-cased, trailing dots kept), and fiber's Domain router, which
+// ignores trailing dots, routes the host the rules judged. That
 // guarantee assumes the chain sits in front of the host router: a router that
 // picks a handler before the chain runs (the chain mounted per route) has
 // already chosen, on the host as sent.
