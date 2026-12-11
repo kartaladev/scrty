@@ -258,9 +258,9 @@ These tasks are sequential dispatches of one lane, because they share the packag
   Add a README note for the handoff verifier and password-change options.
 
   Verified by reading the rendered entries against `proposal.md` What Changes.
-- [ ] 15.2 Run the full gate once: `make check`, and `make spec-check` for the OpenSpec artifacts. Read its output in the main session.
+- [x] 15.2 Run the full gate once: `make check`, and `make spec-check` for the OpenSpec artifacts. Read its output in the main session.
   - Verified by both exiting 0 after the last code edit.
-- [ ] 15.3 Run the whole-branch review against every requirement in `specs/`, by a reviewer that wrote none of the code, with the defensive-coding enumeration first. Fix its findings by a fresh dispatch and re-run 15.2.
+- [x] 15.3 Run the whole-branch review against every requirement in `specs/`, by a reviewer that wrote none of the code, with the defensive-coding enumeration first. Fix its findings by a fresh dispatch and re-run 15.2.
   - Verified by a clean review report.
 
 ## Workflow follow-up
