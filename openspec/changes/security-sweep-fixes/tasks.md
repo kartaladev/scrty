@@ -236,10 +236,10 @@ These tasks are sequential dispatches of one lane, because they share the packag
 
 ## 14. Framework adapters
 
-- [ ] 14.1 fibersec J1 (D7): `Request.Header` and `Request.Query` return copies. A5: the fiber privilege guards panic at wiring. A3: the fiber error path carries the run values. Correct the claim in `doc.go`.
+- [x] 14.1 fibersec J1 (D7): `Request.Header` and `Request.Query` return copies. A5: the fiber privilege guards panic at wiring. A3: the fiber error path carries the run values. Correct the claim in `doc.go`.
   - Red: `TestFiber_RequestStringsOutliveTheRequest` (Header and Query rows, with Immutable controls); `TestFiber_SessionUserAgentSurvivesTheNextRequestOnTheConnection`; the guard-wiring and error-handler rows.
   - Verified by `(cd httpsec/fibersec && go test -race -count=1 ./...)`.
-- [ ] 14.2 ginsec A5, A3 and the host normalisation (D6): the gin privilege guards panic at wiring, the gin error path carries the run values, and the gin chain hands its rules and handlers the normalised host through `ascii.NormaliseHost` from 13.12. It can run in parallel with 14.1.
+- [x] 14.2 ginsec A5, A3 and the host normalisation (D6): the gin privilege guards panic at wiring, the gin error path carries the run values, and the gin chain hands its rules and handlers the normalised host through `ascii.NormaliseHost` from 13.12. It can run in parallel with 14.1.
   - Red: the guard-wiring, error-handler and upper-case/trailing-dot host rows.
   - Verified by `(cd httpsec/ginsec && go test -race -count=1 ./...)`.
 - [ ] 14.3 Add the keep-alive reuse row and the repeated-`Authorization` row to `test/httpsecconformance`, so every adapter is held to the `framework-adapters` and `http-security-chain` scenarios.
