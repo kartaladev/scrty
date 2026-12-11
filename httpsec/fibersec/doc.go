@@ -193,11 +193,16 @@
 //
 // fiber's string and body accessors are zero-copy views into the buffer
 // fasthttp reuses, and fiber recycles the context itself as soon as the request
-// ends. Everything the chain reads it reads during the request, and Request's
-// Body copies before returning, so nothing the chain publishes outlives the
-// buffer it came from. An interceptor or a route handler that keeps a value
-// past the request — in a queued job, a goroutine, a cache — copies it first,
-// or sets fiber's own Config.Immutable.
+// ends. Every string Request returns (Header, Query, QueryValues, Cookie, the
+// path, the host) and Request's Body are copies, taken before they are
+// returned, so nothing the chain reads or publishes, a session's recorded user
+// agent included, changes when fasthttp reuses its buffers for the next request
+// on the connection. The copy costs one allocation per read.
+//
+// That promise stops at the chain. A route handler or a fiber middleware that
+// reads fiber's own accessors (c.Get, c.Query, c.Params, c.Body, ...) holds
+// views, and one that keeps such a value past the request, in a queued job, a
+// goroutine or a cache, copies it first, or sets fiber's own Config.Immutable.
 //
 // A cookie read leaves the request unchanged and answers as the net/http
 // adapter does. fasthttp's own cookie read, which fiber's Cookies calls,

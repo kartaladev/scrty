@@ -69,7 +69,7 @@ var (
 )
 
 func (r request) Method() string           { return r.c.Method() }
-func (r request) Query(name string) string { return r.c.Query(name) }
+func (r request) Query(name string) string { return strings.Clone(r.c.Query(name)) }
 
 // FoldsRoutes reports the folding of the app serving this request, as
 // newRequest read it when the request was built. By default only literal
@@ -109,7 +109,10 @@ func (r request) Header(name string) string {
 	// is inlined to a single load, measured at the cost of the interface call
 	// that reaches the app.
 	if !r.c.App().Config().DisableHeaderNormalizing && len(h.PeekTrailerKeys()) == 0 {
-		return r.c.Get(name)
+		// fiber's Get is a view into the buffer fasthttp reuses for the next
+		// request on the connection; the chain keeps what it reads (a
+		// session's user agent), so it holds a copy.
+		return strings.Clone(r.c.Get(name))
 	}
 
 	return walkedHeader(h, name)

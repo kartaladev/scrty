@@ -26,6 +26,7 @@ import (
 //go:generate mockgen -destination=verifier_mock_test.go -package=fibersec_test -typed github.com/kartaladev/scrty/token Verifier
 //go:generate mockgen -destination=userloader_mock_test.go -package=fibersec_test -typed github.com/kartaladev/scrty/identity UserLoader
 //go:generate mockgen -destination=authorizer_mock_test.go -package=fibersec_test -typed github.com/kartaladev/scrty/authorize Authorizer
+//go:generate mockgen -destination=authenticator_mock_test.go -package=fibersec_test -typed github.com/kartaladev/scrty/authenticate Authenticator
 
 // presentedToken is the credential the bearer fixture's verifier accepts. It is
 // not a real token: the verifier is a double, and what it returns is the only
