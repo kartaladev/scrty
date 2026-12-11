@@ -80,13 +80,17 @@ import (
 // afterwards, so a gin middleware registered before the chain reads that context
 // after c.Next() returns. A refused request does too, so the consumer's error
 // middleware reads what the run resolved, the client, the CSP nonce and the
-// chain's logger, as the net/http adapter's error handler does: refused before
-// the gin handlers ran, c.Request carries the context the chain's run ended
-// with; refused after them (an interceptor that returns an error after next),
-// the chain's context the gin handlers ran on. Either way the context has the
-// run's values and none of its cancellation or deadline, so an error
+// chain's logger, as the net/http adapter's error handler does: whether the
+// refusal came before the gin handlers ran or after them (an interceptor that
+// returns an error after next), c.Request carries the context the chain's run
+// ended with, a value an interceptor set after next included.
+//
+// After a refusal, that context has no cancellation and no deadline: an error
 // middleware rendering the refusal is not cut short by a client that went
-// away.
+// away, and its Done channel is nil. Middleware outside the chain must not
+// wait on c.Request.Context().Done() after a refusal, since it never closes;
+// one that needs the client's cancellation keeps the context it held before
+// calling c.Next().
 func Middleware(chain *httpsec.Chain, opts ...Option) gin.HandlerFunc {
 	if chain == nil {
 		panic("ginsec: Middleware needs a chain; a nil one would serve every request unguarded")
@@ -137,13 +141,11 @@ func Middleware(chain *httpsec.Chain, opts ...Option) gin.HandlerFunc {
 			// The refusal is answered on the run's values without its
 			// cancellation, as the net/http adapter answers one: the
 			// context the run's step ended with, which carries the client,
-			// the CSP nonce, the chain's logger and its status lookup.
-			// Before the route ran gc.Request is still on the context the
-			// chain began on and answers none of them, so it is replaced;
-			// once the route ran it already carries the chain's context, and
-			// keeps its values with the cancellation taken off. Either way
-			// the consumer's error middleware reads them on c.Request.
-			gc.Request = gc.Request.WithContext(answerContext(gc.Request.Context(), ex, reached))
+			// the CSP nonce, the chain's logger and its status lookup, and
+			// whatever an interceptor set after next. gc.Request is replaced
+			// whether or not the route ran, so the consumer's error
+			// middleware reads them on c.Request.
+			gc.Request = gc.Request.WithContext(answerContext(gc.Request.Context(), ex))
 
 			cfg.refuse(gc.Request.Context(), gc, err)
 
@@ -190,21 +192,17 @@ func withNormalisedHost(r *http.Request) *http.Request {
 	return cp
 }
 
-// answerContext is the context a refusal of ex's run is answered on. Before
-// the route ran (reached false) it is the run's final context, through
-// guardauth.AnswerContext, which is what the net/http adapter hands its error
-// handler; once the route ran it is current, the chain's context the route
-// read, which already carries the run's values. Both are without their
-// cancellation or deadline: the answer is written after the run, often because
-// the client went away, and the consumer's error middleware must not find its
-// context already done. AnswerContext never answers nil for an exchange
-// NewExchange built; current, without its cancellation, is the fallback
-// should it.
-func answerContext(current context.Context, ex *httpsec.Exchange, reached bool) context.Context {
-	if !reached {
-		if ctx := guardauth.AnswerContext(ex); ctx != nil {
-			return ctx
-		}
+// answerContext is the context a refusal of ex's run is answered on: the
+// run's final context, through guardauth.AnswerContext, which is what the
+// net/http adapter hands its error handler, whether or not the route ran. It
+// is without its cancellation or deadline: the answer is written after the
+// run, often because the client went away, and the consumer's error middleware
+// must not find its context already done. AnswerContext never answers nil for
+// an exchange NewExchange built; current, without its cancellation, is the
+// fallback should it.
+func answerContext(current context.Context, ex *httpsec.Exchange) context.Context {
+	if ctx := guardauth.AnswerContext(ex); ctx != nil {
+		return ctx
 	}
 
 	return context.WithoutCancel(current)

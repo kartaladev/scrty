@@ -151,7 +151,27 @@ func TestGin_ErrorMiddlewareSeesTheRunValues(t *testing.T) {
 				assert.NoError(t, s.ctxErr, "the error middleware's context is not done with the run's")
 			},
 		},
-	}
+
+		{
+			name:    "refused after the route ran, a value set after next",
+			options: []httpsec.Option{httpsec.EnableTrustedProxies(proxy)},
+			refuse: func(context.CancelFunc) httpsec.Interceptor {
+				return httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
+					if err := next(ex); err != nil {
+						return err
+					}
+
+					ex.SetContext(context.WithValue(ex.Context(), resolvedKey{}, "late"))
+
+					return httpsec.ErrAuthenticationRequired
+				})
+			},
+			assert: func(t *testing.T, s seen) {
+				carriesClient(t, s)
+				assert.Equal(t, "late", s.resolved, "the context the run ended with, as net/http's error handler gets")
+				assert.NoError(t, s.ctxErr)
+			},
+		}}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
