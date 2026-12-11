@@ -1477,6 +1477,11 @@ func (c *config) checkCleartextOrigins() error {
 // for every refusal, and the default response is not written: the consumer owns
 // the whole answer, including its status.
 //
+// The request it receives carries the run's values (the resolved client, the
+// nonce) but not the run's cancellation or deadline: the answer is still
+// written when the run's context ended first, so a handler that must stop on
+// the client going away watches the response writer's own connection.
+//
 // It is refused at construction when nil, because a chain with no way at all to
 // answer a refusal would serve the refused request as though it had succeeded.
 // Pass the same function to WithGuardErrorHandler so a chain refusal and a

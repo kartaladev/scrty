@@ -226,10 +226,13 @@ func RunAttemptChargeRace(t *testing.T, harness DurableHarness[lockout.Store]) {
 // retainUntil it was given, so failures of different retentions each keep
 // their own. For a store without a reaper, those
 // cases log that they did not run and pass, since the reaper is optional in
-// the contract; under RequireReaper they fail instead.
+// the contract; under RequireReaper they fail instead. A durable store passes
+// RequireReaper, as scrty's own durable adapters do, so that losing its reaper
+// fails the suite instead of running fewer cases.
 //
 // The race cases run within one store instance. A durable store proves its
-// charge across instances on one database with RunAttemptChargeRace.
+// charge across instances on one database, through a DurableHarness, with
+// RunAttemptChargeRace.
 //
 // newStore is called once per case and must return an empty store. The store
 // takes every instant from its caller, so it needs no clock.

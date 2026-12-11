@@ -212,3 +212,56 @@ func TestVerifier_Confirmation(t *testing.T) {
 // jsonNull marks a row whose cnf is present and JSON null, which a nil any
 // cannot say in the table.
 type jsonNull struct{}
+
+// TestWellFormedThumbprint pins which strings are one canonical spelling of a
+// SHA-256 digest: 43 characters of the URL alphabet whose last character
+// leaves its two unused bits zero.
+func TestWellFormedThumbprint(t *testing.T) {
+	t.Parallel()
+
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+	valid := thumbprint("k")
+	body := valid[:42]
+
+	type testCase struct {
+		name   string
+		in     string
+		assert func(t *testing.T, ok bool)
+	}
+
+	accepted := func(t *testing.T, ok bool) { assert.True(t, ok) }
+	refused := func(t *testing.T, ok bool) { assert.False(t, ok) }
+
+	cases := []testCase{
+		{name: "a digest's canonical encoding", in: valid, assert: accepted},
+		{name: "the last character with its low bit set", in: body + "B", assert: refused},
+		{name: "the last character with its second bit set", in: body + "C", assert: refused},
+		{name: "the last character with zero unused bits", in: body + "A", assert: accepted},
+		{name: "empty", in: "", assert: refused},
+		{name: "one character short", in: valid[:42], assert: refused},
+		{name: "one character long", in: valid + "A", assert: refused},
+		{name: "padded to a multiple of four", in: valid + "=", assert: refused},
+		{name: "the standard alphabet", in: body[:41] + "+A", assert: refused},
+		{name: "white space inside", in: body[:20] + " " + body[21:] + "A", assert: refused},
+		{name: "a multi-byte rune of the same byte length", in: body[:40] + "é" + "A", assert: refused},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.assert(t, token.WellFormedThumbprint(tc.in))
+		})
+	}
+
+	// Agreement with strict decoding: of the 64 possible last characters,
+	// exactly the ones the strict decoder takes as a 32-byte digest pass.
+	for i := range len(alphabet) {
+		in := body + string(alphabet[i])
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(in)
+		want := err == nil && len(decoded) == sha256.Size
+
+		assert.Equal(t, want, token.WellFormedThumbprint(in), "last character %q", alphabet[i])
+	}
+}

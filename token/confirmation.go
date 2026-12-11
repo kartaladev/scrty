@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/kartaladev/scrty/identity"
+	"github.com/kartaladev/scrty/internal/jose"
 )
 
 // ConfirmingGenerator is a Generator that can bind the token it issues to a
@@ -158,32 +159,13 @@ func readConfirmation(value any, present bool) (Confirmation, error) {
 
 // WellFormedThumbprint reports whether thumbprint is an unpadded base64url SHA-256
 // digest, the form both confirmation members take: 43 characters of the
-// base64url alphabet, the last of which leaves no stray bits.
+// base64url alphabet, the last of which leaves no stray bits
+// (jose.CanonicalSegment).
 func WellFormedThumbprint(thumbprint string) bool {
-	if len(thumbprint) != thumbprintLength || !base64URL(thumbprint) {
-		return false
-	}
-
 	// 43 characters carry 258 bits for a 256-bit digest, so the low two bits
-	// of the last character's value are zero in the one canonical encoding.
-	return base64URLValue(thumbprint[thumbprintLength-1])&0b11 == 0
-}
-
-// base64URLValue is the six-bit value of one base64url character, which the
-// caller has already checked is one.
-func base64URLValue(c byte) byte {
-	switch {
-	case c >= 'A' && c <= 'Z':
-		return c - 'A'
-	case c >= 'a' && c <= 'z':
-		return c - 'a' + 26
-	case c >= '0' && c <= '9':
-		return c - '0' + 52
-	case c == '-':
-		return 62
-	default:
-		return 63
-	}
+	// of the last character's value must be zero in the one canonical
+	// encoding; CanonicalSegment checks that at this length.
+	return len(thumbprint) == thumbprintLength && jose.CanonicalSegment(thumbprint)
 }
 
 // NewClaimsWithConfirmation is NewClaims for a token that carries a

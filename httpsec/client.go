@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"strings"
 	"sync"
 
 	"github.com/kartaladev/scrty/event"
@@ -344,9 +345,11 @@ type signInUserAgentKey struct{}
 
 // withSignInUserAgent returns ctx carrying ua as the user agent of a sign-in
 // made on it. The chain sets it once per request, when it resolves the client
-// (clientResolver.begin), so no flow reads the header itself.
+// (clientResolver.begin), so no flow reads the header itself. The value is a
+// copy: a framework may return the header as a string over its request buffer,
+// which it reuses once the request ends, and a sign-in's record outlives that.
 func withSignInUserAgent(ctx context.Context, ua string) context.Context {
-	return context.WithValue(ctx, signInUserAgentKey{}, ua)
+	return context.WithValue(ctx, signInUserAgentKey{}, strings.Clone(ua))
 }
 
 // signInMetadata is the client address and user agent a sign-in made on ctx

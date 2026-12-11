@@ -24,6 +24,7 @@ import (
 	"github.com/lestrrat-go/jwx/v4/jws"
 
 	"github.com/kartaladev/scrty/internal/ascii"
+	"github.com/kartaladev/scrty/internal/jose"
 	"github.com/kartaladev/scrty/internal/nilcheck"
 	"github.com/kartaladev/scrty/session"
 	"github.com/kartaladev/scrty/token"
@@ -815,9 +816,12 @@ func upperEscapes(path string) string {
 }
 
 // canonicalCompactJWS reports whether s is a compact JWS in its one canonical
-// spelling: three "."-separated segments of unpadded base64url, the header
-// and signature non-empty. jws.Parse is lenient about white space and
-// padding; a proof is refused instead.
+// spelling: three "."-separated segments, each the one unpadded base64url
+// encoding of its bytes (jose.CanonicalSegment: no padding or white space, and
+// every unused bit of the last character zero), the header and signature
+// non-empty. jws.Parse is lenient about white space, padding and stray low
+// bits, which give one signed proof many spellings; a proof is refused
+// instead.
 func canonicalCompactJWS(s string) bool {
 	header, rest, ok := strings.Cut(s, ".")
 	if !ok {
@@ -828,20 +832,7 @@ func canonicalCompactJWS(s string) bool {
 		return false
 	}
 
-	return isBase64URL(header) && isBase64URL(payload) && isBase64URL(signature)
-}
-
-// isBase64URL reports whether s is made only of base64url characters.
-func isBase64URL(s string) bool {
-	for i := range len(s) {
-		switch c := s[i]; {
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
-		default:
-			return false
-		}
-	}
-
-	return true
+	return jose.CanonicalSegment(header) && jose.CanonicalSegment(payload) && jose.CanonicalSegment(signature)
 }
 
 // errConfirmationNotHonoured is joined to the refusal of a credential whose

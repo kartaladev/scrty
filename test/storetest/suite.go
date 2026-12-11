@@ -53,7 +53,9 @@ func optionalCase[S, R any](
 			case ok:
 				assert(t, ctx, s, r, clk)
 			case required:
-				t.Fatalf("store does not implement %v, which RequireReaper demands", reflect.TypeFor[R]())
+				t.Fatalf("store does not implement %v, which RequireReaper demands "+
+					"(a durable store is expected to carry its reaper; drop the option only for a store that has none)",
+					reflect.TypeFor[R]())
 			default:
 				t.Logf("store does not implement %v: case not run", reflect.TypeFor[R]())
 			}

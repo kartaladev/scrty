@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -630,7 +631,11 @@ func TestPasswordChangeEndpoint_CurrentPassword(t *testing.T) {
 func TestPasswordChangeEndpoint_LockIsNotAnOracle(t *testing.T) {
 	t.Parallel()
 
-	run := func(t *testing.T, locked bool, current string) proofRun {
+	// run answers the change through the chain's net/http middleware, so the
+	// refusal is rendered by the chain's own error handler: the endpoint only
+	// returns the error, and a comparison of the untouched recorder from a
+	// direct run would hold whatever the answer was.
+	run := func(t *testing.T, locked bool, current string) *httptest.ResponseRecorder {
 		t.Helper()
 
 		store := &hookedLockoutStore{Store: must.Must(lockout.NewMemoryAttemptStore())}
@@ -647,20 +652,26 @@ func TestPasswordChangeEndpoint_LockIsNotAnOracle(t *testing.T) {
 			}
 		}
 
-		return w.changeAs(t.Context(), t, changeValues(t.Context(), url.Values{proofField: {current}}))
+		w.change = w.writeNewPassword
+
+		req := changeValues(t.Context(), url.Values{proofField: {current}})
+		w.present(req, w.ada.ID)
+
+		rec := httptest.NewRecorder()
+		w.chain.Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(rec, req)
+
+		return rec
 	}
 
 	wrong := run(t, false, "not the password")
 	locked := run(t, true, e2ePassword)
 
-	require.ErrorIs(t, locked.out.err, lockout.ErrAccountLocked)
-	assert.Equal(t, http.StatusUnauthorized, httpsec.StatusForError(wrong.out.err))
-	assert.Equal(t, httpsec.StatusForError(wrong.out.err), httpsec.StatusForError(locked.out.err),
-		"the locked answer has the wrong password's status")
-	assert.Equal(t, wrong.out.rec.Code, locked.out.rec.Code)
-	assert.Equal(t, wrong.out.rec.Body.String(), locked.out.rec.Body.String(),
-		"the locked answer has the wrong password's body")
-	assert.Equal(t, wrong.out.rec.Header().Get("Retry-After"), locked.out.rec.Header().Get("Retry-After"))
+	require.Equal(t, http.StatusUnauthorized, wrong.Code, "the wrong password is refused 401")
+	require.Equal(t, http.StatusUnauthorized, locked.Code, "the locked account, right password, is refused 401")
+	assert.Equal(t, wrong.Code, locked.Code, "the locked answer has the wrong password's status")
+	assert.Equal(t, wrong.Body.String(), locked.Body.String(), "the locked answer has the wrong password's body")
+	assert.Equal(t, wrong.Header().Get("Retry-After"), locked.Header().Get("Retry-After"))
+	assert.Equal(t, wrong.Header().Values("WWW-Authenticate"), locked.Header().Values("WWW-Authenticate"))
 }
 
 // TestPasswordChangeEndpoint_CurrentPasswordIsTheSessionUsers pins that the

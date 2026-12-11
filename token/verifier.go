@@ -464,20 +464,4 @@ func canonicalCompact(raw string) bool {
 		jose.CanonicalSegment(signature)
 }
 
-// base64URL reports whether s is entirely RFC 7515 base64url characters. It
-// reads bytes, so every byte of a multi-byte rune fails it. WellFormedThumbprint
-// uses it; token segments are held to the stricter jose.CanonicalSegment.
-func base64URL(s string) bool {
-	for i := range len(s) {
-		switch c := s[i]; {
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9',
-			c == '-', c == '_':
-		default:
-			return false
-		}
-	}
-
-	return true
-}
-
 var _ Verifier = (*JWTVerifier)(nil)
