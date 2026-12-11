@@ -650,9 +650,24 @@ func runContextOf(exchange any) context.Context {
 	return e.runCtx
 }
 
-//nolint:gochecknoinits // installs the module-internal reader of runCtx before any request
+// answerContextOf is how guardauth.AnswerContext reads the context a refusal
+// of the exchange's run is answered on (answerContext), for the adapters
+// outside this package, which answer after the run's step has returned. An
+// exchange with no context at all (one not built by NewExchange, with no run
+// returned on it) has none to answer on, and answers nil rather than panicking.
+func answerContextOf(exchange any) context.Context {
+	e, ok := exchange.(*Exchange)
+	if !ok || e == nil || (e.finalCtx == nil && e.ctx == nil) {
+		return nil
+	}
+
+	return e.answerContext()
+}
+
+//nolint:gochecknoinits // installs the module-internal readers of runCtx and finalCtx before any request
 func init() {
 	guardauth.SetRunContext(runContextOf)
+	guardauth.SetAnswerContext(answerContextOf)
 }
 
 // runTerminal is one run in progress on an exchange: the chain running and the
