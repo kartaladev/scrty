@@ -378,6 +378,8 @@ It applies to populated databases, rolls back by dropping exactly these columns 
 
 **Departure.** This reverses `2026-12-08-admin-endpoints/design.md:336` ("nested keys … are the consumer's data"). Refusing ambiguous JSON is not interpreting it, and rule 5 requires the data to be returned unchanged, which a silent last-wins breaks. Fix: RFC 8259 §4 and RFC 7493 §2.3.
 
+**Accepted (found in review).** The JSON decoder turns invalid UTF-8 and lone surrogate escapes in a name into U+FFFD, so two different invalid spellings count as one name and the body is refused as a repetition. This fails safe and matches how the decoded attribute map would collapse them; it is not pinned by a test.
+
 ### D28. The importer can end sessions and revoke grants (I5, reopened)
 
 **Default.** Off.

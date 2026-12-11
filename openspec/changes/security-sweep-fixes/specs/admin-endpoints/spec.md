@@ -8,7 +8,7 @@ An administration request body in which any JSON object, at any depth, holds the
 - **THEN** the request is answered 422 naming `attributes`, and the user's attributes are unchanged
 
 #### Scenario: Escaped repetition
-- **WHEN** a user update body carries `{"attributes":{"tier":"basic","tier":"gold"}}`
+- **WHEN** a user update body carries `{"attributes":{"tier":"basic","ti\u0065r":"gold"}}`
 - **THEN** the request is answered 422 naming `attributes`
 
 #### Scenario: Distinct names
