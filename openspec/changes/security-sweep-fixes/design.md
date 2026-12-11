@@ -207,7 +207,7 @@ There is no override: each case is a wiring mistake (`library-design.md` rule 6)
 
 ### D14. Recovery robustness (G3, G4)
 
-- **G3.** After `codes.Generate` succeeds, `LoadByUserID` and the notice run under `context.WithoutCancel`, bounded by `detach.WriteTimeout`, through `notifyDetached`, like the other notice paths.
+- **G3.** After `codes.Generate` succeeds, `LoadByUserID` and the notice run under `context.WithoutCancel`, through `notifyDetached`, like the other notice paths. The user load and the contact resolution are bounded by `detach.WriteTimeout`; the send itself carries no deadline, because the sender owns its own bound (a deadline would cut an SMTP exchange short). Corrected in review (15.3): the spec had said the send was bounded too.
 - **G4.** In `checkRest`, before any spend, a hook hold with `hold > MaxInt64 − window` is treated as a hook failure: refused, logged, no event. `WithHoldDelay` validation refuses `delay + window` overflow.
 
 **Alternatives rejected.** Saturating the hold would be silent.
@@ -313,6 +313,8 @@ The following claims are false and are corrected: the login-source-throttling de
 - `scrty_login_attempts.retain_until` gets `DEFAULT now() + interval '24 hours'` and `scrty_login_failure_streaks.retain_until` gets `DEFAULT now() + interval '30 days'`, for writers that predate the column. During a rolling deploy, replicas still on the previous release insert failures without it. With no default those inserts would fail, and each guess on an old replica would be checked but never counted toward lockout. The library's own writers always set `retain_until` explicitly, and the store tests pin the exact value, so a missing write is still caught. Accepted remainders: a previous-release replica that updates a streak does not extend its retention, so in a mixed fleet a non-held streak can be purged up to 30 days after it was created rather than after its newest failure. A held streak is never purged. A consumer who configured a failure-streak retention longer than 30 days, or a lockout window longer than 24 h, has existing rows back-filled with the defaults, so the first sweeps after the migration may purge such rows early; rows written after it carry their policy's own retention.
 
 It applies to populated databases, rolls back by dropping exactly these columns and the index, and runs with `lock_timeout` like the others. gorm models and pgx/sql statements change with it.
+
+**Accepted in review (15.3).** The back-fill rewrites `scrty_login_attempts` and `scrty_login_failure_streaks` under the exclusive lock the column change takes; `lock_timeout` bounds only the wait for that lock, so logins that touch those tables wait for the rewrite to finish. The CHANGELOG tells operators to apply it in a low-traffic window. The older purge indexes stay, because replicas still on the previous release purge through them during a rolling deploy; a later migration drops them.
 
 ### D22. Purge by each row's retention (H2)
 
@@ -461,6 +463,7 @@ Each item below keeps its acceptance, and its rationale is now recorded.
 | Cookie-bound code redeemed with a stray `handoff_verifier` beside its binder | Accepted (D1) | Redeems by the cookie; the binder is not expired and lapses at its 60 s Max-Age, proving only a spent code. Exactness would need the redemption result to carry the binding kind (a port change) |
 | Timing differs between an unknown code and a wrong binder | Accepted (D1) | Reachable only by a holder of the code's secret; tells them only that their own code is live |
 | gin middleware outside the chain waits on the request context after a refusal | Accepted (D10) | That context has no cancellation or deadline once the chain refused, so a goroutine waiting on its `Done` never ends and work after `c.Next()` outlives a client hang-up or an outer timeout; such middleware keeps the original context before calling `c.Next()`. gin offers no separate error-handler hook through which the run's values could reach the renderer alone |
+| fiber middleware outside the chain waits on the context after a refusal | Accepted (D10) | As on gin: once the chain refused, fiber's `c.Context()` carries the run's answer context, with no cancellation or deadline; Middleware's godoc says so |
 | One source floods login starts | Handled, tested (D2) | 429 beyond 300/min; others' logins proceed |
 | Distributed flood fills the memory flow store | Accepted, documented (D2) | `ErrFlowStoreFull` → 500; the remedy is a durable store or a larger cap |
 | Limiter outage on login start | Handled, tested (fail closed, as other guards) | 503 |
@@ -478,6 +481,7 @@ Each item below keeps its acceptance, and its rationale is now recorded.
 | Concurrent recoveries behind one saved code | Handled, tested (D13) | At most the limit check a proof; the rest are throttled |
 | Recovery limiter outage | Handled, tested (as today: fail closed) | Dependency failure; nothing spent |
 | Caller leaves after regenerating codes | Handled, tested (D14) | Notice still sent |
+| Consumer's sender hangs on the regenerate notice | Accepted (D14) | `Regenerate` waits for as long as the sender's own bound; the library sets none on the send |
 | Risk hook returns an unrepresentable hold | Handled, tested (D14) | Refused before spend; logged |
 | Explicit empty one-time binding | Handled, tested (D15) | `ErrConfig`; nothing stored |
 | Short-key password record | Handled, tested (D16) | No match; not recognised |

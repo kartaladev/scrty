@@ -16,7 +16,7 @@ A recovery SHALL charge the user's recovery limit atomically before it checks an
 - **THEN** the recovery fails as a dependency failure and the charge is refunded
 
 ### Requirement: The notice after regenerating codes is sent even when the caller leaves
-Once a new set of recovery codes is written, loading the user's contact address and sending the notice SHALL be detached from the caller's cancellation, bounded by the library's detached-write deadline. A caller that ends its request after the write SHALL NOT prevent the notice.
+Once a new set of recovery codes is written, loading the user's contact address and sending the notice SHALL be detached from the caller's cancellation. Loading the user and resolving the contact address SHALL be bounded by the library's detached-write deadline; the send itself SHALL carry no library deadline, since the sender owns its own bound. A caller that ends its request after the write SHALL NOT prevent the notice.
 
 #### Scenario: Caller leaves after the write
 - **WHEN** `ada` regenerates her codes, and her request's context is cancelled right after the new set is written
