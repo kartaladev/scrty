@@ -44,13 +44,31 @@ func TestFiber_ErrorHandlerReadsTheRunsValues(t *testing.T) {
 		name string
 		// interceptors is what the chain is built with, in the order given.
 		interceptors func() []httpsec.Option
-		assert       func(t *testing.T, res response, got seenByHandler)
+		// inner, when set, builds a second, different chain mounted behind the
+		// first, so the route runs inside both.
+		inner  func() []httpsec.Option
+		assert func(t *testing.T, res response, got seenByHandler)
 	}
 
-	stamping := httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
-		ex.SetContext(context.WithValue(ex.Context(), stampKey{}, "stamped"))
+	stampingAs := func(v string) httpsec.Interceptor {
+		return httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
+			ex.SetContext(context.WithValue(ex.Context(), stampKey{}, v))
 
-		return next(ex)
+			return next(ex)
+		})
+	}
+	stamping := stampingAs("stamped")
+
+	// refusingAfterRoute refuses once the route has run, after writing a late
+	// value on the run's context.
+	refusingAfterRoute := httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
+		if err := next(ex); err != nil {
+			return err
+		}
+
+		ex.SetContext(context.WithValue(ex.Context(), lateKey{}, "late"))
+
+		return httpsec.ErrAuthenticationRequired
 	})
 
 	cases := []testCase{
@@ -78,15 +96,7 @@ func TestFiber_ErrorHandlerReadsTheRunsValues(t *testing.T) {
 			interceptors: func() []httpsec.Option {
 				return []httpsec.Option{
 					httpsec.RegisterInterceptor(stamping, httpsec.OrderBearerToken),
-					httpsec.RegisterInterceptor(httpsec.InterceptorFunc(func(ex *httpsec.Exchange, next httpsec.Next) error {
-						if err := next(ex); err != nil {
-							return err
-						}
-
-						ex.SetContext(context.WithValue(ex.Context(), lateKey{}, "late"))
-
-						return httpsec.ErrAuthenticationRequired
-					}), httpsec.OrderBearerToken+1),
+					httpsec.RegisterInterceptor(refusingAfterRoute, httpsec.OrderBearerToken+1),
 				}
 			},
 			assert: func(t *testing.T, res response, got seenByHandler) {
@@ -98,6 +108,31 @@ func TestFiber_ErrorHandlerReadsTheRunsValues(t *testing.T) {
 				assert.Equal(t, "late", got.late, "a value set after the route ran is read, as net/http's handler reads it")
 				assert.Equal(t, "outside", got.trace)
 				assert.NoError(t, got.ctxErr)
+			},
+		},
+		{
+			// The inner refusal passes through the outer chain as the route's
+			// error, so it keeps the context the inner chain answered it on.
+			name: "a refusal by an inner chain nested in another reads the inner run's final context",
+			interceptors: func() []httpsec.Option {
+				return []httpsec.Option{httpsec.RegisterInterceptor(stampingAs("outer"), httpsec.OrderBearerToken)}
+			},
+			inner: func() []httpsec.Option {
+				return []httpsec.Option{
+					httpsec.RegisterInterceptor(stampingAs("inner"), httpsec.OrderBearerToken),
+					httpsec.RegisterInterceptor(refusingAfterRoute, httpsec.OrderBearerToken+1),
+				}
+			},
+			assert: func(t *testing.T, res response, got seenByHandler) {
+				assert.Equal(t, http.StatusUnauthorized, res.status)
+				require.True(t, got.called)
+				assert.True(t, got.routeRan)
+				assert.True(t, got.client)
+				assert.Equal(t, "inner", got.stamp, "the inner run's value, not the outer run's")
+				assert.Equal(t, "late", got.late, "the inner run's value set after the route ran")
+				assert.Equal(t, "outside", got.trace)
+				assert.NoError(t, got.ctxErr)
+				assert.False(t, got.hasDeadline)
 			},
 		},
 	}
@@ -126,6 +161,10 @@ func TestFiber_ErrorHandlerReadsTheRunsValues(t *testing.T) {
 				return fc.Next()
 			})
 			app.Use(fibersec.Middleware(newChain(t, tc.interceptors()...)))
+
+			if tc.inner != nil {
+				app.Use(fibersec.Middleware(newChain(t, tc.inner()...)))
+			}
 			app.Get("/orders", func(fc fiber.Ctx) error {
 				got.routeRan = true
 

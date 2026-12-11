@@ -188,6 +188,15 @@ func TestTrustedProxies_Construction(t *testing.T) {
 			assert: refusedWithout("bücher.example", "EnableTrustedProxies", "ForwardedHost"),
 		},
 		{
+			// A Unicode fold would turn U+212A into "k" and allow key.example
+			// under a name the configuration never wrote.
+			name: "an allowed host that could never match: a Kelvin sign that folds to an ASCII letter",
+			opts: []httpsec.Option{httpsec.EnableTrustedProxies(httpsec.TrustedProxies{
+				Prefixes: proxyNet, Headers: httpsec.XForwarded(httpsec.ForwardedHost("\u212Aey.example")),
+			})},
+			assert: refusedWithout("\u212Aey.example", "EnableTrustedProxies", "ForwardedHost"),
+		},
+		{
 			name: "an allowed host that could never match: an empty label",
 			opts: []httpsec.Option{httpsec.EnableTrustedProxies(httpsec.TrustedProxies{
 				Prefixes: proxyNet, Headers: httpsec.XForwarded(httpsec.ForwardedHost("a..b")),
@@ -650,6 +659,29 @@ func TestTrustedProxies_SchemeHost(t *testing.T) {
 			},
 		},
 		{
+			// A Unicode fold would read U+017F (the long s) as "s".
+			name:  "a scheme spelled with the long s is not https",
+			opt:   enable(allXFF, 0),
+			peer:  proxy,
+			lines: []header{{"X-Forwarded-Proto", "http\u017F"}},
+			assert: func(t *testing.T, seen seenClient, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, seenClient{ip: "10.20.0.2", host: "app.example.com"}, seen)
+			},
+		},
+		{
+			// A Unicode fold would read "ho\u017Ft" as the host parameter.
+			name: "a Forwarded parameter named with the long s is not host",
+			opt: enable(httpsec.Forwarded(httpsec.ForwardedFor, httpsec.ForwardedProto,
+				httpsec.ForwardedHost("app.example.com")), 0),
+			peer:  proxy,
+			lines: []header{{"Forwarded", "for=203.0.113.7;ho\u017Ft=evil.example"}},
+			assert: func(t *testing.T, seen seenClient, err error) {
+				require.NoError(t, err)
+				assert.Equal(t, seenClient{ip: "203.0.113.7", host: "app.example.com"}, seen)
+			},
+		},
+		{
 			name:  "X-Forwarded-Port is never read",
 			opt:   enable(allXFF, 0),
 			peer:  proxy,
@@ -736,6 +768,14 @@ func TestTrustedProxies_HostNotAllowed(t *testing.T) {
 		Prefixes: proxyNet,
 		Headers:  httpsec.Forwarded(httpsec.ForwardedFor, httpsec.ForwardedHost("app.example.com")),
 	}
+	kxff := httpsec.TrustedProxies{
+		Prefixes: proxyNet,
+		Headers:  httpsec.XForwarded(httpsec.ForwardedFor, httpsec.ForwardedHost("key.example")),
+	}
+	kfwd := httpsec.TrustedProxies{
+		Prefixes: proxyNet,
+		Headers:  httpsec.Forwarded(httpsec.ForwardedFor, httpsec.ForwardedHost("key.example")),
+	}
 
 	// refused asserts the host-not-allowed refusal, answered 400 with no body,
 	// before any interceptor or the handler, and never echoing the host.
@@ -795,6 +835,28 @@ func TestTrustedProxies_HostNotAllowed(t *testing.T) {
 			peer:   proxy,
 			lines:  []header{{"X-Forwarded-Host", "App.Example.COM.:8443"}},
 			assert: allowedAs("app.example.com:8443"),
+		},
+		{
+			// A Unicode fold would read U+212A as "k" and allow key.example.
+			name:   "a Kelvin-sign host is not the allowed ASCII host",
+			tp:     kxff,
+			peer:   proxy,
+			lines:  []header{{"X-Forwarded-Host", "\u212Aey.example"}},
+			assert: refused("\u212Aey.example"),
+		},
+		{
+			name:   "a Kelvin-sign host in Forwarded is not the allowed ASCII host",
+			tp:     kfwd,
+			peer:   proxy,
+			lines:  []header{{"Forwarded", "for=203.0.113.7;host=\"\u212Aey.example\""}},
+			assert: refused("\u212Aey.example"),
+		},
+		{
+			name:   "the allowed host itself, in ASCII capitals, is still allowed",
+			tp:     kxff,
+			peer:   proxy,
+			lines:  []header{{"X-Forwarded-Host", "KEY.example"}},
+			assert: allowedAs("key.example"),
 		},
 		{
 			name:   "a look-alike host is refused",

@@ -521,11 +521,11 @@ func matchSegments(segs []patternSegment, path string, caseFold bool) bool {
 // judges the host the router sees. Every adapter (net/http, fiber, and gin)
 // hands the rules a normalised host; a request built with NewHTTPRequest alone,
 // outside the chain, is not normalised, and a trailing dot left on it makes the
-// request match no host rule. A request whose host holds any
-// non-ASCII byte matches nothing, so neither U+017F (long s) nor U+212A (the
-// Kelvin sign) stands in for "s" or "k", as a Unicode case fold would let
-// them, and the rule never selects a host a router routes elsewhere. It checks the port
-// only when host gives one: "example.com" matches "example.com:8443", while
+// request match no host rule. A request whose host holds any non-ASCII byte
+// matches nothing, so neither U+017F (long s) nor U+212A (the Kelvin sign)
+// stands in for "s" or "k", as a Unicode case fold would let them, and the rule
+// never selects a host a router routes elsewhere. It checks the port only when
+// host gives one: "example.com" matches "example.com:8443", while
 // "example.com:8443" matches only that port and not a request with none. A
 // bracketed IPv6 address works with and without a port ("[::1]", "[::1]:8080").
 // A request whose Host cannot be read as a host with an optional port matches
@@ -538,10 +538,10 @@ func matchSegments(segs []patternSegment, path string, caseFold bool) bool {
 // hosts exactly, as ServeMux does, routes the host the rules judged. On fiber
 // only the rules' view changes: the handler keeps the host as fasthttp parsed
 // it (lower-cased, trailing dots kept), and fiber's Domain router, which
-// ignores trailing dots, routes the host the rules judged. That
-// guarantee assumes the chain sits in front of the host router: a router that
-// picks a handler before the chain runs (the chain mounted per route) has
-// already chosen, on the host as sent.
+// ignores trailing dots, routes the host the rules judged. That guarantee
+// assumes the chain sits in front of the host router: a router that picks a
+// handler before the chain runs (the chain mounted per route) has already
+// chosen, on the host as sent.
 //
 // The Host header is chosen by the client unless the server, or a trusted
 // proxy through EnableTrustedProxies with ForwardedHost, pins it. A rule that

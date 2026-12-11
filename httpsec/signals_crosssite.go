@@ -3,7 +3,8 @@ package httpsec
 import (
 	"log/slog"
 	"slices"
-	"strings"
+
+	"github.com/kartaladev/scrty/internal/ascii"
 )
 
 const (
@@ -67,7 +68,7 @@ func (e *sessionSignals) crossSiteAllowed(ex *Exchange, byCookie bool) error {
 // originAllowed is the rule crossSiteAllowed states. Sec-Fetch-Site is compared exactly,
 // so a value spelled differently is judged as an unknown one is, by its origin.
 func (e *sessionSignals) originAllowed(site, origin string, req Request, byCookie bool) bool {
-	if strings.EqualFold(origin, nullOrigin) {
+	if ascii.EqualFold(origin, nullOrigin) {
 		return false
 	}
 

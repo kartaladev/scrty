@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/ctxlog"
 	"github.com/kartaladev/scrty/internal/diag"
+	"github.com/kartaladev/scrty/internal/hostreq"
 	"github.com/kartaladev/scrty/internal/porterr"
 	"github.com/kartaladev/scrty/pkg/clock"
 )
@@ -994,7 +994,7 @@ func (h *httpResponseWriter) committed() bool { return h.wrote }
 func (c *Chain) Middleware() func(http.Handler) http.Handler {
 	return func(downstream http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r = withNormalisedHost(r)
+			r = hostreq.Normalise(r)
 
 			// Seeded from the incoming context, never replaced, so values and
 			// cancellation set before the chain survive it.
@@ -1017,34 +1017,6 @@ func (c *Chain) Middleware() func(http.Handler) http.Handler {
 			}
 		})
 	}
-}
-
-// withNormalisedHost returns r when its host is already normal, else a
-// shallow copy whose Host, and URL.Host when non-empty, are normalised by
-// ascii.NormaliseHost. The copy gets its own URL, so the caller's request and
-// URL are never written to.
-func withNormalisedHost(r *http.Request) *http.Request {
-	host := ascii.NormaliseHost(r.Host)
-
-	urlHost := ""
-	if r.URL != nil {
-		urlHost = ascii.NormaliseHost(r.URL.Host)
-	}
-
-	if host == r.Host && (r.URL == nil || urlHost == r.URL.Host) {
-		return r
-	}
-
-	cp := r.WithContext(r.Context())
-	cp.Host = host
-
-	if r.URL != nil {
-		u := *r.URL
-		u.Host = urlHost
-		cp.URL = &u
-	}
-
-	return cp
 }
 
 // answerContext is the context a refusal the exchange's outermost run returned

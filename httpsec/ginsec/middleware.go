@@ -7,8 +7,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/kartaladev/scrty/httpsec"
-	"github.com/kartaladev/scrty/internal/ascii"
 	"github.com/kartaladev/scrty/internal/guardauth"
+	"github.com/kartaladev/scrty/internal/hostreq"
 )
 
 // Middleware runs the chain in front of the gin handlers registered after it.
@@ -83,7 +83,12 @@ import (
 // chain's logger, as the net/http adapter's error handler does: whether the
 // refusal came before the gin handlers ran or after them (an interceptor that
 // returns an error after next), c.Request carries the context the chain's run
-// ended with, a value an interceptor set after next included.
+// ended with, a value an interceptor set after next included. A value a gin
+// handler behind the chain added, by replacing c.Request with one carrying a
+// context of its own, is not: after a refusal that came once the handlers had
+// run, c.Request carries the chain's context instead, as the net/http
+// adapter's error handler never sees a context its handler derived. Every
+// other c.Request field such a handler replaced is kept.
 //
 // After a refusal, that context has no cancellation and no deadline: an error
 // middleware rendering the refusal is not cut short by a client that went
@@ -102,7 +107,7 @@ func Middleware(chain *httpsec.Chain, opts ...Option) gin.HandlerFunc {
 		// The rules and the gin handlers behind the chain read one host, the
 		// one a host router compares: on a copy, so the request the caller
 		// handed gin is not written to.
-		gc.Request = withNormalisedHost(gc.Request)
+		gc.Request = hostreq.Normalise(gc.Request)
 
 		// The raw transport peer and headers, never gin's ClientIP: gin trusts
 		// every proxy until configured, and which proxies may name a client is
@@ -159,37 +164,6 @@ func Middleware(chain *httpsec.Chain, opts ...Option) gin.HandlerFunc {
 			gc.Abort()
 		}
 	}
-}
-
-// withNormalisedHost returns r when its host is already normal, else a
-// shallow copy whose Host, and URL.Host when non-empty, are normalised by
-// ascii.NormaliseHost: ASCII letters lower-cased and every trailing dot
-// removed, the port kept, a host holding a non-ASCII byte and an empty one
-// left as they are. The copy gets a URL of its own, so the caller's request
-// and URL are never written to. NormaliseHost is idempotent, so a request a
-// chain mounted further out already normalised is handed on as it is.
-func withNormalisedHost(r *http.Request) *http.Request {
-	host := ascii.NormaliseHost(r.Host)
-
-	urlHost := ""
-	if r.URL != nil {
-		urlHost = ascii.NormaliseHost(r.URL.Host)
-	}
-
-	if host == r.Host && (r.URL == nil || urlHost == r.URL.Host) {
-		return r
-	}
-
-	cp := r.WithContext(r.Context())
-	cp.Host = host
-
-	if r.URL != nil {
-		u := *r.URL
-		u.Host = urlHost
-		cp.URL = &u
-	}
-
-	return cp
 }
 
 // answerContext is the context a refusal of ex's run is answered on: the

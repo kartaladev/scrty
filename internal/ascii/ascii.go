@@ -70,6 +70,23 @@ func EqualFold(a, b string) bool {
 	return true
 }
 
+// EqualFoldBytes is EqualFold for a byte slice against a string, for a
+// header name read from a framework's buffer: it compares without converting
+// a to a string, so it allocates nothing.
+func EqualFoldBytes(a []byte, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range len(a) {
+		if lower(a[i]) != lower(b[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // TrimSpace strips leading and trailing ASCII whitespace (space, tab,
 // newline, vertical tab, form feed, carriage return) from s. Unlike
 // strings.TrimSpace it leaves U+00A0 and every other Unicode space in place.

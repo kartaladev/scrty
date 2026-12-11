@@ -121,7 +121,9 @@ func (r request) Header(name string) string {
 // walkedHeader is fiber's walking lookup of name, evaluated on a scratch copy
 // of h so that h itself is never parsed: absent when name is a field of h's
 // trailer section, and otherwise the first value that is not empty under a key
-// equal to name in ASCII case, as fiber matches it. The value is copied before
+// equal to name in ASCII case, as fiber matches it (ascii.EqualFoldBytes: a
+// Unicode fold would equate the Kelvin sign with "k", so a received name fiber
+// does not match would be read as one it does). The value is copied before
 // the scratch header goes back to the pool.
 func walkedHeader(h *fasthttp.RequestHeader, name string) string {
 	scratch, _ := scratchHeaders.Get().(*fasthttp.RequestHeader)
@@ -134,7 +136,7 @@ func walkedHeader(h *fasthttp.RequestHeader, name string) string {
 	h.CopyTo(scratch)
 
 	for _, key := range scratch.PeekTrailerKeys() {
-		if asciiEqualFold(key, name) {
+		if ascii.EqualFoldBytes(key, name) {
 			return ""
 		}
 	}
@@ -142,43 +144,12 @@ func walkedHeader(h *fasthttp.RequestHeader, name string) string {
 	// All parses the copy's cookies and yields Cookie as the line rebuilt
 	// from them, which is what fiber's own walk reads.
 	for key, value := range scratch.All() {
-		if len(value) > 0 && asciiEqualFold(key, name) {
+		if len(value) > 0 && ascii.EqualFoldBytes(key, name) {
 			return string(value)
 		}
 	}
 
 	return ""
-}
-
-// asciiEqualFold reports whether key and name are equal under ASCII case
-// folding, the comparison fiber matches header names with. Unicode folding
-// would not do: it equates the Kelvin sign with "k", so a received name fiber
-// does not match would be read as one it does.
-func asciiEqualFold(key []byte, name string) bool {
-	if len(key) != len(name) {
-		return false
-	}
-
-	for i := range len(key) {
-		a, b := key[i], name[i]
-		if a == b {
-			continue
-		}
-
-		if 'A' <= a && a <= 'Z' {
-			a += 'a' - 'A'
-		}
-
-		if 'A' <= b && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-
-		if a != b {
-			return false
-		}
-	}
-
-	return true
 }
 
 // Path returns the request path decoded exactly as net/http decodes URL.Path,
@@ -1055,12 +1026,12 @@ func (r request) HeaderValues(name string) []string {
 
 // rawLines is every line named name in the header block h received, as
 // received, or nil when it has none. AllInOrder scans that block, so it parses
-// no cookie.
+// no cookie. Names compare by ASCII case only, as fiber's own lookup does.
 func rawLines(h *fasthttp.RequestHeader, name string) []string {
 	var out []string
 
 	for k, v := range h.AllInOrder() {
-		if strings.EqualFold(string(k), name) {
+		if ascii.EqualFoldBytes(k, name) {
 			out = append(out, string(v))
 		}
 	}

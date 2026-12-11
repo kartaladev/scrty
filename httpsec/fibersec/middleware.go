@@ -27,9 +27,13 @@ import (
 //
 // A refusal the chain returns, before the route or after it ran, reaches
 // fiber's error handler, fibersec.ErrorHandler or the consumer's, with
-// c.Context() carrying every value the chain's run ended with (the client, the CSP nonce, the chain's
-// logger and what an interceptor added, even after the route), without the run's cancellation or a
-// deadline, so the handler answers on a live context.
+// c.Context() carrying every value the chain's run ended with (the client, the
+// CSP nonce, the chain's logger and what an interceptor added, even after the
+// route), without the run's cancellation or a deadline, so the handler answers
+// on a live context. A value the route or a later fiber handler added with
+// c.SetContext is not among them: after a refusal that came once the route had
+// run, c.Context() is the chain's context instead, as the net/http adapter's
+// error handler never sees a context its handler derived.
 //
 // An error the route or a later fiber handler returns is not a refusal. It
 // passes back unchanged, so fiber answers it as it would without the chain.
@@ -62,6 +66,14 @@ import (
 // chain published. Its deadline, cancellation and cause remain those of the
 // context that middleware set up, never the chain's end-of-request
 // cancellation.
+//
+// A refused request is the exception. fiber runs its error handler only once
+// the handlers have returned, so the context set for that handler is the one a
+// fiber middleware registered before the chain reads after c.Next() too, and
+// it has no cancellation and no deadline: its Done channel is nil and never
+// closes. Middleware outside the chain must not wait on c.Context().Done()
+// after a refusal; one that needs the client's cancellation, or a deadline it
+// set, keeps the context it held before calling c.Next().
 //
 // A route behind the chain reads a context that carries every value the chain
 // added, while its deadline and cancellation are those of fiber's own context

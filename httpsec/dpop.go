@@ -774,7 +774,7 @@ func (v *dpopVerifier) requestURL(r Request) string {
 // non-ASCII byte is kept as it is, so it never equals an ASCII host: a Unicode
 // case fold would turn U+212A (the Kelvin sign) into "k".
 func normalisedURL(scheme, host, path string) string {
-	scheme = strings.ToLower(scheme)
+	scheme = ascii.ToLower(scheme)
 	host = ascii.NormaliseHost(host)
 
 	switch {

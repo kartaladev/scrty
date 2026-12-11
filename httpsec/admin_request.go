@@ -449,8 +449,8 @@ func isJSONContentType(lines []string) bool {
 // names, so sibling objects may reuse one. A key is compared as decoded and
 // case-sensitively, so "\u006eame" is "name" and "Tier" is not "tier". The
 // sets hold only names already inside the body, which the caller has bounded
-// by the body limit. Numbers are scanned as text, so one out of float range is judged
-// later, by the field that cannot hold it.
+// by the body limit. Numbers are scanned as text, so one out of float range is
+// judged later, by the field that cannot hold it.
 func checkAdminKeys(body []byte, allowed []string) error {
 	type frame struct {
 		object bool

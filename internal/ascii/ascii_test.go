@@ -38,6 +38,10 @@ func TestEqualFold(t *testing.T) {
 			t.Parallel()
 
 			tc.assert(t, ascii.EqualFold(tc.a, tc.b))
+
+			// Shared invariant: the byte-slice form answers as the string form.
+			assert.Equal(t, ascii.EqualFold(tc.a, tc.b), ascii.EqualFoldBytes([]byte(tc.a), tc.b),
+				"EqualFoldBytes(%q, %q) disagrees with EqualFold", tc.a, tc.b)
 		})
 	}
 }
