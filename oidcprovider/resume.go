@@ -247,7 +247,7 @@ func (p *Provider) Resume(ctx context.Context, in ResumeInput) (ResumeResult, er
 		})}
 	}
 
-	if r.DeviceAuthorizationID != id.Nil {
+	if !r.DeviceAuthorizationID.IsZero() {
 		record, err := p.claimedDevice(ctx, r)
 		switch {
 		case errors.Is(err, errDeviceGone):
@@ -290,7 +290,7 @@ const (
 // It is judged by the device grant: a client that lost GrantDeviceCode, or a request that also
 // names a redirect URI, is unknown. A code-flow request is never judged by the device grant.
 func rejudge(r *PendingRequest, rc *RegisteredClient) (*PendingRequest, []string, rejudgeVerdict) {
-	device := r.DeviceAuthorizationID != id.Nil
+	device := !r.DeviceAuthorizationID.IsZero()
 	switch {
 	case device && (r.RedirectURI != "" || !slices.Contains(rc.GrantTypes, GrantDeviceCode)):
 		return nil, nil, rejudgeUnknown
@@ -340,7 +340,7 @@ func (p *Provider) answerVerdict(ctx context.Context, r *PendingRequest, verdict
 	default:
 		return ResumeResult{}, ErrUnknownHandle
 	}
-	if r.DeviceAuthorizationID != id.Nil || r.RedirectURI == "" {
+	if !r.DeviceAuthorizationID.IsZero() || r.RedirectURI == "" {
 		// rejudge never answers a device request at a redirect URI; this keeps it so.
 		return ResumeResult{}, ErrUnknownHandle
 	}
@@ -353,7 +353,7 @@ func (p *Provider) answerVerdict(ctx context.Context, r *PendingRequest, verdict
 // unregistered redirect URI, a device request) it is an unknown handle. A failed spend is
 // returned as it is, leaving the request parked.
 func (p *Provider) answerExpired(ctx context.Context, r *PendingRequest, verdict rejudgeVerdict) (ResumeResult, error) {
-	if verdict == rejudgeUnknown || r.DeviceAuthorizationID != id.Nil || r.RedirectURI == "" {
+	if verdict == rejudgeUnknown || !r.DeviceAuthorizationID.IsZero() || r.RedirectURI == "" {
 		return ResumeResult{}, ErrUnknownHandle
 	}
 
@@ -506,11 +506,11 @@ func (p *Provider) answerConsent(
 // issued is the grant family of a code written before the failure, or id.Nil. It is withdrawn
 // first.
 func (p *Provider) failedAfterJudging(ctx context.Context, r *PendingRequest, from Stage, issued id.ID, err error) (ResumeResult, error) {
-	if issued != id.Nil {
+	if !issued.IsZero() {
 		p.withdrawCode(ctx, issued)
 	}
 	if !errors.Is(err, ErrDependency) || errors.Is(err, ErrUnknownHandle) || errors.Is(err, ErrReauthenticate) ||
-		errors.Is(err, ErrConsentMalformed) || ctx.Err() != nil || r.DeviceAuthorizationID != id.Nil || r.RedirectURI == "" {
+		errors.Is(err, ErrConsentMalformed) || ctx.Err() != nil || !r.DeviceAuthorizationID.IsZero() || r.RedirectURI == "" {
 		return ResumeResult{}, err
 	}
 
@@ -819,7 +819,7 @@ func judgeSignIn(s SignIn, now time.Time) error {
 	if s.User == "" {
 		return fmt.Errorf("oidcprovider: resume: %w", token.ErrNoSubject)
 	}
-	if s.Family == id.Nil || s.AuthenticatedAt.IsZero() || !now.Before(s.AbsoluteExpiresAt) ||
+	if s.Family.IsZero() || s.AuthenticatedAt.IsZero() || !now.Before(s.AbsoluteExpiresAt) ||
 		s.AuthenticatedAt.After(now.Add(clockSkewLeeway)) {
 		return ErrReauthenticate
 	}

@@ -440,7 +440,7 @@ type SignInSelector struct {
 // Its text names the shapes, and repeats no value. Every store calls it before
 // reading or writing anything.
 func (s SignInSelector) Validate() error {
-	family, user, except := s.Family != id.Nil, s.User != "", s.ExceptFamily != id.Nil
+	family, user, except := !s.Family.IsZero(), s.User != "", !s.ExceptFamily.IsZero()
 	issuer, session := s.ExternalIssuer != "", s.ExternalSessionID != ""
 
 	switch {
@@ -459,9 +459,9 @@ func (s SignInSelector) Validate() error {
 // selector Validate accepted, in which a field left empty selects nothing.
 func (s SignInSelector) matches(user identity.UserID, family id.ID, issuer, session string) bool {
 	switch {
-	case s.Family != id.Nil && s.Family != family,
+	case !s.Family.IsZero() && s.Family != family,
 		s.User != "" && s.User != user,
-		s.ExceptFamily != id.Nil && s.ExceptFamily == family,
+		!s.ExceptFamily.IsZero() && s.ExceptFamily == family,
 		s.ExternalIssuer != "" && s.ExternalIssuer != issuer,
 		s.ExternalSessionID != "" && s.ExternalSessionID != session:
 		return false

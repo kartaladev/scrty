@@ -47,7 +47,7 @@ func New(g id.Generator) (id.ID, error) {
 	if err != nil {
 		return got, err
 	}
-	if got == id.Nil {
+	if got.IsZero() {
 		return id.Nil, ErrNil
 	}
 	return got, nil

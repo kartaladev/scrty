@@ -203,9 +203,9 @@ func signInWhere(sel oidcprovider.SignInSelector, first int) (string, []any) {
 	param := func(i int) string { return fmt.Sprintf("$%d", first+i) }
 
 	switch {
-	case sel.Family != id.Nil:
+	case !sel.Family.IsZero():
 		return "sign_in_family = " + param(0), []any{sel.Family.String()}
-	case sel.ExceptFamily != id.Nil:
+	case !sel.ExceptFamily.IsZero():
 		return "user_ref = " + param(0) + " AND sign_in_family IS DISTINCT FROM " + param(1),
 			[]any{string(sel.User), sel.ExceptFamily.String()}
 	case sel.User != "" && sel.ExternalIssuer != "":

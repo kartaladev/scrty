@@ -12,7 +12,6 @@ import (
 	"github.com/kartaladev/scrty/authenticate"
 	"github.com/kartaladev/scrty/identity"
 	"github.com/kartaladev/scrty/internal/guardauth"
-	"github.com/kartaladev/scrty/pkg/id"
 	"github.com/kartaladev/scrty/policy"
 	"github.com/kartaladev/scrty/session"
 )
@@ -1213,7 +1212,7 @@ func (e *Exchange) publishSession(authentication *authenticate.Authentication, s
 		}
 	}
 
-	if sess != nil && sess.FamilyID == id.Nil {
+	if sess != nil && sess.FamilyID.IsZero() {
 		return errors.New("httpsec: a session with no family cannot be published; every stored session belongs to one")
 	}
 

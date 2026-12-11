@@ -234,6 +234,19 @@ func TestID_IsZero(t *testing.T) {
 	}
 }
 
+// TestIsZero_UnaffectedByWritesToNil is deliberately not parallel: it assigns the package
+// variable Nil, which no other test may observe mid-write. Parallel tests resume only after
+// every serial test has finished, so the write is invisible to them.
+func TestIsZero_UnaffectedByWritesToNil(t *testing.T) {
+	saved := id.Nil
+	t.Cleanup(func() { id.Nil = saved })
+
+	id.Nil = id.ID{15: 7}
+
+	assert.True(t, id.ID{}.IsZero(), "the zero ID is zero whatever Nil holds")
+	assert.False(t, id.ID{15: 7}.IsZero(), "an ID equal to a reassigned Nil is not zero")
+}
+
 const vector = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f" // RFC 9562 Appendix A.6
 
 var vectorID = id.MustParse(vector)

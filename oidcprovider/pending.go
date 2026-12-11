@@ -120,7 +120,7 @@ var errNegativeCount = errors.New("oidcprovider: a store counted fewer than no l
 // It counts nothing with no limit set or for a device request. A count that fails or is
 // negative is a dependency failure. Concurrent parks may overshoot the limit (F17).
 func (p *Provider) admitPark(ctx context.Context, req *PendingRequest) error {
-	if p.cfg.pendingCeiling <= 0 || req.DeviceAuthorizationID != id.Nil {
+	if p.cfg.pendingCeiling <= 0 || !req.DeviceAuthorizationID.IsZero() {
 		return nil
 	}
 	live, err := p.stores.pendingRequests.CountLive(ctx, p.cfg.clock.Now())
@@ -315,7 +315,7 @@ func (p *Provider) PendingRequest(ctx context.Context, handle, flowSecret string
 	}
 
 	var device *DeviceView
-	if r.DeviceAuthorizationID != id.Nil {
+	if !r.DeviceAuthorizationID.IsZero() {
 		if device, err = p.deviceView(ctx, r); err != nil {
 			return nil, err
 		}
