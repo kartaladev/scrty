@@ -17,12 +17,16 @@ import (
 // stampKey is what an interceptor of the chain writes on the run's context.
 type stampKey struct{}
 
+// lateKey is written after the route ran.
+type lateKey struct{}
+
 // seenByHandler is what a consumer's fiber error handler read from the context
 // of the refusal it was handed.
 type seenByHandler struct {
 	called      bool
 	client      bool
 	stamp       any
+	late        any
 	trace       any
 	hasDeadline bool
 	ctxErr      error
@@ -70,7 +74,7 @@ func TestFiber_ErrorHandlerReadsTheRunsValues(t *testing.T) {
 			},
 		},
 		{
-			name: "a refusal made after the route ran still reads the route's context",
+			name: "a refusal made after the route ran reads the run's final context",
 			interceptors: func() []httpsec.Option {
 				return []httpsec.Option{
 					httpsec.RegisterInterceptor(stamping, httpsec.OrderBearerToken),
@@ -78,6 +82,8 @@ func TestFiber_ErrorHandlerReadsTheRunsValues(t *testing.T) {
 						if err := next(ex); err != nil {
 							return err
 						}
+
+						ex.SetContext(context.WithValue(ex.Context(), lateKey{}, "late"))
 
 						return httpsec.ErrAuthenticationRequired
 					}), httpsec.OrderBearerToken+1),
@@ -89,6 +95,7 @@ func TestFiber_ErrorHandlerReadsTheRunsValues(t *testing.T) {
 				assert.True(t, got.routeRan)
 				assert.True(t, got.client)
 				assert.Equal(t, "stamped", got.stamp)
+				assert.Equal(t, "late", got.late, "a value set after the route ran is read, as net/http's handler reads it")
 				assert.Equal(t, "outside", got.trace)
 				assert.NoError(t, got.ctxErr)
 			},
@@ -106,6 +113,7 @@ func TestFiber_ErrorHandlerReadsTheRunsValues(t *testing.T) {
 				got.called = true
 				_, got.client = httpsec.ClientFromContext(ctx)
 				got.stamp = ctx.Value(stampKey{})
+				got.late = ctx.Value(lateKey{})
 				got.trace = ctx.Value(traceKey{})
 				got.ctxErr = ctx.Err()
 				_, got.hasDeadline = ctx.Deadline()
