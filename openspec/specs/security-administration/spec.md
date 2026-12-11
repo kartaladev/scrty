@@ -749,7 +749,7 @@ With a session revoker configured, a committed password set SHALL then revoke ev
 - **THEN** the call returns `ada` with an error matching the sessions-not-revoked error and the revoker's error, her new password authenticates, and one password-change event was emitted
 
 ### Requirement: The consumer can also revoke the user's provider grants
-A consumer SHALL be able to give the user services a grant revoker, independent of the session revoker. With one, a committed deactivation, deletion or administrator's password set SHALL then revoke every provider grant of the user, offline grants included, with a cause naming the change; no other call SHALL. A nil revoker SHALL fail construction. By default no grant SHALL be revoked.
+A consumer SHALL be able to give the user services a grant revoker, independent of the session revoker. With one, a committed deactivation, deletion or administrator's password set SHALL then revoke every provider grant of the user, offline grants included, with a cause naming the change; no other call of the user services SHALL. The importer revokes grants only under its own opt-in. A nil revoker SHALL fail construction. By default no grant SHALL be revoked.
 
 #### Scenario: Offline grant ended on deactivation
 - **WHEN** the service is configured with the OpenID Provider as grant revoker and `ada`, holding an offline refresh token, is deactivated
@@ -1250,3 +1250,29 @@ The notice SHALL be bounded in time and detached from the caller's cancellation.
 #### Scenario: Notifier fails
 - **WHEN** the notifier returns an error
 - **THEN** the update succeeds, `ada`'s new email is stored, and the failure is logged without either address
+
+### Requirement: An import that changes a password or deactivates can end sessions when the consumer opts in
+A consumer SHALL be able to give the importer a session revoker and a grant revoker, each off by default. With one, an import that commits a changed password hash, or that changes the active flag from active to inactive, SHALL end the user's sessions, or revoke the user's grants, after the write commits. Any other import SHALL end nothing. A revocation failure SHALL be returned matching the sessions-not-revoked error, with the import kept. A nil revoker SHALL fail construction.
+
+#### Scenario: New hash imported
+- **WHEN** the importer is configured with a session revoker and `ada` is imported with a different password hash
+- **THEN** her sessions are ended once and the outcome is updated
+
+#### Scenario: Equal hash imported
+- **WHEN** the same importer imports `ada` with the hash already stored and a new display name
+- **THEN** no session is ended
+
+#### Scenario: Deactivated by import
+- **WHEN** the importer is configured with a grant revoker and `ada` is imported with the active flag false while stored as active
+- **THEN** her provider grants are revoked
+
+#### Scenario: Not opted in
+- **WHEN** the importer is configured without revokers and `ada` is imported with a different password hash
+- **THEN** her session still loads
+
+### Requirement: An import reports which security-relevant fields it changed
+An import's result and its event SHALL name which of the password hash, the active flag, the username and the email it changed. Values SHALL never appear, only field names. An unchanged import SHALL name none.
+
+#### Scenario: Hash and email changed
+- **WHEN** `ada` is imported with a new hash and a new email
+- **THEN** the result and the import event name the password hash and the email, and carry neither value
