@@ -19,7 +19,7 @@ require (
 	github.com/kartaladev/scrty/store/gormstore v0.7.0
 	github.com/kartaladev/scrty/store/pgxstore v0.7.0
 	github.com/klauspost/compress v1.20.5
-	github.com/lestrrat-go/jwx/v4 v4.7.1
+	github.com/lestrrat-go/jwx/v4 v4.7.2
 	github.com/pquerna/otp v1.5.0
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/redis/go-redis/v9 v9.24.1
@@ -83,7 +83,7 @@ require (
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/leodido/go-urn v1.4.0 // indirect
-	github.com/lestrrat-go/dsig v1.4.0 // indirect
+	github.com/lestrrat-go/dsig v1.5.0 // indirect
 	github.com/lestrrat-go/option/v3 v3.0.0-alpha1 // indirect
 	github.com/lufia/plan9stats v0.0.0-20260330125221-c963978e514e // indirect
 	github.com/magiconair/properties v1.18.12 // indirect
