@@ -135,8 +135,14 @@ vet:
 lint: $(BIN)/golangci-lint
 	@set -eu -o pipefail; for m in $(MODULES); do (cd "$$m" && golangci-lint run ./...); done
 
+# TEST_TIMEOUT bounds each package's tests. The database packages of the test
+# module take over 8 minutes on a CI runner, too close to go test's 10 minute
+# default, and a package that is only slow must not fail the release gate. A hung
+# test still fails here, well inside the CI jobs' own limits.
+TEST_TIMEOUT ?= 20m
+
 test:
-	@set -eu -o pipefail; for m in $(MODULES); do (cd "$$m" && go test -race -count=1 ./...); done
+	@set -eu -o pipefail; for m in $(MODULES); do (cd "$$m" && go test -race -count=1 -timeout $(TEST_TIMEOUT) ./...); done
 	@# The administration suite's guard tests sit behind the admin_stub tag (TestStubConformance, its
 	@# deliberate red step, shares the tag and is left out).
 	@cd test && go test -race -count=1 -tags admin_stub -run '^(TestAdminSuiteIsLoadBearing|TestBrokenAdminStore)$$' ./admin/
@@ -447,7 +453,7 @@ release-check:
 	$(MAKE) --no-print-directory pincheck; \
 	$(MAKE) --no-print-directory tools-check; \
 	out="$$($(GOFMT_LIST))"; [ -z "$$out" ] || { echo "gofmt needed:"; echo "$$out"; exit 1; }; \
-	for m in $(RELEASE_DIRS); do (cd "$$m" && echo "== $$m (GOWORK=off)" && GOWORK=off go vet ./... && GOWORK=off golangci-lint run ./... && GOWORK=off go test -race -count=1 ./...); done; \
+	for m in $(RELEASE_DIRS); do (cd "$$m" && echo "== $$m (GOWORK=off)" && GOWORK=off go vet ./... && GOWORK=off golangci-lint run ./... && GOWORK=off go test -race -count=1 -timeout $(TEST_TIMEOUT) ./...); done; \
 	$(MAKE) --no-print-directory generate-check; \
 	$(MAKE) --no-print-directory test-isolated; \
 	made=""; work=""; \
