@@ -12,6 +12,8 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
 ### Added
 
 - `httpsec.WithAdminSessionView` and `httpsec.WithAdminSessionListResponder`, options of `EnableAdminEndpoints` that serve `GET /admin/users/{id}/sessions` (`OperationAdminSessionsList`), a user's sign-ins, to super administrators only. The listing is charged to the administrator's list budget, then the target is checked (404 for an unknown user, 403 for the administrator's own identifier or a caller demoted since the HTTP check). Each sign-in shows `handle`, `created_at`, `last_used_at`, `first_factor`, `pending`, `client_ip` and `user_agent` (the last two empty when the session manager does not collect them), never a session identifier and never a `current` marker; every answer is `no-store`, and a store that cannot list answers 503. Each listing is reported as the new event `event.SessionsListedByAdmin`, carrying no sign-in data. Off by default: without the option the path reaches the application. The view is read-only, an accepted gap against ASVS 7.4.5: an administrator cannot end a single sign-in from it; deactivate the user to end them all, then reactivate. `WithAdminSessionListResponder` replaces the JSON answer, and then owns keeping session identifiers out.
@@ -164,6 +166,7 @@ minor release only, as [SECURITY.md](SECURITY.md) states.
 - `ratelimit/redisstore`, `store/sqlstore`, `store/pgxstore`: a refund across windows no longer drops the Redis key's TTL (`ZADD` now runs before `ZREM`), and the PostgreSQL limiter's prune runs at READ COMMITTED, on both drivers, with a result.
 - `expiry`: a panicking observer or logger is now recovered, so later tasks run and the process survives. A logger that panics on every record also loses the record of its own recovery.
 - `admin`: a request body with a repeated name at any depth is now refused with 422 naming the top-level field, where only a repeat at the top level was. A client that sends duplicate keys, which RFC 8259 §4 says make behaviour unpredictable, must stop.
+- Dependencies: `github.com/lestrrat-go/jwx/v4` 4.7.2 (with `lestrrat-go/dsig` 1.5.0), `golang.org/x/crypto` 0.61.0, `golang.org/x/text` 0.45.0 and, in the tools module only, `golang.org/x/mod` 0.44.0.
 
 ### Fixed
 
@@ -1399,7 +1402,8 @@ exported identifiers; the moves and renames change no behaviour.
 - A user-store outage during a password login no longer places a hold on a real account.
 - The limit on saved recovery codes holds when the codes are presented concurrently.
 
-[Unreleased]: https://github.com/kartaladev/scrty/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/kartaladev/scrty/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/kartaladev/scrty/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/kartaladev/scrty/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/kartaladev/scrty/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/kartaladev/scrty/compare/v0.4.0...v0.5.0
