@@ -2,9 +2,9 @@
 
 ## Context
 
-See proposal.md for why. What the code does today. The counts come from reading the code on 2026-12-03, not from a counter. The three adversarial audits of 2026-12-03 corrected and checked them.
+See proposal.md for why. What the code does today. The counts come from reading the code, not from a counter. The three adversarial audits of 2026-12-03 corrected and checked them. The `Recover`, login, reset and line references were re-read on 2026-12-15 at `69e09f4f`, after `security-sweep-fixes` and `admin-password-reset-trigger`.
 
-- **The lookup.** All three default stores share `internal/pgschema`'s queries. A load (`store/sqlstore/identity.go:810`, and the pgx and gorm equivalents) reads the user row, and only if it is found, the grants (`GrantsByUser`, ordered `is_primary DESC, position, id`), then the organization and its group. Statement counts:
+- **The lookup.** All three default stores share `internal/pgschema`'s queries. A load (`store/sqlstore/identity.go:829`, and the pgx and gorm equivalents) reads the user row (`email_changed_at` included), and only if it is found, the grants (`GrantsByUser`, ordered `is_primary DESC, position, id`), then the organization and its group. Statement counts:
 
   | User | Statements |
   |---|---|
@@ -13,28 +13,34 @@ See proposal.md for why. What the code does today. The counts come from reading 
   | Found, organization without a group or with a dangling group | 3 |
   | Found, organization in a group | 4 |
 
-- **Issuing flows.** After the lookup, a known account runs the consumer's checks (password reset only), the contact resolver (recovery; pure by default), `IssueWithin` (`token/onetime/tokens.go:324`, which calls `InsertWithin`, `store/sqlstore/onetime.go:138`: one READ COMMITTED transaction holding an advisory lock, a count and an insert), and the send. `notify.QueuedSender.Send` only enqueues.
-  - **Inside a caller's transaction, the token insert joins it.** The stores read an ambient transaction from the context, through `WithTx` or a consumer `TxResolver` (`store/sqlstore/tx.go:61-110`).
+- **Issuing flows.** After the lookup, a known account runs the consumer's checks (password reset only), the contact resolver (recovery; pure by default), `IssueWithin` (`token/onetime/tokens.go:335`, which calls `InsertWithin`, `store/sqlstore/onetime.go:143`: one READ COMMITTED transaction holding an advisory lock, a count and an insert), and the send. `notify.QueuedSender.Send` only enqueues.
+  - **Inside a caller's transaction, the token insert joins it.** The stores read an ambient transaction from the context, through `WithTx` or a consumer `TxResolver` (`store/sqlstore/tx.go:71-110`).
+  - **Password reset's lookup also judges the email-change cool-down** (`authenticate/passwordreset/request.go`, `lookup`). It compares a loaded field with the clock, so it adds no store work to either class.
   - A request past the per-user issuance limit still runs the whole lookup and the locked count.
+- **`Resets.Trigger` and `Resets.Invite`** load by reference and issue in the foreground. `Trigger` reports its outcome, has budgets of its own, issues under the purpose `password-reset-admin`, and revokes the token when the sender refuses the message (`authenticate/passwordreset/trigger.go:199`).
 - **`Recover`** with a wrong code. A known user runs these, in order:
-  1. `userLimiter.Exceeded`;
+  1. `userLimiter.Charge`, atomically, before any proof (`checkUserLimit`, `recovery/recover.go:524`);
   2. the saved-code limiter's `Charge`;
-  3. `store.Match`;
-  4. `userLimiter.RecordFailure`.
+  3. `store.Match`.
 
-  `checkCodes` stops at the first refused code (`recovery/recover.go:502-531`), so with a wrong saved code the issued code is never checked. An unknown username returns a bare `ErrRefused` right after the lookup. Both classes report the same refusal event naming no user, answer 401, and are charged to the source.
-- **Login** already does the same password work for both classes, reads one lockout key for both, and records a failure in one statement (`AttemptRecordPair`). That statement writes:
-  - 2 rows for a known user: the account key and the identifier as typed;
-  - 1 row for an unknown user, because the two keys are equal.
+  The wrong code then marks the user charge kept (`rejectProof`). `settle` refunds the charge on every outcome that judged no proof wrong, so a wrong code makes no `Refund` call.
+
+  `checkCodes` stops at the first refused code (`recovery/recover.go:576`), so with a wrong saved code the issued code is never checked. Every recovery presents at least one code (`shape`), so `checkCodes` never passes for want of one. An unknown username returns a bare `ErrRefused` right after the lookup, charging no user limit. Both classes report the same refusal event naming no user, answer 401, and are charged to the source.
+- **Login** already does the same password work for both classes and reads one lockout key for both. Since `security-sweep-fixes`, it charges the lockout **before** the password check (`chargeAttempt`, `httpsec/login_charge.go:81`, for form login and Basic), then settles the charge: `Fail` for a wrong password, `Refund` when nothing was judged.
+  - The charge is one transaction (an advisory lock, a window read and `AttemptRecordPair`), with the same statements for both classes. `AttemptRecordPair` writes:
+    - 2 rows for a known user: the account key and the identifier as typed;
+    - 1 row for an unknown user, because the two keys are equal.
+  - `Refund` deletes by row id whatever the charge wrote.
+  - A store that offers no `lockout.Charger` is recorded into after the check instead (`recordAttemptFailure`, `httpsec/login.go:1335`), through the pair write or two writes, with the same difference.
 
   The known path's extra round trip is the grants query. The second row costs no extra round trip, but it is extra work inside the one statement.
-  - Email loads match ignoring case (`internal/pgschema/identity.go:43`). Username loads match exactly.
+  - Email loads match ignoring case (`internal/pgschema/identity.go:44`). Username loads match exactly.
   - Unknown identifiers are counted under the identifier exactly as typed, so case variants of an unknown email each get their own budget, while a known account's variants share one.
   - The same resolver runs for form login and Basic (`httpsec/basic.go:206`).
-- **Lifecycle.** Components with goroutines offer an idempotent `Shutdown(ctx)` that waits with `lifecycle.Await` (`notify/queued.go:414`, `expiry/sweep/sweeper.go:497`).
+- **Lifecycle.** Components with goroutines offer an idempotent `Shutdown(ctx)` that waits with `lifecycle.Await` (`notify/queued.go:428`, `expiry/sweep/sweeper.go:508`).
   - `Recoverer`, `Resets` and `Links` have none.
   - The `httpsec` chain has `CloseSessionSignals` (`httpsec/signals_close.go:104`) and no general shutdown. It builds the `Recoverer` itself (`httpsec/recovery.go:314`), and can still fail after that (`:330-340`). The consumer builds `Resets` and `Links`.
-- **The magic-link request endpoint has no per-source guard** (`httpsec/magiclink.go:365`). Recovery start and reset requests have one: 10 per source per hour.
+- **The magic-link request endpoint has no per-source guard** (`httpsec/magiclink.go:377`). Recovery start and reset requests have one: 10 per source per hour.
 - **The user reference is opaque.** The identity-model spec forbids deriving meaning from its format. A dummy subject needs a carve-out (D6).
 
 ## Goals / Non-Goals
@@ -56,6 +62,8 @@ See proposal.md for why. What the code does today. The counts come from reading 
 - **Default.** New `pgschema` queries by username, email and id read the user row and, in the same statement:
   - its grants as a `json_agg` ordered `is_primary DESC, position, id`, with timestamps as epoch microseconds (integers);
   - its organization and group, by `LEFT JOIN`.
+
+  The user columns are those of today's `UserRecordBy…` queries, `email_changed_at` included: the reset cool-down reads it, and a load that dropped it would turn the cool-down off silently.
 
   A missing user returns no row, so both classes cost one statement. `sqlstore`, `pgxstore` and `gormstore` decode into the same `identity.Details` as today.
 - **Why epoch microseconds:** PostgreSQL renders timestamps in JSON in the session's time zone. An offset with seconds, or `infinity`, would not parse as RFC 3339. Integers are exact, and need no time zone.
@@ -153,25 +161,31 @@ A job only a known account queues is visible through load. A flood for one candi
 - `verify` then runs unchanged:
   - `checkUserLimit`;
   - `checkCodes` in order, up to the first refused code (the saved code's `Charge` and `Match`; the issued code's `Check`, whose subject never matches);
-  - `refuse`, which records under the dummy's user-limit key.
-- **A hard guard** after `checkCodes`: a dummy that passed is refused through `refuse(…, ErrRefused, false)`, as a wrong code is. Nothing past the codes runs for it. A test drives the guard with a code store stubbed to match.
+  - `rejectProof`, which keeps the charge under the dummy's user-limit key.
+
+  `checkUserLimit` charges the dummy's key first, so concurrent recoveries for one unknown name are bounded as a known user's are. `settle` is unchanged: a dummy's charge is kept for a wrong code and refunded for an outage or a caller that left, as a known user's is.
+- **A hard guard** after `checkCodes`: a dummy that passed is refused through `rejectProof(v, ErrRefused, false)`, as a wrong code is, so the charge is kept. A plain refusal would be refunded by `settle` and leave the guard's path uncounted. Nothing past the codes runs for it. A test drives the guard with a code store stubbed to match.
+- **An outage of the user load** is still answered at once, with no dummy path. The settled requirement is that it answers as an unknown user does, and the answer still does. Its time no longer matches an unknown user's (failure modes).
 - **Events and logs** never carry the dummy (`IsDummySubject` guards each place a user would be attached).
 - **Unknown names now create user-limiter and code-limiter buckets.** The in-memory limiter refuses new keys when full (`ratelimit/memory.go:58-63`). A flood of unknown names from many sources could fill it and refuse real users' recoveries. The per-source guard bounds that. It is listed under failure modes with sizing guidance; durable limiters are unaffected.
 
-### D8. Login: unknown identifiers keyed on the matched form, plus a shadow row (owner, 2026-12-03)
+### D8. Login: unknown identifiers keyed on the matched form, plus a shadow row (owner, 2026-12-03; carried onto the charge 2026-12-15)
 
 - **Keying is unchanged in kind.** An identifier that resolves to no user is judged, locked, held, reported and cleared under an identifier key, as today. That key is now the identifier's **matched form** (D6), so `NOBODY@x` and `nobody@x` share one budget, as `ADA@x` and `ada@x` share Ada's. The resolver reports the matched form in `ResolvedIdentifier.Key`, which it already returns for the username to key on. The identifier as typed is still recorded as today, for the automation challenge.
 - **The shadow row.**
-  - The pair write records two distinct rows for every refusal. When the attempt's key and its typed identifier are equal (an unknown identifier typed in its matched form), the second row goes under the shadow key `identity.DummySubject(matched)`, as an account key.
+  - Every charge writes two distinct rows. `chargeAttempt` passes the attempt's key and a **second key** to `Charger.Charge`. When the attempt's key and its typed identifier are equal (an unknown identifier typed in its matched form), the second key is the shadow key, `policy.AccountKey(identity.DummySubject(matched))`; otherwise it is the typed identifier, as today.
+  - One helper on the attempt computes the second key, and `chargeAttempt` and `recordAttemptFailure` both use it, so the two paths cannot disagree. `passwordAttempt.typed` stays the typed identifier, which the automation challenge reads.
   - Nothing judges, reports or clears a shadow key. Its count ages out with the window, like any other.
-  - Known and unknown refusals therefore write two rows in one statement.
-  - Where the store is not an `AttemptPairRecorder`, the existing two-write fallback writes the shadow key unreported, as it writes the typed identifier today.
+  - Known and unknown charges therefore write two rows in one statement, and `Refund` deletes two.
+  - The shadow is best effort, as the typed identifier is: a store that cannot hold it still charges the key (`ErrTypedRecordNotStored`).
+  - A login that succeeds never has a shadow to clear: an unknown identifier cannot succeed.
+  - Where the store offers no `lockout.Charger`, the failure is recorded after the check, as today: in one pair write, or, where the store is no `AttemptPairRecorder` either, in two writes with the shadow key unreported. The observer drops a shadow key on every path, for a consumer's wrapper that hides the unreported write.
 - **What stays the same:**
   - `policy.Input.Account` stays empty for an unknown identifier;
   - admin and operator clearing of an identifier, the lockout observer, and `FirstOf` behave as today;
   - consumer policies are not affected.
 - **Applies to form login and Basic alike**, through the shared resolver.
-- **The in-memory attempt store** holds two entries per unknown identifier instead of one, so a flood of unknown names reaches its new-identifiers-refused state (100,000 identifiers, `policy/lockout/attempts.go:334-346`) at half the volume. This is stated in the store's godoc and the failure modes, with the sizing option.
+- **The in-memory attempt store** holds two entries per unknown identifier instead of one, so a flood of unknown names fills it (100,000 identifiers) at half the volume, about 50,000 names. Since the charge comes first, a full store now **denies** the login of every identifier it does not already hold, correct passwords included, until the flood ages out. This is stated in the store's godoc and the failure modes, with the sizing option.
 
 ### D9. A job never joins the request's transaction
 
@@ -185,13 +199,24 @@ A job only a known account queues is visible through load. A flood for one candi
 
 - **Store work, in every run.** Parity tests count each dependency call of both classes:
   - for `Recover`: limiter and code-store calls, in order;
-  - for login, form and Basic: the lockout store's calls and the rows written;
+  - for login, form and Basic: the charge, fail and refund calls in order, and the rows written and deleted;
   - for the loaders: statements per load.
+- **A new baseline before any code changes.** The figures of 2026-12-03 predate the charge-first lockout and recovery limit, so the harness is run unmodified at the starting commit, and its table is recorded beside the final one.
 - **Timing, opt-in** (`SCRTY_TIMING=1`), at the end, in both environments:
   - **A/B, one request at a time.** The method is unchanged. The fixtures seed realistic users (two grants and an organization in a group) so D1's decode residue is in the measurement. The path checks are updated. Issuing flows wait on the outbox and on the default pool's `IssuancePending() == 0`.
   - **Flood then canary, undrained.** For a candidate, the harness sends a burst of 500 requests, then times a canary request for an unrelated account and the canary's delivery. It repeats this with the candidate known and unknown, interleaved. This measures D3.
 - **Pass:** every flow is not observable in both passes and both environments, with every A/A pass valid.
 - **Fail:** a flow still observable is recorded with its gap, its confidence interval and the samples needed, and is put to the owner before archive.
+
+### D11. `Trigger` and `Invite` stay in the foreground (recorded 2026-12-15)
+
+- **Default.** `Resets.Trigger` and `Resets.Invite` do not use the runner, the coalescer or the job bound. They load, judge, issue and hand over the message before returning, as today.
+- **Why.**
+  - Their caller is the administrator or the consumer's own code, which is told whether the account exists, so there is no enumeration to close.
+  - `Trigger` promises an outcome, and that an unqueued message's token is revoked. A background job could keep neither promise.
+- **Kept apart from `Request`.** A trigger or an invitation neither starts nor is held back by `Request`'s cooldown, so a flood of the public form cannot block an administrator. `Trigger`'s purpose, `password-reset-admin`, is not counted by `Request`'s `IssueWithin`.
+- **After `Resets.Shutdown`** both still work, since they use no runner. They fail as today once the sender is shut down.
+- **No override.** A consumer who wants a trigger in the background calls it from a goroutine of their own.
 
 ## Failure modes
 
@@ -216,10 +241,16 @@ A job only a known account queues is visible through load. A flood for one candi
 | A user deactivated or re-addressed between lookup and job | Accepted | The job uses the copied details; a redemption re-checks the account; the window is the queue latency |
 | Tests and consumers that read the outbox right after the call | Handled (tasks migrate them) | They wait on the drain, or choose synchronous issuance |
 | The one-statement load returns a different record (grant order and ties, null organization, missing group, times, many grants) | Handled, tested | The conformance suite's load cases run on all three stores, plus cases for each, and a non-UTC session time zone |
-| A dummy passes a check (a stub, a corrupt store) | Handled, tested | Refused with `ErrRefused` by the guard; nothing spent |
+| A dummy passes a check (a stub, a corrupt store) | Handled, tested | Refused with `ErrRefused` by the guard; nothing spent; the user charge kept |
+| A dummy's user charge is refunded where a known user's is kept, or the reverse | Handled, tested (D7) | `rejectProof` and `settle` run unchanged for both; the parity test counts `Charge` and `Refund` |
+| The user load fails for one name and not another (a partial outage) | Accepted, documented | The same answer as for an unknown user; it returns sooner, since only an unknown user runs the dummy path. Nobody but the store decides which names fail |
+| The shadow row outlives a refunded charge | Handled, tested (D8) | `Refund` deletes every row the charge wrote |
+| The charge and the record-after fallback write different second keys | Handled by design (one helper), tested on both paths | The same two keys |
+| The one-statement load drops `email_changed_at` | Handled, tested (2.2) | The reset cool-down still holds |
+| A trigger is held back by, or starts, `Request`'s cooldown | Handled by design, tested (D11) | The trigger queues its message and reports its outcome |
 | A dummy reaches an event, log, notification or issuance | Handled, tested | `IsDummySubject` guards; the tests assert no record names it |
 | A consumer reference in the reserved dummy form | Accepted, documented | Unsupported; aiming a hash at one is computationally infeasible |
-| Unknown names fill the in-memory recovery limiters or the attempt store | Accepted, documented, sized | New keys refused when full; per-source guards bound the rate; durable stores unaffected; godoc gives sizing |
+| Unknown names fill the in-memory recovery limiters or the attempt store | Accepted, documented, sized | New keys refused when full, which for login means 403 for every identifier not already held, at about 50,000 unknown names instead of 100,000; per-source guards bound the rate; durable stores unaffected; godoc gives sizing |
 | Case folding where Go and the database disagree (non-ASCII, some collations) | Accepted, documented (D6) | Such variants of an unknown email do not share a budget; `MatchForms` fixes it for a consumer who needs it |
 | Unknown email identifiers' counts recorded before the upgrade under their typed case | Accepted (Migration) | They age out within the window |
 | A consumer loader whose found and not-found costs differ | Accepted, documented (D1) | The gap stays for that consumer |
@@ -239,7 +270,7 @@ A job only a known account queues is visible through load. A flood for one candi
 - **Tests** that assert delivery right after the call wait for the drain, or opt into synchronous issuance.
 - **Magic-link request endpoints** are now rate-limited per source. A consumer who needs more allowance replaces the limiter.
 - **No schema migration.** D1 changes queries only. Unknown-email lockout counts under typed case age out within the window.
-- **Rollback** is a revert. Shadow rows age out.
+- **Rollback** is a revert. Shadow rows age out with their own `retain_until`.
 
 ## References
 
@@ -262,3 +293,4 @@ A job only a known account queues is visible through load. A flood for one candi
 - **D1.** [PostgreSQL 18 aggregate functions, `json_agg` with `ORDER BY`](https://www.postgresql.org/docs/18/functions-aggregate.html).
 - **D2, D9.** [Go `context.WithoutCancel`](https://pkg.go.dev/context#WithoutCancel).
 - **The measurements and the flows' current behaviour.** Reasoned from scrty's own settled specs and the archived `enumeration-timing-measurement` design.
+- **The 2026-12-15 refresh (D7, D8, D11).** Reasoned from scrty's own settled specs and code, and the archived `security-sweep-fixes` and `admin-password-reset-trigger` designs. No outside source was consulted.

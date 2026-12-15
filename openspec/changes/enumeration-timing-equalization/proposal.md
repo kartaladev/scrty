@@ -1,8 +1,8 @@
 # Proposal
 
-> **Status: deferred** (decided 2026-12-03). This change is applied only after `admin-endpoints` is archived and released. Before it is applied, it is refreshed against main, and gains these requirements from later changes:
-> - `admin-password-reset-trigger`: `Resets.Trigger` stays in the foreground and outside per-user coalescing, and its separate token purpose is not counted by `Request`'s issuance;
-> - `admin-delegation`, if it lands first: the scoped single-user load it adds is equalized like the other lookups.
+> **Status: deferred** (decided 2026-12-03) until `admin-endpoints` is released. It was archived on 2026-12-08, after v0.7.0, so the next release carries it.
+>
+> **Refreshed on 2026-12-15** against main at `69e09f4f`. Folded in: `admin-password-reset-trigger` (D11), and `security-sweep-fixes`, which charges the lockout and the recovery limit before any proof is checked (D7, D8). Still conditional: if `admin-delegation` lands first, the scoped single-user load it adds is equalized like the other lookups.
 
 ## Why
 
@@ -25,11 +25,12 @@ This change implements that decision. Reading the code for it found one more gap
   - **Per-user coalescing** queues no job for a user who has one pending or had one within a cooldown (60 s by default). A flood of requests for one account therefore costs one job a minute, and cannot be felt through load or dropped mail.
   - **BREAKING:** `recovery.Recoverer`, `passwordreset.Resets` and `magiclink.Links` gain `Shutdown(ctx)`, and `httpsec.Chain` gains `Shutdown(ctx)`, which also closes its session signals. A process that ends without them loses queued jobs. The documented stop order is: server, then chain and managers, then sender.
   - **BREAKING:** a request's token and message no longer exist when the call returns. `WithSynchronousIssuance()` restores that, and its documentation states that response time then reveals which accounts exist.
+- **`Resets.Trigger` and `Resets.Invite` stay in the foreground.** They answer an administrator, who may know that the account exists, and they report an outcome a background job could not. They use no runner, no cooldown and no shutdown.
 - **The magic-link request endpoint is limited per source**, 10 per hour by default, like reset and recovery start. This is **BREAKING** for a consumer who relied on unlimited requests.
 - **The same logic path for `Recover` and login.**
-  - An unknown, inactive or reference-less username in `Recover` runs the user-limiter check, the code checks and the failure record against a dummy subject, and is refused as before. It can never succeed.
+  - An unknown, inactive or reference-less username in `Recover` charges the user limit and runs the code checks against a dummy subject, keeps that charge as a known user's wrong code does, and is refused as before. It can never succeed.
   - The dummy subject is SHA-256 of a fixed scrty domain string and the identifier's **matched form**: the username exactly and the email lowercased, as the default stores match them; a loader can declare its own. It is the same on every replica, needs no configuration, is recognisable through an exported predicate, and never appears as a user.
-  - A refused login for an unknown identifier writes two failure rows in its one write, as a known user's does. The second row goes under a shadow key that nothing reads. Lockout keying, the observer, operator clearing and policy inputs are unchanged.
+  - A login for an unknown identifier charges the lockout with two failure rows in its one write, as a known user's does, and a refund gives both back. The second row goes under a shadow key that nothing reads. The charge rule, the observer, operator clearing and policy inputs are unchanged.
   - An unknown identifier is counted under its matched form, so case variants of an unknown email share one budget, as a known account's do. Counts recorded before the upgrade under other case variants age out within the window.
 - **Acceptance by measurement.** The `test/timing` harness is rerun in both environments, with realistic users. It runs one request at a time and also floods a candidate, then times a canary. Every flow must read as not observable. Any residue is recorded in `design.md` with the samples it needs, and put to the owner.
 
@@ -42,9 +43,9 @@ This change implements that decision. Reading the code for it found one more gap
 ### Modified Capabilities
 
 - `account-recovery`: `Start` returns before its known-only work runs; `Recover` runs the same steps for an unknown, inactive or reference-less username against a dummy subject.
-- `password-reset`: "Response time does not reveal whether an account exists" now covers the issuance as well as delivery. `Request` returns before its known-only work runs.
+- `password-reset`: "Response time does not reveal whether an account exists" now covers the issuance as well as delivery. `Request` returns before its known-only work runs. The trigger and invitations stay in the foreground.
 - `magic-link`: `Request` returns before its known-only work runs, with the binding nonce kept in the foreground; request endpoints are limited per source.
-- `security-policy`: an unknown identifier is counted under its matched form, and its refusal writes two rows like a known one's.
+- `security-policy`: an unknown identifier is counted under its matched form, and its charge writes two rows like a known one's.
 - `default-identity-store`: a load makes one statement whether the user is found or not.
 - `identity-model`: the opaque-reference rule carves out the reserved dummy form; matched forms; the dummy subject; the loaders' equal-cost expectation.
 
@@ -52,11 +53,11 @@ This change implements that decision. Reading the code for it found one more gap
 
 - **Code:**
   - a new package `background`, and its use in `recovery`, `authenticate/passwordreset` and `authenticate/magiclink`;
-  - `httpsec`: the chain's `Shutdown`, the magic-link request guard, and the login shadow row and matched-form key;
+  - `httpsec`: the chain's `Shutdown`, the magic-link request guard, and the login shadow key, in the lockout charge and in the record-after fallback, and the matched-form key;
   - `recovery/recover.go` for the dummy subject;
   - `identity` for the dummy subject and matched forms;
   - `internal/storekit` and the three stores, for the load query and the no-ambient-transaction marker;
-  - `policy/lockout` for the shadow row.
+  - `policy/lockout` for the observer's guard and the in-memory store's capacity godoc. The charge port is unchanged.
 - **Tests:** unit and conformance tests that assert a message or token right after `Start` or `Request` returns either wait for the drain or use `WithSynchronousIssuance()`. Lane-by-lane lists are in plans.md.
 - **Wiring:** consumers add `Shutdown` calls in the documented order. A consumer of magic links with a high request rate per source replaces the request limiter.
 - **Docs:** CHANGELOG `### Security` and `### BREAKING`. The timing godoc in recovery, password reset and magic link is rewritten from "stated rather than closed" to what now holds and what residue remains.

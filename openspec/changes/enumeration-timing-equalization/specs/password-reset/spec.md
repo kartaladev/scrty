@@ -35,3 +35,18 @@ A reset request SHALL look the address up, detached from the caller's cancellati
 #### Scenario: Consumer opts into synchronous issuance
 - **WHEN** the reset manager is built with synchronous issuance and a reset is requested for an active user
 - **THEN** the token is issued and handed to the sender before the request returns
+
+### Requirement: The trigger and invitations stay in the foreground
+An administrator's trigger and an invitation SHALL do their work before they return, whatever the issuance options, and SHALL neither be held back by nor start the cooldown that limits a user's background jobs. A token issued by a trigger SHALL NOT count against the silent request's issuance limit. Both SHALL keep working after the reset manager was shut down, as long as the sender accepts messages.
+
+#### Scenario: Trigger during the cooldown
+- **WHEN** a silent request for `ada`'s address ran its job 10 seconds ago and an administrator triggers her reset
+- **THEN** the trigger reports the reset as queued, and its message was handed to the sender before it returned
+
+#### Scenario: Trigger does not start the cooldown
+- **WHEN** an administrator triggered `ada`'s reset 10 seconds ago and she requests a reset by address
+- **THEN** a job is queued for her, and it issues a token
+
+#### Scenario: Workers held busy
+- **WHEN** the runner's workers are held busy and its queue is full, and an invitation is sent to a user with no password
+- **THEN** the invitation is issued and handed to the sender before the call returns
