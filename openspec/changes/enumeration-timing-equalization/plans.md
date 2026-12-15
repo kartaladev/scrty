@@ -4,11 +4,11 @@
 
 **Goal:** Response time in recovery start, password reset request, magic-link request, `Recover` and password login no longer depends on whether the account exists, one request at a time or under a flood, with the default stores.
 
-**Architecture:** The default stores load a user in one statement (D1). Each issuing manager hands a known account's work to a lazily started, bounded pool, with one job per user per cooldown, and the job is detached from the request's cancellation and transaction (D2, D3, D9). Magic-link requests gain a per-source guard (D5). Unknown identifiers get a dummy subject from their matched form: `Recover` runs a known user's checks against it, and login writes a shadow row so both classes write two rows (D6–D8). The timing harness measures one request at a time and a flood followed by a canary (D10).
+**Architecture:** The default stores load a user in one statement (D1). Each issuing manager hands a known account's work to a lazily started, bounded pool, with one job per user per cooldown, and the job is detached from the request's cancellation and transaction (D2, D3, D9). Magic-link requests gain a per-source guard (D5). Unknown identifiers get a dummy subject from their matched form: `Recover` charges and checks against it as for a known user, and login charges the lockout with a shadow row so both classes write two rows (D6–D8). An administrator's trigger and invitations stay in the foreground (D11). The timing harness measures one request at a time and a flood followed by a canary (D10).
 
 **Tech Stack:** Go; PostgreSQL through `database/sql`, pgx and GORM; testcontainers-go; uber-go/mock (`-typed`); testify; goleak.
 
-**Spec:** `openspec/changes/enumeration-timing-equalization/`: `design.md` (D1–D10, failure modes), `specs/*/spec.md`, `tasks.md`. Executors read the spec beside this plan.
+**Spec:** `openspec/changes/enumeration-timing-equalization/`: `design.md` (D1–D11, failure modes), `specs/*/spec.md`, `tasks.md`. Executors read the spec beside this plan.
 
 ## Global Constraints
 
@@ -29,6 +29,7 @@
 3. **NULLs and edge values in the JSON aggregate:** no validity window, an organization without a group, a tied position, a non-UTC session. Pinned in Task 2.2.
 4. **A whitespace-only login identifier.** It takes the unknown path like any other. Form login refuses an empty one earlier, so the row uses `"   "`. Pinned in Task 7.1.
 5. **An unknown recovery with a malformed saved code.** It still charges the code limiter, as a known user's does. Pinned in Task 6.1.
+6. **A client that hangs up right after its login or recovery was charged.** The refund gives back everything the charge took, the shadow row included. Pinned in Tasks 6.2 and 7.1.
 
 ## Lanes, order and models
 
@@ -39,7 +40,7 @@
 | C | 3.1 | — | Sonnet | One marker, the same check in three stores, tests given |
 | D | 4.1–4.5 | — | Opus | Concurrency: lazy start, shutdown under races, `Goexit`, coalescing |
 | E1 | 5.1 | A, C, D | Opus | First move of security-relevant work onto a goroutine; sets the pattern |
-| E2, E3 | 5.2, 5.3 | E1 | Sonnet | E1's pattern applied |
+| E2, E3 | 5.2 with 5.7, 5.3 | E1 | Sonnet | E1's pattern applied |
 | E4 | 5.4, 5.6 | E2, E3 | Sonnet | Wiring and test migration |
 | E5 | 5.5 | E4 | Sonnet | A source guard like reset's, in `httpsec` after E4 |
 | F | 6.1–6.2 | E1 | Opus | Security-critical refusal logic, in `recovery` after E1 |
@@ -47,13 +48,14 @@
 | H | 8.1–8.2 | E5, F, G | Sonnet | Docs |
 | I | 9.1–9.2 | E5, F, G | Sonnet | The harness against a given contract |
 
+- **Before lane A:** the main session does 0.1 and 0.2. No lane starts until the baseline is recorded.
 - **Parallelism:**
   - A, B, C and D run in parallel.
   - E2 and E3 run in parallel; F runs beside them.
   - G works in its own git worktree from the commit after A, because E4 and E5 also edit `httpsec`. The main session merges G after E5.
 - **Reviews:** a fresh reviewer after each dispatch, Opus for Opus lanes and Sonnet otherwise. It enumerates failures first (`defensive-coding.md`).
 
-**Scoped commands** (dependents from the `go list` recipe, 2026-12-03):
+**Scoped commands** (dependents from the `go list` recipe, 2026-12-03; run the recipe again at 0.1, since main has moved):
 
 - **W, the wide set**, for any lane touching `identity`, `recovery`, `authenticate/*`, `httpsec` or `policy/lockout`:
   - `go test -race -count=1 ./...` at the root;
@@ -71,6 +73,12 @@
 Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 
 ---
+
+### Tasks 0.1 and 0.2: Main session only
+
+- [ ] **Step 1: Check the gate (0.1).** `gh release view --json tagName,publishedAt` names a release published after 2026-12-08, and `ls openspec/changes/archive | grep admin-delegation` prints nothing. If `admin-delegation` has landed, stop: its scoped single-user load joins Task 2 first.
+- [ ] **Step 2: Re-check the line references** in this plan and design.md at the starting commit. They were read at `69e09f4f`.
+- [ ] **Step 3: Record the baseline (0.2).** In `test`: `SCRTY_TIMING=1 go test -count=1 -run TestEnumerationTiming -timeout 60m -v ./timing/`, on the unmodified harness, with nothing else running. Copy the table and the commit into design.md, under Measurements. Expected: every A/A pass valid. A voided run is rerun, not recorded.
 
 ### Task 1 (tasks 1.1–1.2): Dummy subject and matched forms
 
@@ -116,14 +124,14 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 
 **Files:**
 - Modify: `internal/pgschema/identity.go`, which gains `UserCompleteByUsername`, `UserCompleteByEmail` and `UserCompleteByID`.
-- Modify: the load path of `store/sqlstore/identity.go:810`, and its counterparts in `store/pgxstore/identity.go` and `store/gormstore/identity.go`.
+- Modify: the load path of `store/sqlstore/identity.go:829`, and its counterparts in `store/pgxstore/identity.go` and `store/gormstore/identity.go`.
 - Modify: `identity/ports.go`, the godoc of `UserLoader` (`:205`) and `EmailLoader` (`:328`).
 - Test:
   - new: `test/sqlstore/identity_statements_test.go`, `test/pgxstore/identity_statements_test.go`, `test/gormstore/identity_statements_test.go`;
   - new cases: `test/identity/conformance.go`.
 
 **Interfaces:**
-- Produces three queries, each returning one row: today's user columns, then `grants json`, then the organization and group columns.
+- Produces three queries, each returning one row: the columns of today's `UserRecordBy…` queries (`email`, `email_verified_at` and `email_changed_at` included), then `grants json`, then the organization and group columns.
   - `grants` is an array of objects with the keys `id`, `role_name`, `position`, `is_primary`, `super_role`, `start_us`, `until_us`, `created_us` and `updated_us`.
   - The `*_us` values are epoch microseconds, or `null`.
   - The array is ordered `is_primary DESC, position, id`, and is `'[]'` when the user has no grants.
@@ -143,6 +151,7 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
   - an organization reference naming no row;
   - no grants;
   - NULL validity times;
+  - an email changed an hour ago, and a NULL `email_changed_at`;
   - a session with `SET TIME ZONE 'Asia/Kathmandu'`, where times must equal the seeded ones to the microsecond;
   - fifty grants.
 - [ ] **Step 4: Run them against today's queries.** Expected: PASS, pinning today's behaviour. Then run them against a first draft ordered without `id`. Expected: the tie case FAILs. That is the red step.
@@ -160,7 +169,7 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 **Files:**
 - Modify:
   - `internal/storekit/storekit.go` (the marker);
-  - the `resolveConn` functions at `store/sqlstore/tx.go:92`, `store/pgxstore/tx.go:96` and `store/gormstore/tx.go:102`.
+  - the `resolveConn` functions at `store/sqlstore/tx.go:103`, `store/pgxstore/tx.go:96` and `store/gormstore/tx.go:120`.
 - Test: `test/sqlstore/tx_marker_test.go`, `test/pgxstore/tx_marker_test.go`, `test/gormstore/tx_marker_test.go`
 
 **Interfaces:**
@@ -178,7 +187,7 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
   4. rolls the transaction back;
   5. asserts the token is still found.
 - [ ] **Step 2: Run it red.** Expected: FAIL, because the row was rolled back.
-- [ ] **Step 3: Implement.** Under the marker, `resolveConn` returns the pool connection with `ambient == false`.
+- [ ] **Step 3: Implement.** `resolveConn` checks the marker first, before it consults the resolver, and returns the pool connection with `ambient == false`. A resolver that would answer `ErrNilTransaction` or `ErrNotATransaction` is therefore never asked.
 - [ ] **Step 4: Verify.** Run S. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(store): let a context opt out of the ambient transaction`.
 
@@ -312,10 +321,10 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 - [ ] **Step 5: Verify.** Run W. Expected: PASS. A `test/httpsecconformance` failure belongs to Task 5.4: record it, and don't fix it here.
 - [ ] **Step 6: Commit** `feat(recovery): issue recovery codes in the background`.
 
-### Task 5.2: Password reset `Request` on the runner
+### Tasks 5.2 and 5.7: Password reset `Request` on the runner, the trigger and invitations off it
 
 **Files:**
-- Modify: `authenticate/passwordreset/request.go` (`cloneDetails` at `:126` is kept), `passwordreset.go`, `options.go` (including the godoc of `WithRequestTimeout`)
+- Modify: `authenticate/passwordreset/request.go` (`cloneDetails` at `:140` is kept), `passwordreset.go`, `options.go` (including the godoc of `WithRequestTimeout`)
 - Test: `authenticate/passwordreset/request_background_test.go`, plus the package's migrated tests
 
 **Interfaces:** Task 5.1's names, on `*Resets` and `passwordreset.Option`.
@@ -323,9 +332,17 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 - [ ] **Step 1: Write the failing test.** `TestRequest_Background` has Task 5.1's rows, with `flow=password-reset`, plus:
   - when the consumer's check refuses, `Request` returns before the check runs, and the job issues nothing;
   - a lookup that stalls beyond `WithRequestTimeout` is cut off, while a stalled `IssueWithin` is cut off at `WithIssuanceTimeout`;
-  - synchronous delivery alone sends within the job; with synchronous issuance as well, the message is sent before `Request` returns.
+  - synchronous delivery alone sends within the job; with synchronous issuance as well, the message is sent before `Request` returns;
+  - an email changed an hour ago: `Run` is never called, and the request returns as for any address.
 - [ ] **Step 2: Run it red.** `go test -run TestRequest_Background -count=1 ./authenticate/passwordreset/`. Expected: FAIL.
 - [ ] **Step 3: Implement.** `lookup` stays under `detach.Bounded(ctx, requestTimeout)`. The checks, `IssueWithin` and the send run over `cloneDetails` in a `NewJob(…, issuanceTimeout, …)`. Migrate the package's tests.
+- [ ] **Step 3b: Pin the foreground paths (5.7).** Leave `trigger.go` and `invite.go` unchanged. `TestTriggerAndInvite_Foreground` in `authenticate/passwordreset/trigger_foreground_test.go`:
+  - with workers held and the queue full, `Trigger` returns `TriggerReset` and `Invite` returns nil, the sender already holds each message, and a mockgen `Runner` expects no call;
+  - a `Trigger` 10 s after `Request`'s job for `ada` is queued, and a `Request` 10 s after a `Trigger` calls `Run` once;
+  - both succeed after `Resets.Shutdown`;
+  - a refusing sender gives `ErrTriggerUnavailable`, and the issued token is refused at redemption.
+
+  Watch each fail by routing the call through the runner temporarily, then edit that back.
 - [ ] **Step 4: Verify.** Run W. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(passwordreset): issue reset tokens in the background`.
 
@@ -384,7 +401,7 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 ### Task 5.5: Magic-link request guard
 
 **Files:**
-- Modify: `httpsec/magiclink.go` (the request handler near `:365`), `httpsec/magiclink_options.go`
+- Modify: `httpsec/magiclink.go` (the request handler near `:377`), `httpsec/magiclink_options.go`
 - Test: `httpsec/magiclink_request_guard_test.go`
 
 **Interfaces:**
@@ -409,7 +426,7 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 ### Task 6 (tasks 6.1–6.2): `Recover` takes the same path
 
 **Files:**
-- Modify: `recovery/recover.go`: `resolveForRecover` (`:447`), `verify`, a `dummy bool` on `verified`, and the guard after `checkCodes` (`:502`)
+- Modify: `recovery/recover.go`: `resolveForRecover` (`:482`), `verify` (`:269`), a `dummy bool` on `verified`, and the guard after `checkCodes` (`:576`). `checkUserLimit`, `rejectProof` and `settle` stay unchanged
 - Test: `recovery/recover_samepath_test.go`
 
 **Interfaces:**
@@ -422,7 +439,7 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
   - a malformed saved code for an unknown username.
 
   For each row, compared with known `u-1` given the same proofs:
-  - the call log's method names are equal;
+  - the call log's method names are equal: for a wrong saved code, the user limiter's `Charge`, the code limiter's `Charge`, the code store's `Match`, and no `Refund`;
   - `errors.Is(err, ErrRefused)`, and the error is not `RefusedAfterValidCode`;
   - the refusal event carries no user;
   - nothing is spent.
@@ -430,7 +447,9 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 - [ ] **Step 3: Write the failing tests (6.2).** `TestRecover_DummyGuards`:
   - a dummy at its limit is refused at `checkUserLimit`;
   - an unknown username during a limiter outage is answered as a known one is;
-  - with a code store stubbed to match the dummy, the result is still `ErrRefused`, with no password check, MFA or spend;
+  - with a code store stubbed to match the dummy, the result is still `ErrRefused`, with no password check, MFA or spend, and no `Refund`;
+  - a code-store outage, and a context cancelled after the charge, each call `Refund` once, as for `u-1`;
+  - 20 recoveries for `nobody` behind a barrier, against a limit of 5, call the code store at most 5 times (`-race`);
   - a loader implementing `MatchForms` that folds case: `Nobody` and `nobody` charge one user-limit key;
   - no captured log record or event contains `identity.DummySubjectPrefix`.
 
@@ -438,7 +457,7 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 - [ ] **Step 4: Implement D7.**
   - Compute `identity.DummySubject(identity.UsernameForm(r.users, username))` on every call.
   - For not found, inactive or an empty ID, return details with that ID and `v.dummy = true`.
-  - After `checkCodes` succeeds for a dummy, `return nil, r.refuse(ctx, v.user, ErrRefused, false)`.
+  - After `checkCodes` succeeds for a dummy, `return nil, r.rejectProof(v, ErrRefused, false)`, which keeps the charge. A plain `refuse` would let `settle` refund it.
   - Guard each place an event or log attaches a user with `IsDummySubject`.
 - [ ] **Step 5: Verify.** Run W. Expected: PASS.
 - [ ] **Step 6: Commit** `fix(recovery): run an unknown username through a known user's checks`.
@@ -448,23 +467,28 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 **Files:**
 - Modify:
   - `authenticate/password_email.go`: when nothing resolves, `ResolvedIdentifier.Key` (`:115`) carries the matched form;
-  - `httpsec/login.go`: in `recordAttemptFailure` (`:1262`), when `at.key == at.typed`, the second key is `policy.AccountKey(identity.DummySubject(matched))`, written unreported;
+  - `httpsec/login.go`: `passwordAttempt` (`:703`) gains `second() policy.AttemptKey`, which returns `at.typed` when it differs from `at.key`, else `policy.AccountKey(identity.DummySubject(at.in.Username))`. For an unknown identifier `in.Username` already holds the matched form;
+  - `httpsec/login_charge.go`: `chargeAttempt` (`:81`) calls `charger.Charge(ctx, at.key, at.second())`;
+  - `httpsec/login.go`: `recordAttemptFailure` (`:1335`) passes `at.second()` as the second key, in the pair write and in the two-write fallback, unreported;
+  - the godoc of `lockout.Charger`, `Policy.Charge`, `policy.AttemptPairRecorder`, `chargeAttempt` and `recordAttemptFailure`, which say an unknown identifier passes one key as both;
   - `policy/lockout/lockout_observer.go`: it never reports an account key whose account `IsDummySubject`;
-  - `policy/lockout/attempts.go`: the capacity godoc.
+  - `policy/lockout/attempts.go`: the capacity godoc, which says unknown names fill the store at about 50,000, and that a full store denies every identifier it does not hold.
 - Test: `httpsec/login_shadow_test.go`, `policy/lockout/lockout_observer_shadow_test.go`; update `httpsec/login_account_key_test.go` (`TestLogin_ResolvesBeforeLockout`, `:50`).
 
 **Interfaces:**
 - No new exported API. `ResolvedIdentifier.Key` now carries the matched form for an unknown identifier.
 
-- [ ] **Step 1: Write the failing test (7.1).** `TestLogin_ShadowRow` is a table over form login and Basic, crossed with a pair-recording store and a two-write store:
-  - a refusal for unknown `nobody` makes the same lockout store calls as one for `ada`, and writes two keys, `nobody` and `policy.AccountKey(identity.DummySubject("nobody"))`;
+- [ ] **Step 1: Write the failing test (7.1).** `TestLogin_ShadowRow` is a table over form login and Basic, crossed with the lockout policy's view (which charges), a pair-recording store without a charge, and a two-write store:
+  - a wrong password for unknown `nobody` makes the same lockout store calls, in order, as one for `ada`, and writes two keys, `nobody` and `policy.AccountKey(identity.DummySubject("nobody"))`;
   - pre-authentication for `nobody` reads only `nobody`'s count;
   - with login by email on, `Nobody@x.example` and `nobody@x.example` count under `nobody@x.example`;
+  - on the view, both keys are written before the password hasher's double is called;
+  - a context cancelled after the charge leaves neither key counted;
   - the identifier `"   "` takes the same path;
   - `ada`'s keys are unchanged.
 
-  Update `TestLogin_ResolvesBeforeLockout` to these expectations. Run both red. Expected: FAIL, because one row is written.
-- [ ] **Step 2: Write the failing tests (7.2).** `TestLockoutObserver_NeverToldOfShadow`, on the pair and the two-write paths:
+  Update `TestLogin_ResolvesBeforeLockout` to these expectations. Add `TestAttemptStore_RefundRemovesShadow` to the `test` module's store suite, over `sqlstore`, `pgxstore` and `gormstore`: charge `nobody` with its shadow key, refund, and find no row under either. It pins the stores' present behaviour; see it fail by refunding only the first id temporarily. Run the others red. Expected: FAIL, because one row is written.
+- [ ] **Step 2: Write the failing tests (7.2).** `TestLockoutObserver_NeverToldOfShadow`, on the charging, pair and two-write paths:
   - after five refusals for `nobody`, the observer is told `nobody` is locked with five failures, and is never told of a key that `IsDummySubject`.
 
   `TestLogin_UnknownSideEffects`:
@@ -482,7 +506,7 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 **Files:**
 - Modify: `recovery/start.go`, `recovery/recover.go` (the `Request` type's godoc), `authenticate/passwordreset/doc.go`, `authenticate/magiclink/doc.go`, `background/doc.go`, `CHANGELOG.md`
 
-- [ ] **Step 1: Rewrite the timing paragraphs.** Keep each heading. Say what now holds (D1–D10), and list the accepted residue:
+- [ ] **Step 1: Rewrite the timing paragraphs.** Keep each heading. Say what now holds (D1–D11), and list the accepted residue:
   - the enqueue and the coalescing lookup;
   - the grant decode;
   - consumer loaders and consumer hooks;
@@ -499,8 +523,8 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 - Test: the ungated tests in `test/timing/measure_test.go`, plus new stub-flow tests for the flood pass.
 
 - [ ] **Step 1: Update the path checks (9.1).** The ungated checks assert:
-  - an unknown `Recover` charges the user and code limiters;
-  - an unknown login writes two rows.
+  - an unknown `Recover` charges the user and code limiters and refunds neither;
+  - an unknown login's charge writes two rows, counted by the fixtures' `countingAttempts`.
 
   Run them against the old fixtures. Expected: FAIL.
 - [ ] **Step 2: Implement the fixtures.** Seed users with two grants and an organization in a group. Issuing flows wait on the outbox and on each manager's `IssuancePending() == 0`.
@@ -514,5 +538,5 @@ Every dispatch also runs `go vet` and `gofmt -l` over the packages it touched.
 
 ### Tasks 9.3 and 10.1: Main session only
 
-- **9.3:** run `SCRTY_TIMING=1 go test -count=1 -run TestEnumerationTiming -timeout 90m -v ./timing/` in `test`. Record both passes in `design.md` under Measurements, with the commit measured. A flow still observable goes to the owner before 10.1.
+- **9.3:** run `SCRTY_TIMING=1 go test -count=1 -run TestEnumerationTiming -timeout 90m -v ./timing/` in `test`. Record both passes in `design.md` under Measurements, beside the baseline of 0.2, with the commit measured. A flow still observable goes to the owner before 10.1.
 - **10.1:** the whole-branch review (Opus, against every requirement in `specs/`), then `make check`, `make conformance` and `make spec-check`, read by the main session after the last code edit.

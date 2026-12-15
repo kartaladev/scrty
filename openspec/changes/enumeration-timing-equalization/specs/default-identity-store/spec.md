@@ -7,6 +7,10 @@ Loading a user by username, by email or by user reference SHALL make exactly one
 - **WHEN** `ada`, who has an organization in a group and two grants, is loaded by username, and so is `nobody`, who does not exist
 - **THEN** each load makes exactly one statement, and `ada`'s result carries her organization, group and both grants
 
+#### Scenario: Email change survives the single statement
+- **WHEN** `ada`'s email changed an hour ago and she is loaded by verified email
+- **THEN** the load makes exactly one statement, and the record carries when her email changed, so a reset request still meets the email-change cool-down
+
 #### Scenario: Loading by email
 - **WHEN** a user is loaded by verified email, and so is an address no user holds
 - **THEN** each load makes exactly one statement

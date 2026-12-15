@@ -28,8 +28,8 @@ At every password login, with or without login by email, an identifier that reso
 - **THEN** pre-authentication for that identifier is allowed, and its failures are counted apart from `ada`'s
 
 #### Scenario: Known and unknown cost the same
-- **WHEN** a refused password is recorded once for `ada`, which names a user, and once for the unknown identifier `nobody`
-- **THEN** both refusals make the same lockout store calls in the same order, and each records two failures in one write
+- **WHEN** one wrong password is posted for `ada`, which names a user, and one for the unknown identifier `nobody`
+- **THEN** both make the same lockout store calls in the same order, and each charges two failures in one write, before the password is checked
 
 #### Scenario: Account without a user identifier
 - **WHEN** the loader answers `ada` with a record whose user identifier is empty
@@ -41,12 +41,20 @@ At every password login, with or without login by email, an identifier that reso
 
 ## ADDED Requirements
 
-### Requirement: An unknown identifier's refusal writes as much as a known one's
-A refused password for an identifier that resolves to no user SHALL write two failure rows, as one for a user does: under its key, and, when that equals the identifier as typed, under a shadow key from the identifier's dummy subject (`identity-model`). A shadow key SHALL never be judged, reported, cleared or shown as a user, and SHALL age out with the window. This holds for form login and Basic, with a pair write or two writes.
+### Requirement: An unknown identifier's charge writes as much as a known one's
+A login for an identifier that names no user SHALL charge two failure rows, as one for a user does: under its key, and, when that equals the identifier as typed, under a shadow key from its dummy subject (`identity-model`). A refund SHALL remove both. A shadow key SHALL never be judged, reported, cleared or shown as a user, and SHALL age out with the window. This holds for form login and Basic, and for an attempt store without a charge.
 
 #### Scenario: Shadow row for an unknown identifier
-- **WHEN** a refused password for the unknown identifier `nobody` is recorded
-- **THEN** two failures are written in one write, one under `nobody` and one under the shadow key, and pre-authentication for `nobody` reads only `nobody`'s count
+- **WHEN** a wrong password is posted for the unknown identifier `nobody`
+- **THEN** two failures are charged in one write, one under `nobody` and one under the shadow key, and pre-authentication for `nobody` reads only `nobody`'s count
+
+#### Scenario: Refund removes the shadow
+- **WHEN** a login for the unknown identifier `nobody` takes its charge and the client then hangs up before the password is checked
+- **THEN** both failures are removed, and `nobody`'s count is what it was before the login
+
+#### Scenario: Attempt store without a charge
+- **WHEN** the consumer's attempt store offers neither a charge nor a pair write, and a wrong password is posted for `nobody`
+- **THEN** one failure is recorded under `nobody` and one under the shadow key, as two are for a user
 
 #### Scenario: Observer not told of the shadow
 - **WHEN** the consumer supplies an observer and `nobody` fails a fifth time within the window
@@ -54,4 +62,4 @@ A refused password for an identifier that resolves to no user SHALL write two fa
 
 #### Scenario: Basic authentication
 - **WHEN** Basic authentication refuses a password for `ada`, which names a user, and for the unknown identifier `nobody`
-- **THEN** both refusals make the same lockout store calls and each writes two failures
+- **THEN** both make the same lockout store calls and each charges two failures

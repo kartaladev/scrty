@@ -12,6 +12,11 @@ Table tests follow `table-test`; test doubles follow `use-mockgen`; PostgreSQL c
 
 **Scoped verification** (`test-scope.md`). Each group names its changed packages. `plans.md` lists, per lane, the transitive dependents across every workspace module, found with the `go list` recipe. Every group ends with `go vet` and `gofmt -l` over what it touched. The full suite runs once, in group 10.
 
+## 0. Before any code
+
+- [ ] 0.1 Confirm the gate and the base: the release carrying `admin-endpoints` is published, and `admin-delegation` has not landed (if it has, stop and equalize its scoped single-user load in group 2 first). Re-check design.md's line references against the starting commit.
+- [ ] 0.2 The main session runs `SCRTY_TIMING=1 go test -count=1 -run TestEnumerationTiming -timeout 60m -v ./timing/` in `test` at the starting commit, with the harness unmodified, and records the table in `design.md` under Measurements as the baseline (D10). The figures of 2026-12-03 predate the charge-first lockout and recovery limit.
+
 ## 1. Identity: dummy subject and matched forms (D6)
 
 - [ ] 1.1 Add `TestDummySubject` in `identity`, a table:
@@ -45,6 +50,7 @@ Table tests follow `table-test`; test doubles follow `use-mockgen`; PostgreSQL c
   - an organization reference naming no row;
   - no grants;
   - NULL validity times;
+  - a changed email's `email_changed_at`, and a NULL one;
   - a non-UTC session time zone, with times equal to the microsecond;
   - fifty grants.
 
@@ -108,7 +114,8 @@ Table tests follow `table-test`; test doubles follow `use-mockgen`; PostgreSQL c
 - [ ] 5.2 Password reset `Request`: the same set of tests as 5.1, plus:
   - a consumer check runs in the job;
   - `WithRequestTimeout` bounds only the lookup, and the job is bounded by `WithIssuanceTimeout`;
-  - the "synchronous delivery" scenario: the message is sent within the job, and before return only with synchronous issuance too.
+  - the "synchronous delivery" scenario: the message is sent within the job, and before return only with synchronous issuance too;
+  - the email-change cool-down refuses in the foreground and hands no job to the runner.
 
   Implement, then migrate the `authenticate/passwordreset` tests.
 - [ ] 5.3 Magic-link `Request`: the same set of tests as 5.1, plus:
@@ -133,6 +140,13 @@ Table tests follow `table-test`; test doubles follow `use-mockgen`; PostgreSQL c
 
   Implement it in `httpsec/magiclink*.go`.
 - [ ] 5.6 The stop order. Add a test: shutting the `QueuedSender` down before a manager's drain gives the failure record for each drained message. The godoc of each `Shutdown` states the order.
+- [ ] 5.7 `Trigger` and `Invite` stay in the foreground (D11). Add `TestTriggerAndInvite_Foreground`:
+  - with workers held and the queue full, each hands its message to the sender before it returns, and the runner's mock expects no call;
+  - a trigger within `Request`'s cooldown is queued, and a trigger starts no cooldown for `Request`;
+  - both still work after `Resets.Shutdown`;
+  - a sender that refuses still makes the trigger revoke its token and fail as unavailable.
+
+  These pin behaviour that 5.2 must not change, so they pass once 5.2 is in. Watch each fail first by routing the call through the runner temporarily.
 
 ## 6. `Recover`'s same path (D7)
 
@@ -142,11 +156,13 @@ Table tests follow `table-test`; test doubles follow `use-mockgen`; PostgreSQL c
   - an empty-ID user;
   - a malformed saved code for an unknown username.
 
-  Each row is compared with known `u-1` given the same proofs: the ordered limiter and code-store calls, a bare `ErrRefused` without `RefusedAfterValidCode`, the same event with no user, and nothing spent. Red: the unknown rows make no calls.
+  Each row is compared with known `u-1` given the same proofs: the ordered limiter and code-store calls (`Charge`, and no `Refund`, for a wrong code), a bare `ErrRefused` without `RefusedAfterValidCode`, the same event with no user, and nothing spent. Red: the unknown rows make no calls.
 - [ ] 6.2 Add tests:
   - the dummy at its limit is refused at the limit check;
   - an unknown username during a limiter outage is answered as a known one;
-  - the guard: a code store stubbed to match the dummy still gives `ErrRefused`, with no password check, MFA or spend;
+  - a code-store outage, and a caller that leaves, refund the dummy's charge as a known user's;
+  - 20 concurrent recoveries for one unknown name against a limit of 5 check at most 5 codes (barrier, `-race`);
+  - the guard: a code store stubbed to match the dummy still gives `ErrRefused`, with no password check, MFA or spend, and the charge kept;
   - a consumer loader with `MatchForms` folding usernames: `Nobody` and `nobody` share one limit;
   - no log record or event contains `identity.DummySubjectPrefix`.
 
@@ -154,21 +170,23 @@ Table tests follow `table-test`; test doubles follow `use-mockgen`; PostgreSQL c
 
 ## 7. Login: matched-form key and shadow row (D8)
 
-- [ ] 7.1 Add tests in `httpsec`, for form login and Basic, over a pair-recording attempt store and over a two-write store:
-  - an unknown identifier's refusal makes the same lockout store calls as a known user's, and writes two rows, the second under the shadow key;
+- [ ] 7.1 Add tests in `httpsec`, for form login and Basic, over the lockout policy's view (which charges), a pair-recording store without a charge, and a two-write store:
+  - an unknown identifier's wrong password makes the same lockout store calls as a known user's, and writes two rows, the second under the shadow key;
+  - on the charging path, both rows are written before the password is compared;
+  - a caller that hangs up after the charge has both rows refunded, over the in-memory store and, in the `test` module, over each durable store;
   - pre-authentication reads only the identifier's own key;
   - `Nobody@x` and `nobody@x` with login by email share one count;
   - an identifier of whitespace only takes the same path;
   - a known user is unchanged.
 
-  Red: the unknown refusal writes one row. Update `httpsec/login_account_key_test.go` (`TestLogin_ResolvesBeforeLockout`) to the new expectations, red first.
+  Red: the unknown charge writes one row. Update `httpsec/login_account_key_test.go` (`TestLogin_ResolvesBeforeLockout`) to the new expectations, red first.
 - [ ] 7.2 Add tests:
-  - the lockout observer is never told of a shadow key, on either the pair or the two-write path;
+  - the lockout observer is never told of a shadow key, on the charging, pair or two-write path;
   - an operator reset of `nobody` clears `nobody`'s lock;
   - the failed-login event carries no user;
   - no log names a dummy.
 
-  Implement D8 in `httpsec/login.go`, `authenticate` (the resolver's matched-form `Key`) and `policy/lockout`. Document the in-memory store's capacity in its godoc.
+  Implement D8 in `httpsec/login.go` and `httpsec/login_charge.go` (one helper for the second key), `authenticate` (the resolver's matched-form `Key`) and `policy/lockout` (the observer's guard). Update the godoc of `lockout.Charger`, `Policy.Charge` and `policy.AttemptPairRecorder`, which say an unknown identifier passes one key as both, and document the in-memory store's halved capacity and what a full store denies.
 
 ## 8. Documentation
 
@@ -185,7 +203,7 @@ Table tests follow `table-test`; test doubles follow `use-mockgen`; PostgreSQL c
 
 - [ ] 9.1 Update `test/timing`:
   - seed realistic users (two grants, an organization in a group);
-  - path checks: an unknown `Recover` charges the user and code limiters; an unknown login writes two rows;
+  - path checks: an unknown `Recover` charges the user and code limiters and refunds neither; an unknown login's charge writes two rows;
   - issuing flows wait on the outbox and on the default pool's `IssuancePending() == 0`.
 
   Red: the old checks fail. The ungated tests run in every build.
