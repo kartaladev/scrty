@@ -254,7 +254,7 @@ jobs:
             go-${{ github.job }}-${{ matrix.language }}-${{ runner.os }}-${{ env.GO_VERSION }}-
       # With build-mode autobuild the action builds the code itself: no build
       # step belongs between init and analyze.
-      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
